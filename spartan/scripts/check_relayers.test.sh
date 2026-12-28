@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Checks that check_relayers.sh accepts every profile once its addresses are filled in, and rejects each mistake.
+
+scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+environments="$scripts/../terraform/deploy-relayers/environments"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+touch "$work/failures"
+ok() { echo "ok   - $1"; }
+not_ok() {
+  echo "FAIL - $1" >&2
+  echo "$1" >> "$work/failures"
+}
+
+# Runs a check in the background, a few at a time, since each one renders all the charts.
+in_background() {
+  while (( $(jobs -rp | wc -l) >= 6 )); do wait -n || true; done
+  "$@" &
+}
+
+address() { printf '0x%040x' "$1"; }
+app() { printf '0x%064x' "$1"; }
+
+# Args: file, yq expression
+edit() {
+  local edited
+  edited=$(yq "$2" < "$1")
+  echo "$edited" > "$1"
+}
+
+# Writes an environment with the addresses that the real one gets after the deployment of the contracts. Args: environment
+fill_in() {
+  local values="$work/$1/values" chain
+  mkdir -p "$work/$1"
+  cp -r "$environments/$1/values" "$work/$1/"
+  chain=$(yq '.global.aztecEnv.L1_CHAIN_ID' < "$values/network.yaml")
+
+  jq -n --argjson chain "$chain" --arg vault "$(address 1)" --arg forwarder "$(address 2)" \
+    '{ version: 2, l1ChainId: $chain, rollupVersion: 12345, factoryKind: "development", $vault, proofForwarder: $forwarder }' \
+    > "$work/$1/relay-manifest.json"
+
+  edit "$values/network.yaml" '.global.aztecEnv.ROLLUP_VERSION = "12345"'
+  edit "$values/operator-a.yaml" ".node.env.RELAYER_VAULT_ADDRESS = \"$(address 1)\" | .node.env.RELAYER_PAYEE_ADDRESS = \"$(address 10)\" |
+    .node.env.RELAYER_ALLOWED_APPS = \"$(app 1),$(app 2)\""
+  edit "$values/operator-b.yaml" ".node.node.relayer.vaultAddress = \"$(address 1)\" | .node.node.relayer.payeeAddress = \"$(address 20)\" |
+    .node.node.relayer.env.RELAYER_ALLOWED_APPS = \"$(app 3)\" | .node.node.env.PROVER_LATENCY_TIPS_ALLOWED_APPS = \"$(app 2),$(app 3)\""
+  edit "$values/operator-a-execution.yaml" '.node.env.RELAYER_MAX_IN_FLIGHT_WEI = "1000"'
+  edit "$values/operator-b-execution.yaml" '.node.node.relayer.env.RELAYER_MAX_IN_FLIGHT_WEI = "1000"'
+  edit "$values/relay-testing.yaml" ".accounts.a = { \"payee\": \"$(address 10)\", \"relayerPublishers\": [\"$(address 11)\", \"$(address 12)\"] } |
+    .accounts.b = { \"payee\": \"$(address 20)\", \"relayerPublishers\": [\"$(address 21)\", \"$(address 22)\"],
+      \"proverId\": \"$(address 23)\", \"proverPublishers\": [\"$(address 24)\", \"$(address 25)\"] } |
+    .accounts.others.deployer = \"$(address 30)\" | .accounts.others.requester = \"$(address 31)\""
+  [ "$1" = sepolia ] || edit "$values/relay-testing.yaml" ".accounts.others.bundleSigner = \"$(address 32)\""
+}
+
+image=aztecprotocol/aztec:6.0.0-test
+stop_time=2030-01-31T18:00:00Z
+
+# Args: directory of the environment, profile, then more arguments
+check() {
+  local environment=$1 profile=$2
+  shift 2
+  "$scripts/check_relayers.sh" --environment "$environment" --profile "$profile" --image "$image" --agents 4 --stop-time "$stop_time" "$@" 2>&1
+}
+
+# Args: label, environment, profile
+expect_success() {
+  local output
+  if output=$(check "$work/$2" "$3"); then ok "$1"; else not_ok "$1: $output"; fi
+}
+
+# Checks that a mistake is rejected, and for its own reason. Args: label, environment, profile, message, then pairs of file
+# and yq expression, or more arguments for the script after --
+expect_failure() { in_background check_failure "$@"; }
+check_failure() {
+  local label=$1 profile=$3 message=$4 copy output
+  copy=$(mktemp -d "$work/case.XXXXXX")
+  cp -r "$work/$2/." "$copy"
+  shift 4
+  while (( $# > 0 )) && [ "$1" != -- ]; do
+    edit "$copy/$1" "$2"
+    shift 2
+  done
+  [ "${1:-}" != -- ] || shift
+  if output=$(check "$copy" "$profile" "$@"); then
+    not_ok "$label: was accepted"
+  elif grep -qF -- "$message" <<< "$output"; then
+    ok "$label"
+  else
+    not_ok "$label: expected '$message', got: $output"
+  fi
+}
+
+fill_in sepolia
+fill_in mainnet
+
+expect_success "rehearsal on Sepolia" sepolia rehearsal
+for profile in independent combined bundled; do expect_success "$profile on mainnet" mainnet "$profile"; done
+
+# Nothing may pass before somebody fills in the environment.
+for pair in sepolia:rehearsal mainnet:independent mainnet:combined mainnet:bundled; do
+  if check "$environments/${pair%:*}" "${pair#*:}" > /dev/null && [ ! -f "$environments/${pair%:*}/relay-manifest.json" ]; then
+    not_ok "${pair%:*} without a deployment, ${pair#*:}: was accepted"
+  else
+    ok "${pair%:*} without a deployment, ${pair#*:}"
+  fi
+done
+
+testing=values/relay-testing.yaml
+network=values/network.yaml
+a=values/operator-a.yaml
+b=values/operator-b.yaml
+a_env=.node.env
+b_env=.node.node.env
+b_relayer=.node.node.relayer
+executing_a=values/operator-a-execution.yaml
+executing_b=values/operator-b-execution.yaml
+
+# Each one in every environment.
+for pair in sepolia:rehearsal mainnet:independent; do
+  environment=${pair%:*} profile=${pair#*:}
+  reject() { expect_failure "$environment: $1" "$environment" "$profile" "${@:2}"; }
+
+  # Lists
+  for value in '""' '" , "' '"0x1234"' "\"$(app 1),$(app 1)\""; do
+    reject "apps of A are $value" "operator-a: RELAYER_ALLOWED_APPS must be a list" "$a" "$a_env.RELAYER_ALLOWED_APPS = $value"
+    reject "apps of B are $value" "operator-b: RELAYER_ALLOWED_APPS must be a list" "$b" "$b_relayer.env.RELAYER_ALLOWED_APPS = $value"
+    reject "apps with tips are $value" "PROVER_LATENCY_TIPS_ALLOWED_APPS must be a list" "$b" "$b_env.PROVER_LATENCY_TIPS_ALLOWED_APPS = $value"
+  done
+  reject "no list of apps of A" "operator-a: RELAYER_ALLOWED_APPS must be a list" "$a" "del($a_env.RELAYER_ALLOWED_APPS)"
+  reject "no list of apps with tips" "PROVER_LATENCY_TIPS_ALLOWED_APPS must be a list" "$b" "del($b_env.PROVER_LATENCY_TIPS_ALLOWED_APPS)"
+  for value in '""' '"*.example.com"' '"https://example.com"'; do
+    reject "hosts of A are $value" "operator-a: RELAYER_ALLOWED_HTTP_HOSTS must be a list" "$a" "$a_env.RELAYER_ALLOWED_HTTP_HOSTS = $value"
+    reject "hosts of B are $value" "operator-b: RELAYER_ALLOWED_HTTP_HOSTS must be a list" "$b" "$b_relayer.env.RELAYER_ALLOWED_HTTP_HOSTS = $value"
+  done
+  reject "hosts without ours" "does not have the host of the HTTPS service" "$a" "$a_env.RELAYER_ALLOWED_HTTP_HOSTS = \"example.com\""
+  reject "no requests to servers" "RELAYER_APP_SERVERS_ENABLED is not true" "$a" "$a_env.RELAYER_APP_SERVERS_ENABLED = \"false\""
+
+  # Network and deployment
+  reject "other L1 chain" "L1_CHAIN_ID is not" "$network" '.global.aztecEnv.L1_CHAIN_ID = "31337"'
+  reject "other network" "the network is not" "$network" '.global.aztecNetwork = "devnet"'
+  reject "canonical rollup" "ROLLUP_VERSION must be the number" "$network" '.global.aztecEnv.ROLLUP_VERSION = "canonical"'
+  reject "other rollup" "ROLLUP_VERSION is not that of the relay manifest" "$network" '.global.aztecEnv.ROLLUP_VERSION = "5"'
+  reject "production deployment" "is not of a development deployment" relay-manifest.json '.factoryKind = "production"'
+  reject "manifest of another chain" "is of another L1 chain" relay-manifest.json '.l1ChainId = 31337'
+  reject "no proof forwarder" "has no proof forwarder" relay-manifest.json 'del(.proofForwarder)'
+  reject "other vault for A" "operator-a: RELAYER_VAULT_ADDRESS is not the vault" "$a" "$a_env.RELAYER_VAULT_ADDRESS = \"$(address 99)\""
+  reject "other vault for B" "operator-b: RELAYER_VAULT_ADDRESS is not the vault" "$b" "$b_relayer.vaultAddress = \"$(address 99)\""
+
+  # Execution
+  reject "early execution" "RELAYER_EXECUTION_TIMING must be l1-checkpoint" "$executing_a" "$a_env.RELAYER_EXECUTION_TIMING = \"l2-block\""
+  for value in '""' '"0"' '"-1"' '"0.1"'; do
+    reject "limit is $value" "operator-a: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = $value"
+  done
+  reject "limit of an old version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more" "$executing_a" "$a_env.RELAYER_MAX_EXPOSURE_WEI = \"1000\""
+  reject "other route" "RELAYER_EXECUTION_ROUTE is not" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"none\""
+  reject "no minimum profit" "RELAYER_MIN_PROFIT_WEI must be set" "$a" "$a_env.RELAYER_MIN_PROFIT_WEI = \"\""
+  reject "relayer off" "operator-a: the relayer is not enabled" "$a" "$a_env.RELAYER_ENABLED = \"false\""
+  reject "slow settlement" "RELAYER_SETTLEMENT_MAX_AGE_S must be a day or less" "$b" "$b_relayer.env.RELAYER_SETTLEMENT_MAX_AGE_S = \"604800\""
+  reject "settlement of large amounts" "RELAYER_SETTLEMENT_AMOUNT_WEI must be 0.01 ETH" "$a" "$a_env.RELAYER_SETTLEMENT_AMOUNT_WEI = \"100000000000000000\""
+  reject "settlement at any price" "RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI must be set" "$a" "del($a_env.RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI) | $a_env.RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI = \"\""
+
+  # Prover
+  reject "whole epochs" "it would prove whole epochs" "$b" "$b_env.PROVER_NODE_DISABLE_FULL_EPOCH_PROVING = \"false\""
+  reject "no partial proofs" "RELAYER_PARTIAL_PROOFS_ENABLED is not true" "$b" "$b_relayer.partialProofs.enabled = false"
+  for part in node broker agent; do
+    reject "false proofs in the $part" "operator-b-$part: PROVER_REAL_PROOFS is not true" "$b" ".$part.node.proverRealProofs = false"
+  done
+  reject "one publisher of the prover" "PUBLISHERS_PER_PROVER" "$b" "$b_env.PUBLISHERS_PER_PROVER = \"1\""
+  reject "one declared publisher of the prover" "the prover needs two publishers" "$testing" ".accounts.b.proverPublishers = [\"$(address 24)\"]"
+  reject "proofs that are not sent" "PROVER_NODE_DISABLE_PROOF_PUBLISH" "$b" "$b_env.PROVER_NODE_DISABLE_PROOF_PUBLISH = \"true\""
+  reject "other target of the proofs" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS" "$b" "$b_env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS = \"$(address 98)\""
+  reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
+  reject "autoscaler" "which would undo the stop" "$b" '.agent.autoscaling.keda = { "enabled": true, "maxReplicaCount": 4, "scalingBands": [{ "queueSize": 1, "replicas": 4 }], "prometheus": { "serverAddress": "http://prometheus.invalid" } }'
+  reject "prover in A" "operator-a: must not have a prover" "$a" '.node.startCmd = ["--node", "--prover-node"]'
+  reject "partial proofs in A" "partial proofs and bundles need a prover" "$a" "$a_env.RELAYER_PARTIAL_PROOFS_ENABLED = \"true\""
+  reject "sequencer in A" "runs something other than" "$a" '.node.startCmd = ["--node", "--sequencer"]'
+
+  # Accounts
+  reject "payee of A is not declared" "operator-a: the payee of the relayer is not the declared one" "$a" "$a_env.RELAYER_PAYEE_ADDRESS = \"$(address 97)\""
+  reject "payee of B is not declared" "operator-b: the payee of the relayer is not the declared one" "$b" "$b_relayer.payeeAddress = \"$(address 97)\""
+  reject "same payee" "payee of A and payee of B are the same account" "$testing" ".accounts.b.payee = \"$(address 10)\""
+  reject "payee that is a publisher" "payee of A and relayer publisher of A are the same account" "$testing" ".accounts.a.relayerPublishers[0] = \"$(address 10)\""
+  reject "relayer with an account of the prover" "relayer publisher of B and prover publisher of B are the same account" "$testing" ".accounts.b.relayerPublishers[0] = \"$(address 24)\""
+  reject "operators with the same account" "relayer publisher of A and relayer publisher of B are the same account" "$testing" ".accounts.b.relayerPublishers[0] = \"$(address 11)\""
+  reject "prover ID that is a publisher" "prover ID and prover publisher of B are the same account" "$testing" ".accounts.b.proverId = \"$(address 24)\""
+  reject "requester that is the payee" "payee of A and requester are the same account" "$testing" ".accounts.others.requester = \"$(address 10)\""
+  reject "payee that is the vault" "payee of A and vault are the same account" "$testing" ".accounts.a.payee = \"$(address 1)\""
+  reject "account that is missing" "the account of the deployer must be an L1 address" "$testing" '.accounts.others.deployer = ""'
+  reject "role that is missing" "the account of the requester must be declared" "$testing" 'del(.accounts.others.requester)'
+  reject "one publisher of a relayer" "the relayer needs two publishers" "$testing" ".accounts.a.relayerPublishers = [\"$(address 11)\"]"
+  reject "other number of accounts" "the number of publishers of the relayer is not that" "$testing" ".accounts.a.relayerPublishers += [\"$(address 13)\"]"
+  reject "same mnemonic" "two roles have the same secret in GCP" "$testing" '.secrets.operatorBMnemonic = .secrets.operatorAMnemonic'
+  reject "node of A with the mnemonic" "operator-a: the node must not have the mnemonic" "$a" '.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-a-keys" }]'
+  reject "accounts that are not checked" "operator-a: the node does not check its accounts" "$a" '.node.preStartScript = ""'
+  reject "keys in a setting" "the accounts can only come from the keystore" "$a" "$a_env.RELAYER_PUBLISHER_PRIVATE_KEYS = \"$(app 77)\""
+
+  # Secrets
+  reject "key in the values" "RELAYER_PUBLISHER_PRIVATE_KEYS has its value in the release" "$a" "$a_env.RELAYER_PUBLISHER_PRIVATE_KEYS = \"$(app 77)\""
+  reject "L1 endpoint in the values" "ETHEREUM_HOSTS has its value in the release" "$network" '.global.l1ExecutionUrls = ["https://l1.invalid/key"]'
+  reject "mnemonic instead of the name of its secret" "is not the name of a GCP secret" "$testing" '.secrets.operatorAMnemonic = "test test test junk"'
+  reject "endpoint instead of the name of its secret" "is not the name of a GCP secret" "$testing" '.secrets.l1.executionUrls = "https://l1.invalid/key"'
+  reject "Secret with values" "has its values in the release" "$a" '.extraObjects = [{ "apiVersion": "v1", "kind": "Secret", "metadata": { "name": "leak" }, "stringData": { "A": "b" } }]'
+  reject "Secret that nothing makes" "takes its environment from a Secret that this deployment does not make" "$a" '.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "other" }]'
+  reject "admin API without a key" "the admin API needs its key" "$a" '.node.disableAdminApiKey = true'
+
+  # Services
+  reject "node without a volume" "operator-a: has no volume" "$a" '.statefulSet.volumeClaimTemplates = []'
+  reject "two nodes" "operator-a: there must be one node" "$a" '.replicaCount = 2'
+  reject "something else in the release" "Job other is not something that this deployment has" "$a" '.extraObjects = [{ "apiVersion": "batch/v1", "kind": "Job", "metadata": { "name": "other" } }]'
+  reject "ingress of a node" "only the HTTPS service can have an ingress" "$a" '.ingress.rpc = { "enabled": true, "hosts": ["node.example.com"] }'
+  reject "node reachable from outside" "a service is reachable from outside" "$a" '.service.rpc.type = "LoadBalancer"'
+  reject "host that is not a name" "must be a DNS name" "$testing" '.server.host = "https://example.com"'
+  reject "stop of something else" "what stops at the stop time are not the agents" "$testing" '.stop.deployment = "operator-b-node"'
+  reject "other image in a node" "must have the image that was asked for" "$a" '.node.image = { "repository": "other/aztec", "tag": "1" }'
+
+  # Arguments
+  reject "image without an exact tag" "needs an exact tag" -- --image aztecprotocol/aztec:latest
+  reject "stop time in another time zone" "the stop time must be in UTC" -- --stop-time 2030-01-31T18:00:00-03:00
+  reject "no stop time" "--stop-time is required" -- --stop-time ""
+done
+
+# Only mainnet.
+expect_failure "mainnet: ordinary route" mainnet independent "is not private, as the profile says" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"ordinary\""
+expect_failure "mainnet: ordinary route in the prover" mainnet combined "ordinary is not available on mainnet" "$b" "$b_relayer.executionRoute = \"ordinary\""
+expect_failure "mainnet: both execute" mainnet independent "RELAYER_EXECUTION_ROUTE is not none" "$b" "$b_relayer.executionRoute = \"private\" | $b_relayer.minProfitWei = \"0\""
+expect_failure "mainnet: limit for A, which does not execute" mainnet combined "operator-a: RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\""
+expect_failure "mainnet: limit for B, which does not execute" mainnet independent "operator-b: RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$b" "$b_relayer.env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\""
+expect_failure "mainnet: no limit for B" mainnet combined "operator-b: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_b" "$b_relayer.env = {}"
+expect_failure "mainnet: Fast is not set" mainnet independent "RELAYER_PRIVATE_RPC_FAST must be set" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"\""
+expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVATE_RPC_URL does not come from its Secret" "$testing" '.secrets.privateRpcUrl = ""'
+expect_failure "mainnet: no endpoint for bundles" mainnet bundled "RELAYER_PROOF_BUNDLES_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
+expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_PROOF_BUNDLES_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
+expect_failure "mainnet: no declared signer of bundles" mainnet bundled "the account of the bundleSigner must be declared" "$testing" 'del(.accounts.others.bundleSigner)'
+expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "ordinary is not available on mainnet"
+expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not private" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
+
+# Terraform gives the same values in another way, so both have to lead to the same result.
+query=$(jq -n --arg dir "$work/mainnet" '{
+  environment_dir: $dir, profile: "bundled", namespace: "relayers-mainnet",
+  relay_testing_values: "image:\n  repository: aztecprotocol/aztec\n  tag: 6.0.0-test\nstop:\n  time: \"2030-01-31T18:00:00Z\"\n",
+  operator_a_values: "global:\n  aztecImage:\n    repository: aztecprotocol/aztec\n    tag: 6.0.0-test\n",
+  operator_b_values: "agent:\n  replicaCount: 4\nglobal:\n  aztecImage:\n    repository: aztecprotocol/aztec\n    tag: 6.0.0-test\n"
+}')
+if [ "$("$scripts/check_relayers.sh" --terraform <<< "$query")" = '{"problems":""}' ]; then ok "values from Terraform"; else not_ok "values from Terraform"; fi
+if "$scripts/check_relayers.sh" --terraform <<< "$(jq '.profile = "rehearsal"' <<< "$query")" > /dev/null 2>&1; then
+  not_ok "wrong values from Terraform: were accepted"
+else
+  ok "wrong values from Terraform"
+fi
+
+# The script that runs before each node, with the keystores that the charts make from the public mnemonic of the
+# development tools.
+mnemonic="test test test test test test test test test test test junk"
+account() { cast wallet address --mnemonic "$mnemonic" --mnemonic-index "$1"; }
+
+# Args: release, workload
+start_node() {
+  local shared="$work/shared-$2" manifests container
+  rm -rf "$shared" && mkdir -p "$shared/config/keys" "$shared/extra"
+  manifests=$(yq -o=json -I0 '.' < "$work/rendered/$1.yaml" | jq -s '.')
+  yq -o=json -I0 '.' < "$work/rendered/relay-testing.yaml" |
+    jq -sr --arg name "$2-extra-scripts" '.[] | select(.metadata.name == $name) | .data | to_entries[] | [.key, (.value | @base64)] | @tsv' |
+    while read -r name content; do base64 -d <<< "$content" > "$shared/extra/$name"; done
+  container=$(jq --arg name "$2" '.[] | select(.kind == "StatefulSet" and .metadata.name == $name) | .spec.template.spec.initContainers[] | select(.name == "setup-relayer-keystore")' <<< "$manifests")
+  (
+    export MNEMONIC="$mnemonic" KEY_STORE_DIRECTORY="$shared/config/keys"
+    eval "$(jq -r '.env[] | select(has("value") and .name != "KEY_STORE_DIRECTORY") | "export \(.name)=\(.value | @sh)"' <<< "$container")"
+    bash -c "$(jq -r '.command[2]' <<< "$container")"
+    if [ "$1" = operator-b ]; then
+      export KEY_INDEX_START=0 PUBLISHER_KEY_INDEX_START=1 PUBLISHERS_PER_PROVER=2
+      jq -r --arg name "$2-scripts" '.[] | select(.metadata.name == $name) | .data["setup-prover-keystore.sh"]' <<< "$manifests" |
+        sed "s|/shared|$shared|g" | bash
+    fi
+    bash "$shared/extra/check-accounts.sh"
+  ) 2>&1
+}
+
+wait
+edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers = [\"$(account 11)\", \"$(account 10)\"] | .accounts.b.relayerPublishers = [\"$(address 21)\", \"$(address 22)\"] |
+  .accounts.b.proverId = \"$(account 0)\" | .accounts.b.proverPublishers = [\"$(account 1)\", \"$(account 2)\"]"
+check "$work/sepolia" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment with the accounts of a mnemonic"
+if output=$(start_node operator-a operator-a); then ok "node with the declared accounts starts"; else not_ok "node with the declared accounts starts: $output"; fi
+if output=$(start_node operator-b operator-b-node); then
+  not_ok "node with other accounts does not start"
+elif grep -q "not those of the declared accounts" <<< "$output"; then
+  ok "node with other accounts does not start"
+else
+  not_ok "node with other accounts does not start: $output"
+fi
+jq --argjson publishers "[\"$(account 10)\", \"$(account 11)\"]" '.relayer.publishers = $publishers' "$work/shared-operator-b-node/extra/accounts.json" > "$work/accounts.json"
+if KEY_STORE_DIRECTORY="$work/shared-operator-b-node/config/keys" bash "$work/shared-operator-b-node/extra/check-accounts.sh" "$work/accounts.json" > /dev/null; then
+  ok "prover with the declared accounts starts"
+else
+  not_ok "prover with the declared accounts starts"
+fi
+
+if [ -s "$work/failures" ]; then
+  echo "$(wc -l < "$work/failures") check(s) failed" >&2
+  exit 1
+fi
+echo "All checks of the relayers passed"

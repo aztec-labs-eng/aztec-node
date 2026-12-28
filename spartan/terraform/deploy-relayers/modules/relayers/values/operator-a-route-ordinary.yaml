@@ -1,0 +1,10 @@
+node:
+  env:
+    RELAYER_EXECUTION_ROUTE: ordinary
+    RELAYER_EXECUTION_TIMING: l1-checkpoint
+    RELAYER_MIN_PROFIT_WEI: "0"
+  envFrom:
+    secrets:
+      - name: l1
+      - name: admin-api
+      - name: otel

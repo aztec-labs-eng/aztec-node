@@ -1,0 +1,10 @@
+node:
+  node:
+    relayer:
+      executionRoute: none
+    envFrom:
+      secrets:
+        - name: l1
+        - name: admin-api
+        - name: otel
+        - name: operator-b-keys

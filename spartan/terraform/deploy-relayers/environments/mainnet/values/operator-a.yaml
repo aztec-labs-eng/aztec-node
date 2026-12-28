@@ -1,0 +1,13 @@
+node:
+  env:
+    RELAYER_VAULT_ADDRESS: ""
+    RELAYER_PAYEE_ADDRESS: ""
+    # L2 addresses of the apps whose requests it executes, separated by commas
+    RELAYER_ALLOWED_APPS: ""
+    # Host of the server in relay-testing.yaml
+    RELAYER_ALLOWED_HTTP_HOSTS: relay-test-mainnet.rpc.aztec-labs.com
+
+service:
+  p2p:
+    port: 40492
+    announcePort: 40492

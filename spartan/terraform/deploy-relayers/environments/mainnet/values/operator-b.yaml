@@ -1,0 +1,17 @@
+node:
+  node:
+    env:
+      # L2 addresses of the apps whose tips pay for a proof, separated by commas
+      PROVER_LATENCY_TIPS_ALLOWED_APPS: ""
+    relayer:
+      vaultAddress: ""
+      payeeAddress: ""
+      env:
+        # L2 addresses of the apps whose requests it executes, separated by commas
+        RELAYER_ALLOWED_APPS: ""
+        # Host of the server in relay-testing.yaml
+        RELAYER_ALLOWED_HTTP_HOSTS: relay-test-mainnet.rpc.aztec-labs.com
+  service:
+    p2p:
+      port: 40493
+      announcePort: 40493

@@ -21,6 +21,7 @@ function build {
   denoise "helm lint ./aztec-keystore/"
   denoise "helm lint ./aztec-node/ --set global.aztecImage.tag=lint"
   denoise "helm lint ./aztec-prover-stack/"
+  denoise "helm lint ./aztec-relay-testing/ -f ./terraform/deploy-relayers/environments/sepolia/values/relay-testing.yaml --set image.tag=lint --set stop.time=2030-01-31T18:00:00Z"
   denoise "helm lint ./aztec-snapshots/ --set snapshots.frequency='0 */6 * * *' --set snapshots.nodeUrl=http://lint --set snapshots.bucket=lint"
   denoise "helm lint ./aztec-validator/"
   denoise "helm lint ./eth-devnet/"
@@ -28,6 +29,7 @@ function build {
   denoise ./scripts/check_env_vars.sh
   denoise ./scripts/prover_publisher_count.test.sh
   denoise ./scripts/prover_relayer_chart.test.sh
+  denoise ./scripts/check_relayers.test.sh
 }
 
 function network_shaping {

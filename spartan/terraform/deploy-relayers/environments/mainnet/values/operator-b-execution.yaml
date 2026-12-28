@@ -1,0 +1,7 @@
+# Only used in the profiles where operator B executes. The node rejects a limit with the route `none`.
+node:
+  node:
+    relayer:
+      env:
+        # In wei. Comes from the budget that was approved. Has to be more than one execution can cost.
+        RELAYER_MAX_IN_FLIGHT_WEI: ""

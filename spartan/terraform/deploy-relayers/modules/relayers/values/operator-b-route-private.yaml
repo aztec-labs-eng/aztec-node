@@ -1,0 +1,15 @@
+node:
+  node:
+    relayer:
+      executionRoute: private
+      minProfitWei: "0"
+      env:
+        RELAYER_EXECUTION_TIMING: l1-checkpoint
+        RELAYER_PRIVATE_RPC_FAST: "true"
+    envFrom:
+      secrets:
+        - name: l1
+        - name: admin-api
+        - name: otel
+        - name: operator-b-keys
+        - name: private-rpc

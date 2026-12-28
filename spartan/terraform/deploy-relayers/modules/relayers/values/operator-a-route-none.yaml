@@ -1,0 +1,8 @@
+node:
+  env:
+    RELAYER_EXECUTION_ROUTE: none
+  envFrom:
+    secrets:
+      - name: l1
+      - name: admin-api
+      - name: otel
