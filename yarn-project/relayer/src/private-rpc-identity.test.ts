@@ -1,6 +1,7 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
 import { FakePrivateEndpoint, type RefundDelegationBehavior, recoverEndpointSigner } from '@aztec-labs/ethereum/test';
+import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -90,6 +91,25 @@ describe('PrivateRpcIdentity', () => {
       expect(identity!.getHealth()).toEqual({ isWorking: true, lastError: undefined });
     });
 
+    it('is the same for all the nodes that start at once for the first time', async () => {
+      const deps = { route: { ...route, refunds: undefined }, keyFile, dateProvider: new DateProvider(), log };
+      const identities = times(8, () => new PrivateRpcIdentity(deps));
+      await Promise.all(identities.map(each => each.start()));
+      const saved = privateKeyToAddress((await readFile(keyFile, 'utf-8')).trim() as Hex);
+      expect(identities.map(each => each.getAccount().address)).toEqual(times(8, () => saved));
+      expect(identities.map(each => each.getHealth().lastError)).toEqual(times(8, () => undefined));
+      await expect(readdir(join(directory, 'data'))).resolves.toEqual([IDENTITY_KEY_FILE]);
+    });
+
+    it('is only for its owner even if a node that was killed left a file that others can read', async () => {
+      await mkdir(join(directory, 'data'));
+      await writeFile(`${keyFile}.tmp`, 'half of a key', { mode: 0o644 });
+      const address = await start();
+      expect((await stat(keyFile)).mode & 0o777).toEqual(0o600);
+      expect(privateKeyToAddress((await readFile(keyFile, 'utf-8')).trim() as Hex)).toEqual(address);
+      await expect(start()).resolves.toEqual(address);
+    });
+
     it('is the one of the operator if there is one, which can change, and leaves the file as it is', async () => {
       const created = await start();
       for (const authKey of [newKey(), newKey()]) {
@@ -115,6 +135,7 @@ describe('PrivateRpcIdentity', () => {
       ['has something else', () => writeFile(keyFile, `${generatePrivateKey()}00`)],
       // Fails for any user, also for one that can read every file.
       ['cannot be read', () => symlink(keyFile, keyFile)],
+      ['is a link to one that is not there', () => symlink(join(directory, 'missing'), keyFile)],
     ])('is not replaced if the file %s, and executions go on with a temporary one', async (_, breakFile) => {
       await mkdir(join(directory, 'data'));
       await breakFile();
@@ -137,6 +158,7 @@ describe('PrivateRpcIdentity', () => {
       expect(getError()).toMatch(isTemporary);
       expect(identity!.getHealth().isWorking).toBe(true);
       await expect(readContent()).resolves.toEqual(content);
+      await expect(readdir(join(directory, 'data'))).resolves.toEqual([IDENTITY_KEY_FILE]);
       await expect(start()).resolves.not.toEqual(address);
     });
 
@@ -191,7 +213,9 @@ describe('PrivateRpcIdentity', () => {
         const address = await start();
         await retryFastUntil(() => endpoint.delegationRequests.length >= 3, 'more requests');
         await expect(execute()).resolves.toEqual(address);
-        expect(identity!.getHealth()).toMatchObject({ isWorking: true, lastError: { message: expect.any(String) } });
+        // Not that they go to the identity, which may have delegated them to someone else before.
+        const message = expect.stringMatching(/not confirmed/);
+        expect(identity!.getHealth()).toMatchObject({ isWorking: true, lastError: { message } });
 
         endpoint.delegationBehavior = 'confirms';
         await waitForDelegation(address);

@@ -4,7 +4,8 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
-import { mkdir, open, readFile, rename } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { link, mkdir, open, readFile, rm } from 'fs/promises';
 import { dirname } from 'path';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
@@ -140,8 +141,8 @@ export class PrivateRpcIdentity implements RelayerComponent {
           return;
         }
         const message =
-          `Could not send the gas refunds of ${identity.address} to the payee, so they go to that identity until this ` +
-          `works: ${describeError(err)}`;
+          `It is not confirmed that Flashbots pays the gas refunds of ${identity.address} to the payee. They can go to ` +
+          `that identity, or to whoever it delegated them to before: ${describeError(err)}`;
         this.delegationError = { message, timestamp: dateProvider.now() };
         log.warn(`${message}. Will try again in ${Math.round(delayMs / 1000)}s`, context);
         await this.retrySleep.sleep(delayMs);
@@ -152,28 +153,71 @@ export class PrivateRpcIdentity implements RelayerComponent {
 
 /** Returns the key in a file, or creates the file with a new one. Never replaces a file that exists. */
 async function loadOrCreateKey(path: string): Promise<{ key: EthPrivateKey; isNew: boolean }> {
-  const content = await readFile(path, 'utf-8').catch(err => {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+  const saved = await readKey(path);
+  if (saved) {
+    return { key: saved, isNew: false };
+  }
+  const created = parseKey(generatePrivateKey());
+  if (await saveNewKey(path, created)) {
+    return { key: created, isNew: true };
+  }
+  const other = await readKey(path);
+  if (!other) {
+    throw new Error('The file is a link to another one that does not exist');
+  }
+  return { key: other, isNew: false };
+}
+
+/** Returns undefined if the file does not exist. */
+async function readKey(path: string): Promise<EthPrivateKey | undefined> {
+  try {
+    return parseKey(await readFile(path, 'utf-8'));
+  } catch (err) {
+    if (hasCode(err, 'ENOENT')) {
       return undefined;
     }
     throw err;
-  });
-  const key = tryParsePrivateKey(content ?? generatePrivateKey());
+  }
+}
+
+function parseKey(content: string): EthPrivateKey {
+  const key = tryParsePrivateKey(content);
   if (!key) {
     throw new Error('The file does not have a private key. Restore it, or move it away to get a new one');
   }
-  if (content === undefined) {
-    await mkdir(dirname(path), { recursive: true });
-    // So that a node that is killed while it writes does not leave half of a key.
-    const temporaryPath = `${path}.tmp`;
-    const file = await open(temporaryPath, 'w', 0o600);
+  return key;
+}
+
+/**
+ * Creates the file with the whole key at once, also if the node is killed meanwhile.
+ * @returns False if the file exists, since another process can create it first. It stays as it is.
+ */
+async function saveNewKey(path: string, key: EthPrivateKey): Promise<boolean> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  try {
+    const file = await open(temporaryPath, 'wx', 0o600);
     try {
       await file.writeFile(`${key}\n`);
       await file.sync();
     } finally {
       await file.close();
     }
-    await rename(temporaryPath, path);
+    // Unlike a rename, it fails if the file exists.
+    return await link(temporaryPath, path).then(
+      () => true,
+      err => {
+        if (hasCode(err, 'EEXIST')) {
+          return false;
+        }
+        throw err;
+      },
+    );
+  } finally {
+    await rm(temporaryPath, { force: true });
   }
-  return { key, isNew: content === undefined };
+}
+
+function hasCode(err: unknown, code: string): boolean {
+  return (err as NodeJS.ErrnoException).code === code;
 }
