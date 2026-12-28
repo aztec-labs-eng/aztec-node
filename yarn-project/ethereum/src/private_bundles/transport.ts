@@ -64,6 +64,9 @@ export interface PrivateTransport {
   submit(offer: RecordedOffer, opts: { targetTimeMs: number; signal?: AbortSignal }): Promise<OfferDelivery>;
 }
 
+/** With less time than this until the target block, an offer would most likely not get an answer, or not be in it. */
+export const MIN_DISPATCH_LEAD_MS = 750;
+
 /** Returns the outcome of an offer that was not sent. */
 export function notSent(problem: string, endpoints: EndpointDelivery[] = []): OfferDelivery {
   return { status: 'refused', reason: `not sent, since ${problem}`, endpoints };

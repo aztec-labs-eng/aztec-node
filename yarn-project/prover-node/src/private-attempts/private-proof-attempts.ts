@@ -5,6 +5,7 @@ import {
   type ExitPlanner,
   type IL1BundleStore,
   L1BundleJournal,
+  MIN_DISPATCH_LEAD_MS,
   type PlannedBundle,
   type PlannedProof,
   type PrivateTransport,
@@ -24,7 +25,7 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { type Block, type TransactionReceipt, size } from 'viem';
+import { type Block, type Hex, type TransactionReceipt, size } from 'viem';
 
 import { PrivateProofAttemptMetrics } from '../metrics.js';
 import {
@@ -34,18 +35,15 @@ import {
 } from '../prover-node-publisher.js';
 import { type IPrivateProofAttemptStore, type PrivateProofAttempt, getObligation } from './attempt.js';
 
-/** Time for the planner to prepare an exit. The proof waits for it. */
-const PLANNING_TIMEOUT_MS = 4_000;
-
-/** Time that has to be left until the next L1 slot to try its block: the planner, the signature and the endpoint. */
-const MIN_LEAD_TIME_MS = PLANNING_TIMEOUT_MS + 2_000;
-
 /**
- * How many L1 slots an attempt can last after it chooses its target: that one is never later than the second, and its
- * block can take the whole slot to be seen. If the slot has no block, the ordinary transaction does not wait for
- * another.
+ * How many L1 slots an attempt can last: one to find a block that there is time for, another until the slot of that block,
+ * and that one, since the block can take all of it to be seen. If the slot has no block, the ordinary transaction does
+ * not wait for another.
  */
 const MAX_ATTEMPT_SLOTS = 3;
+
+/** How long the block of a slot can take to be seen. Until then, the last known block may not be the parent of the next. */
+const MAX_BLOCK_DELAY_MS = 4_000;
 
 /** Time that a mandatory proof always keeps for its ordinary transaction, with its replacements and retries. */
 export const MIN_ORDINARY_TIME_MS = 5 * 60_000;
@@ -91,6 +89,10 @@ export type ProofOffers = {
   alone?: PrivateTransport;
   /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
   minWindowShare: number;
+  /** Time before the slot of the target block at which a proof stops waiting for exits. */
+  dispatchLeadMs: number;
+  /** Most time that a discretionary proof waits for exits. A mandatory one only takes what is ready. */
+  maxExitPlanningMs: number;
 };
 
 export type PrivateProofAttemptsDeps = {
@@ -110,6 +112,14 @@ export type PrivateProofAttemptsDeps = {
   telemetry?: TelemetryClient;
   log?: Logger;
   pollIntervalMs?: number;
+};
+
+/** An exit that is being prepared next to its proof. */
+type ExitPlanning = {
+  /** Waits until the planner is done, or for some time. Never throws. */
+  wait(timeoutMs: number): Promise<void>;
+  /** Returns the exits that are ready, and stops the planner if it is not done. */
+  finish(): SignedBundleTransaction[];
 };
 
 type L1Head = Pick<Block<bigint, false, 'latest'>, 'number' | 'hash' | 'timestamp'>;
@@ -236,7 +246,7 @@ export class PrivateProofAttempts {
       return false;
     }
     const { ethereumSlotDuration } = this.deps.config;
-    const attemptTimeMs = PLANNING_TIMEOUT_MS + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
+    const attemptTimeMs = offers.maxExitPlanningMs + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
     const shareMs = discretionary ? 0 : offers.minWindowShare * (await this.deps.getSubmissionWindowMs());
     return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
   }
@@ -267,15 +277,47 @@ export class PrivateProofAttempts {
   }
 
   private async tryAttempt(request: PrivateProofRequest, context: object): Promise<PrivateProofResult> {
-    const { offers, client, rollup, l1ChainId } = this.deps;
-    const { submission, endBlock, publisher, signal } = request;
-    const { epochNumber: epoch, fromCheckpoint, toCheckpoint, deadline, discretionary, publicInputs } = submission;
-    const { bundles, attemptStore } = this.journals!;
-    const { l1TxUtils } = publisher;
-    const timer = new Timer();
-    if (!deadline || !offers) {
+    const { offers, config, dateProvider } = this.deps;
+    const { submission, signal } = request;
+    if (!submission.deadline || !offers) {
       return { type: 'not-sent', reason: offers ? 'its epoch has no known deadline' : 'new attempts are off' };
     }
+    // A mandatory proof does not wait for another block only to have a chance of an exit.
+    const canWait = submission.discretionary !== undefined || offers.alone !== undefined;
+    const endMs = dateProvider.now() + config.ethereumSlotDuration * 1000;
+    while (!signal.aborted && dateProvider.now() < endMs) {
+      const target = this.chooseTarget(await this.sync());
+      const result = target && (await this.tryAttemptFor(target, submission.deadline, offers, request, context));
+      if (result) {
+        return result;
+      }
+      if (!canWait) {
+        break;
+      }
+      await sleep(ATTEMPT_POLL_INTERVAL_MS);
+    }
+    const reason = signal.aborted
+      ? 'something else has to be sent first'
+      : 'there was no time left before the next L1 block';
+    return { type: 'not-sent', reason };
+  }
+
+  /** Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was recorded. */
+  private async tryAttemptFor(
+    target: BundleTarget,
+    deadline: Date,
+    offers: ProofOffers,
+    request: PrivateProofRequest,
+    context: object,
+  ): Promise<PrivateProofResult | undefined> {
+    const { client, rollup, l1ChainId, dateProvider } = this.deps;
+    const { submission, endBlock, publisher, signal } = request;
+    const { epochNumber: epoch, fromCheckpoint, toCheckpoint, discretionary, publicInputs } = submission;
+    const { bundles, attemptStore } = this.journals!;
+    const { l1TxUtils } = publisher;
+    const targetTimeMs = Number(target.timestamp) * 1000;
+    const getTimeLeft = () => targetTimeMs - dateProvider.now();
+    const timer = new Timer();
 
     const prepared = await publisher.prepareEpochProof(submission);
     if (prepared === 'already-submitted') {
@@ -308,44 +350,42 @@ export class PrivateProofAttempts {
     if (aloneIds.length === 0 && jointIds.length === 0) {
       return { type: 'not-sent', reason: 'no endpoint can take it' };
     }
-    const target = this.chooseTarget(await this.sync());
-    const targetTimeMs = Number(target.timestamp) * 1000;
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const sender = l1TxUtils.getSenderAddress();
     const endArchiveRoot = publicInputs.endArchiveRoot;
-    const exits =
+    if (signal.aborted || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+      return undefined;
+    }
+    const planning =
       jointIds.length > 0
-        ? await this.planExits(
+        ? this.startPlanning(
             { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
             { id, endpointIds: jointIds, target },
             signal,
           )
-        : [];
-    if (signal.aborted) {
-      return { type: 'not-sent', reason: 'something else has to be sent first' };
+        : undefined;
+    let exits: SignedBundleTransaction[] = [];
+    let signed: { hash: Hex; serializedTransaction: Hex };
+    try {
+      if (discretionary) {
+        await planning?.wait(Math.min(offers.maxExitPlanningMs, getTimeLeft() - offers.dispatchLeadMs));
+      }
+      signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
+      const head = await this.sync();
+      if (signal.aborted || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+        return undefined;
+      }
+    } finally {
+      exits = planning?.finish() ?? [];
     }
+    const { hash, serializedTransaction } = signed;
     const transport = exits.length > 0 ? joint : alone;
     const endpointIds = exits.length > 0 ? jointIds : aloneIds;
     if (!transport || endpointIds.length === 0) {
       return { type: 'not-sent', reason: 'there is no exit for it' };
     }
 
-    const { hash, serializedTransaction } = await l1TxUtils.signWithoutSending(
-      { to, data },
-      { nonce, gasLimit, ...fees },
-    );
-    const { number } = await this.sync();
-    const { hash: parentHash } = await client.getBlock({
-      blockNumber: target.parent.number,
-      includeTransactions: false,
-    });
-    if (parentHash !== target.parent.hash) {
-      return { type: 'not-sent', reason: 'a reorg replaced the L1 block that it was prepared for' };
-    }
-    if (signal.aborted || number >= target.number || this.deps.dateProvider.now() >= targetTimeMs) {
-      return { type: 'not-sent', reason: 'there was no time left before the target block' };
-    }
     const attempt: PrivateProofAttempt = {
       id,
       l1ChainId,
@@ -437,38 +477,52 @@ export class PrivateProofAttempts {
     return this.planner && this.deps.offers?.joint;
   }
 
-  /** Returns the exits of the planner, or none if it fails, takes too long, or nobody waits for it any more. */
-  private async planExits(
-    proof: PlannedProof,
-    bundle: PlannedBundle,
-    abandoned: AbortSignal,
-  ): Promise<SignedBundleTransaction[]> {
-    const { planner } = this;
-    if (!planner) {
-      return [];
-    }
-    try {
-      const plan = (timeout: AbortSignal) =>
-        execWithSignal(signal => planner.planExits(proof, bundle, signal), AbortSignal.any([abandoned, timeout]));
-      return await executeTimeout(plan, PLANNING_TIMEOUT_MS, 'planning the exits of a proof');
-    } catch (err) {
-      if (!abandoned.aborted) {
-        this.log.warn(`There is no exit for a proof: ${describeErrorWithoutUrls(err)}`, { bundleId: bundle.id });
+  /** Starts preparing the exits of a proof, which nothing waits for unless the caller does. */
+  private startPlanning(proof: PlannedProof, bundle: PlannedBundle, abandoned: AbortSignal): ExitPlanning {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([abandoned, controller.signal]);
+    let exits: SignedBundleTransaction[] = [];
+    const plan = async () => {
+      try {
+        exits = (await this.planner?.planExits(proof, bundle, signal)) ?? [];
+      } catch (err) {
+        if (!signal.aborted) {
+          this.log.warn(`There is no exit for a proof: ${describeErrorWithoutUrls(err)}`, { bundleId: bundle.id });
+        }
       }
-      return [];
-    }
+    };
+    const done = plan();
+    return {
+      wait: async timeoutMs => {
+        if (timeoutMs <= 0) {
+          return;
+        }
+        const wait = (timeout: AbortSignal) => execWithSignal(() => done, AbortSignal.any([abandoned, timeout]));
+        await executeTimeout(wait, timeoutMs, 'planning the exits of a proof').catch(() => {
+          this.log.verbose(`Not waiting longer for the exits of a proof`, { bundleId: bundle.id, timeoutMs });
+        });
+      },
+      finish: () => {
+        controller.abort();
+        return exits;
+      },
+    };
   }
 
-  /** Chooses the first block that there is time for. */
-  private chooseTarget({ number, hash, timestamp }: L1Head): BundleTarget {
-    const parent = { number, hash };
-    const slot = BigInt(this.deps.config.ethereumSlotDuration);
+  /**
+   * Returns the block after the last one, or undefined if there is no time for it any more, or if its slot just started, so
+   * that there can already be one that this L1 node has not seen.
+   */
+  private chooseTarget({ number, hash, timestamp }: L1Head): BundleTarget | undefined {
+    const slotMs = this.deps.config.ethereumSlotDuration * 1000;
     const elapsedMs = Math.max(0, this.deps.dateProvider.now() - Number(timestamp) * 1000);
-    const next = timestamp + slot * (BigInt(Math.floor(elapsedMs / (Number(slot) * 1000))) + 1n);
-    const leadTimeMs = Number(next - timestamp) * 1000 - elapsedMs;
-    return leadTimeMs >= MIN_LEAD_TIME_MS
-      ? { number: number + 1n, timestamp: next, parent }
-      : { number: number + 2n, timestamp: next + slot, parent };
+    const slots = Math.floor(elapsedMs / slotMs);
+    const elapsedInSlotMs = elapsedMs - slots * slotMs;
+    if (slotMs - elapsedInSlotMs < MIN_DISPATCH_LEAD_MS || (slots > 0 && elapsedInSlotMs < MAX_BLOCK_DELAY_MS)) {
+      return undefined;
+    }
+    const next = timestamp + BigInt(this.deps.config.ethereumSlotDuration) * BigInt(slots + 1);
+    return { number: number + 1n, timestamp: next, parent: { number, hash } };
   }
 
   /**

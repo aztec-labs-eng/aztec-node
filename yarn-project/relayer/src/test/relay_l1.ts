@@ -31,6 +31,8 @@ export type RelayL1 = {
   rollupCheatCodes: RollupCheatCodes;
   contracts: RelayL1Contracts;
   deployment: RelayDeployment;
+  /** What {@link deployment} was made from, to deploy more contracts for it. */
+  manifest: Awaited<ReturnType<typeof deployRelayForTests>>;
   executor: Hex;
 };
 
@@ -79,6 +81,7 @@ export async function addRelayToL1(
     rollupCheatCodes: new RollupCheatCodes(cheatCodes, addresses),
     contracts: { vault: manifest.vault, rollup, outbox },
     deployment: toRelayDeployment(manifest),
+    manifest,
     executor: manifest.executors[0].address.toString(),
   };
 }

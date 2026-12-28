@@ -10,6 +10,7 @@ import { BuilderNetClient, type BundleRequestBody } from './buildernet_client.js
 import { type PrivateOffer, type RecordedOffer, canBeLeftOut } from './offer.js';
 import {
   type EndpointDelivery,
+  MIN_DISPATCH_LEAD_MS,
   type OfferDelivery,
   type OfferShape,
   type PrivateTransport,
@@ -23,7 +24,7 @@ const REQUEST_TIMEOUT_MS = 3000;
 /** Time between the end of a request and the target block. */
 const TARGET_MARGIN_MS = 500;
 /** With less time than this, a request would most likely end without an answer. */
-const MIN_REQUEST_MS = 250;
+const MIN_REQUEST_MS = MIN_DISPATCH_LEAD_MS - TARGET_MARGIN_MS;
 /** Far above what a proof and its exits take, and below the limit of any endpoint. */
 const MAX_REQUEST_BYTES = 1024 * 1024;
 /** With blobs, up to what BuilderNet takes. */

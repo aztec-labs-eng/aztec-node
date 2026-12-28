@@ -1,5 +1,7 @@
+import { defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
   type L1BuildersConfig,
+  MIN_DISPATCH_LEAD_MS,
   type PrivateTransport,
   ProtectTransport,
   createPrivateBundleTransport,
@@ -8,7 +10,7 @@ import { getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpo
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 
-import type { SpecificProverNodeConfig } from '../config.js';
+import { DEFAULT_DISPATCH_LEAD_MS, DEFAULT_MAX_EXIT_PLANNING_MS, type SpecificProverNodeConfig } from '../config.js';
 import type { ProofOffers } from './private-proof-attempts.js';
 
 /** The settings that say how to offer the proofs of a node that go without exits. */
@@ -18,6 +20,8 @@ export type ProofRouteConfig = Pick<
   | 'proverNodePrivateRpcUrl'
   | 'proverNodePrivateRpcFast'
   | 'proverNodeDiscretionaryFallback'
+  | 'proverNodeDispatchLeadMs'
+  | 'proverNodeMaxExitPlanningMs'
   | 'proverNodeDisableProofPublish'
 > &
   L1BuildersConfig & {
@@ -25,6 +29,7 @@ export type ProofRouteConfig = Pick<
     l1RpcUrls: string[];
     l1DebugRpcUrls?: string[];
     dataDirectory?: string;
+    ethereumSlotDuration?: number;
     /** Part of the submission window that a mandatory proof keeps, with or without exits. */
     relayerProofBundlesMinWindowShare: number;
   };
@@ -52,6 +57,7 @@ export type ProofOffersDeps = {
 export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDeps): ProofOffers | undefined {
   const { joint } = deps;
   const alone = resolveAloneTransport(config, deps);
+  const timing = resolveTiming(config, joint !== undefined);
   if (!alone && !joint) {
     if (config.proverNodeDiscretionaryFallback) {
       throw new ProofRouteConfigError(
@@ -65,7 +71,39 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
   if (!(minWindowShare >= 0 && minWindowShare <= 1)) {
     throw new ProofRouteConfigError('RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE has to be from 0 to 1.');
   }
-  return { alone, joint, minWindowShare };
+  return { alone, joint, minWindowShare, ...timing };
+}
+
+function resolveTiming(
+  {
+    proverNodeDispatchLeadMs: lead,
+    proverNodeMaxExitPlanningMs: maxPlanning,
+    ethereumSlotDuration = defaultL1TxUtilsConfig.ethereumSlotDuration!,
+  }: ProofRouteConfig,
+  hasExits: boolean,
+): Pick<ProofOffers, 'dispatchLeadMs' | 'maxExitPlanningMs'> {
+  const unused =
+    lead !== undefined
+      ? 'PROVER_NODE_DISPATCH_LEAD_MS'
+      : maxPlanning !== undefined
+        ? 'PROVER_NODE_MAX_EXIT_PLANNING_MS'
+        : undefined;
+  if (!hasExits && unused) {
+    throw new ProofRouteConfigError(`${unused} has no effect if RELAYER_PROOF_BUNDLES_ENABLED is not set.`);
+  }
+  const dispatchLeadMs = lead ?? DEFAULT_DISPATCH_LEAD_MS;
+  const maxExitPlanningMs = maxPlanning ?? DEFAULT_MAX_EXIT_PLANNING_MS;
+  if (lead !== undefined && !(lead >= MIN_DISPATCH_LEAD_MS && lead < ethereumSlotDuration * 1000)) {
+    throw new ProofRouteConfigError(
+      `PROVER_NODE_DISPATCH_LEAD_MS has to be at least ${MIN_DISPATCH_LEAD_MS}, and less than an L1 slot.`,
+    );
+  }
+  if (!(maxExitPlanningMs >= 0 && maxExitPlanningMs <= DEFAULT_MAX_EXIT_PLANNING_MS)) {
+    throw new ProofRouteConfigError(
+      `PROVER_NODE_MAX_EXIT_PLANNING_MS has to be from 0 to ${DEFAULT_MAX_EXIT_PLANNING_MS}.`,
+    );
+  }
+  return { dispatchLeadMs, maxExitPlanningMs };
 }
 
 function resolveAloneTransport(

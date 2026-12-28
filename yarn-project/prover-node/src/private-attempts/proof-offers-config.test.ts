@@ -62,6 +62,23 @@ describe('settings of the private offers of proofs', () => {
   });
 
   it.each<[string, Partial<ProofRouteConfig>, RegExp]>([
+    ['less than what an endpoint needs', { proverNodeDispatchLeadMs: 749 }, /DISPATCH_LEAD_MS/],
+    ['a lead of a whole slot', { proverNodeDispatchLeadMs: 12_000, ethereumSlotDuration: 12 }, /DISPATCH_LEAD_MS/],
+    ['a negative wait', { proverNodeMaxExitPlanningMs: -1 }, /MAX_EXIT_PLANNING_MS/],
+    ['a wait that is too long', { proverNodeMaxExitPlanningMs: 4001 }, /MAX_EXIT_PLANNING_MS/],
+  ])('reject %s', (_, config, message) => {
+    expect(() => resolve(config, [], true)).toThrow(ProofRouteConfigError);
+    expect(() => resolve(config, [], true)).toThrow(message);
+  });
+
+  it('take any time that an endpoint can use', () => {
+    const timing = { proverNodeDispatchLeadMs: 750, proverNodeMaxExitPlanningMs: 0 };
+    expect(resolve(timing, [], true)).toMatchObject({ dispatchLeadMs: 750, maxExitPlanningMs: 0 });
+  });
+
+  it.each<[string, Partial<ProofRouteConfig>, RegExp]>([
+    ['the lead without exits', { ...protect, proverNodeDispatchLeadMs: 2000 }, /_LEAD_MS has no effect/],
+    ['the wait for exits without them', { ...protect, proverNodeMaxExitPlanningMs: 0 }, /_PLANNING_MS has no effect/],
     ['the private RPC without its URL', { ...protect, proverNodePrivateRpcUrl: undefined }, /_PRIVATE_RPC_URL/],
     ['a URL without its route', { proverNodePrivateRpcUrl: url }, /_PRIVATE_RPC_URL has no effect/],
     ['a URL with the route of the builders', { ...builders, proverNodePrivateRpcUrl: url }, /_URL has no effect/],

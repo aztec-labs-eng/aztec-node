@@ -4,6 +4,8 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { RollupWithCheckpoints, TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '@aztec-labs/prover-node/test';
+import { deployProofForwarder } from '@aztec-labs/relay-deployment';
+import { TEST_RELEASE } from '@aztec-labs/relay-deployment/test';
 import { RelayFlag } from '@aztec-labs/relay-lib';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
@@ -28,7 +30,7 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
   let publisher: TestProofPublisher;
   let dataDirectory: string;
   let request: TestRequest;
-  let prover: EthAddress;
+  let accounts: EthAddress[];
 
   beforeEach(async () => {
     rollup = await RollupWithCheckpoints.start(0);
@@ -36,6 +38,7 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
     const dateProvider = new ManualDateProvider(rollup.dateProvider.now());
     const cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
     const l1 = await addRelayToL1({ anvil, rpcUrl, cheatCodes }, await rollup.rollup.getRollupAddresses());
+    await deployProofForwarder(l1.client, l1.manifest, TEST_RELEASE);
     dateProvider.setTime((await cheatCodes.lastBlockTimestamp()) * 1000);
     network = new TestRelayNetwork(l1, dateProvider, await deployRelayTarget(l1.client), EpochNumber(0));
     await network.blockSource.setInitialHeader(BlockHeader.empty());
@@ -51,11 +54,21 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
 
     dataDirectory = await mkdtemp(join(tmpdir(), 'proof-and-exit-'));
     builder = await FakeBundleBuilder.start({ client: l1.publicClient, cheatCodes });
-    const key = generatePrivateKey();
-    prover = EthAddress.fromString(privateKeyToAddress(key));
-    await cheatCodes.setBalance(prover, parseEther('10'));
-    const planner = operator.exitPlanner;
-    publisher = await TestProofPublisher.start({ chain: rollup, builder, planner, keys: [key], dataDirectory });
+    // One of them is for the proofs that the prover has to send, which do not wait for an exit.
+    const keys = [generatePrivateKey(), generatePrivateKey()];
+    accounts = keys.map(key => EthAddress.fromString(privateKeyToAddress(key)));
+    for (const account of accounts) {
+      await cheatCodes.setBalance(account, parseEther('10'));
+    }
+    publisher = await TestProofPublisher.start({
+      chain: rollup,
+      builder,
+      planner: operator.exitPlanner,
+      keys,
+      dataDirectory,
+      relayVault: l1.contracts.vault,
+      discretionaryFallback: 'ordinary',
+    });
   });
 
   afterEach(async () => {
@@ -67,13 +80,14 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
   });
 
   const submitProof = async () => {
-    const { epochNumber: epoch, ...proof } = await rollup.makeProof(1, prover);
+    const { epochNumber: epoch, ...proof } = await rollup.makeProof(1, accounts[0]);
     const outcome = publisher.service.submit({
       id: 'proof',
       epoch,
       startBlock: BlockNumber(1),
       endBlock: BlockNumber(1),
       deadline: new Date(rollup.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS),
+      discretionary: { approveCost: () => Promise.resolve({ minimumNew: 1 }) },
       ...proof,
     });
     await retryFastUntil(() => builder.bundles.length > 0, 'a bundle', 30);
@@ -111,7 +125,9 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
     const { outcome, bundle } = await submitProof();
     await network.mineOnly();
     const isInPool = async () =>
-      (await network.l1.cheatCodes.getTxPoolContents()).some(({ from }) => EthAddress.fromString(from).equals(prover));
+      (await network.l1.cheatCodes.getTxPoolContents()).some(({ from }) =>
+        accounts.some(account => account.equals(EthAddress.fromString(from))),
+      );
     await retryFastUntil(isInPool, 'the ordinary transaction', 60);
     await expect(operator.getSent()).resolves.toEqual([]);
     await network.mineOnly();

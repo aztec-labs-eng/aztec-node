@@ -51,6 +51,9 @@ const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
 /** What to do with a discretionary proof that had its private attempt and is not on L1. */
 export type DiscretionaryFallback = (typeof DISCRETIONARY_FALLBACKS)[number];
 
+export const DEFAULT_DISPATCH_LEAD_MS = 2_000;
+export const DEFAULT_MAX_EXIT_PLANNING_MS = 4_000;
+
 export type SpecificProverNodeConfig = {
   proverNodeMaxPendingJobs: number;
   proverNodePollingIntervalMs: number;
@@ -71,6 +74,8 @@ export type SpecificProverNodeConfig = {
   proverNodePrivateRpcUrl?: SecretValue<string>;
   proverNodePrivateRpcFast?: boolean;
   proverNodeDiscretionaryFallback?: DiscretionaryFallback;
+  proverNodeDispatchLeadMs?: number;
+  proverNodeMaxExitPlanningMs?: number;
 };
 
 export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
@@ -188,6 +193,23 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'endpoints.',
     // Without a default value, so that a node can refuse it if it has no effect.
     parseEnv: enumConfigHelper([...DISCRETIONARY_FALLBACKS], 'hold').parseEnv,
+  },
+  proverNodeDispatchLeadMs: {
+    env: 'PROVER_NODE_DISPATCH_LEAD_MS',
+    description:
+      'Time before the next L1 block at which a proof stops waiting for an exit of the relayer, in milliseconds. A proof ' +
+      `that is ready earlier is sent at once. Defaults to ${DEFAULT_DISPATCH_LEAD_MS}. Only valid with ` +
+      'RELAYER_PROOF_BUNDLES_ENABLED.',
+    parseEnv: numberConfigHelper(DEFAULT_DISPATCH_LEAD_MS).parseEnv,
+  },
+  proverNodeMaxExitPlanningMs: {
+    env: 'PROVER_NODE_MAX_EXIT_PLANNING_MS',
+    description:
+      'Most time that a proof that the prover does not have to send waits for an exit of the relayer, in milliseconds. ' +
+      `With 0, it only takes an exit that is ready by the time it is signed, as mandatory proofs always do. Defaults to ` +
+      `${DEFAULT_MAX_EXIT_PLANNING_MS}, which is also the most that it can be. Only valid with ` +
+      'RELAYER_PROOF_BUNDLES_ENABLED.',
+    parseEnv: numberConfigHelper(DEFAULT_MAX_EXIT_PLANNING_MS).parseEnv,
   },
 };
 

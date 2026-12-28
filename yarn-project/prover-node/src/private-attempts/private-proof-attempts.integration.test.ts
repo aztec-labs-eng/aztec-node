@@ -586,7 +586,7 @@ describe('private attempts of proofs', () => {
       await expectOrdinary();
     });
 
-    it('sends the proof if the planner takes too long', async () => {
+    it('sends the proof if no exit is ready', async () => {
       planner.before = () => new Promise(() => {});
       await startNode();
       await expectOrdinary();
@@ -1004,16 +1004,6 @@ describe('private attempts of proofs', () => {
       node!.service.withdraw(next.candidate.id);
     });
 
-    it('offers nothing while the exit is prepared, and sends the most urgent one', async () => {
-      planner.before = () => new Promise(() => {});
-      await submitOfEpoch(1);
-      await retryFastUntil(() => planner.planned.length > 0, 'the exit to be asked for');
-      setTimeLeft(TEST_SUBMISSION_WINDOW_MS / 2);
-      const urgent = await submitOfEpoch(2);
-      await expectOrdinaryOf(urgent.candidate);
-      expect(builder.requests).toEqual([]);
-    });
-
     it('makes no attempt until only one is left', async () => {
       const [first, second] = await Promise.all([makeOfEpoch(1), makeOfEpoch(2)]);
       const outcome = node!.service.submit(first);
@@ -1145,54 +1135,6 @@ describe('private attempts of proofs', () => {
       await startWithoutOption();
       expect(node!.attempts.wasTakenBack(planner.planned[0].bundle.id)).toEqual(false);
       expect(node!.attempts.getPending()).toEqual([]);
-    });
-  });
-
-  describe('when L1 changes while the exit is prepared', () => {
-    /** Leaves so little time in the slot that the bundle is for the block after the next one. */
-    const skipNextBlock = async () => {
-      const { timestamp } = await client.getBlock();
-      chain.dateProvider.setTime(Number(timestamp) * 1000 + 8000);
-    };
-
-    beforeEach(async () => {
-      await mine();
-      await startNode();
-    });
-
-    it('offers nothing if a reorg replaced the block that the exit was prepared for', async () => {
-      planner.before = () => chain.cheatCodes.reorgWithReplacement(1);
-      const { outcome } = await submit();
-      await waitForOrdinary();
-      expect(builder.bundles).toEqual([]);
-      expect(node!.attempts.getPending()).toEqual([]);
-      await mine();
-      await expect(outcome).resolves.toEqual('published');
-      expect(planner.planned).toHaveLength(1);
-    });
-
-    it('offers nothing after such a reorg either if there is a block more and the target is still ahead', async () => {
-      await skipNextBlock();
-      planner.before = async () => {
-        await chain.cheatCodes.reorgWithReplacement(1);
-        await mine();
-      };
-      const { outcome } = await submit();
-      await waitForOrdinary();
-      expect(builder.bundles).toEqual([]);
-      const [{ bundle }] = planner.planned;
-      expect(bundle.target.number).toEqual(bundle.target.parent.number + 2n);
-      await mine();
-      await expect(outcome).resolves.toEqual('published');
-    });
-
-    it('offers the bundle if there is only a block more and the target is still ahead', async () => {
-      await skipNextBlock();
-      planner.before = mine;
-      const { outcome } = await submit();
-      await builder.mineHonestly(await waitForBundle());
-      await expect(outcome).resolves.toEqual('published');
-      expect(builder.bundles).toHaveLength(1);
     });
   });
 
@@ -1629,6 +1571,97 @@ describe('private attempts of proofs', () => {
           await expect(outcome).resolves.toEqual('superseded');
           await expectNothingSent();
         });
+      });
+    });
+
+    describe('with the clock of L1', () => {
+      /** Leaves some time until the slot of the next L1 block. */
+      const setTimeLeft = async (ms: number) => {
+        const { timestamp } = await client.getBlock();
+        chain.dateProvider.setTime((Number(timestamp) + SLOT_SECONDS) * 1000 - ms);
+      };
+
+      const getNextBlock = async () => (await client.getBlockNumber({ cacheTime: 0 })) + 1n;
+
+      beforeEach(async () => {
+        route = { proverNodeProofRoute: 'builders' };
+        await restartNode();
+      });
+
+      it('is for the next L1 block even if its slot is close, and waits for an exit until shortly before', async () => {
+        planner.before = () => new Promise(() => {});
+        await setTimeLeft(3500);
+        await submitDiscretionary();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(1);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+        const [{ bundle: planned }] = planner.planned;
+        const timeLeftMs = Number(planned.target.timestamp) * 1000 - chain.dateProvider.now();
+        expect(timeLeftMs).toBeGreaterThan(0);
+        expect(timeLeftMs).toBeLessThan(2100);
+      });
+
+      it('does not wait for an exit if there is only time to send the proof', async () => {
+        const { promise, resolve } = promiseWithResolvers<void>();
+        planner.before = () => promise;
+        await setTimeLeft(1900);
+        await submitDiscretionary();
+        const bundle = await waitForBundle();
+        resolve();
+        expect(bundle.txs).toHaveLength(1);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+      });
+
+      it('sends it at once if an exit is ready early', async () => {
+        await setTimeLeft(11_000);
+        const timer = new Timer();
+        await submitDiscretionary();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(2);
+        expect(timer.ms()).toBeLessThan(4000);
+      });
+
+      it('waits for the next L1 block if there is no time for this one', async () => {
+        await setTimeLeft(500);
+        await submitDiscretionary();
+        await sleep(2000);
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+        await mine();
+        await setTimeLeft(11_000);
+        const bundle = await waitForBundle();
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ['there is another block', () => mine()],
+        ['a reorg replaces the last block', () => chain.cheatCodes.reorgWithReplacement(1)],
+      ])('prepares it again if %s meanwhile', async (_, change) => {
+        planner.before = async () => {
+          planner.before = () => {};
+          await change();
+          await setTimeLeft(11_000);
+        };
+        // So that a reorg does not take back the contracts.
+        await mine();
+        const { outcome } = await submitDiscretionary();
+        const bundle = await waitForBundle();
+        const { number, hash } = await client.getBlock();
+        expect(BigInt(bundle.blockNumber)).toEqual(number + 1n);
+        expect(planner.planned).toHaveLength(2);
+        expect(planner.planned[1].bundle.target.parent).toEqual({ number, hash });
+        await builder.mineHonestly(bundle);
+        await expect(outcome).resolves.toEqual('published');
+      });
+
+      it('sends a mandatory proof without waiting for an exit', async () => {
+        planner.before = () => new Promise(() => {});
+        await setTimeLeft(11_000);
+        const timer = new Timer();
+        await submit();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(1);
+        expect(timer.ms()).toBeLessThan(2500);
       });
     });
 
