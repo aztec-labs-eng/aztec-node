@@ -24,17 +24,17 @@ describe('BaseFeeHistory', () => {
     answer = result => result;
     dateProvider = new ManualDateProvider();
     dateProvider.setTime(1_000_000);
-    const client = {
+    const client: BaseFeeHistoryDeps['client'] = {
       getBlockNumber: () => Promise.resolve(BigInt(chain.length - 1)),
-      getFeeHistory: ({ blockCount, blockNumber }: { blockCount: number; blockNumber: bigint }) => {
+      getFeeHistory: ({ blockCount, blockNumber = BigInt(chain.length - 1) }) => {
         requests.push({ blockCount, blockNumber });
         const end = Number(blockNumber);
         const start = Math.max(0, end + 1 - blockCount);
         // The base fee of the next block goes last, and is never one that the others have.
         const baseFeePerGas = [...chain.slice(start, end + 1), chain[end + 1] ?? 0n];
-        return answer({ oldestBlock: BigInt(start), baseFeePerGas, gasUsedRatio: [] });
+        return Promise.resolve(answer({ oldestBlock: BigInt(start), baseFeePerGas, gasUsedRatio: [] }));
       },
-    } as unknown as BaseFeeHistoryDeps['client'];
+    };
     history = new BaseFeeHistory({ client, dateProvider, log: createLogger('relayer:test:base-fees') });
   });
 

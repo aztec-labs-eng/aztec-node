@@ -1372,6 +1372,28 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       });
     });
 
+    it('does not count what is held back in the amount that makes it time to settle', async () => {
+      await useScreening({ denylist: [stranger], hasService: false });
+      const own = await addExecuted();
+      await prove();
+      await restart({ minAmountWei: 10n ** 30n });
+      await mine(2);
+      const getOwed = async () => Number((await metrics.collect())['aztec.relayer.settlement.owed'][0].value);
+      const ownValue = await getOwed();
+      const listed = await addOfOthers();
+      await proveAndPass(HOUR_S);
+      const total = await getOwed();
+      expect(total).toBeGreaterThan(ownValue);
+
+      await restart({ minAmountWei: BigInt(Math.floor(((ownValue + total) / 2) * 1e18)) });
+      await mine(5);
+      expect(getSent()).toEqual([]);
+      await restart({ minAmountWei: BigInt(Math.floor(ownValue * 0.99 * 1e18)) });
+      await mine(2);
+      await expect(isSettled(own)).resolves.toBe(true);
+      await expect(isSettled(listed)).resolves.toBe(false);
+    });
+
     it('does not settle the others early because of an old request that is held back', async () => {
       await useScreening({ denylist: [stranger], hasService: false });
       await restart({ minAmountWei: 10n ** 30n });

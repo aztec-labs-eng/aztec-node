@@ -29,7 +29,7 @@ export type BaseFeeHistoryDeps = {
  */
 export class BaseFeeHistory {
   private sample: { lowBaseFee: bigint; readAtMs: number } | undefined;
-  private failure: { error: unknown; failedAtMs: number } | undefined;
+  private failure: { error: Error; failedAtMs: number } | undefined;
   private reading: Promise<void> | undefined;
 
   constructor(private readonly deps: BaseFeeHistoryDeps) {}
@@ -73,7 +73,10 @@ export class BaseFeeHistory {
       this.sample = { lowBaseFee: getLow(await this.readBaseFees()), readAtMs };
       this.failure = undefined;
     } catch (error) {
-      this.failure = { error, failedAtMs: dateProvider.now() };
+      this.failure = {
+        error: error instanceof Error ? error : new Error(String(error)),
+        failedAtMs: dateProvider.now(),
+      };
       log.verbose(`Could not read the history of the L1 base fee: ${describeError(error)}`);
     }
   }
@@ -96,11 +99,12 @@ export class BaseFeeHistory {
       rewardPercentiles: [],
     });
     // The answer also has the base fee of the block after the range.
-    if (oldestBlock !== end + 1n - count || BigInt(baseFeePerGas.length) !== count + 1n) {
-      const found = `${Math.max(baseFeePerGas.length - 1, 0)} from block ${oldestBlock}`;
-      throw new Error(
-        `The L1 RPC has to answer eth_feeHistory with ${count} blocks up to block ${end}, and it returned ${found}`,
-      );
+    const found = Math.max(baseFeePerGas.length - 1, 0);
+    if (BigInt(found) !== count) {
+      throw new Error(`The L1 RPC has to answer eth_feeHistory with ${count} blocks, and it returned ${found}`);
+    }
+    if (oldestBlock !== end + 1n - count) {
+      throw new Error('The L1 RPC answered eth_feeHistory with other blocks');
     }
     return baseFeePerGas.slice(0, -1);
   }
