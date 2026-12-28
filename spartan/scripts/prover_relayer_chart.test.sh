@@ -115,7 +115,9 @@ describe_node() {
         isProver: ($node.command | tostring | contains("--prover-node")),
         relayerSetup: ($pod.initContainers // [] | map(select(.name == "setup-relayer-keystore"))[0]),
         explicitEnv: ($node.env | map(select(has("value")) | { (.name): .value }) | add),
-        env: ($config + ($node.env | map(select(has("value")) | { (.name): .value }) | add))
+        env: ($config + ($node.env | map(select(has("value")) | { (.name): .value }) | add)),
+        # The same if a Secret in envFrom has all the variables of the ConfigMap, over which it wins.
+        envWithSecret: ($config + ($config | map_values("from a Secret")) + ($node.env | map(select(has("value")) | { (.name): .value }) | add))
       }'
 }
 
@@ -181,6 +183,22 @@ expect_node "the relayer works with the sidecar if its scheduler is off" \
   scheduler sidecar <<< 'node: { node: { relayer: { partialProofs: { enabled: false } } } }'
 expect_node "a Secret cannot turn on the scheduler next to the sidecar" '.explicitEnv.RELAYER_PARTIAL_PROOFS_ENABLED == "false"' \
   scheduler sidecar <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { partialProofs: { enabled: false } } } }'
+expect_node "a Secret cannot change any setting of the relayer that the chart checks" '
+  (.envWithSecret | with_entries(select(.key | test("^RELAYER_|^PROVER_NODE_RELAY_")))) == {
+    RELAYER_ENABLED: "true",
+    RELAYER_VAULT_ADDRESS: "0x1111111111111111111111111111111111111111",
+    RELAYER_PAYEE_ADDRESS: "0x2222222222222222222222222222222222222222",
+    RELAYER_EXECUTION_ROUTE: "ordinary",
+    RELAYER_MIN_PROFIT_WEI: "1000",
+    RELAYER_PARTIAL_PROOFS_ENABLED: "true",
+    RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI: "2000",
+    RELAYER_PARTIAL_PROOFS_PROVING_TIME_S: "900",
+    PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS: "0x3333333333333333333333333333333333333333"
+  }' scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 } } } }'
+expect_node "the settings without a value are not there" '
+  (.explicitEnv | keys | map(select(test("^RELAYER_|^PROVER_NODE_RELAY_")))) ==
+    ["RELAYER_ENABLED", "RELAYER_EXECUTION_ROUTE", "RELAYER_PARTIAL_PROOFS_ENABLED", "RELAYER_PAYEE_ADDRESS", "RELAYER_VAULT_ADDRESS"]' \
+  scheduler <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
 expect_node "the relayer signs where the prover does" '.relayerSetup.env | any(.name == "WEB3_SIGNER_URL" and .value == "http://signer.invalid:9000")' \
   scheduler <<< '{ global: { aztecEnv: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } }, node: { node: { env: { WEB3_SIGNER_URL: null } } } }'
 expect_node "the mnemonic comes from a Secret that already exists" \

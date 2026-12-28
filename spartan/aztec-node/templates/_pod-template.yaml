@@ -349,12 +349,8 @@ spec:
         {{- end }}
         {{- with .Values.node.relayer }}
         {{- if .enabled }}
-        {{- /* Also here, or a Secret in envFrom could make the executions public without the checks of the route. */}}
-        - name: RELAYER_EXECUTION_ROUTE
-          value: {{ .executionRoute | default "private" | quote }}
-        {{- /* Also here, or a Secret in envFrom could turn it on next to something else that asks for these proofs. */}}
-        - name: RELAYER_PARTIAL_PROOFS_ENABLED
-          value: {{ .partialProofs.enabled | quote }}
+        {{- /* From the prover chart, which is the only one with a relayer. */}}
+        {{- include "prover.relayer.containerEnv" . | trim | nindent 8 }}
         {{- end }}
         {{- end }}
         - name: DATA_DIRECTORY

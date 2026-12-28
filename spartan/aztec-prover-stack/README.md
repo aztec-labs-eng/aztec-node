@@ -21,7 +21,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
 | `vaultAddress` | `vault_address` | L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
-| `executionRoute` | `execution_route` | Optional. `private` by default, `ordinary`, or `none`, which only settles and collects. A `RELAYER_EXECUTION_ROUTE` in a Secret has no effect. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
+| `executionRoute` | `execution_route` | Optional. `private` by default, `ordinary`, or `none`, which only settles and collects. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
 | `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
 | `publisherKeyIndexStart` | `publisher_mnemonic_start_index` | Mnemonic index of the first L1 account of the relayer. No other role can use these accounts |
 | `publisherCount` | `publishers` | How many accounts. Two or more, so that settlements do not wait for executions |
@@ -31,7 +31,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `proofForwarderAddress` | `proof_forwarder_address` | Optional. Another `RelayProofForwarder` to use. Without it, the prover node finds the one of the vault by itself |
 | `env` | `env` | Optional. Other `RELAYER_*` variables without secrets. `PROVER_LATENCY_TIPS_ALLOWED_APPS` goes in `node.node.env` instead |
 
-Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for another private endpoint, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it.
+Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for another private endpoint, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it, but with a relayer, **the settings of the table that have a value win over the same variables in a Secret**. This does not include `env`.
 
 The L1 accounts come from the mnemonic of the prover node. To keep it out of the values, and so out of the Helm release and of the Terraform state, set the name of a Kubernetes Secret that has it as `MNEMONIC` in `node.node.secret.mnemonicSecretName`, add that Secret to `node.node.envFrom.secrets`, and set `node.node.secret.envEnabled` to `false`. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
 
