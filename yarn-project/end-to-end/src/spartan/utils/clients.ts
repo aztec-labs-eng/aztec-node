@@ -37,7 +37,7 @@ export async function getPublicViemClient(
     });
     return { url: endpoint.url, client, process: endpoint.process };
   } else {
-    logger.info(`Connecting to the eth execution node at ${L1_RPC_URLS_JSON}`);
+    logger.info('Connecting to the eth execution node of L1_RPC_URLS_JSON');
     if (!L1_RPC_URLS_JSON) {
       throw new Error(`L1_RPC_URLS_JSON is not defined`);
     }
