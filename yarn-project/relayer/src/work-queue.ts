@@ -19,6 +19,8 @@ type Wait =
   | { until: 'proof'; blockNumber: BlockNumber }
   /** Or an earlier block, if its base fee is not above the one given. */
   | { until: 'l1-block'; number: bigint; maxBaseFee?: bigint }
+  /** The last block that can have its transaction, which a private endpoint accepted. */
+  | { until: 'end-of-window'; lastBlock: bigint }
   | { until: 'time'; ms: number }
   /** The end of the lookup of its arguments. */
   | { until: 'lookup' }
@@ -43,6 +45,8 @@ export type WorkItem = {
   wait?: Wait;
   /** Times that it was tried without executing it, unless it was because of an error. */
   tries: number;
+  /** Transactions that a private endpoint accepted and that no block had, which are not the fault of the request. */
+  misses: number;
   /** Errors in a row. */
   errors: number;
   /** Whether it had to be tried again through no fault of its own. Only counts as a try from the second time on. */
@@ -113,6 +117,7 @@ export class WorkQueue {
       tipProver,
       endsAt: deadline < windowEnd ? deadline : windowEnd,
       tries,
+      misses: 0,
       errors: 0,
       wasUnlucky: false,
       hasNewArgs: false,
@@ -193,12 +198,12 @@ export class WorkQueue {
   /**
    * Iterates over the requests to try first. Takes turns between five orders, so that no kind of request can keep the
    * others waiting, however many there are: highest tip, earliest deadline and longest without a look, for those that
-   * never failed, and longest without a look for the rest. Those with new arguments have an order of their own, since
-   * their arguments get old. The turns go on where the last iteration ended.
+   * never failed nor missed a block, and longest without a look for the rest. Those with new arguments have an order of
+   * their own, since their arguments get old. The turns go on where the last iteration ended.
    */
   public *take(items: WorkItem[], limit: number): Generator<WorkItem> {
     const [withNewArgs, others] = partition(items, ({ hasNewArgs }) => hasNewArgs);
-    const [failed, fresh] = partition(others, ({ tries, errors }) => tries > 0 || errors > 0);
+    const [failed, fresh] = partition(others, ({ tries, misses, errors }) => tries > 0 || misses > 0 || errors > 0);
     const orders = [
       firstBy(fresh, limit, (a, b) => a.relayTip > b.relayTip),
       firstBy(fresh, limit, (a, b) => a.endsAt < b.endsAt),
@@ -265,6 +270,16 @@ export class WorkQueue {
   }
 
   /**
+   * Waits for the last L1 block that can have a transaction which a private endpoint accepted, and not any longer. Does not
+   * count as a try, so that a request which misses many blocks is still tried for each of them.
+   */
+  public waitForEndOfWindow(item: WorkItem, lastBlock: bigint): void {
+    item.misses++;
+    item.errors = 0;
+    item.wait = { until: 'end-of-window', lastBlock };
+  }
+
+  /**
    * Waits for some time after an error, twice as long as after the previous one.
    * @param minDelayMs - Least time to wait, whatever the configuration says.
    */
@@ -316,9 +331,10 @@ function isReady({ wait, blockNumber }: WorkItem, { nowMs, provenBlock, lastBloc
 
 function isDue({ endsAt, wait }: WorkItem, { blockNumber, nextTimestamp, nextBaseFee }: L1View): boolean {
   const isWaiting =
-    wait?.until === 'l1-block' &&
-    wait.number > blockNumber &&
-    !(wait.maxBaseFee !== undefined && nextBaseFee <= wait.maxBaseFee);
+    (wait?.until === 'l1-block' &&
+      wait.number > blockNumber &&
+      !(wait.maxBaseFee !== undefined && nextBaseFee <= wait.maxBaseFee)) ||
+    (wait?.until === 'end-of-window' && wait.lastBlock > blockNumber);
   return nextTimestamp <= endsAt && !isWaiting;
 }
 

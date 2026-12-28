@@ -8,7 +8,7 @@ import type { AssembledRelayCall } from '../call-assembler.js';
 import type { RelayPayment } from '../call-price.js';
 import type { PreparedRelayCall } from '../prepared-call.js';
 import type { RelayRejection } from '../rejection.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender } from '../relay-sender.js';
+import type { RelaySendResult, RelaySendSlot, RelaySender, SendOutcome } from '../relay-sender.js';
 import { getExecutionWorkKey } from '../request-reservations.js';
 import type { RelayRequestStore } from '../request-store.js';
 import type { FakeL1 } from './fake_l1.js';
@@ -19,7 +19,7 @@ const FEES = { maxFeePerGas: parseGwei('10'), maxPriorityFeePerGas: parseGwei('1
  * What a sender does with a call:
  * - `lands`: sends a transaction that is mined in the next block.
  * - `reverts`: the same, but the transaction reverts.
- * - `misses`: sends a transaction that the endpoint does not include.
+ * - `misses`: sends a transaction that no block has, in any of the blocks of `window`.
  * - `fails-before-signing`, `fails-after-signing`: throws. In the second case the transaction is mined.
  * - `hangs-before-signing`, `hangs-after-signing`: stops there, as if the process had crashed, until it is released.
  * - `forgets-to-record`: says that it sent the transaction, but did not record it.
@@ -43,6 +43,10 @@ export class FakeSender implements RelaySender {
   public rejection: RelayRejection | undefined;
   /** Calls that it was asked to send, whatever became of them. */
   public readonly calls: { id: string; account: EthAddress; hash?: Hex }[] = [];
+  /** What it says about the transactions that it sends. */
+  public outcome: SendOutcome = 'accepted-privately';
+  /** In how many blocks each transaction can be. */
+  public window = 1;
   private readonly leased = new Set<string>();
   /** Resolves once a call hangs. */
   public readonly hanging: PromiseWithResolvers<void> = promiseWithResolvers<void>();
@@ -105,6 +109,7 @@ export class FakeSender implements RelaySender {
       account,
       fees: FEES,
       assertWorthIt: () => {},
+      tryShorten: () => false,
       send: (call, signal) => this.send(call, account, signal),
       [Symbol.dispose]: () => this.leased.delete(account.toString()),
     };
@@ -119,13 +124,13 @@ export class FakeSender implements RelaySender {
     if (behavior === 'fails-before-signing') {
       throw new Error('The signer is down');
     } else if (behavior === 'forgets-to-record') {
-      return { status: 'sent' };
+      return { status: 'sent', outcome: this.outcome, lastBlock: prepared.call.state.nextBlock.number };
     } else if (behavior === 'hangs-before-signing') {
       await this.hang();
       signal.throwIfAborted();
     }
 
-    const tx = await prepared.getTransactionToSign(account, this.tracker.requests);
+    const tx = await prepared.getTransactionToSign(account, this.tracker.requests, this.window);
     if (tx.status === 'rejected') {
       return tx;
     }
@@ -164,6 +169,6 @@ export class FakeSender implements RelaySender {
     } else if (behavior === 'hangs-after-signing') {
       await this.hang();
     }
-    return { status: 'sent' };
+    return { status: 'sent', outcome: this.outcome, lastBlock: target.blockNumber };
   }
 }

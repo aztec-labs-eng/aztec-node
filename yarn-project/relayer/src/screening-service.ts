@@ -58,11 +58,14 @@ export class ScreeningServiceError extends Error {
 
 /**
  * What the service says about the addresses of a call:
- * - `accepted`: it cleared all of them.
+ * - `accepted`: it cleared all of them, and the first of these answers gets too old at `expiresAtMs`.
  * - `refused`: it did not clear this one. It may not have been asked about the others.
  * - `too-many`: the relay request has already needed so many answers that it is not worth more.
  */
-export type ServiceVerdict = { status: 'accepted' } | { status: 'refused'; address: Hex } | { status: 'too-many' };
+export type ServiceVerdict =
+  | { status: 'accepted'; expiresAtMs?: number }
+  | { status: 'refused'; address: Hex }
+  | { status: 'too-many' };
 
 // eslint-disable-next-line camelcase
 const answerSchema = z.object({ is_compliant: z.boolean() });
@@ -99,6 +102,8 @@ export class ScreeningService {
     signal?: AbortSignal,
   ): Promise<ServiceVerdict> {
     const now = this.dateProvider.now();
+    // Those that it still has to ask for get old later than this.
+    let expiresAtMs = now + this.limits.answerTtlMs;
     const pending: Hex[] = [];
     for (const address of addresses) {
       const answer = this.answers.get(address);
@@ -106,13 +111,15 @@ export class ScreeningService {
         pending.push(address);
       } else if (!answer.isCompliant) {
         return { status: 'refused', address };
+      } else {
+        expiresAtMs = Math.min(expiresAtMs, answer.expiresAt);
       }
     }
     if (requestId !== undefined && this.getAnswerCount(requestId) + pending.length > this.limits.maxAnswersPerRequest) {
       return { status: 'too-many' };
     }
     const address = await this.findRefused(requestId, pending, signal);
-    return address ? { status: 'refused', address } : { status: 'accepted' };
+    return address ? { status: 'refused', address } : { status: 'accepted', expiresAtMs };
   }
 
   /** Whether the last answer about an address, if it is not too old, did not clear it. Does not ask. */

@@ -102,7 +102,7 @@ export class VaultSender {
   private readonly waiting = new Map<VaultTask, WaitingTask>();
 
   constructor(private readonly deps: VaultSenderDeps) {
-    this.dispatcher = new TransactionDispatcher(deps.transport, deps.log, deps.signTimeoutMs);
+    this.dispatcher = new TransactionDispatcher(deps.transport, deps.pool, deps.log, deps.signTimeoutMs);
   }
 
   /** Sets the deployment of the vault. Has to be called before anything else. */

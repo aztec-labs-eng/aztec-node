@@ -31,8 +31,22 @@ export function getReplaceableAttempts(attempts: L1Attempt[], account: EthAddres
 }
 
 /**
- * Computes what a transaction for the next L1 block has to offer. Leaves no margin for later blocks with a higher base
- * fee, so that a transaction that lands late does not cost more than what was simulated.
+ * Returns the highest base fee that an L1 block can have.
+ * @param baseFee - The one of the next block.
+ * @param blocksAhead - How many blocks after the next one it is.
+ */
+export function computeHighestBaseFee(baseFee: bigint, blocksAhead: number): bigint {
+  let highest = baseFee;
+  for (let i = 0; i < blocksAhead; i++) {
+    highest += highest / MAX_BASE_FEE_CHANGE + 1n;
+  }
+  return highest;
+}
+
+/**
+ * Computes what a transaction for an L1 block has to offer. Leaves no margin for a higher base fee, so that a transaction
+ * that lands late does not cost more than what was priced.
+ * @param baseFee - The one of that block, or the highest one that it can have.
  * @param replaced - Fees of the transactions with the same nonce that may still be in the mempool. The result is enough to
  *   replace them, unless the operator does not accept such fees.
  * @throws RelayRejectedError if the operator does not accept the base fee.
@@ -50,7 +64,7 @@ export function computeRelayFees(
     throw new RelayRejectedError(
       'fee-cap-too-low',
       'new-state',
-      `The next L1 block has a base fee of ${baseFee} wei, and L1_GAS_PRICE_MAX allows ${limit}`,
+      `The L1 block can have a base fee of ${baseFee} wei, and L1_GAS_PRICE_MAX allows ${limit}`,
     );
   }
   const priorityFee = maxBigint(
@@ -79,10 +93,7 @@ export function computeFeesAfterProof(
   proof: Pick<L1Fees, 'maxPriorityFeePerGas'>,
   replaced: L1Fees[],
 ): L1Fees {
-  let maxBaseFee = baseFee;
-  for (let i = 0; i < blocksAhead; i++) {
-    maxBaseFee += maxBaseFee / MAX_BASE_FEE_CHANGE + 1n;
-  }
+  const maxBaseFee = computeHighestBaseFee(baseFee, blocksAhead);
   const limit = proof.maxPriorityFeePerGas - 1n;
   const priorityFee = minBigint(market.fees.maxPriorityFeePerGas, limit);
   const fees = { ...market.fees, maxPriorityFeePerGas: maxBigint(priorityFee, 0n) };

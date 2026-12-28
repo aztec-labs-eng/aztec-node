@@ -127,6 +127,13 @@ describe('aztec_start_options commander integration', () => {
     expect(getFast('--relayer.relayerPrivateRpcFast', 'true')).toBe(true);
   });
 
+  it('reads in how many blocks a private endpoint can include each execution of the relayer', () => {
+    const cmd = buildCommandWith(['RELAYER']);
+    cmd.parse(['node', 'cli', '--relayer.relayerPrivateRpcMaxBlocks', '1']);
+    const options = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+    expect(options.relayerPrivateRpcMaxBlocks).toBe(1);
+  });
+
   it('does not take an empty flag of the relayer for one that is not there', () => {
     const parse = (...flags: string[]) => {
       const cmd = buildCommandWith(['RELAYER']);

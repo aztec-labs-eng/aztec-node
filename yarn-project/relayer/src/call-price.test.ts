@@ -36,7 +36,9 @@ describe('estimateRelayPrice', () => {
       });
       const gasUsed = BigInt(gas);
       // Rounding can take away one unit of AZTEC, which is worth less than a wei.
-      const profit = computeProfit(priceRelayCall(payment, fees, { gasUsed, gasPayment }), { cost: 0n });
+      const profit = computeProfit(priceRelayCall(payment, fees, { gasUsed, reimbursableGas: gas, gasPayment }), {
+        cost: 0n,
+      });
       expect(profit).toBeGreaterThanOrEqual(least - 1n);
     }
   });

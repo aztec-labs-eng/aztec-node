@@ -145,7 +145,7 @@ describe('relayer deployment', () => {
     const endpoint = await FakePrivateEndpoint.start();
     try {
       const url = new SecretValue(endpoint.url);
-      const route = { type: 'private' as const, url, fast: true, refunds: { recipient: payee } };
+      const route = { type: 'private' as const, url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
       for (let i = 0; i < 2; i++) {
         await relayer?.stop();
         await waitForState(startRelayer({ sender: { route, minProfitWei: 0n } }), 'running');

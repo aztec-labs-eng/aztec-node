@@ -144,6 +144,11 @@ export class ArgsLookups {
     });
   }
 
+  /** Returns when the arguments that {@link getArgs} returned for a request get too old, or undefined if it has none. */
+  public getArgsExpiry(id: Fr): number | undefined {
+    return this.getCurrent(this.outcomes, id)?.endsAt;
+  }
+
   /** Returns whether there are arguments for a request, whatever the inputs that they were found with. */
   public hasFound(id: Fr): boolean {
     return (this.getCurrent(this.earlyOutcomes, id) ?? this.getCurrent(this.outcomes, id)) !== undefined;

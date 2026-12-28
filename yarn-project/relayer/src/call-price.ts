@@ -20,6 +20,8 @@ export type AztecAmount = { aztec: bigint; wei: bigint };
 /** What a call costs to the relayer in the next L1 block, and what it earns. Whether that is enough is for others. */
 export type RelayPrice = Readonly<{
   gasUsed: bigint;
+  /** The part of the gas that the request pays for. */
+  reimbursableGas: number;
   /** What the transaction pays per gas, in wei. */
   gasPrice: bigint;
   /** What the transaction pays, in wei. */
@@ -54,20 +56,42 @@ export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPr
     baseFee: state.nextBlock.baseFee,
     ethPerFeeAsset: state.ethPerFeeAsset,
   });
-  return priceRelayCall(payment, fees, { gasUsed: BigInt(terms.maxTotalGasLimit), gasPayment });
+  const reimbursableGas = terms.maxTotalGasLimit;
+  return priceRelayCall(payment, fees, { gasUsed: BigInt(reimbursableGas), reimbursableGas, gasPayment });
+}
+
+/** Prices a call that was already priced as if it used the same gas in a block with another base fee. */
+export function repriceRelayCall(price: RelayPrice, payment: RelayPayment, fees: L1Fees, baseFee: bigint): RelayPrice {
+  const { gasUsed, reimbursableGas } = price;
+  const { terms, state } = payment;
+  const gasPayment = computeGasPayment({
+    ...terms,
+    reimbursableGas,
+    gasPrice: computeGasPrice(fees, baseFee),
+    baseFee,
+    ethPerFeeAsset: state.ethPerFeeAsset,
+  });
+  return priceRelayCall(withBaseFee(payment, baseFee), fees, { gasUsed, reimbursableGas, gasPayment });
+}
+
+/** Returns the same payment in a block with another base fee. */
+export function withBaseFee(payment: RelayPayment, baseFee: bigint): RelayPayment {
+  const { block, nextBlock, ethPerFeeAsset } = payment.state;
+  return { ...payment, state: { block, nextBlock: { ...nextBlock, baseFee }, ethPerFeeAsset } };
 }
 
 /** Prices a call that used some gas and for which the executor charged some AZTEC. */
 export function priceRelayCall(
   { netRelayTip, state }: Omit<RelayPayment, 'terms'>,
   fees: L1Fees,
-  { gasUsed, gasPayment }: { gasUsed: bigint; gasPayment: bigint },
+  { gasUsed, reimbursableGas, gasPayment }: { gasUsed: bigint; reimbursableGas: number; gasPayment: bigint },
 ): RelayPrice {
   const { ethPerFeeAsset, block, nextBlock } = state;
   const gasPrice = computeGasPrice(fees, nextBlock.baseFee);
   const toAmount = (aztec: bigint) => ({ aztec, wei: aztecToWei(aztec, ethPerFeeAsset) });
   return Object.freeze({
     gasUsed,
+    reimbursableGas,
     gasPrice,
     cost: gasUsed * gasPrice,
     gasPayment: toAmount(gasPayment),

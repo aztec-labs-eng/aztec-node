@@ -60,6 +60,8 @@ export type RelayerConfig = {
   relayerPrivateRpcUrl?: SecretValue<string>;
   /** Whether the private endpoint can share the transactions with more builders and searchers. It can if it is not set. */
   relayerPrivateRpcFast?: boolean;
+  /** Most consecutive L1 blocks in which the private endpoint can include each transaction. 3 if it is not set. */
+  relayerPrivateRpcMaxBlocks?: number;
   /** Key that signs the requests to the private endpoint. The relayer creates and keeps one if it is not set. */
   relayerPrivateRpcAuthKey?: SecretValue<EthPrivateKey>;
   /** Whether Flashbots should pay the gas refunds of that key to the payee. Defaults to only if the relayer created it. */
@@ -211,6 +213,14 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'with all registered builders and with searchers in secure enclaves. True for the private route if it is not set.',
     // Not marked as a boolean, so that its flag takes a value and can turn it off.
     parseEnv: booleanConfigHelper().parseEnv,
+  },
+  relayerPrivateRpcMaxBlocks: {
+    env: 'RELAYER_PRIVATE_RPC_MAX_BLOCKS',
+    description:
+      'Most consecutive L1 blocks, from the next one on, in which the private endpoint can include each execution. 3 for ' +
+      'the private route if it is not set. From 1 to 25, which is how long Flashbots tries, and not a limit of L1: ' +
+      'other endpoints can have others.',
+    parseEnv: numberConfigHelper(0).parseEnv,
   },
   relayerPrivateRpcAuthKey: {
     env: 'RELAYER_PRIVATE_RPC_AUTH_KEY',

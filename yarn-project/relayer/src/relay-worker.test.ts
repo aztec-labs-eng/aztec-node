@@ -722,6 +722,37 @@ describe('RelayWorker', () => {
       expectExecutedOnce(request);
     });
 
+    it('tries at once after each window that a private endpoint accepted, and also after a restart', async () => {
+      sender.behavior = 'misses';
+      sender.window = 3;
+      const request = await addRequest();
+      await mine(12);
+      const count = getSends(request).length;
+      expect(count).toBeGreaterThanOrEqual(4);
+
+      await start();
+      sender.behavior = 'misses';
+      sender.window = 3;
+      await mine(12);
+      expect(getSends(request).length).toBeGreaterThanOrEqual(4);
+      sender.behavior = 'lands';
+      await mine(3);
+      expectExecutedOnce(request);
+    });
+
+    it.each(['uncertain', 'not-sent', 'public'] as const)(
+      'waits longer after each miss of a transaction that was %s',
+      async outcome => {
+        sender.behavior = 'misses';
+        sender.outcome = outcome;
+        const request = await addRequest();
+        await mine(30);
+        // After 1 + 2 + ... + 7 blocks.
+        expect(getSends(request).length).toBeGreaterThan(4);
+        expect(getSends(request).length).toBeLessThanOrEqual(8);
+      },
+    );
+
     it('does not try again a request whose transaction reverted', async () => {
       sender.behavior = 'reverts';
       const request = await addRequest();

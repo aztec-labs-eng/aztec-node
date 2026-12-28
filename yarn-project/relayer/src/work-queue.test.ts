@@ -158,6 +158,27 @@ describe('WorkQueue', () => {
     expect(countBlocks()).toEqual(1);
   });
 
+  it('waits until the end of each window that an endpoint accepted, and no longer however many there are', () => {
+    add();
+    const waits = times(4, () => {
+      queue.waitForEndOfWindow(take(1)[0], l1.blockNumber + 3n);
+      return countBlocks();
+    });
+    expect(waits).toEqual([3, 3, 3, 3]);
+    queue.waitForL1Block(take(1)[0], l1.blockNumber);
+    expect(countBlocks()).toEqual(1);
+  });
+
+  it('gives turns to the others while requests with higher tips miss their blocks', () => {
+    const missed = times(3, () => add({ relayTip: 1000n }));
+    for (const item of take(3)) {
+      queue.waitForEndOfWindow(item, l1.blockNumber);
+    }
+    const other = add({ relayTip: 1n });
+    expect(getDueIds()).toEqual([...missed, other].map(({ id }) => id));
+    expect(takeIds(2)).toContain(other.id.toString());
+  });
+
   it('forgives a request that was unlucky, but only once', () => {
     add();
     const waits = times(3, () => {

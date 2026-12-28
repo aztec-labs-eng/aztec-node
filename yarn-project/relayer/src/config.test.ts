@@ -515,6 +515,7 @@ describe('relayer configuration', () => {
             'relayerExecutionRoute',
             'relayerPrivateRpcUrl',
             'relayerPrivateRpcFast',
+            'relayerPrivateRpcMaxBlocks',
             'relayerPrivateRpcAuthKey',
             'relayerPrivateRpcDelegateRefunds',
           ),
@@ -600,6 +601,15 @@ describe('relayer configuration', () => {
       expect(route).toMatchObject({ type: 'private', fast });
     });
 
+    it.each([
+      ['', 3],
+      ['1', 1],
+      ['25', 25],
+    ])('asks the private endpoint for some blocks: %s', (value, maxBlocks) => {
+      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_MAX_BLOCKS: value })).sender!;
+      expect(route).toMatchObject({ type: 'private', maxBlocks });
+    });
+
     it('sends as the operator says on other networks', () => {
       expect(resolve({}).sender!.route).toEqual({ type: 'ordinary' });
       expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');
@@ -675,6 +685,12 @@ describe('relayer configuration', () => {
         /RELAYER_PRIVATE_RPC_AUTH_KEY/,
       ],
       ['turning off the fast mode of no endpoint', { relayerPrivateRpcFast: false }, /RPC_FAST has no effect/],
+      ['blocks for no endpoint', { relayerPrivateRpcMaxBlocks: 3 }, /MAX_BLOCKS has no effect/],
+      ...[0, -1, 1.5, 26, NaN].map((relayerPrivateRpcMaxBlocks): [string, Partial<NodeConfig>, RegExp] => [
+        `${relayerPrivateRpcMaxBlocks} blocks`,
+        { ...privateRoute(privateUrl), relayerPrivateRpcMaxBlocks },
+        /MAX_BLOCKS has to be a whole number from 1 to 25/,
+      ]),
       ['an endpoint that is not a URL', privateRoute('secret-key'), /not an HTTP URL/],
       ['an endpoint with a password', privateRoute('https://user:secret-key@private.example'), /password/],
       ['an insecure endpoint on mainnet', { l1ChainId: mainnet.id, ...privateRoute('http://a/secret-key') }, /https/],

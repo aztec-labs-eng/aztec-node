@@ -1243,7 +1243,13 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     ])('does not wait for an execution that %s if someone else got paid for the request', async (_, isPending) => {
       const request = await addRequest('execution');
       await stack.store.retain(request.id);
-      histories.set(request.id.toString(), { attempts: 1, isPending, wasMined: false, account: accounts[0] });
+      histories.set(request.id.toString(), {
+        attempts: 1,
+        publicAttempts: 1,
+        isPending,
+        wasMined: false,
+        account: accounts[0],
+      });
       await mine();
       await expect(getReport()).resolves.toMatchObject({ open: 1, isDone: false });
       await execute(request, EthAddress.random());
@@ -2632,7 +2638,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       const reverted = await addRequest('execution');
       await stack.store.retain(failed.id);
       await stack.store.retain(reverted.id);
-      histories.set(reverted.id.toString(), { attempts: 1, isPending: false, wasMined: true });
+      histories.set(reverted.id.toString(), { attempts: 1, publicAttempts: 1, isPending: false, wasMined: true });
       await prove();
       await mine(3);
       await expect(isStored(failed)).resolves.toBe(true);
@@ -2651,7 +2657,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     it('does not settle a request while an execution of the relayer can still change', async () => {
       const request = await addExecuted();
       await prove();
-      histories.set(request.id.toString(), { attempts: 1, isPending: true, wasMined: false });
+      histories.set(request.id.toString(), { attempts: 1, publicAttempts: 1, isPending: true, wasMined: false });
       await passTime(60);
       expect(recorded.size).toEqual(0);
       histories.clear();

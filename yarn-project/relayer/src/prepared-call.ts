@@ -14,7 +14,7 @@ export type TransactionToSign = L1Fees & {
   data: Hex;
   value: bigint;
   gasLimit: bigint;
-  /** The block that it was simulated in. */
+  /** Last block that it can be in, which is the one of the simulation or a later one. */
   target: L1AttemptTarget;
 };
 
@@ -31,6 +31,8 @@ export class PreparedRelayCall {
     public readonly call: AssembledRelayCall,
     tx: RelayTransaction,
     public readonly price: RelayPrice,
+    /** Until when the answers that cleared its addresses hold. Unset if they do not get old. */
+    public readonly screenedUntilMs?: number,
   ) {
     this.#tx = tx;
   }
@@ -45,15 +47,20 @@ export class PreparedRelayCall {
    * Sign it at once, with these fees: others need another simulation.
    * @param sender - The account that will sign it.
    * @param requests - The current store of the tracker, where the request has to be retained.
+   * @param blocks - In how many consecutive L1 blocks it can be, from the next one on.
    */
   public getTransactionToSign(
     sender: EthAddress,
     requests: Pick<RelayRequestStore, 'get'>,
+    blocks = 1,
   ): Promise<RelayResult<TransactionToSign>> {
     return toRelayResult(async () => {
-      const { state } = this.call;
+      const { block, nextBlock } = this.call.state;
       const tx = await getCurrentTransaction(this.call, this.#tx, sender, requests);
-      const target = { blockNumber: state.nextBlock.number, parentHash: state.block.hash };
+      const target = {
+        blockNumber: nextBlock.number + BigInt(blocks - 1),
+        ...(blocks === 1 ? { parentHash: block.hash } : {}),
+      };
       return { ...tx, value: 0n, target };
     });
   }

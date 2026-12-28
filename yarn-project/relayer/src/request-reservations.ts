@@ -14,6 +14,11 @@ export { getExecutionWorkKey } from './work-keys.js';
 export type ExecutionHistory = {
   /** Times that a transaction was recorded, which goes up each time that something is signed. */
   attempts: number;
+  /**
+   * The part of the attempts that were public. The rest say nothing about the request: a private endpoint may not reach
+   * the builder of a block, and the journal does not know what it answered.
+   */
+  publicAttempts: number;
   /** Whether one can land in its target block, or has an outcome that an L1 reorg can undo. Nothing else can be signed. */
   isPending: boolean;
   /** Whether one that was not a cancellation was mined for good. If the executor has no receipt then, it failed. */
@@ -119,7 +124,8 @@ function toHistory(id: string, attempts: L1Attempt[]): ExecutionHistory {
   const missed = attempts.filter(({ state }) => state.type === 'missed');
   const isRetired = missed.some(({ work }) => work.some(({ key, retired }) => retired && key.endsWith(id)));
   return {
-    attempts: sum(attempts.map(({ generation }) => generation)),
+    attempts: countAttempts(attempts),
+    publicAttempts: countAttempts(attempts.filter(({ route }) => route.type === 'ordinary')),
     isPending:
       isRetired ||
       attempts.some(({ state }) => state.type === 'live' || ('irreversible' in state && !state.irreversible)),
@@ -129,4 +135,8 @@ function toHistory(id: string, attempts: L1Attempt[]): ExecutionHistory {
     ),
     account: missed.at(0)?.sender,
   };
+}
+
+function countAttempts(attempts: L1Attempt[]): number {
+  return sum(attempts.map(({ generation }) => generation));
 }

@@ -22,6 +22,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains. An empty value is an error |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` by default for the `private` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
+| `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.relayerPrivateRpcMaxBlocks` | | `3` by default for the `private` route: in how many consecutive L1 blocks the endpoint can include [each transaction](#several-blocks-for-each-transaction). From `1` to `25`, which is how long Flashbots tries and not a limit of L1. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.relayerPrivateRpcAuthKey` | | Private key that [identifies the relayer](#identity-and-refunds) to that endpoint. The relayer creates and keeps one if it is not set. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.relayerPrivateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the relayer created. Rejected for the other routes |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | | Required, except with the route `none`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
@@ -512,7 +513,8 @@ The requests of other apps stay in the store as the rest do, and a restart with 
 | Result | Next try |
 |---|---|
 | `when-proven` | When the block is proven, or after a prune |
-| `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50, counted from the block that the last try was based on. A change of L1 block in the middle is forgiven once |
+| `new-state`, or a transaction that missed its block | After 1 L1 block, then 2, then 3, up to 50, counted from the block that the last try was based on, or from the one before the last block that could have the transaction. A change of L1 block in the middle is forgiven once |
+| A transaction that a private endpoint accepted, and that missed [all its blocks](#several-blocks-for-each-transaction) | At once, however many times it happens. While others are due, they take turns with it |
 | `unprofitable`, which is a `new-state` | The same, or as soon as the base fee of the next L1 block is low enough for what the request pays. If no base fee is, only the same |
 | `after-error` | After 1 second, then 2, then 4, up to 15 minutes, or longer if a server asks for it |
 | `never` | Only if another transaction or block includes the request |
@@ -548,7 +550,7 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 
 **If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. Nothing is executed just because of a default: without `RELAYER_MIN_PROFIT_WEI`, the node does not start either. When the node starts, its log says the route and whether it is fast.
 
-The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction only in the next block, and to show nothing but its hash to searchers.
+The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction in one of [the next blocks](#several-blocks-for-each-transaction), and to show nothing but its hash to searchers.
 
 #### Fast mode
 
@@ -559,9 +561,36 @@ Whoever sees the call before it is mined can copy it and earn the payment. `RELA
 | `true`, the default | Flashbots, **all the builders that it has registered**, and searchers that run in secure enclaves (TEEs). These searchers see everything but the signature, also of the transactions that failed | The other searchers |
 | `false` | Flashbots and its block builder | Searchers |
 
-The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** Flashbots does not document which builders it reaches on Sepolia. An endpoint of someone else decides what this setting does, if anything.
+The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take longer. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** Flashbots does not document which builders it reaches on Sepolia. An endpoint of someone else decides what this setting does, if anything.
 
 It also changes the MEV refunds. If a searcher earns something from a transaction, Flashbots gives back 50% of it in the fast mode and 90% without it, and the rest goes to the block.
+
+#### Several blocks for each transaction
+
+A private transaction only lands if a builder that has it makes the block. So the relayer asks the endpoint to include each one in any of the next three L1 blocks. `RELAYER_PRIVATE_RPC_MAX_BLOCKS` changes that number. It is a maximum, and the relayer uses fewer blocks, down to one, if the request does not allow more:
+
+- **Fees.** The base fee can go up by an eighth in each block, so the transaction can pay up to 26.6% more base fee in the third block than in the next one. That has to fit in `L1_GAS_PRICE_MAX` with the whole priority fee, in the balance of the account, and in what is left of `RELAYER_MAX_IN_FLIGHT_WEI`. The request also has to be [worth it](#what-is-worth-it) at that price.
+- **Time.** The last block has to be expected before the deadline of the request and the end of `RELAYER_MONITORING_WINDOW_S`, and before the arguments that the relayer looked up and the answers of the screening service get too old. The relayer counts 12 seconds for each block.
+
+**A block number is not a time.** If L1 misses slots, the last block can be later than all of those times. After the deadline of the request, the executor rejects the call. Flashbots says that it does not include transactions that revert. With an endpoint that does, the relayer pays for the gas and gets nothing.
+
+There is one request to the endpoint for each transaction, whatever the number of blocks. The relayer still looks at each L1 block, so it sees at once if the transaction is mined in the first one. This is what it does if it is not:
+
+| What the endpoint said | Next try |
+|---|---|
+| It accepted the transaction, and none of the blocks has it | At once, for the block after the last one, with the same account and nonce, a new simulation and new prices. This does not make later tries wait longer |
+| It refused it, or there was no clear answer | It may have the transaction, so the account waits for the last block too. Then [each try waits longer](#when-it-tries-again) |
+| Nothing, since the relayer did not send it, such as when L1 has another block by the time that it is signed | The account only waits for the next block. Then each try waits longer |
+
+A restart tries again as soon as the last block passes, whatever the endpoint said.
+
+**More blocks need fewer simulations, signatures and requests, but they have a cost:**
+
+- **Each account is busy for longer**, up to the last block. Nothing takes a signed transaction back, so this is so even if someone else executes the request in the first block. The transaction of the relayer can also still be mined after that. It then reverts, and costs gas if the endpoint includes transactions that revert. With many requests at once, add accounts or use fewer blocks.
+- **Prices, L2 and the target have more time to change** after the only simulation. The relayer does not simulate again until the last block passes.
+- **Each transaction takes more of `RELAYER_MAX_IN_FLIGHT_WEI`** until it is mined, since it counts at its highest price.
+
+With `1`, each transaction is only for the next block, and the relayer makes another one for each block that it misses. Only executions that go alone to the private endpoint have several blocks. [Those that go with a proof](#exits-in-the-block-of-the-proof), the proofs, the settlements and the `ordinary` route always have one.
 
 #### Identity and refunds
 
@@ -593,7 +622,7 @@ These refunds go to the payee, if Flashbots pays any:
 
 ### What is worth it
 
-An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. It does not include what the relayer loses when a transaction reverts, so set it above that.
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. If the transaction can be in [several blocks](#several-blocks-for-each-transaction), so it has to be in the next one and also in the last one, at the highest base fee that it can have. It does not include what the relayer loses when a transaction reverts, so set it above that.
 
 **The settlement counts as 200,000 gas**, about [what one more request adds to a batch](#what-it-costs) after the Glamsterdam upgrade of L1 and more than twice what it adds before, at the price that the relayer [waits for](#when-it-settles): the low base fee plus the priority fee of now, and never more than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`. While it does not know the low base fee, it uses the one of the next L1 block. The gas payment only pays for the execution, so **a request without a tip is almost never worth it**, even with a minimum of 0.
 
@@ -612,15 +641,15 @@ With both, `RELAYER_MAX_IN_FLIGHT_WEI` [limits](#what-the-relayer-has-in-flight)
 
 The sender checks the case with all the gas before the call is assembled, and again once it has an account, which can have higher fees. After the simulation and right before signing, it checks both. It also [reserves](#what-counts) the most that the transaction can cost at that point, and checks an L2 transaction of the mempool [again](#what-it-checks).
 
-The fees are for the next L1 block: its base fee, plus the priority fee that the node pays for its own transactions. There is no margin for later blocks, except in replacements on the `ordinary` route. `L1_GAS_PRICE_MAX` is the limit, and the request waits while the base fee is above it.
+The fees are for the next L1 block: its base fee, plus the priority fee that the node pays for its own transactions. The only margin is for [the later blocks](#several-blocks-for-each-transaction) that a private transaction can be in, and for replacements on the `ordinary` route. `L1_GAS_PRICE_MAX` is the limit, and the request waits while the base fee is above it.
 
 ### After sending
 
-Each transaction is offered once, for one block. If it is not in that block, the worker prepares the call again, and the same account signs it with the same nonce, so at most one of the transactions can be mined. On the `ordinary` route the earlier one may still be in the mempool, so for about 3 hours the new one offers at least 10% more, up to `L1_GAS_PRICE_MAX`. If it is mined in a later block with a higher base fee, it can cost more than in the simulation.
+Each transaction is offered once, for one block or for [a few in a row](#several-blocks-for-each-transaction). If it is not in any of them, the worker prepares the call again, and the same account signs it with the same nonce, so at most one of the transactions can be mined. On the `ordinary` route the earlier one may still be in the mempool, so for about 3 hours the new one offers at least 10% more, up to `L1_GAS_PRICE_MAX`. If it is mined in a later block with a higher base fee, it can cost more than in the simulation.
 
 If the signer does not answer in 5 seconds, the relayer goes on without the transaction. It does not ask any account to sign for that request again until the first signer answers or the node restarts, and never sends what a late signer returns.
 
-**What the endpoint answers is only for logs and metrics.** A transaction that it refused or did not answer about may be mined anyway, so the relayer only believes L1.
+**What the endpoint answers only changes when to try again.** A transaction that it refused or did not answer about may be mined anyway, so the relayer only believes L1.
 
 The `ExecutionFollower` reports the outcome of each transaction once it is in a final L1 block, closes the requests that were executed, and forgets the transactions that nobody needs. A transaction that failed stays in the journal until the deadline of its request passes in a final L2 block, so that the worker does not try it again.
 
@@ -810,7 +839,7 @@ The executions and the calls to the vault use the same accounts. With one that i
 | 2 | New executions | Whenever they are due |
 | 3 | Settlements and collections | When no execution can use the account |
 
-**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their block, so each of these can take an L1 block more.
+**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their last block, so each of these can take that much longer.
 
 With two accounts or more, settlements and collections never take the last one that is free, unless the relayer does not execute requests or it is their turn as above. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
 
@@ -1003,7 +1032,7 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 
 ### How to retire a relayer
 
-1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_PRIVATE_RPC_AUTH_KEY`, `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
+1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_PRIVATE_RPC_MAX_BLOCKS`, `RELAYER_PRIVATE_RPC_AUTH_KEY`, `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
 3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
 

@@ -79,7 +79,7 @@ export class CallScreener implements RelayCallScreener {
     } else if (verdict?.status === 'too-many') {
       return { status: 'refused', reason: 'The request has needed too many answers of the service', isFinal: true };
     }
-    return { status: 'accepted' };
+    return { status: 'accepted', expiresAtMs: verdict?.expiresAtMs };
   }
 
   private async trace(

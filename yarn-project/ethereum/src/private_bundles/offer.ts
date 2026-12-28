@@ -19,7 +19,10 @@ export type PrivateOffer = {
   id: string;
   /** The only endpoints that can get it. */
   endpointIds: string[];
-  /** Only block that they are asked to include it in. */
+  /**
+   * Last block that they are asked to include it in. The only one for a proof. An exit alone can also land in those before,
+   * from the next one on.
+   */
   targetBlockNumber: bigint;
   /** In the order in which they have to be mined. */
   transactions: OfferedTransaction[];

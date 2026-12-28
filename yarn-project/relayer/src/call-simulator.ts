@@ -23,7 +23,7 @@ const EXECUTOR_ERRORS_ABI = parseAbi([
 
 /** What a screener thinks of a call. The rejection of a request has the start of `reason`. */
 export type ScreeningVerdict =
-  | { status: 'accepted' }
+  | { status: 'accepted'; /** Until when this holds. Unset if it does not get old. */ expiresAtMs?: number }
   | { status: 'refused'; reason: string; /** Whether it would refuse any call of the request. */ isFinal: boolean };
 
 /** Decides whether a call that can be executed is safe to send. */
@@ -116,11 +116,11 @@ export class RelayCallSimulator {
     fees: L1Fees,
     { assertWorthIt, signal }: SimulateOptions,
   ): Promise<PreparedRelayCall> {
-    const { tx, price } = await this.simulateAndScreen(call, sender, fees, {
+    const { tx, price, screenedUntilMs } = await this.simulateAndScreen(call, sender, fees, {
       assertWorthIt: price => assertWorthIt?.(price, call),
       signal,
     });
-    return new PreparedRelayCall(call, tx, price);
+    return new PreparedRelayCall(call, tx, price, screenedUntilMs);
   }
 
   /** Runs, prices and screens a call. Throws a RelayRejectedError if it cannot be sent. */
@@ -133,7 +133,7 @@ export class RelayCallSimulator {
       signal,
       proof,
     }: { assertWorthIt?: (price: RelayPrice) => void; signal?: AbortSignal; proof?: RelayTransaction },
-  ): Promise<{ tx: RelayTransaction; price: RelayPrice }> {
+  ): Promise<{ tx: RelayTransaction; price: RelayPrice; screenedUntilMs?: number }> {
     const { executor: to, data, gasLimit, state } = call;
     const { maxFeePerGas, maxPriorityFeePerGas } = fees;
     if (maxFeePerGas < state.nextBlock.baseFee || maxFeePerGas < maxPriorityFeePerGas) {
@@ -156,7 +156,7 @@ export class RelayCallSimulator {
     if (verdict?.status === 'refused') {
       throw new RelayRejectedError('screened-out', verdict.isFinal ? 'never' : 'new-state', verdict.reason);
     }
-    return { tx, price };
+    return { tx, price, screenedUntilMs: verdict?.expiresAtMs };
   }
 
   private async screen(...params: Parameters<RelayCallScreener['screen']>): Promise<ScreeningVerdict | undefined> {
@@ -172,7 +172,7 @@ export class RelayCallSimulator {
     call: RelayCall,
     tx: RelayTransaction,
     proof?: RelayTransaction,
-  ): Promise<{ gasUsed: bigint; gasPayment: bigint; participants?: CallParticipants }> {
+  ): Promise<{ gasUsed: bigint; reimbursableGas: number; gasPayment: bigint; participants?: CallParticipants }> {
     const maxAddresses = this.screener?.maxSimulatedAddresses;
     const traceTransfers = maxAddresses !== undefined;
     await this.slots.acquire();
@@ -183,7 +183,7 @@ export class RelayCallSimulator {
       }
       const participants = traceTransfers ? new CallParticipants(maxAddresses) : undefined;
       logs.forEach(log => participants?.addLog(log));
-      return { gasUsed, gasPayment: findGasPayment(call, logs), participants };
+      return { gasUsed, ...findGasPayment(call, logs), participants };
     } finally {
       this.slots.release();
     }
@@ -191,7 +191,10 @@ export class RelayCallSimulator {
 }
 
 /** Finds what the executor charged. The target can emit the same event, but not from the address of the executor. */
-function findGasPayment({ executor, request }: RelayCall, logs: Log[]): bigint {
+function findGasPayment(
+  { executor, request }: RelayCall,
+  logs: Log[],
+): { reimbursableGas: number; gasPayment: bigint } {
   const [event] = parseEventLogs({
     abi: RELAY_EXECUTOR_ABI,
     eventName: 'CallExecuted',
@@ -201,7 +204,8 @@ function findGasPayment({ executor, request }: RelayCall, logs: Log[]): bigint {
   if (!event) {
     throw new Error('The simulated call succeeded without an event of the executor');
   }
-  return event.args.gasPayment;
+  const { reimbursableGas, gasPayment } = event.args;
+  return { reimbursableGas, gasPayment };
 }
 
 function toExecutionError(data: Hex): RelayRejectedError {

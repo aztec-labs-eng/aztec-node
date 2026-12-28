@@ -1,3 +1,4 @@
+import { minBigint } from '@aztec-labs/foundation/bigint';
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -373,7 +374,7 @@ export class RelayWorker implements RelayerComponent {
     if (pending && !this.isStopping) {
       const histories = reservations.getHistories();
       const requests = pending.getRequests().map(({ request }) => request);
-      this.queue.setPending(requests, id => histories.get(id.toString())?.attempts);
+      this.queue.setPending(requests, id => histories.get(id.toString())?.publicAttempts);
     }
   }
 
@@ -385,7 +386,7 @@ export class RelayWorker implements RelayerComponent {
       allowedApps.has(request.core) &&
       (await this.isServerAllowed(request))
     ) {
-      this.queue.put(request, histories.get(request.id.toString())?.attempts);
+      this.queue.put(request, histories.get(request.id.toString())?.publicAttempts);
     }
   }
 
@@ -578,7 +579,7 @@ export class RelayWorker implements RelayerComponent {
     const assembled = needsLookup
       ? await this.assembleWithLookup(item, candidate, state)
       : await assembler.assemble(candidate, state);
-    return assembled && this.reserveSlot(item, assembled, state, history);
+    return assembled && this.reserveSlot(item, assembled, state, history, { hasArgs: needsLookup });
   }
 
   /** Does the same for a request whose transaction is in the mempool. */
@@ -632,12 +633,16 @@ export class RelayWorker implements RelayerComponent {
     return true;
   }
 
-  /** Reserves an account for the call of a request. */
+  /**
+   * Reserves an account for the call of a request.
+   * @param opts.hasArgs - Whether it has arguments that the relayer looked up, which get old.
+   */
   private async reserveSlot(
     item: WorkItem,
     assembled: RelayResult<AssembledRelayCall>,
     state: CanonicalL1State,
     history: ExecutionHistory | undefined,
+    { hasArgs = false } = {},
   ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
     const { queue } = this;
     if (assembled.status === 'rejected') {
@@ -649,7 +654,10 @@ export class RelayWorker implements RelayerComponent {
     }
 
     const call = assembled.value;
-    const reserved = await this.deps.sender.tryReserve(call, history?.account);
+    const { sender, lookups } = this.deps;
+    const argsExpiry = hasArgs ? lookups.getArgsExpiry(item.id) : undefined;
+    const argsEnd = argsExpiry === undefined ? item.endsAt : BigInt(Math.floor(argsExpiry / 1000));
+    const reserved = await sender.tryReserve(call, history?.account, minBigint(item.endsAt, argsEnd));
     if (reserved.status === 'busy') {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
@@ -759,14 +767,25 @@ export class RelayWorker implements RelayerComponent {
       wasSent = result?.status === 'sent';
       if (result?.status === 'rejected') {
         await this.handleRejection(item, result.rejection, call.state);
-      } else if (wasSent && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
+      } else if (result && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
         this.log.error(`Relay request ${item.id} was sent without a record, so it is not tried again`, undefined, {
           id: item.id,
         });
         this.queue.stop(item);
-      } else if (wasSent) {
-        this.log.info(`Signed an L1 transaction for relay request ${item.id}`, { id: item.id, account: slot.account });
-        this.queue.waitForL1Block(item, call.state.block.number);
+      } else if (result) {
+        const { outcome, lastBlock } = result;
+        this.log.info(`Signed an L1 transaction for relay request ${item.id}`, {
+          id: item.id,
+          account: slot.account,
+          outcome,
+          lastBlock,
+        });
+        if (outcome === 'accepted-privately') {
+          this.queue.waitForEndOfWindow(item, lastBlock);
+        } else {
+          // Nothing else can be signed for it before that block, so the delay starts there.
+          this.queue.waitForL1Block(item, lastBlock - 1n);
+        }
       }
     } catch (err) {
       this.recordFailure(err);
@@ -786,10 +805,17 @@ export class RelayWorker implements RelayerComponent {
     if (signal.aborted) {
       return undefined;
     }
-    const simulated = await this.deps.simulator.simulate(call, slot.account, slot.fees, {
-      assertWorthIt: (price, call) => slot.assertWorthIt(price, call),
-      signal,
-    });
+    const simulate = () =>
+      this.deps.simulator.simulate(call, slot.account, slot.fees, {
+        assertWorthIt: (price, call) => slot.assertWorthIt(price, call),
+        signal,
+      });
+    let simulated = await simulate();
+    // Each time has fewer blocks than the last, so it ends.
+    while (simulated.status === 'rejected' && !signal.aborted && slot.tryShorten()) {
+      this.work.done++;
+      simulated = await simulate();
+    }
     if (signal.aborted) {
       return undefined;
     }

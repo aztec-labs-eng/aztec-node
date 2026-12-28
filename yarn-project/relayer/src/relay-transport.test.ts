@@ -16,7 +16,8 @@ describe('createRelayTransport', () => {
   it('sends in public only if the route says so', () => {
     expect(createRelayTransport({ type: 'ordinary' }, client)).toBeInstanceOf(MempoolTransport);
     const url = new SecretValue('https://private.example');
-    expect(createRelayTransport({ type: 'private', url, fast: true }, client)).toBeInstanceOf(PrivateRelayTransport);
+    const route = { type: 'private' as const, url, fast: true, maxBlocks: 1 };
+    expect(createRelayTransport(route, client)).toBeInstanceOf(PrivateRelayTransport);
   });
 
   it.each([undefined, 'none', 'Private'])('does not send anywhere with the route %s', type => {
@@ -72,24 +73,27 @@ describe('PrivateRelayTransport', () => {
   };
   const deliver = async (bytes?: Hex) => (await sign(bytes)).deliver(signal);
 
-  it.each([false, true])('asks for one block and shows only the hash, with the fast mode set to %s', async fast => {
-    transport = makeTransport({ fast });
-    await expect(deliver()).resolves.toEqual({ status: 'accepted' });
-    expect(endpoint.requests).toMatchObject([
-      {
-        method: 'eth_sendPrivateTransaction',
-        params: [
-          {
-            tx: serializedTransaction,
-            maxBlockNumber: numberToHex(1234),
-            preferences: { fast, privacy: { hints: ['hash'] } },
-          },
-        ],
-      },
-    ]);
-    // Other endpoints may not take it.
-    expect(endpoint.requests[0].params[0].preferences).not.toHaveProperty('validity');
-  });
+  it.each([false, true])(
+    'asks for its last block and shows only the hash, with the fast mode set to %s',
+    async fast => {
+      transport = makeTransport({ fast });
+      await expect(deliver()).resolves.toEqual({ status: 'accepted' });
+      expect(endpoint.requests).toMatchObject([
+        {
+          method: 'eth_sendPrivateTransaction',
+          params: [
+            {
+              tx: serializedTransaction,
+              maxBlockNumber: numberToHex(1234),
+              preferences: { fast, privacy: { hints: ['hash'] } },
+            },
+          ],
+        },
+      ]);
+      // Other endpoints may not take it.
+      expect(endpoint.requests[0].params[0].preferences).not.toHaveProperty('validity');
+    },
+  );
 
   it.each([
     [false, 90],
@@ -154,7 +158,7 @@ describe('PrivateRelayTransport', () => {
   });
 
   it('does not send anything once the relayer is stopping', async () => {
-    await expect((await sign()).deliver(AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
+    await expect((await sign()).deliver(AbortSignal.abort())).resolves.toMatchObject({ status: 'not-sent' });
     expect(endpoint.requests).toEqual([]);
   });
 

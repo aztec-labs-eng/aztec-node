@@ -312,7 +312,7 @@ describe('SettlementTracker', () => {
 
   it('settles once the block is proven if the execution became final before', async () => {
     const { id } = addExecuted();
-    histories.set(id.toString(), { attempts: 1, isPending: true, wasMined: false });
+    histories.set(id.toString(), { attempts: 1, publicAttempts: 1, isPending: true, wasMined: false });
     await mine();
     const before = { ...lookups };
     dateProvider.advanceTime(HOUR_S);

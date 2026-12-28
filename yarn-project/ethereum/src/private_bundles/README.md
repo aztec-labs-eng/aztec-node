@@ -8,7 +8,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 |---|---|
 | `L1BundleJournal` | Keeps each bundle that may have been sent, and follows its transactions |
 | `RecordedOffer` | Has the signed transactions of what a journal has, and gives them once. `toExitOffer` makes one of an exit alone, from the `L1AttemptJournal` of its account |
-| `PrivateTransport` | Takes a recorded offer to private endpoints, for one block |
+| `PrivateTransport` | Takes a recorded offer to private endpoints, for one block. The endpoint with the API of Flashbots Protect can also include an exit alone in the blocks before its target |
 | `BuildersTransport` | Offers the same bundle to several builders at the same time, with `eth_sendBundle` as [BuilderNet documents it](https://buildernet.org/docs/api) |
 | `ProtectTransport` | Sends one proof or one exit with `eth_sendPrivateTransaction` as [Flashbots Protect documents it](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint) |
 | `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [its own key](../../../relayer/README.md#identity-and-refunds) |

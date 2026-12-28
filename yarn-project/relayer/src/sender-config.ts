@@ -9,6 +9,11 @@ import { mainnet } from 'viem/chains';
 import type { RelayerConfig, RelayerL1Config } from './config.js';
 import { RelayerConfigError } from './errors.js';
 
+const DEFAULT_PRIVATE_RPC_MAX_BLOCKS = 3;
+
+/** For how many blocks Flashbots says that it tries to include a private transaction. The protocol of L1 has no limit. */
+const MAX_PRIVATE_RPC_MAX_BLOCKS = 25;
+
 /** Where the transactions that execute requests go, and nowhere else. */
 export type RelayRoute = { type: 'ordinary' } | PrivateRelayRoute;
 
@@ -18,6 +23,8 @@ export type PrivateRelayRoute = {
   url: SecretValue<string>;
   /** Whether the endpoint can share the transactions with more builders and searchers. */
   fast: boolean;
+  /** Most consecutive L1 blocks to ask the endpoint to try to include each transaction in. */
+  maxBlocks: number;
   /** Signs the requests, if the operator has a key for it. */
   authKey?: SecretValue<EthPrivateKey>;
   /** Unset if the endpoint is not the relay of Flashbots, since others may not know what to do with it. */
@@ -36,7 +43,11 @@ export function describeRelayRoute(route: RelayRoute | undefined): string {
   if (route.type === 'ordinary') {
     return 'The relayer sends executions through the L1 RPC of the node, where everyone can see them';
   }
-  return `The relayer sends executions only to a private endpoint, ${route.fast ? 'in' : 'without'} the fast mode`;
+  const blocks = route.maxBlocks === 1 ? 'the next L1 block' : `the next ${route.maxBlocks} L1 blocks at most`;
+  return (
+    `The relayer sends executions only to a private endpoint, ${route.fast ? 'in' : 'without'} the fast mode, for ` +
+    blocks
+  );
 }
 
 /** How the relayer sends executions, and which ones are worth it. */
@@ -51,6 +62,7 @@ type RelayRouteConfig = Pick<
   | 'relayerExecutionRoute'
   | 'relayerPrivateRpcUrl'
   | 'relayerPrivateRpcFast'
+  | 'relayerPrivateRpcMaxBlocks'
   | 'relayerPrivateRpcAuthKey'
   | 'relayerPrivateRpcDelegateRefunds'
 > &
@@ -106,6 +118,7 @@ function resolveRoute(
     relayerExecutionRoute: type = 'private',
     relayerPrivateRpcUrl: url,
     relayerPrivateRpcFast: fast,
+    relayerPrivateRpcMaxBlocks: configuredMaxBlocks,
     relayerPrivateRpcAuthKey: authKey,
     relayerPrivateRpcDelegateRefunds: delegatesGas,
     l1ChainId,
@@ -124,6 +137,7 @@ function resolveRoute(
     const settings: Partial<Record<EnvVar, unknown>> = {
       RELAYER_PRIVATE_RPC_URL: url,
       RELAYER_PRIVATE_RPC_FAST: fast,
+      RELAYER_PRIVATE_RPC_MAX_BLOCKS: configuredMaxBlocks,
       RELAYER_PRIVATE_RPC_AUTH_KEY: authKey,
       RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS: delegatesGas,
     };
@@ -159,6 +173,12 @@ function resolveRoute(
       );
     }
   }
+  const maxBlocks = configuredMaxBlocks ?? DEFAULT_PRIVATE_RPC_MAX_BLOCKS;
+  if (!Number.isInteger(maxBlocks) || maxBlocks < 1 || maxBlocks > MAX_PRIVATE_RPC_MAX_BLOCKS) {
+    throw new RelayerConfigError(
+      `RELAYER_PRIVATE_RPC_MAX_BLOCKS has to be a whole number from 1 to ${MAX_PRIVATE_RPC_MAX_BLOCKS}.`,
+    );
+  }
   const isFlashbots = isFlashbotsRelay(endpointUrl);
   if (delegatesGas && !isFlashbots) {
     throw new RelayerConfigError(
@@ -169,6 +189,7 @@ function resolveRoute(
     type,
     url: new SecretValue(endpointUrl),
     fast: fast ?? true,
+    maxBlocks,
     authKey,
     refunds: isFlashbots ? { recipient: payee, delegatesGas } : undefined,
   };

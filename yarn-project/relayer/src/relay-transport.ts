@@ -20,10 +20,10 @@ const MAX_REASON_LENGTH = 200;
 const LONG_HEX = /(0x)?[0-9a-f]{65,}/gi;
 
 /**
- * What the endpoint said about a transaction. Only for logs and metrics, since **none of these says whether it will be
- * mined**.
+ * What the endpoint said about a transaction. **None of these says whether it will be mined**, except for `not-sent`: no
+ * request with it began, so nobody has it.
  */
-export type Delivery = Pick<OfferDelivery, 'status' | 'reason'>;
+export type Delivery = { status: OfferDelivery['status'] | 'not-sent'; reason?: string };
 
 /** A transaction that is in the journal, and can only go to the endpoint that it was signed for. */
 export type DeliverableTransaction = {
@@ -112,8 +112,9 @@ export class PrivateRelayTransport implements RelayTransport {
     // Only one, since it gives the signed transaction once.
     const offer = toExitOffer(attempt, serializedTransaction);
     const deliver = async (signal: AbortSignal) => {
-      const { status, reason } = await this.transport.submit(offer, { signal });
-      return { status, reason };
+      const { status, reason, endpoints } = await this.transport.submit(offer, { signal });
+      const wasSent = status !== 'refused' || endpoints.some(({ sentAtMs }) => sentAtMs !== undefined);
+      return { status: wasSent ? status : ('not-sent' as const), reason };
     };
     return { attempt, deliver };
   }

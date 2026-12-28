@@ -255,6 +255,10 @@ export function createRelayer(
       pending,
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
       transport: createRelayTransport(senderConfig.route, l1Client, identity && (() => identity.getAccount())),
+      privateWindow:
+        senderConfig.route.type === 'private'
+          ? { maxBlocks: senderConfig.route.maxBlocks, slotDurationS: publisherConfig.ethereumSlotDuration }
+          : undefined,
       minProfitWei: senderConfig.minProfitWei,
       maxSettlementGasPrice: settings.settlement.maxGasPrice,
       baseFees,

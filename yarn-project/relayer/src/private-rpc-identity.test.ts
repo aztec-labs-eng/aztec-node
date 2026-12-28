@@ -35,7 +35,8 @@ describe('PrivateRpcIdentity', () => {
     endpoint = await FakePrivateEndpoint.start();
     directory = await mkdtemp(join(tmpdir(), 'relayer-identity-'));
     keyFile = join(directory, 'data', IDENTITY_KEY_FILE);
-    route = { type: 'private', url: new SecretValue(endpoint.url), fast: true, refunds: { recipient: payee } };
+    const url = new SecretValue(endpoint.url);
+    route = { type: 'private', url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
   });
 
   afterEach(async () => {

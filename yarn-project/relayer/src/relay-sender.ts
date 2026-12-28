@@ -9,14 +9,27 @@ import type { RelayRejection, RelayResult } from './rejection.js';
 /**
  * What a sender did with a call:
  * - `sent`: it recorded a signed transaction in the journal, and may have sent it. That is no promise that it lands.
+ *   `lastBlock` is the last L1 block that it can be in.
  * - `rejected`: it did not sign anything.
  */
-export type RelaySendResult = { status: 'sent' } | { status: 'rejected'; rejection: RelayRejection };
+export type RelaySendResult =
+  | { status: 'sent'; outcome: SendOutcome; lastBlock: bigint }
+  | { status: 'rejected'; rejection: RelayRejection };
+
+/**
+ * How the transaction of a call left the process:
+ * - `accepted-privately`: a private endpoint said that it took it. If it does not land, most likely another builder made
+ *   those blocks, so the request is not to blame.
+ * - `public`: it went to the public mempool, whatever the L1 RPC answered.
+ * - `uncertain`: a private endpoint refused it or did not give a clear answer, so it may have it.
+ * - `not-sent`: nobody has it.
+ */
+export type SendOutcome = 'accepted-privately' | 'public' | 'uncertain' | 'not-sent';
 
 /** An L1 account that is reserved to send one call. If it was not used, the account is free again when this is disposed. */
 export interface RelaySendSlot extends Disposable {
   readonly account: EthAddress;
-  /** What the transaction has to pay per gas. The call is simulated with these fees. */
+  /** What the transaction has to pay per gas. The call is simulated with these fees. {@link tryShorten} changes them. */
   readonly fees: L1Fees;
 
   /**
@@ -25,6 +38,13 @@ export interface RelaySendSlot extends Disposable {
    * @throws RelayRejectedError if the call is not worth it.
    */
   assertWorthIt(price: RelayPrice, call: AssembledRelayCall): void;
+
+  /**
+   * If the last call was only refused for the base fee that a later block can have, leaves out the blocks that are too
+   * expensive. Then the call needs another simulation with the new fees. Returns false if there is nothing to leave out, so
+   * it can be repeated until then.
+   */
+  tryShorten(): boolean;
 
   /**
    * Decides whether a call is worth it, and signs and sends its transaction if so. The store holds the request by then.
@@ -59,6 +79,12 @@ export interface RelaySender {
    * Reserves an account for a call that was not simulated yet, without waiting for one. Rejects calls that are not worth
    * a simulation from that account. Returns `busy` if no account can send it now.
    * @param account - The only account to use, because an earlier transaction for the same request can still be mined.
+   * @param endsAt - Time after which nothing should be executed any more, in seconds. The transaction can be in the next L1
+   *   block in any case, but not in later ones that are expected after this time.
    */
-  tryReserve(call: AssembledRelayCall, account?: EthAddress): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }>;
+  tryReserve(
+    call: AssembledRelayCall,
+    account?: EthAddress,
+    endsAt?: bigint,
+  ): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }>;
 }

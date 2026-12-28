@@ -52,7 +52,7 @@ describe('ScreeningService', () => {
 
   it('asks about each address with a request to the URL as it is', async () => {
     const addresses = randomAddresses(10);
-    expect(await makeService().screen('a', addresses)).toEqual({ status: 'accepted' });
+    expect(await makeService().screen('a', addresses)).toMatchObject({ status: 'accepted' });
     expect(server.requests).toHaveLength(10);
     expect([...server.asked].sort()).toEqual([...addresses].sort());
     const { pathname, search } = new URL(server.url);
@@ -84,7 +84,7 @@ describe('ScreeningService', () => {
 
   it('takes any status 2xx', async () => {
     server.respond = res => server.answer(res, true, 201);
-    expect(await makeService().screen('a', randomAddresses(1))).toEqual({ status: 'accepted' });
+    expect(await makeService().screen('a', randomAddresses(1))).toMatchObject({ status: 'accepted' });
   });
 
   it.each<{ name: string; respond: (res: ServerResponse) => unknown; requests: number }>([
@@ -132,7 +132,7 @@ describe('ScreeningService', () => {
       server.respond = undefined;
       res.destroy();
     };
-    expect(await makeService().screen('a', randomAddresses(1))).toEqual({ status: 'accepted' });
+    expect(await makeService().screen('a', randomAddresses(1))).toMatchObject({ status: 'accepted' });
   });
 
   it('is not enough that it clears all the addresses except one that it does not answer', async () => {
@@ -163,7 +163,10 @@ describe('ScreeningService', () => {
     server.refused.add(bad);
     const service = makeService({}, { answerTtlMs: 60_000 });
     const screenBoth = async () => [await service.screen('a', [good]), await service.screen('b', [bad])];
-    const expected = [{ status: 'accepted' }, { status: 'refused', address: bad }];
+    const expected = [
+      { status: 'accepted', expiresAtMs: dateProvider.now() + 60_000 },
+      { status: 'refused', address: bad },
+    ];
     expect(await screenBoth()).toEqual(expected);
     dateProvider.advanceTime(59);
     expect(await screenBoth()).toEqual(expected);
@@ -178,13 +181,13 @@ describe('ScreeningService', () => {
     const service = makeService({}, { maxAnswersPerRequest: 10 });
     const addresses = randomAddresses(10);
     for (let i = 0; i < 3; i++) {
-      expect(await service.screen(undefined, randomAddresses(10))).toEqual({ status: 'accepted' });
+      expect(await service.screen(undefined, randomAddresses(10))).toMatchObject({ status: 'accepted' });
     }
-    expect(await service.screen(undefined, addresses)).toEqual({ status: 'accepted' });
+    expect(await service.screen(undefined, addresses)).toMatchObject({ status: 'accepted' });
     const { length } = server.requests;
-    expect(await service.screen('a', addresses)).toEqual({ status: 'accepted' });
+    expect(await service.screen('a', addresses)).toMatchObject({ status: 'accepted' });
     expect(server.requests).toHaveLength(length);
-    expect(await service.screen('a', randomAddresses(10))).toEqual({ status: 'accepted' });
+    expect(await service.screen('a', randomAddresses(10))).toMatchObject({ status: 'accepted' });
   });
 
   it('tells what it refused, while the answer is good', async () => {
@@ -204,15 +207,15 @@ describe('ScreeningService', () => {
     server.respond = res => res.end('{}');
     await getError(service.screen('a', [address]));
     server.respond = undefined;
-    expect(await service.screen('a', [address])).toEqual({ status: 'accepted' });
+    expect(await service.screen('a', [address])).toMatchObject({ status: 'accepted' });
   });
 
   it('does not let a relay request use up the service', async () => {
     const service = makeService({}, { maxAnswersPerRequest: 10 });
-    expect(await service.screen('a', randomAddresses(8))).toEqual({ status: 'accepted' });
+    expect(await service.screen('a', randomAddresses(8))).toMatchObject({ status: 'accepted' });
     expect(await service.screen('a', randomAddresses(3))).toEqual({ status: 'too-many' });
     expect(server.requests).toHaveLength(8);
-    expect(await service.screen('b', randomAddresses(3))).toEqual({ status: 'accepted' });
+    expect(await service.screen('b', randomAddresses(3))).toMatchObject({ status: 'accepted' });
   });
 
   it('does not count its own failures against a relay request', async () => {
@@ -222,6 +225,6 @@ describe('ScreeningService', () => {
       await getError(service.screen('a', randomAddresses(3)));
     }
     server.respond = undefined;
-    expect(await service.screen('a', randomAddresses(3))).toEqual({ status: 'accepted' });
+    expect(await service.screen('a', randomAddresses(3))).toMatchObject({ status: 'accepted' });
   });
 });
