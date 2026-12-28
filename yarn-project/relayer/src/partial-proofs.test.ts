@@ -13,6 +13,7 @@ import { PartialProofMetrics } from './metrics.js';
 import { PartialProofs, type PartialProofsL1State } from './partial-proofs.js';
 import { ProofPricer } from './proof-pricer.js';
 import type { RelayRequest } from './request.js';
+import { ANY_BASE_FEE } from './test/base_fees.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { makeIncludedRequest } from './test/requests.js';
@@ -78,6 +79,7 @@ describe('PartialProofs', () => {
             getFeeMarket: () =>
               Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
           },
+          baseFees: ANY_BASE_FEE,
         }),
         blockSource: {
           getCheckpointsData: async ({ epoch }) =>

@@ -67,6 +67,7 @@ import { SettlementTracker } from '../settlement-tracker.js';
 import { SettlementWorker } from '../settlement-worker.js';
 import { VaultSender } from '../vault-sender.js';
 import { type RelayTiming, resolveRelayWorkerConfig } from '../worker-config.js';
+import { ANY_BASE_FEE } from './base_fees.js';
 import type { TestL2Chain } from './l2_chain.js';
 import type { TestOxideChain } from './oxide_deployment.js';
 import type { RelayL1 } from './relay_l1.js';
@@ -428,6 +429,7 @@ export class TestOperator {
         transport: createRelayTransport({ type: 'ordinary' }, client),
         minProfitWei: 0n,
         maxSettlementGasPrice: settlementConfig.maxGasPrice,
+        baseFees: ANY_BASE_FEE,
         metrics: senderMetrics,
         dateProvider,
         log,
@@ -511,6 +513,7 @@ export class TestOperator {
         log,
       }),
       sender: vaultSender,
+      baseFees: ANY_BASE_FEE,
       pool,
       exposure,
       getL1State,
@@ -530,7 +533,12 @@ export class TestOperator {
             executionAuthorityIds,
             provingJobs,
             prover: partial.prover,
-            pricer: new ProofPricer({ proverId: partial.config.proverId, maxGasPrice, pool }),
+            pricer: new ProofPricer({
+              proverId: partial.config.proverId,
+              maxGasPrice,
+              pool,
+              baseFees: ANY_BASE_FEE,
+            }),
             blockSource: chain,
             getL1State,
             config: partial.config,

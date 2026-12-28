@@ -19,11 +19,14 @@ describe('ProofPricer', () => {
   let vaultFunds: bigint;
   let owedToProver: bigint;
   let baseFee: bigint;
+  /** The base fee that settlements wait for, if it is known. */
+  let lowBaseFee: bigint | undefined;
 
   beforeEach(() => {
     vaultFunds = 10n ** 24n;
     owedToProver = 0n;
     baseFee = 2n * GWEI;
+    lowBaseFee = undefined;
   });
 
   const price = (
@@ -37,6 +40,7 @@ describe('ProofPricer', () => {
         getFeeMarket: () =>
           Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas: 100n * GWEI }),
       },
+      baseFees: { peekLowBaseFee: () => lowBaseFee },
     });
     const state: ProofPricingState = {
       nextBlock: { number: 1n, timestamp: 1n, baseFee },
@@ -106,6 +110,18 @@ describe('ProofPricer', () => {
     baseFee = 50n * GWEI;
     const [{ cost }] = (await price([[3, TIP]])).offers;
     expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect.most + VAULT_GAS.settle.marginal) * 10n * GWEI);
+  });
+
+  it.each([
+    ['more than now', 4n * GWEI, 5n],
+    ['less than now', GWEI / 2n, undefined],
+    ['more than the relayer accepts', 30n * GWEI, 10n],
+  ])('settles with the base fee that it waits for, if that is %s', async (_, low, expected) => {
+    lowBaseFee = low;
+    const gasPrice = expected ? expected * GWEI : low + GWEI;
+    const [{ cost }] = (await price([[3, TIP]])).offers;
+    // The transaction with the proof does not wait.
+    expect(cost).toBe(15_000_000n * GWEI + (VAULT_GAS.collect.most + VAULT_GAS.settle.marginal) * gasPrice);
   });
 
   it('ignores the tips that are worth less than their settlement', async () => {

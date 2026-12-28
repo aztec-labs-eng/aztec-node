@@ -46,6 +46,7 @@ import {
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { AccountClaims } from './account-claims.js';
+import { BaseFeeHistory } from './base-fee-history.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
@@ -58,6 +59,7 @@ import type { RelayScreeningConfig } from './screening-config.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker, type SettlementWorkerDeps } from './settlement-worker.js';
+import { ANY_BASE_FEE } from './test/base_fees.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { deployRecordingForwarder, encodeProofSubmission } from './test/proof_forwarder.js';
@@ -108,6 +110,8 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     payee: EthAddress;
     screening?: RelayScreeningConfig;
     exposure?: SettlementWorkerDeps['exposure'];
+    /** Any base fee is low by default. If it is not set, the worker asks L1 for the history. */
+    baseFees?: SettlementWorkerDeps['baseFees'];
   };
   let stack: Stack;
 
@@ -156,6 +160,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       maxAgeS: WEEK_S,
       minAmountWei: 0n,
       proverIds: [prover],
+      baseFees: ANY_BASE_FEE,
     };
     recorded = new Map();
     histories = new Map();
@@ -258,6 +263,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       tracker,
       settlements,
       sender,
+      baseFees: options.baseFees ?? new BaseFeeHistory({ client, dateProvider, log }),
       payeeScreener: options.screening && createScreening(options.screening, { dateProvider, log }).payees,
       pool,
       exposure: options.exposure,
@@ -692,6 +698,151 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await mine(2);
       await expect(isSettled(request)).resolves.toBe(true);
       expect(getSent()[0].maxFeePerGas).toBeLessThanOrEqual(parseGwei('5'));
+    });
+  });
+
+  describe('at a low price', () => {
+    /** What the worker thinks that a low base fee is. */
+    let lowBaseFee: bigint;
+    const baseFees = { getLowBaseFee: () => Promise.resolve(lowBaseFee), peekLowBaseFee: () => lowBaseFee };
+
+    /** Mines a block, and returns what a transaction pays per gas in the one after it. */
+    const mineWithPrice = async (gwei: string) => {
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei(gwei));
+      await mineOnly();
+      const { nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      const { fees } = await stack.pool.getFeeMarket();
+      return { baseFee: nextBlock.baseFee, priorityFee: fees.maxPriorityFeePerGas };
+    };
+
+    /** Leaves something to settle or to collect. */
+    const prepare = async (action: 'settle' | 'collect', isOld: boolean) => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const request = action === 'settle' ? await addExecuted() : await addRequest('proof-only');
+      await prove();
+      if (action === 'collect') {
+        await settleFromOthers(request);
+        await mine(2);
+      }
+      if (isOld) {
+        await l1.cheatCodes.warp((await getL1Time()) + 2 * WEEK_S, { silent: true, resetBlockInterval: true });
+      }
+      const minAmountWei = isOld ? 10n ** 30n : 0n;
+      expect(recorded.size).toEqual(0);
+      return (overrides: Partial<typeof options> = {}) => restart({ minAmountWei, baseFees, ...overrides });
+    };
+
+    describe.each([
+      ['settle', false],
+      ['settle', true],
+      ['collect', false],
+      ['collect', true],
+    ] as const)('to %s, for old work: %s', (action, isOld) => {
+      beforeEach(() => {
+        lowBaseFee = 0n;
+      });
+
+      it('sends at the low base fee, and not above it', async () => {
+        const start = await prepare(action, isOld);
+        await start();
+        const { baseFee } = await mineWithPrice('3');
+        lowBaseFee = baseFee - 1n;
+        await act();
+        expect(recorded.size).toEqual(0);
+        lowBaseFee = baseFee;
+        await mineWithPrice('3');
+        await act();
+        expect(getSent().map(({ call }) => call.functionName)).toEqual([action]);
+      });
+
+      it('sends at the most that the operator pays with the priority fee, and not above it', async () => {
+        const start = await prepare(action, isOld);
+        await start();
+        const { baseFee, priorityFee } = await mineWithPrice('3');
+        expect(priorityFee).toBeGreaterThan(0n);
+        await start({ maxGasPrice: baseFee + priorityFee - 1n });
+        lowBaseFee = parseGwei('1000');
+        await mineWithPrice('3');
+        await act();
+        expect(recorded.size).toEqual(0);
+        await start({ maxGasPrice: baseFee + priorityFee });
+        await mineWithPrice('3');
+        await act();
+        expect(getSent()).toMatchObject([{ call: { functionName: action }, maxFeePerGas: baseFee + priorityFee }]);
+      });
+    });
+
+    it('does not pay more than the limit to replace a settlement', async () => {
+      const start = await prepare('settle', false);
+      lowBaseFee = 0n;
+      await start();
+      const { baseFee, priorityFee } = await mineWithPrice('3');
+      const maxGasPrice = baseFee + priorityFee + 1n;
+      dropsTransactions = true;
+      lowBaseFee = parseGwei('1000');
+      await start({ maxGasPrice });
+      for (let i = 0; i < 8; i++) {
+        await mineWithPrice('3');
+        await act();
+      }
+      const sent = getSent();
+      expect(sent.length).toBeGreaterThan(1);
+      expect(sent.every(({ maxFeePerGas }) => maxFeePerGas! <= maxGasPrice)).toBe(true);
+    });
+
+    it('does not settle old requests that are not worth it, however low the base fee is', async () => {
+      const dust = await addRequest('execution', { latencyTip: 1n, deadline: BigInt(await getL1Time()) + 30n });
+      await stack.store.retain(dust.id);
+      await prove();
+      lowBaseFee = parseGwei('1000');
+      await restart({ baseFees });
+      await passTime(2 * WEEK_S);
+      await expect(isStored(dust)).resolves.toBe(true);
+      expect(recorded.size).toEqual(0);
+    });
+
+    it('learns from the history of L1 what a low base fee is', async () => {
+      const start = await prepare('settle', false);
+      const mineAt = async (gwei: string, count: number) => {
+        for (let i = 0; i < count; i++) {
+          await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei(gwei));
+          await l1.cheatCodes.evmMine();
+        }
+      };
+      // The blocks of the setup are less than a tenth of all, and with the cheap ones they are more.
+      const count = Number((await l1.publicClient.getBlock()).number);
+      await mineAt('8', 10 * count);
+      await mineAt('2', 2 * count);
+      await mineAt('3', 1);
+      await start({ baseFees: undefined });
+      await act();
+      expect(recorded.size).toEqual(0);
+      await mineWithPrice('2');
+      await act();
+      expect(countItems()).toEqual([1]);
+    });
+
+    it('waits while the L1 RPC has no history, says so, and settles once it does', async () => {
+      const start = await prepare('settle', true);
+      isFailing = ({ method }) => method === 'eth_feeHistory';
+      await start({ baseFees: undefined });
+      const countRequests = () => rpc.requests.filter(({ method }) => method === 'eth_feeHistory').length;
+      await mineWithPrice('0.001');
+      await act();
+      expect(recorded.size).toEqual(0);
+      expect(stack.worker.getHealth().isWorking).toBe(false);
+      const count = countRequests();
+      for (let i = 0; i < 10; i++) {
+        await stack.worker.sync();
+      }
+      expect(countRequests()).toEqual(count);
+
+      isFailing = () => false;
+      await l1.cheatCodes.warp((await getL1Time()) + 120, { silent: true, resetBlockInterval: true });
+      await mineWithPrice('0.001');
+      await act();
+      expect(countItems()).toEqual([1]);
+      expect(stack.worker.getHealth().isWorking).toBe(true);
     });
   });
 

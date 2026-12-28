@@ -6,7 +6,7 @@ import { RelayerConfigError } from './errors.js';
 
 /** When the relayer settles requests and collects from the vault, and for whom. */
 export type RelaySettlementConfig = {
-  /** Most to pay per gas, in wei. */
+  /** Most to pay per gas, with the priority fee, in wei. */
   maxGasPrice: bigint;
   /** Time after which the vault owes something for too long, in seconds. */
   maxAgeS: number;
@@ -17,7 +17,7 @@ export type RelaySettlementConfig = {
 };
 
 export const DEFAULT_RELAY_SETTLEMENT_CONFIG = {
-  maxGasPriceGwei: 10,
+  maxGasPriceGwei: 20,
   maxAgeS: 7 * 24 * 3600,
   minAmountWei: 10n ** 17n,
 };

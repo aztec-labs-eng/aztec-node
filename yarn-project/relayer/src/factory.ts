@@ -19,6 +19,7 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 
 import { AccountClaims } from './account-claims.js';
 import { createArgsLookups } from './args-lookups.js';
+import { BaseFeeHistory } from './base-fee-history.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { CallScreener } from './call-screener.js';
 import { RelayCallSimulator } from './call-simulator.js';
@@ -161,6 +162,7 @@ export function createRelayer(
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const claims = new AccountClaims();
+  const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
   const { timing } = settings.worker;
   if (timing === 'mempool' && !(pendingTxSource && settings.exposure)) {
     throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
@@ -241,6 +243,7 @@ export function createRelayer(
       transport: createRelayTransport(senderConfig.route, l1Client),
       minProfitWei: senderConfig.minProfitWei,
       maxSettlementGasPrice: settings.settlement.maxGasPrice,
+      baseFees,
       metrics: senderMetrics,
       dateProvider,
       log: log.createChild('sender'),
@@ -324,6 +327,7 @@ export function createRelayer(
       log: log.createChild('settlement-tracker'),
     }),
     sender: vaultSender,
+    baseFees,
     payeeScreener: screening?.payees,
     pool: publisherPool,
     exposure,
@@ -345,7 +349,12 @@ export function createRelayer(
           executionAuthorityIds: screening ? [] : executionAuthorityIds,
           provingJobs,
           prover,
-          pricer: new ProofPricer({ proverId: settings.partialProofs.proverId, maxGasPrice, pool: publisherPool }),
+          pricer: new ProofPricer({
+            proverId: settings.partialProofs.proverId,
+            maxGasPrice,
+            pool: publisherPool,
+            baseFees,
+          }),
           blockSource,
           getL1State,
           config: settings.partialProofs,

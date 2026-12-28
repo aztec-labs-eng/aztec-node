@@ -29,26 +29,44 @@ export type SettlementCost = Readonly<{
   gas: bigint;
   /** In wei. */
   cost: bigint;
-  /** Base fee above which the cost does not go up, since the relayer waits for cheaper gas. */
+  /** Current base fee above which the cost does not go up, since the relayer waits for cheaper gas. */
   maxBaseFee: bigint;
 }>;
 
+/** The base fees that say what the relayer will pay to settle and collect, in wei. */
+export type SettlementBaseFees = {
+  /** The one of the next L1 block. */
+  next: bigint;
+  /** The most that the relayer waits for, or undefined if it does not know it now. */
+  low: bigint | undefined;
+};
+
 /**
- * Returns what the relayer expects to pay per gas to settle and collect, in wei. That is what a transaction pays in the
- * next L1 block, or what the operator accepts if it is less, however long the relayer has to wait for it.
+ * Returns what the relayer expects to pay per gas to settle and collect, in wei. That is with the base fee that it waits
+ * for, however long that takes, or with the one of the next L1 block if it does not know it. Never more than what the
+ * operator accepts.
  * @param maxGasPrice - Most that the operator pays per gas for transactions to the vault, in wei.
  */
-export function computeSettlementGasPrice(market: L1FeeMarket, baseFee: bigint, maxGasPrice: bigint): bigint {
-  return minBigint(baseFee + market.fees.maxPriorityFeePerGas, market.maxFeePerGas, maxGasPrice);
+export function computeSettlementGasPrice(
+  market: L1FeeMarket,
+  { next, low }: SettlementBaseFees,
+  maxGasPrice: bigint,
+): bigint {
+  return minBigint((low ?? next) + market.fees.maxPriorityFeePerGas, market.maxFeePerGas, maxGasPrice);
 }
 
-/** Estimates what one more request adds to what the relayer pays to settle, at the gas price of now. */
-export function estimateSettlementCost(market: L1FeeMarket, baseFee: bigint, maxGasPrice: bigint): SettlementCost {
+/** Estimates what one more request adds to what the relayer pays to settle. */
+export function estimateSettlementCost(
+  market: L1FeeMarket,
+  baseFees: SettlementBaseFees,
+  maxGasPrice: bigint,
+): SettlementCost {
   const gas = VAULT_GAS.settle.marginal;
+  const highest = minBigint(market.maxFeePerGas, maxGasPrice) - market.fees.maxPriorityFeePerGas;
   return Object.freeze({
     gas,
-    cost: gas * computeSettlementGasPrice(market, baseFee, maxGasPrice),
-    maxBaseFee: minBigint(market.maxFeePerGas, maxGasPrice) - market.fees.maxPriorityFeePerGas,
+    cost: gas * computeSettlementGasPrice(market, baseFees, maxGasPrice),
+    maxBaseFee: baseFees.low === undefined ? highest : 0n,
   });
 }
 

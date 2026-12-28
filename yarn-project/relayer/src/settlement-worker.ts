@@ -8,6 +8,7 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { RELAY_VAULT_ABI, type RelayDeployment } from '@aztec-labs/relay-lib';
 import { type Hex, encodeFunctionData, isAddressEqual, parseEventLogs } from 'viem';
 
+import type { BaseFeeHistory } from './base-fee-history.js';
 import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
 import type { ExposureTracker } from './exposure-tracker.js';
@@ -42,6 +43,7 @@ export type SettlementWorkerDeps = {
   tracker: { readonly requests: RelayRequestStore };
   settlements: SettlementTracker;
   sender: VaultSender;
+  baseFees: Pick<BaseFeeHistory, 'getLowBaseFee' | 'peekLowBaseFee'>;
   /** Says who else can be paid. Unset if the operator does not screen anything. */
   payeeScreener?: PayeeScreener;
   pool: Pick<RelayPublisherPool, 'attempts'>;
@@ -61,7 +63,8 @@ export type SettlementWorkerDeps = {
 
 /**
  * Gets the operator paid: settles the requests that owe it something, and collects its balances in the vault. Waits until
- * there is enough or it is old, and the gas is cheap. It never gives up on what it is owed, however long that takes.
+ * there is enough or it is old, and until gas is cheap in any case. It never gives up on what it is owed, however long
+ * that takes.
  *
  * What it needs is in the store of requests, the journal of L1 attempts and L1, so it goes on after a restart. It does not
  * use the payloads, nor whoever executes the requests.
@@ -84,6 +87,7 @@ export class SettlementWorker implements RelayerComponent {
   private readonly seenMined = new Set<Hex>();
 
   private hasWarnedGasPrice = false;
+  private hasLoggedBaseFee = false;
   private errors = new Map<string, string>();
   private lastError: RelayerComponentHealth['lastError'];
 
@@ -205,6 +209,8 @@ export class SettlementWorker implements RelayerComponent {
   private async updateState(): Promise<void> {
     if (!this.l1 || !(await this.l1.state.isLatest())) {
       this.l1 = { state: await this.deps.getL1State(), isDone: false };
+      // Keeps the sample recent, since the prices of executions and proofs use it and do not wait for it.
+      this.deps.baseFees.peekLowBaseFee();
     }
   }
 
@@ -321,7 +327,7 @@ export class SettlementWorker implements RelayerComponent {
 
   /** Returns whether to try again on the same L1 block. */
   private async settle(state: CanonicalL1State, getFinalState: () => Promise<CanonicalL1State>): Promise<boolean> {
-    const { settlements, sender, payeeScreener, vault, config, log } = this.deps;
+    const { settlements, sender, baseFees, payeeScreener, vault, config, log } = this.deps;
     const isTimeFor = (ready: ReadySettlement[]) => this.isTimeToSettle(ready, state);
     // Those that are held back must not make it time to settle the others.
     const getPossible = () => settlements.getReady().filter(item => this.getPayeeStatus(item) !== 'held-back');
@@ -330,10 +336,13 @@ export class SettlementWorker implements RelayerComponent {
     }
     const { maxGasPrice } = config;
     const priority = this.isOverdue(getPossible(), state) ? 'overdue' : 'normal';
-    const opened = await sender.openSlot(SETTLEMENT_TASK, state, { maxGasPrice, priority });
+    const maxBaseFee = await baseFees.getLowBaseFee();
+    const opened = await sender.openSlot(SETTLEMENT_TASK, state, { maxGasPrice, maxBaseFee, priority });
     if (typeof opened === 'string') {
       if (opened === 'expensive') {
         this.warnGasPrice(state);
+      } else if (opened === 'not-low') {
+        this.logBaseFee(state, maxBaseFee);
       }
       return opened === 'busy';
     }
@@ -391,6 +400,7 @@ export class SettlementWorker implements RelayerComponent {
     const isSigned = await sender.send(slot, batch.call, this.stopping.signal, canSign);
     if (isSigned) {
       this.hasWarnedGasPrice = false;
+      this.hasLoggedBaseFee = false;
       const { items, income, call } = batch;
       log.info(`Settling ${items.length} relay requests`, { ids: items.map(({ id }) => id), income, cost: call.cost });
     }
@@ -421,7 +431,7 @@ export class SettlementWorker implements RelayerComponent {
   }
 
   private async collectFor(beneficiary: EthAddress, amount: bigint, state: CanonicalL1State): Promise<boolean> {
-    const { tracker, sender, vault, config, log } = this.deps;
+    const { tracker, sender, baseFees, vault, config, log } = this.deps;
     let since = await tracker.requests.getCollectibleSince(beneficiary);
     if (amount === 0n) {
       // A settlement that is not final can still add something, or have it taken away and added again by a reorg.
@@ -443,6 +453,7 @@ export class SettlementWorker implements RelayerComponent {
     const isWorthALook = value > VAULT_GAS.collect.least * state.nextBlock.baseFee;
     const opened = await sender.openSlot(getCollectionTask(beneficiary), state, {
       maxGasPrice: config.maxGasPrice,
+      maxBaseFee: await baseFees.getLowBaseFee(),
       priority: isOld && isWorthALook ? 'overdue' : 'normal',
     });
     if (typeof opened === 'string') {
@@ -497,6 +508,20 @@ export class SettlementWorker implements RelayerComponent {
       maxGasPrice: config.maxGasPrice,
       baseFee,
     });
+  }
+
+  /** Tells the operator that the relayer waits for a lower base fee, which is usual, once until it settles something. */
+  private logBaseFee({ nextBlock: { baseFee } }: CanonicalL1State, maxBaseFee: bigint): void {
+    if (!this.hasLoggedBaseFee) {
+      this.hasLoggedBaseFee = true;
+      this.deps.log.info(
+        'It is time to settle relay requests, once the L1 base fee is as low as in the cheapest blocks',
+        {
+          maxBaseFee,
+          baseFee,
+        },
+      );
+    }
   }
 }
 

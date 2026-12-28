@@ -8,6 +8,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
 import type { AllowedApps } from './allowed-apps.js';
+import type { BaseFeeHistory } from './base-fee-history.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
   type RelayPayment,
@@ -91,6 +92,8 @@ export type L1RelaySenderDeps = {
   minProfitWei: bigint;
   /** Most that the relayer pays per gas to settle, in wei. */
   maxSettlementGasPrice: bigint;
+  /** Says which base fee the settlement will wait for. */
+  baseFees: Pick<BaseFeeHistory, 'peekLowBaseFee'>;
   /** Unset if nothing limits what the relayer can lose. */
   spendLimit?: RelaySpendLimit;
   /** Checks the transactions that are still in the mempool of L2. Their requests are not executed without this. */
@@ -303,7 +306,8 @@ export class L1RelaySender implements RelaySender {
   }
 
   private estimateSettlement(market: L1FeeMarket, baseFee: bigint): SettlementCost {
-    return estimateSettlementCost(market, baseFee, this.deps.maxSettlementGasPrice);
+    const { baseFees, maxSettlementGasPrice } = this.deps;
+    return estimateSettlementCost(market, { next: baseFee, low: baseFees.peekLowBaseFee() }, maxSettlementGasPrice);
   }
 
   private async getMarket(blockHash: string): Promise<L1FeeMarket> {

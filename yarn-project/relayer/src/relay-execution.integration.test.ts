@@ -85,6 +85,7 @@ import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayScreeningConfig } from './screening-config.js';
+import { ANY_BASE_FEE } from './test/base_fees.js';
 import { burnGasCode } from './test/bytecode.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
@@ -334,6 +335,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
         maxSettlementGasPrice: options.maxSettlementGasPrice ?? 0n,
+        baseFees: ANY_BASE_FEE,
         spendLimit: options.spendLimit,
         metrics: senderMetrics,
         dateProvider,

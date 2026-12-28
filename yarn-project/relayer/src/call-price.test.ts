@@ -44,6 +44,11 @@ describe('estimateRelayPrice', () => {
 
 describe('computeMaxBaseFee', () => {
   const GAS = 300_000n;
+  let lowBaseFee: bigint | undefined;
+
+  beforeEach(() => {
+    lowBaseFee = undefined;
+  });
 
   /** Returns the least that a request can earn with a base fee. */
   const getProfit = (
@@ -67,7 +72,7 @@ describe('computeMaxBaseFee', () => {
   const estimateSettlement = (baseFee: bigint, maxGasPrice: bigint) =>
     estimateSettlementCost(
       { fees: { maxFeePerGas: 0n, maxPriorityFeePerGas: PRIORITY_FEE }, maxFeePerGas: parseGwei('1000') },
-      baseFee,
+      { next: baseFee, low: lowBaseFee },
       maxGasPrice,
     );
 
@@ -105,6 +110,16 @@ describe('computeMaxBaseFee', () => {
     expect(maxBaseFee).toBeLessThan(getMaxBaseFee(onlyTip, 0n));
     expect(getProfit(onlyTip, maxBaseFee, undefined, limit)).toBeGreaterThanOrEqual(0n);
     expect(getProfit(onlyTip, maxBaseFee + 1n, undefined, limit)).toBeLessThan(0n);
+  });
+
+  it.each(['2', '60', '500'])('counts the settlement at the base fee that it waits for, of %s gwei', low => {
+    lowBaseFee = parseGwei(low);
+    const limit = parseGwei('1000');
+    const terms = { ...onlyTip, relayTip: GAS * parseGwei('400') };
+    const minProfit = getProfit(terms, CURRENT / 2n, undefined, limit);
+    const maxBaseFee = getMaxBaseFee(terms, minProfit, limit);
+    expect(getProfit(terms, maxBaseFee, undefined, limit)).toBeGreaterThanOrEqual(minProfit);
+    expect(getProfit(terms, maxBaseFee + 1n, undefined, limit)).toBeLessThan(minProfit);
   });
 
   it('is not below a base fee that is low enough if the operator limits the gas price', () => {

@@ -4,6 +4,7 @@ import { compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
+import type { BaseFeeHistory } from './base-fee-history.js';
 import { computeNetTip } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
 import type { ExpectedProof } from './expected-proofs.js';
@@ -55,6 +56,7 @@ export type ProofPricerDeps = {
   /** Most that the relayer pays per gas to settle and collect, in wei. */
   maxGasPrice: bigint;
   pool: Pick<RelayPublisherPool, 'getFeeMarket'>;
+  baseFees: Pick<BaseFeeHistory, 'peekLowBaseFee'>;
 };
 
 /**
@@ -76,21 +78,21 @@ export class ProofPricer {
     submission: ProofSubmissionCost,
     state: ProofPricingState,
   ): Promise<ProofPrices> {
-    const { maxGasPrice, pool } = this.deps;
+    const { maxGasPrice, pool, baseFees: history } = this.deps;
     const market = await pool.getFeeMarket();
-    const { baseFee } = state.nextBlock;
+    const baseFees = { next: state.nextBlock.baseFee, low: history.peekLowBaseFee() };
     // The vault only pays a tip if it learns of the proof in time, and nothing else is sure to tell it.
     const collectible = submission.recordsProof
       ? await this.findCollectible(
           tips.filter(({ checkpoint }) => checkpoint > provenTip),
-          estimateSettlementCost(market, baseFee, maxGasPrice).cost,
+          estimateSettlementCost(market, baseFees, maxGasPrice).cost,
           state,
         )
       : [];
 
     const fixedCost =
       submission.gasLimit * submission.maxFeePerGas +
-      VAULT_GAS.collect.most * computeSettlementGasPrice(market, baseFee, maxGasPrice);
+      VAULT_GAS.collect.most * computeSettlementGasPrice(market, baseFees, maxGasPrice);
     const getOffer = (toCheckpoint: CheckpointNumber): ProofOffer => {
       const won = collectible.filter(({ checkpoint }) => checkpoint <= toCheckpoint);
       const income = aztecToWei(sumBigint(won.map(({ netAmount }) => netAmount)), state.ethPerFeeAsset);

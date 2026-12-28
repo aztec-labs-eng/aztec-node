@@ -313,7 +313,9 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   },
   relayerSettlementMaxGasPriceGwei: {
     env: 'RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI',
-    description: 'Most to pay per gas to settle requests and to collect what the relayer is owed, in gwei.',
+    description:
+      'Most to pay per gas to settle requests and to collect what the relayer is owed, in gwei, with the priority fee. ' +
+      'It also waits for a base fee as low as in the cheapest 10% of the L1 blocks of the last day.',
     ...floatConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei),
   },
   relayerSettlementMaxAgeS: {

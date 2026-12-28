@@ -128,15 +128,16 @@ export class VaultSender {
   /**
    * Finds an account for some work, without reserving it. If the work goes before new executions, they leave an account
    * for it from then on, also if none is free yet.
-   * @param opts.maxGasPrice - Most to pay per gas, in wei.
-   * @returns `busy` if the work has to wait for an account or for its last transaction, and `expensive` if it has to wait
-   *   for a lower gas price.
+   * @param opts.maxGasPrice - Most to pay per gas with the priority fee, in wei. Also limits a replacement.
+   * @param opts.maxBaseFee - Highest base fee of the next L1 block with which to send it, in wei.
+   * @returns `busy` if the work has to wait for an account or for its last transaction, `expensive` if it has to wait for
+   *   a gas price of at most `maxGasPrice`, and `not-low` if it only has to wait for a base fee of at most `maxBaseFee`.
    */
   public async openSlot(
     task: VaultTask,
     state: CanonicalL1State,
-    { maxGasPrice, priority }: { maxGasPrice: bigint; priority: VaultPriority },
-  ): Promise<VaultSlot | 'busy' | 'expensive'> {
+    { maxGasPrice, maxBaseFee, priority }: { maxGasPrice: bigint; maxBaseFee: bigint; priority: VaultPriority },
+  ): Promise<VaultSlot | 'busy' | 'expensive' | 'not-low'> {
     const { pool, claims } = this.deps;
     if (this.isInFlight(task)) {
       this.forget(task);
@@ -149,9 +150,10 @@ export class VaultSender {
     const market = await pool.getFeeMarket();
     const limit = minBigint(market.maxFeePerGas, maxGasPrice);
     const { baseFee } = state.nextBlock;
-    if (baseFee + market.fees.maxPriorityFeePerGas > limit) {
+    const isExpensive = baseFee + market.fees.maxPriorityFeePerGas > limit;
+    if (isExpensive || baseFee > maxBaseFee) {
       claims.delete(task);
-      return 'expensive';
+      return isExpensive ? 'expensive' : 'not-low';
     }
     const getFees = (account: EthAddress) =>
       computeRelayFees({ ...market, maxFeePerGas: limit }, baseFee, this.getReplaced(account, state));
