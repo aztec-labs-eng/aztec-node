@@ -155,7 +155,7 @@ const journalSchema = z.object({
 export class LiveJournal {
   private constructor(
     private readonly directory: string,
-    private readonly unlock: () => void,
+    private readonly unlock: (() => void) | undefined,
     private state: JournalState,
   ) {}
 
@@ -185,12 +185,13 @@ export class LiveJournal {
   /** Opens a journal. */
   public static async open(directory: string): Promise<LiveJournal> {
     return await this.withLock(directory, async unlock => {
-      const state = await readState(directory);
-      if (!state) {
-        throw new LiveTestError('journal', `There is no journal in ${directory}. Run the setup first.`);
-      }
-      return new LiveJournal(directory, unlock, state);
+      return new LiveJournal(directory, unlock, await readExistingState(directory));
     });
+  }
+
+  /** Opens a journal only to read it, also while another process uses it. What would change it fails. */
+  public static async openToRead(directory: string): Promise<LiveJournal> {
+    return new LiveJournal(directory, undefined, await readExistingState(directory));
   }
 
   private static async withLock(
@@ -208,7 +209,7 @@ export class LiveJournal {
 
   /** Lets another process use the journal. */
   public close(): void {
-    this.unlock();
+    this.unlock?.();
   }
 
   public get config(): LiveConfig {
@@ -282,6 +283,9 @@ export class LiveJournal {
   }
 
   private async write(state: JournalState): Promise<void> {
+    if (!this.unlock) {
+      throw new LiveTestError('journal', 'The journal was opened only to read it, so nothing can be sent.');
+    }
     await writeAtomically(getJournalPath(this.directory), jsonStringify(state, true));
     this.state = state;
   }
@@ -289,6 +293,14 @@ export class LiveJournal {
 
 function getJournalPath(directory: string): string {
   return join(directory, 'journal.json');
+}
+
+async function readExistingState(directory: string): Promise<JournalState> {
+  const state = await readState(directory);
+  if (!state) {
+    throw new LiveTestError('journal', `There is no journal in ${directory}. Run the setup first.`);
+  }
+  return state;
 }
 
 async function readState(directory: string): Promise<JournalState | undefined> {

@@ -38,7 +38,9 @@ import {
   buildRunReport,
   computeLiveFixtures,
   createRun,
+  findOpenRun,
   followRun,
+  getRun,
   mintTestTokens,
   readBalances,
   readRunFacts,
@@ -309,13 +311,16 @@ describeWithAnvil('runs of the live tests', () => {
 
   it('follows a request until its relayer is paid', async () => {
     const run = await start({ scenario: 'vanilla', latencyTip: 5n * AZTEC });
+    expect(findOpenRun(session, 'vanilla')).toEqual(run);
+    expect(findOpenRun(session, 'sweep')).toBeUndefined();
     expect((await makeReport(run)).outcome).toMatchObject({ execution: 'waiting', isSettled: false });
     await prove();
     const execution = await execute(run);
     const settlement = await settle(run);
     const facts = await followRun(session, run, 1);
     expect(facts.settlement?.hash).toBe(settlement);
-    expect(session.journal.runs[0].isOver).toBe(true);
+    expect(findOpenRun(session, 'vanilla')).toBeUndefined();
+    expect(getRun(session, run.requestId.toString())).toEqual({ ...run, isOver: true });
 
     expect((await makeReport(run)).outcome.isCollected).toBe(false);
     const args = [PROVER.toString()] as const;

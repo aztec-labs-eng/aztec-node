@@ -9,7 +9,7 @@ export { type LiveConfig, LiveJournal, type LiveWithdrawal } from './journal.js'
 export { L1Sender, type SpendLimits } from './l1_sender.js';
 export { type OperatorEvent, parseOperatorLogs } from './operator_logs.js';
 export { type RunReport, type RunReportInputs, buildRunReport, runReportSchema } from './report.js';
-export { type LiveRunOptions, createRun, getRequestOperation, sendRequest } from './requests.js';
+export { type LiveRunOptions, createRun, findOpenRun, getRequestOperation, getRun, sendRequest } from './requests.js';
 export {
   LIVE_APPS,
   LIVE_APP_NAMES,

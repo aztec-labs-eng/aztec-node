@@ -118,6 +118,24 @@ export async function createRun(session: LiveSession, options: LiveRunOptions): 
   return run;
 }
 
+/** Returns a run by its ID, or by the one of its request. */
+export function getRun({ journal }: Pick<LiveSession, 'journal'>, id: string): LiveRun {
+  const run = journal.runs.find(({ id: runId, requestId }) => [runId, requestId.toString()].includes(id.toLowerCase()));
+  if (!run) {
+    throw new LiveTestError('refused', `The journal has no run or request ${id}.`);
+  }
+  return run;
+}
+
+/** Returns the last run of a scenario with an app, if it is not over. */
+export function findOpenRun(
+  { journal }: Pick<LiveSession, 'journal'>,
+  scenario: LiveScenario,
+  app: LiveAppName = LIVE_SCENARIOS[scenario],
+): LiveRun | undefined {
+  return journal.runs.findLast(run => run.scenario === scenario && run.app === app && !run.isOver);
+}
+
 /** Sends the L2 transaction with the request of a run, unless a checkpoint has it already. */
 export async function sendRequest(session: LiveSession, run: LiveRun): Promise<MinedTxReceipt> {
   const { node, deployment, l2, journal } = session;

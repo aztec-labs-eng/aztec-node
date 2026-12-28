@@ -20,8 +20,9 @@ import { readdir } from 'fs/promises';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
+import { LiveJournal } from './journal.js';
 import { type LiveSession, type LiveSessionOptions, openLiveSession } from './session.js';
-import { setUpLiveTest } from './setup.js';
+import { assertReady, setUpLiveTest } from './setup.js';
 import { makeTemporaryDirectory } from './test/config.js';
 import { FakeL2 } from './test/fake_l2.js';
 
@@ -180,6 +181,21 @@ describe('setup of a live test', () => {
     const attempts = session!.journal.operations.flatMap(([, operation]) => operation.attempts as unknown[]);
     expect(attempts).toHaveLength(session!.journal.operations.length);
     expect(stops.size).toBe(2 * attempts.length);
+  });
+
+  it('can be read while another process uses it, without sending anything', async () => {
+    await run();
+    const [nonce, effects] = [await getNonce(), [...l2.effects]];
+    await using _writer = await LiveJournal.open(directory.path).then(journal => ({
+      [Symbol.asyncDispose]: () => Promise.resolve(journal.close()),
+    }));
+    const reader = await openLiveSession({ ...options, setup: undefined, isReadOnly: true });
+    await assertReady(reader);
+    await expect(setUpLiveTest(reader, { ...DEPOSITS, round: 1 })).rejects.toThrow('opened only to read it');
+    await reader.close();
+    expect(await getNonce()).toBe(nonce);
+    expect(l2.effects).toEqual(effects);
+    expect(await readdir(directory.path)).toContain('lock');
   });
 
   it('goes on if somebody else delivers the messages first', async () => {

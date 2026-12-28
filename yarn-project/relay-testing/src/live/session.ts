@@ -46,7 +46,9 @@ export type LiveSessionOptions = SpendLimits &
     account: AztecAddress;
     /** Creates the journal with these values if there is none. Without them, there has to be one. */
     setup?: LiveSetupParams;
-    /** Whether it can be L1 mainnet. Then both limits are required. */
+    /** Sends nothing, and works while another process uses the journal. */
+    isReadOnly?: boolean;
+    /** Whether it can send to L1 mainnet. Then both limits are required. */
     isMainnetAllowed?: boolean;
     registry?: EthAddress;
     protocol?: RollupProtocol;
@@ -87,7 +89,7 @@ const DEFAULT_POLLING: PollOptions = { timeoutS: 30 * 60, pollingIntervalS: 5 };
  * right, and sends again what an earlier process left halfway. Sends nothing else.
  */
 export async function openLiveSession(options: LiveSessionOptions): Promise<LiveSession> {
-  const { client, node, manifest, directory, openWallet, account, setup, log } = options;
+  const { client, node, manifest, directory, openWallet, account, setup, isReadOnly = false, log } = options;
   await assertTestNetwork(options);
 
   const polling = {
@@ -104,9 +106,11 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     l1Account: EthAddress.fromString(client.account.address),
     l2Account: account,
   };
-  const journal = setup
-    ? await LiveJournal.create(directory, { ...identity, ...setup })
-    : await LiveJournal.open(directory);
+  const journal = isReadOnly
+    ? await LiveJournal.openToRead(directory)
+    : setup
+      ? await LiveJournal.create(directory, { ...identity, ...setup })
+      : await LiveJournal.open(directory);
   const resources = new AsyncDisposableStack();
   resources.defer(() => journal.close());
   try {
@@ -120,8 +124,10 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const fixtures = await computeLiveFixtures(journal.config);
     await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContractArtifact);
     await registerFixtures(wallet, fixtures);
-    await l1.recover();
-    await l2.recover();
+    if (!isReadOnly) {
+      await l1.recover();
+      await l2.recover();
+    }
     return {
       client,
       node,
@@ -149,12 +155,12 @@ export function getL2Contract({ wallet }: Pick<LiveSession, 'wallet'>, { instanc
 }
 
 async function assertTestNetwork(options: LiveSessionOptions): Promise<void> {
-  const { client, node, manifest, isMainnetAllowed, maxEth, maxAztec, registry, protocol } = options;
+  const { client, node, manifest, isReadOnly, isMainnetAllowed, maxEth, maxAztec, registry, protocol } = options;
   const { factoryKind, vault, l1ChainId } = manifest;
   if (factoryKind !== 'development' || RELAY_DEPLOYMENTS.some(known => known.vault.equals(vault))) {
     throw new LiveTestError('refused', `The deployment of vault ${vault} is for real use, so tests cannot use it.`);
   }
-  if (l1ChainId === MAINNET_CHAIN_ID) {
+  if (l1ChainId === MAINNET_CHAIN_ID && !isReadOnly) {
     if (!isMainnetAllowed) {
       throw new LiveTestError('refused', 'The deployment is on L1 mainnet. Say explicitly that this can use it.');
     }
