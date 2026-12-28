@@ -1,4 +1,5 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
+import type { SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ExitPlanner, IL1BundleStore, PlannedBundle, PlannedProof } from '@aztec-labs/ethereum/private-bundles';
 import { FakeBundleBuilder, type ReceivedBundle, signBundleTransaction } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
@@ -16,7 +17,7 @@ import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { type Hex, keccak256, parseEther } from 'viem';
+import { type Hex, type TransactionSerializable, keccak256, parseEther } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -270,6 +271,26 @@ describe('private attempts of proofs', () => {
       await expect(outcome).resolves.toEqual('published');
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
     });
+  });
+
+  it('does not send the proof again if its receipt cannot be read once it is mined', async () => {
+    // The first read is the one that finds out that it is mined.
+    const read = new Set<Hex>();
+    const getTransactionReceipt: ViemPublicClient['getTransactionReceipt'] = async args => {
+      const receipt = await client.getTransactionReceipt(args);
+      if (read.has(args.hash)) {
+        throw new Error('No connection');
+      }
+      read.add(args.hash);
+      return receipt;
+    };
+    await startNode({ client: { ...client, getTransactionReceipt } });
+    const { outcome } = await submit();
+    await builder.mineHonestly(await waitForBundle());
+    await expect(outcome).resolves.not.toEqual('failed');
+    await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+    await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
   });
 
   describe('when there is no attempt', () => {
@@ -968,15 +989,40 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
     });
 
+    it('sends the proof to the rollup if the forwarder was gone when the bundle was mined', async () => {
+      await startNode();
+      const { outcome } = await submit();
+      const [transaction] = (await waitForBundle()).txs;
+      await removeForwarder();
+      await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+      const { to, nonce } = await waitForOrdinary();
+      expect(EthAddress.fromString(to!)).toEqual(chain.rollupAddress);
+      expect(Number(nonce)).toEqual(1);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
     describe('for a discretionary proof', () => {
       let costs: ProofSubmissionCost[];
+      let signed: TransactionSerializable[];
 
       beforeEach(async () => {
         costs = [];
+        signed = [];
         keys.push(generatePrivateKey());
         await fund();
         await startNode();
+        for (const account of node!.accounts) {
+          const sign: SigningCallback = Reflect.get(account, 'signer');
+          Reflect.set(account, 'signer', (transaction: TransactionSerializable, address: EthAddress) => {
+            signed.push(transaction);
+            return sign(transaction, address);
+          });
+        }
       });
+
+      const getSignedTargets = () => signed.map(({ to }) => EthAddress.fromString(to!));
 
       /** Submits a proof that is only wanted if it is recorded. */
       const submitDiscretionary = () =>
@@ -1001,6 +1047,7 @@ describe('private attempts of proofs', () => {
         expect(planner.planned).toEqual([]);
         expect(builder.requests).toEqual([]);
         await expectNothingSent();
+        expect(signed).toEqual([]);
 
         prover = EthAddress.random();
         const { outcome } = await submit();
@@ -1019,6 +1066,17 @@ describe('private attempts of proofs', () => {
         expect(costs[1].recordsProof).toBe(false);
         await expectNothingSent();
         await expect(getStatus(transaction)).resolves.toBeUndefined();
+        expect(getSignedTargets()).toEqual([forwarder]);
+      });
+
+      it('is not sent again if the forwarder was gone when the bundle was mined', async () => {
+        const { outcome } = await submitDiscretionary();
+        const [transaction] = (await waitForBundle()).txs;
+        await removeForwarder();
+        await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+        await expect(outcome).resolves.toEqual('failed');
+        await expectNothingSent();
+        expect(getSignedTargets()).toEqual([forwarder]);
       });
     });
   });

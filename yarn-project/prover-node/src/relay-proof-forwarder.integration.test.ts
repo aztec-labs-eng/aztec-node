@@ -354,6 +354,40 @@ describe('relay proof forwarder', () => {
     });
   });
 
+  describe('if an L1 reorg takes it back once a proof is on its way', () => {
+    const removeOnceSent = async () => {
+      await waitForPending();
+      await cheatCodes.etch(forwarder, '0x');
+      await cheatCodes.evmMine();
+    };
+
+    beforeEach(async () => {
+      await startFactory({ vault });
+      await cheatCodes.setAutomine(false, { silent: true });
+    });
+
+    it('sends the proof to the rollup', async () => {
+      const result = submit();
+      await removeOnceSent();
+      await waitForPending();
+      await cheatCodes.evmMine();
+      await expect(result).resolves.toEqual('published');
+      const sent = await getSent();
+      expect(sent.map(({ to }) => EthAddress.fromString(to!))).toEqual([forwarder, rollupAddress]);
+      await expect(rollup.getProvenCheckpointNumber()).resolves.toEqual(CheckpointNumber(CHECKPOINTS));
+    });
+
+    it('does not send a discretionary proof again', async () => {
+      const publisher = await factory!.create();
+      const discretionary = { approveCost: () => Promise.resolve(true), isAbandoned: () => false };
+      const result = publisher.submitEpochProof({ ...(await makeProof()), discretionary });
+      await removeOnceSent();
+      await expect(result).resolves.toEqual('failed');
+      await expect(getSent()).resolves.toHaveLength(1);
+      await expect(getPending()).resolves.toEqual([]);
+    });
+  });
+
   describe('when the vault does not know about a proof', () => {
     /** Checks that neither more L1 blocks nor a restart make the prover send anything else. */
     const expectNothingElseSent = async () => {
@@ -487,6 +521,15 @@ describe('relay proof forwarder', () => {
       expect(getErrors()).toContain('Rollup__InvalidProof');
       expect(getAll()).not.toContain(toFunctionSelector(getAbiItem({ abi: RollupAbi, name: 'submitEpochRootProof' })));
     });
+
+    it('says that a proof was not recorded, also if the statistics of its transaction cannot be read', async () => {
+      await startFactory({ forwarder, vault });
+      await cheatCodes.etch(vault, BURN_GAS);
+      const publisher = await makePublisher();
+      jest.spyOn(l1TxUtils, 'getTransactionStats').mockRejectedValue(new Error('Not found'));
+      await expect(publisher.submitEpochProof(await makeProof())).resolves.toEqual('published');
+      expect(format(log.warn.mock.calls)).toContain('the relay vault did not record it');
+    });
   });
 
   describe('with other configurations', () => {
@@ -548,12 +591,22 @@ describe('relay proof forwarder', () => {
       await expectPublished(rollupAddress);
     });
 
-    it('sends the proof to the submission target if there is one, whatever it does', async () => {
+    it('sends the proof to the rollup after a submission target that did not submit it', async () => {
       const target = EthAddress.random();
       await cheatCodes.etch(target, DO_NOTHING);
       await startFactory({ target, forwarder, vault });
       await expect(submit()).resolves.toEqual('published');
-      await expect(getTarget()).resolves.toEqual(target);
+      const sent = await getSent();
+      expect(sent.map(({ to }) => EthAddress.fromString(to!))).toEqual([target, rollupAddress]);
+      await expect(rollup.getProvenCheckpointNumber()).resolves.toEqual(CheckpointNumber(CHECKPOINTS));
+    });
+
+    it('sends the proof through a submission target that submits it', async () => {
+      const target = EthAddress.random();
+      await cheatCodes.etch(target, await cheatCodes.getBytecode(forwarder));
+      await startFactory({ target });
+      await expect(submit()).resolves.toEqual('published');
+      await expectPublished(target);
     });
 
     it('does not send the proof anywhere else if the submission target rejects it', async () => {

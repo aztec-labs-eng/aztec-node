@@ -15,7 +15,7 @@ import {
 } from '@aztec-labs/ethereum/l1-tx-utils';
 import { describeErrorWithoutUrls, getNestedErrorData, tryDecodeRevertReason } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { areArraysEqual } from '@aztec-labs/foundation/collection';
+import { areArraysEqual, pick } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
@@ -27,7 +27,6 @@ import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-clie
 import type { DiscretionaryProofRequest } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
-import type { L1PublishProofStats } from '@aztec-labs/stdlib/stats';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import {
   type Hex,
@@ -39,7 +38,12 @@ import {
   parseEventLogs,
 } from 'viem';
 
-import { type EstimatedSubmitProofStats, ProverNodePublisherMetrics } from './metrics.js';
+import {
+  type CalldataStats,
+  type EstimatedSubmitProofStats,
+  ProverNodePublisherMetrics,
+  type PublishedProofStats,
+} from './metrics.js';
 import type { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 
 /** Arguments to the submitEpochProof method of the rollup contract */
@@ -61,6 +65,9 @@ export type L1SubmitEpochProofArgs = {
  * replace it.
  */
 export type SubmitEpochProofResult = 'published' | 'already-submitted' | 'failed';
+
+/** What became of the transaction of a proof. `'without-proof'` means that it succeeded, but the rollup has no proof. */
+export type MinedProofOutcome = 'published' | 'failed' | 'without-proof';
 
 /** Decides on the L1 costs of a proof that the prover does not have to send. */
 export type DiscretionarySubmission = Pick<DiscretionaryProofRequest, 'approveCost'> & {
@@ -173,7 +180,34 @@ export class ProverNodePublisher {
     // Validate epoch proof range and hashes are correct before submitting
     const provenPrefixLength = await this.validateEpochProofSubmission(args);
 
-    let route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
+    const route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
+    const outcome = await this.sendAndFinishEpochProof(args, provenPrefixLength, route, timer);
+    if (outcome !== 'without-proof') {
+      return outcome;
+    }
+    if (args.discretionary) {
+      return 'failed';
+    }
+    // The transaction without the proof is mined, so another one cannot land together with it.
+    if (await this.isAlreadySubmitted(args)) {
+      return 'already-submitted';
+    }
+    const direct = { to: this.rollupContract.address, recordsProof: false };
+    const newPrefixLength = await this.validateEpochProofSubmission(args);
+    const directOutcome = await this.sendAndFinishEpochProof(args, newPrefixLength, direct, timer);
+    return directOutcome === 'without-proof' ? 'failed' : directOutcome;
+  }
+
+  /** Sends a proof, again if it runs out of gas, until a transaction is mined or cannot be. */
+  private async sendAndFinishEpochProof(
+    args: EpochProofSubmission,
+    provenPrefixLength: number,
+    initialRoute: SubmissionRoute,
+    timer: Timer,
+  ): Promise<MinedProofOutcome> {
+    const { epochNumber, fromCheckpoint, toCheckpoint } = args;
+    const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
+    let route = initialRoute;
     let sent = await this.sendSubmitEpochProofTx(args, provenPrefixLength, route);
     for (let attempt = 1; sent?.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS; attempt++) {
       const retryRoute = await this.selectOutOfGasRetryRoute(args, provenPrefixLength, route, sent.gasLimit, ctx);
@@ -196,16 +230,12 @@ export class ProverNodePublisher {
       this.log.error(`Failed to mine submitEpochProof tx`, undefined, ctx);
       return 'failed';
     }
-    const txReceipt = sent.receipt;
-
-    // Tx was mined successfully
-    if (txReceipt.status === 'success') {
-      await this.recordPublished(txReceipt, route, timer.ms(), ctx);
-      return 'published';
+    const { receipt } = sent;
+    if (receipt.status === 'success') {
+      return await this.finishSuccessfulTx(args, receipt, route, timer.ms(), ctx);
     }
-
     this.metrics.recordFailedTx();
-    this.log.error(`Rollup submitEpochProof tx reverted ${txReceipt.transactionHash}`, undefined, ctx);
+    this.log.error(`Rollup submitEpochProof tx reverted ${receipt.transactionHash}`, undefined, ctx);
     return 'failed';
   }
 
@@ -228,44 +258,91 @@ export class ProverNodePublisher {
     };
   }
 
-  /** Does what {@link submitEpochProof} does after its transaction is mined, for one that went through a private channel. */
+  /**
+   * Does what {@link submitEpochProof} does after its transaction is mined, for one that went through a private channel.
+   * Never sends another one.
+   */
   public async finishPreparedEpochProof(
+    args: EpochProofSubmission,
     { to, gasLimit, recordsProof }: PreparedEpochProof,
     receipt: TransactionReceipt,
     durationMs: number,
     ctx: object,
-  ): Promise<SubmitEpochProofResult> {
+  ): Promise<MinedProofOutcome> {
     this.onGasLimit?.(gasLimit, recordsProof);
     if (receipt.status === 'success') {
-      await this.recordPublished(receipt, { to, recordsProof }, durationMs, ctx);
-      return 'published';
+      return await this.finishSuccessfulTx(args, receipt, { to, recordsProof }, durationMs, ctx);
     }
     this.metrics.recordFailedTx();
     this.log.warn(`Rollup submitEpochProof tx from a private channel reverted ${receipt.transactionHash}`, ctx);
     return 'failed';
   }
 
-  private async recordPublished(
+  private async finishSuccessfulTx(
+    args: EpochProofSubmission,
     receipt: TransactionReceipt,
     route: SubmissionRoute,
     durationMs: number,
     ctx: object,
-  ): Promise<void> {
-    const tx = await this.l1TxUtils.getTransactionStats(receipt.transactionHash);
-    const stats: L1PublishProofStats = {
+  ): Promise<'published' | 'without-proof'> {
+    const { transactionHash } = receipt;
+    if (!this.hasProof(receipt, args)) {
+      this.metrics.recordFailedTx();
+      this.log.error(
+        `No proof in the rollup after transaction ${transactionHash} to ${route.to} succeeded`,
+        undefined,
+        {
+          ...ctx,
+          to: route.to,
+          txHash: transactionHash,
+        },
+      );
+      return 'without-proof';
+    }
+    this.warnIfNotRecorded(receipt, route, ctx);
+    const calldata = await this.readCalldataStats(transactionHash);
+    const stats: PublishedProofStats = {
       gasPrice: receipt.effectiveGasPrice,
       gasUsed: receipt.gasUsed,
-      transactionHash: receipt.transactionHash,
-      calldataGas: tx!.calldataGas,
-      calldataSize: tx!.calldataSize,
-      sender: tx!.sender,
+      transactionHash,
+      ...calldata,
+      sender: receipt.from,
       blobDataGas: 0n,
       blobGasUsed: 0n,
       eventName: 'proof-published-to-l1',
     };
     this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx, to: route.to });
     this.metrics.recordSubmitProof(durationMs, stats);
-    this.warnIfNotRecorded(receipt, route, ctx);
+    return 'published';
+  }
+
+  /**
+   * Returns whether the rollup says that it accepted the proof. A transaction can succeed without that, e.g. if an L1 reorg
+   * took back the contract that it was sent to.
+   */
+  private hasProof({ logs }: TransactionReceipt, { toCheckpoint, publicInputs }: EpochProofSubmission): boolean {
+    const proverId = EthAddress.fromField(publicInputs.constants.proverId).toString();
+    return (
+      parseEventLogs({
+        abi: RollupAbi,
+        eventName: 'L2ProofVerified',
+        args: { checkpointNumber: BigInt(toCheckpoint), proverId },
+        logs: logs.filter(log => isAddressEqual(log.address, this.rollupContract.address)),
+      }).length > 0
+    );
+  }
+
+  /** The L1 node can lack the transaction for a while after it has the receipt. */
+  private async readCalldataStats(txHash: Hex): Promise<CalldataStats> {
+    try {
+      const stats = await this.l1TxUtils.getTransactionStats(txHash);
+      return stats ? pick(stats, 'calldataGas', 'calldataSize') : {};
+    } catch (err) {
+      this.log.verbose(`Cannot read the calldata of proof transaction ${txHash}`, {
+        reason: describeErrorWithoutUrls(err),
+      });
+      return {};
+    }
   }
 
   /** Returns whether L1 already has a proof of this prover that makes this one useless. */

@@ -735,6 +735,9 @@ export class ProofPublishingService {
     if (signal.aborted) {
       throw new L1TxNotApprovedError(result.type === 'missed');
     }
+    if (result.type === 'missed' && result.reason === 'without-proof') {
+      return 'failed';
+    }
     return undefined;
   }
 

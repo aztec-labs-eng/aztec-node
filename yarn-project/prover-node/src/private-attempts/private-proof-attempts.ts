@@ -19,11 +19,12 @@ import { maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
+import { makeBackoff, retry } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import type { Block } from 'viem';
+import type { Block, TransactionReceipt } from 'viem';
 
 import { PrivateProofAttemptMetrics } from '../metrics.js';
 import type { EpochProofSubmission, ProverNodePublisher } from '../prover-node-publisher.js';
@@ -49,6 +50,9 @@ export const MIN_ORDINARY_TIME_MS = 5 * 60_000;
 const POLL_INTERVAL_MS = 4_000;
 const ATTEMPT_POLL_INTERVAL_MS = 500;
 
+/** Backoff to read the receipt of a transaction that is mined. */
+const RECEIPT_RETRY_BACKOFF_S = [0.5, 1];
+
 /** Fee margin over the replacement of a private transaction, in hundredths, for the balance of its account. */
 const REPLACEMENT_FEE_MARGIN = 125n;
 
@@ -58,8 +62,11 @@ export type PrivateProofResult =
   | { type: 'published' | 'already-submitted'; attemptId?: string }
   /** Nothing was signed. The obligation may still have its attempt. */
   | { type: 'not-sent'; reason: string }
-  /** It was signed, and is not on L1. */
-  | { type: 'missed'; reason: 'refused' | 'not-included' | 'reverted' | 'abandoned' | 'not-recorded' };
+  /** It was signed, and L1 does not have the proof, or it is not known. */
+  | {
+      type: 'missed';
+      reason: 'refused' | 'not-included' | 'reverted' | 'without-proof' | 'unconfirmed' | 'abandoned' | 'not-recorded';
+    };
 
 /** The proof to offer. */
 export type PrivateProofRequest = {
@@ -352,13 +359,27 @@ export class PrivateProofAttempts {
     if (state?.type !== 'mined') {
       return { type: 'missed', reason: signal.aborted ? 'abandoned' : 'not-included' };
     }
+    let receipt: TransactionReceipt;
     try {
-      const receipt = await client.getTransactionReceipt({ hash });
-      await publisher.finishPreparedEpochProof(prepared, receipt, timer.ms(), context);
+      receipt = await retry(
+        () => client.getTransactionReceipt({ hash }),
+        'Reading the receipt of a private proof',
+        makeBackoff(RECEIPT_RETRY_BACKOFF_S),
+        this.log,
+        true,
+      );
     } catch (err) {
-      this.log.warn(`Cannot read what a private proof cost: ${describeErrorWithoutUrls(err)}`, { ...context, hash });
+      this.log.warn(`Cannot read the receipt of a private proof: ${describeErrorWithoutUrls(err)}`, {
+        ...context,
+        hash,
+      });
+      return { type: 'missed', reason: state.status === 'success' ? 'unconfirmed' : 'reverted' };
     }
-    return state.status === 'success' ? { type: 'published', attemptId: id } : { type: 'missed', reason: 'reverted' };
+    const outcome = await publisher.finishPreparedEpochProof(submission, prepared, receipt, timer.ms(), context);
+    if (outcome === 'published') {
+      return { type: 'published', attemptId: id };
+    }
+    return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
   }
 
   /** Returns the exits of the planner, or none if it fails, takes too long, or nobody waits for it any more. */
