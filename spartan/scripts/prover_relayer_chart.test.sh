@@ -53,6 +53,14 @@ node:
       partialProofs: { enabled: true, minProfitWei: "2000" }
 YAML
 
+# The mnemonic in a Secret that the chart does not make.
+cat > "$work/existing-secret.yaml" <<'YAML'
+node:
+  node:
+    envFrom: { secrets: [{ name: prover-keys }] }
+    secret: { envEnabled: false, mnemonic: null, mnemonicSecretName: prover-keys }
+YAML
+
 # A prover whose tips a relayer in another node collects.
 cat > "$work/vault.yaml" <<'YAML'
 node:
@@ -175,6 +183,8 @@ expect_node "a Secret cannot turn on the scheduler next to the sidecar" '.explic
   scheduler sidecar <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { partialProofs: { enabled: false } } } }'
 expect_node "the relayer signs where the prover does" '.relayerSetup.env | any(.name == "WEB3_SIGNER_URL" and .value == "http://signer.invalid:9000")' \
   scheduler <<< '{ global: { aztecEnv: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } }, node: { node: { env: { WEB3_SIGNER_URL: null } } } }'
+expect_node "the mnemonic comes from a Secret that already exists" \
+  '.relayerSetup.env | any(.name == "MNEMONIC" and .valueFrom.secretKeyRef.name == "prover-keys")' scheduler existing-secret <<< '{}'
 
 expect_failure "sidecar and scheduler" "Set oxideSidecar.enabled to false to use the scheduler of the node" scheduler sidecar <<< '{}'
 expect_failure "sidecar and scheduler, with the relayer off" "oxideSidecar.enabled and relayer.partialProofs.enabled are both true" \
@@ -214,6 +224,12 @@ expect_failure "account of the prover ID" "include that of the prover ID, 7999" 
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 7998 } } }'
 expect_failure "private route without a secret" "Add the name of that Secret to node.envFrom.secrets" \
   scheduler <<< 'node: { node: { relayer: { executionRoute: private } } }'
+expect_failure "no mnemonic" "relayer requires a mnemonic, to derive its L1 accounts" \
+  scheduler <<< 'node: { node: { secret: { mnemonic: null } } }'
+expect_failure "mnemonic in the values and in a Secret" "Remove one of them" \
+  scheduler existing-secret <<< 'node: { node: { secret: { mnemonic: "test test test test test test test test test test test junk" } } }'
+expect_failure "Secret with the mnemonic that the prover node does not get" "Add prover-keys to node.envFrom.secrets" \
+  scheduler existing-secret <<< 'node: { node: { envFrom: { secrets: [] } } }'
 expect_failure "early executions without a limit" "Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block" } } } }'
 expect_node "early executions with a limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_IN_FLIGHT_WEI == "1000"' \

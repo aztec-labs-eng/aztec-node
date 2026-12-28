@@ -73,8 +73,19 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if not .Values.node.configMap.envEnabled -}}
 {{- fail "relayer requires node.configMap.envEnabled, since its settings are in that ConfigMap" -}}
 {{- end -}}
-{{- if not (and .Values.node.secret.envEnabled .Values.node.secret.mnemonic) -}}
-{{- fail "relayer requires node.secret.envEnabled and node.secret.mnemonic, to derive its L1 accounts" -}}
+{{- $mnemonicSecret := .Values.node.secret.mnemonicSecretName -}}
+{{- if and $mnemonicSecret .Values.node.secret.mnemonic -}}
+{{- fail "node.secret.mnemonic and node.secret.mnemonicSecretName are both set, so it is not clear where the L1 accounts come from. Remove one of them" -}}
+{{- else if $mnemonicSecret -}}
+{{- $isInEnv := false -}}
+{{- range .Values.node.envFrom.secrets -}}
+{{- if eq (toString .name) $mnemonicSecret -}}{{- $isInEnv = true -}}{{- end -}}
+{{- end -}}
+{{- if not $isInEnv -}}
+{{- fail (printf "the prover node also needs the mnemonic in node.secret.mnemonicSecretName, for its own accounts. Add %s to node.envFrom.secrets" $mnemonicSecret) -}}
+{{- end -}}
+{{- else if not (and .Values.node.secret.envEnabled .Values.node.secret.mnemonic) -}}
+{{- fail "relayer requires a mnemonic, to derive its L1 accounts. Set node.secret.mnemonic with node.secret.envEnabled, or node.secret.mnemonicSecretName" -}}
 {{- end -}}
 {{- if kindIs "invalid" $scheduler -}}
 {{- fail "relayer.partialProofs.enabled is required with the relayer. Set it to true to prove part of an epoch when tips pay for it, or to false to only prove whole epochs" -}}
@@ -187,7 +198,7 @@ Writes the L1 accounts of the relayer to the keystore directory that the prover 
     - name: MNEMONIC
       valueFrom:
         secretKeyRef:
-          name: {{ include "chart.fullname" . }}-env
+          name: {{ .Values.node.secret.mnemonicSecretName | default (printf "%s-env" (include "chart.fullname" .)) }}
           key: MNEMONIC
     - name: RELAYER_KEY_INDEX_START
       value: {{ $r.publisherKeyIndexStart | quote }}

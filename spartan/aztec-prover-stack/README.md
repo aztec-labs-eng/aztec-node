@@ -33,7 +33,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 
 Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it.
 
-The L1 accounts come from the mnemonic of the prover node. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
+The L1 accounts come from the mnemonic of the prover node. To keep it out of the values, and so out of the Helm release and of the Terraform state, set the name of a Kubernetes Secret that has it as `MNEMONIC` in `node.node.secret.mnemonicSecretName`, add that Secret to `node.node.envFrom.secrets`, and set `node.node.secret.envEnabled` to `false`. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
 
 The scheduler also needs `PUBLISHERS_PER_PROVER` to be 2 or more, since one account always stays free for the proofs of whole epochs.
 

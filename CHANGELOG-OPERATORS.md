@@ -107,6 +107,8 @@ The Helm chart of the prover can now turn on the relayer of the prover node and 
 
 The scheduler of the relayer replaces the Oxide sidecar, which still works and will be removed in a later release. **Only one of them can be on**: the chart does not render with both, nor with the scheduler and `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`. It also rejects `RELAYER_*` variables in `node.node.env` and `global.aztecEnv`, since it does not check them there.
 
+The mnemonic can also come from a Kubernetes Secret that already exists, with its name in `node.node.secret.mnemonicSecretName`, so that it is not in the values of the release.
+
 **Migration**: none unless you use `node.node.oxideSidecar` or set `RELAYER_*` variables in `node.node.env` or `global.aztecEnv` of this chart. Move those variables to `node.node.relayer`. To replace the sidecar, turn it off and set `node.node.relayer` in the same change, once your network has a relay vault. The pending jobs of the sidecar are not migrated. The [README of the chart](./spartan/aztec-prover-stack/README.md#switch-from-the-oxide-sidecar-to-the-scheduler) has the steps.
 
 ### `RELAYER_PARTIAL_PROOFS_ENABLED` proves part of an epoch when latency tips pay for it
