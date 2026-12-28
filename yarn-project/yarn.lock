@@ -2133,6 +2133,7 @@ __metadata:
     "@aztec-labs/prover-node": "workspace:^"
     "@aztec-labs/relay-deployment": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
+    "@aztec-labs/relay-testing": "workspace:^"
     "@aztec-labs/stdlib": "workspace:^"
     "@aztec-labs/telemetry-client": "workspace:^"
     "@jest/globals": "npm:^30.0.0"

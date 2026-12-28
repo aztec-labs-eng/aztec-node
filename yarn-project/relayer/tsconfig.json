@@ -47,6 +47,9 @@
     },
     {
       "path": "../prover-node"
+    },
+    {
+      "path": "../relay-testing"
     }
   ],
   "include": ["src"]
