@@ -7,6 +7,7 @@ import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { type LookupInputs, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, EarlyLookupTiming, FoundArgs } from './args-handler.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import { HttpHandler } from './http-handler.js';
@@ -49,6 +50,8 @@ type LookupOutcome = { inputsHash: string; found: FoundArgs; endsAt: number };
  * They only use places that nobody else needs, and lose them as soon as somebody does.
  */
 export class ArgsLookups {
+  /** The hosts that the operator allows, for whoever wants to leave out a request before its lookup. */
+  public readonly allowedHosts: AllowedHosts;
   private readonly running = new Map<string, RunningLookup>();
   private readonly hasEarlyLookups: boolean;
   private readonly outcomes: LruMap<string, LookupOutcome>;
@@ -58,12 +61,17 @@ export class ArgsLookups {
   /**
    * @param handlers - By the type of the payloads that each one handles.
    * @param opts.hasEarlyLookups - Whether to leave some places for the results of early lookups.
+   * @param opts.allowedHosts - The same ones as the client of the handlers has, which is what enforces them.
    */
   constructor(
     private readonly handlers: Partial<Record<number, ArgsHandler>>,
     private readonly dateProvider = new DateProvider(),
-    { hasEarlyLookups = false }: { hasEarlyLookups?: boolean } = {},
+    {
+      hasEarlyLookups = false,
+      allowedHosts = AllowedHosts.ALL,
+    }: { hasEarlyLookups?: boolean; allowedHosts?: AllowedHosts } = {},
   ) {
+    this.allowedHosts = allowedHosts;
     this.hasEarlyLookups = hasEarlyLookups;
     this.outcomes = new LruMap(MAX_RESULTS - (hasEarlyLookups ? MAX_EARLY_RESULTS : 0));
   }
@@ -354,7 +362,7 @@ export function createArgsLookups(
     [RelayPayloadType.OXIDE_WITHDRAWAL]:
       client && oxide ? new OxideHandler({ ...deps, client, config: oxide }) : undefined,
   };
-  return new ArgsLookups(handlers, deps.dateProvider, deps);
+  return new ArgsLookups(handlers, deps.dateProvider, { hasEarlyLookups: deps.hasEarlyLookups, allowedHosts });
 }
 
 function hashInputs(inputs: LookupInputs): string {

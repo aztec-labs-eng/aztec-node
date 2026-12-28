@@ -1,4 +1,5 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
+import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -212,6 +213,15 @@ export class TestOperator {
   /** Prepares the exits that go right after a proof. */
   public get exitPlanner(): RelayExitPlanner {
     return this.getRelayer().exitPlanner!;
+  }
+
+  /** Returns the exits for a bundle in the next L1 block, with a proof of all the L2 chain. */
+  public async planExits(): Promise<SignedBundleTransaction[]> {
+    const { l1, chain } = this.network;
+    const { number, hash, timestamp } = await l1.publicClient.getBlock();
+    const target = { number: number + 1n, timestamp: timestamp + BigInt(SLOT_S), parent: { number, hash } };
+    const proof = chain.makeProofTransaction(l1.contracts);
+    return this.exitPlanner.planExits(proof, { id: 'bundle', provider: 'test', target }, new AbortController().signal);
   }
 
   /** Starts the relayer with what it has on disk, and lets it read the L2 chain. */

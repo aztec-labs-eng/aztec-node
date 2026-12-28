@@ -337,7 +337,7 @@ With `RELAYER_ALLOWED_HTTP_HOSTS`, the requests only go to the hosts in the list
 
 - **Names are exact.** `example.com` does not allow `api.example.com`, and there are no wildcards. Upper case, a dot at the end and the two forms of an international name do not matter.
 - **An entry is only a name.** The node does not start with an empty list, nor with an IP address, a scheme, a port, a path or a name without a dot.
-- **A URL that points to another host is refused, not changed.** A request to a server that is not in the list is left until a restart, which tries it again if the list has the host by then. A resolver can name other gateways in a later block, so it is called again as after any [failure of its gateways](#arguments-from-elsewhere).
+- **A URL that points to another host is refused, not changed.** A request that names such a server itself, for HTTP or for Oxide, is left out before it takes a turn, a wait for a proof, a place for a lookup or one among the exits of a bundle, and a restart with another list executes it. It can still be settled. The gateways of a resolver are only known when it is called: it can name other gateways in a later block, so it is called again as after any [failure of its gateways](#arguments-from-elsewhere).
 - **It limits names, not who is behind them.** Whoever controls the DNS of a name in the list still decides where it leads, within the public Internet.
 
 ## Screening

@@ -33,7 +33,8 @@ import { setImmediate } from 'timers/promises';
 import type { Hex } from 'viem';
 
 import { AllowedApps } from './allowed-apps.js';
-import type { ArgsHandler, ArgsLookup, FoundArgs } from './args-handler.js';
+import { AllowedHosts } from './allowed-hosts.js';
+import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups } from './args-lookups.js';
 import { type RelayCall, RelayCallAssembler } from './call-assembler.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
@@ -83,6 +84,8 @@ describe('RelayWorker', () => {
   let telemetry: InMemoryMetrics;
   let stopped: (() => Promise<void>)[];
   let argsHandler: FakeArgsHandler;
+  let handledTypes: RelayPayloadType[];
+  let allowedHosts: AllowedHosts;
   /** The relayer screens its calls if a test sets it before it starts. */
   let screen: RelayCallScreener['screen'] | undefined;
 
@@ -129,8 +132,8 @@ describe('RelayWorker', () => {
       ...deployment,
       rollupAddress: l1.contracts.rollup,
     });
-    const handlers = { [RelayPayloadType.L1_RESOLVER]: argsHandler };
-    lookups = new ArgsLookups(handlers, dateProvider, { hasEarlyLookups: true });
+    const handlers = Object.fromEntries(handledTypes.map(type => [type, argsHandler]));
+    lookups = new ArgsLookups(handlers, dateProvider, { hasEarlyLookups: true, allowedHosts });
     worker = new RelayWorker({
       tracker,
       reservations,
@@ -166,6 +169,8 @@ describe('RelayWorker', () => {
     telemetry = new InMemoryMetrics();
     stopped = [];
     argsHandler = new FakeArgsHandler();
+    handledTypes = [RelayPayloadType.L1_RESOLVER];
+    allowedHosts = AllowedHosts.ALL;
     screen = undefined;
     await start();
   });
@@ -1140,15 +1145,29 @@ describe('RelayWorker', () => {
       expect(argsHandler.lookups).toHaveLength(1);
     });
 
+    const proof: ExpectedProof = {
+      key: 'proof',
+      epoch: EpochNumber(3),
+      fromCheckpoint: CheckpointNumber(1),
+      toCheckpoint: CheckpointNumber(1),
+      endArchiveRoot: Fr.random(),
+      isPublishing: true,
+    };
+
+    /** Starts the lookup that would have started before the proof, with the inputs that turned out to be right. */
+    const lookUpEarly = async ({ id }: CapturedRequest) => {
+      const candidate = (await store.getExecutable(id))!;
+      const state = await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
+      const prepared = await assembler.prepareLookup(candidate, state);
+      if (prepared.status === 'rejected') {
+        throw new Error(prepared.rejection.message);
+      }
+      const { inputs } = prepared.value;
+      const lookup = { request: candidate.request, inputs, state, signal: new AbortController().signal };
+      return { ended: lookups.runEarly(lookup, proof) };
+    };
+
     describe('that wait for a proof', () => {
-      const proof: ExpectedProof = {
-        key: 'proof',
-        epoch: EpochNumber(3),
-        fromCheckpoint: CheckpointNumber(1),
-        toCheckpoint: CheckpointNumber(1),
-        endArchiveRoot: Fr.random(),
-        isPublishing: true,
-      };
       let request: CapturedRequest;
 
       beforeEach(async () => {
@@ -1161,19 +1180,6 @@ describe('RelayWorker', () => {
         dateProvider.advanceTime(SLOT_S);
       });
 
-      /** Starts the lookup that would have started before the proof, with the inputs that turned out to be right. */
-      const lookUpEarly = async () => {
-        const candidate = (await store.getExecutable(request.id))!;
-        const state = await CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
-        const prepared = await assembler.prepareLookup(candidate, state);
-        if (prepared.status === 'rejected') {
-          throw new Error(prepared.rejection.message);
-        }
-        const { inputs } = prepared.value;
-        const lookup = { request: candidate.request, inputs, state, signal: new AbortController().signal };
-        return { ended: lookups.runEarly(lookup, proof) };
-      };
-
       const getLookupsAtProof = async () => {
         const { 'aztec.relayer.lookup.at_proof_count': points } = await telemetry.collect();
         const counts = points.map(({ value, attributes }) => [attributes['aztec.status'], value]);
@@ -1182,7 +1188,7 @@ describe('RelayWorker', () => {
 
       it('executes one at once if its arguments were found before', async () => {
         await (
-          await lookUpEarly()
+          await lookUpEarly(request)
         ).ended;
         await worker.sync();
         expect(getSends(request)).toHaveLength(1);
@@ -1193,7 +1199,7 @@ describe('RelayWorker', () => {
 
       it('waits for a lookup that started before', async () => {
         const answers = holdLookups();
-        const { ended } = await lookUpEarly();
+        const { ended } = await lookUpEarly(request);
         await worker.sync();
         expect(getSends(request)).toEqual([]);
         answers[0].resolve(Buffer.alloc(32));
@@ -1209,6 +1215,70 @@ describe('RelayWorker', () => {
         await finishLookups();
         expect(getSends(request)).toHaveLength(1);
         await expect(getLookupsAtProof()).resolves.toEqual({ missing: 1 });
+      });
+    });
+
+    describe('from the hosts in a list', () => {
+      const makeServerPayload = (host: string, overrides: Partial<ExecutionPayload> = {}) =>
+        makePayload({
+          payloadType: RelayPayloadType.PLAIN_HTTP,
+          flags: RelayFlag.RESOLVED_ARGS,
+          handlerData: Buffer.from(`https://${host}/`),
+          ...overrides,
+        });
+
+      beforeEach(async () => {
+        handledTypes = [RelayPayloadType.PLAIN_HTTP, RelayPayloadType.OXIDE_WITHDRAWAL];
+        allowedHosts = AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['listed.example']);
+        await start({ timing: 'l1-checkpoint' });
+      });
+
+      it('gives no turn to requests that need others, however many there are', async () => {
+        await include(times(100, () => makeRequest({ relayTip: 10n ** 20n }, makeServerPayload('other.example'))));
+        const request = await addRequest({ relayTip: 1n, deadline: getTimestamp() + BigInt(13 * HOUR_S) });
+        checkpointedBlock = 2;
+        await mine();
+        expect(sender.calls.map(({ id }) => id)).toEqual([request.id.toString()]);
+        expect(argsHandler.lookups).toEqual([]);
+      });
+
+      it('does not wait for the proof of requests that need others, until a restart with another list', async () => {
+        const addExit = (host: string) =>
+          addRequest({}, makeServerPayload(host, { flags: RelayFlag.RESOLVED_ARGS | RelayFlag.REQUIRE_PROVEN }));
+        const [other, listed] = [await addExit('other.example'), await addExit('LISTED.example.')];
+        checkpointedBlock = 2;
+        await mine();
+        expect(worker.getWaitingForProof().map(({ id }) => id)).toEqual([listed.id]);
+
+        allowedHosts = AllowedHosts.ALL;
+        await start();
+        await mine();
+        expect(worker.getWaitingForProof().map(({ id }) => id)).toEqual([other.id, listed.id]);
+      });
+
+      it('does not stop an early lookup for a withdrawal that needs others', async () => {
+        const answers = holdLookups();
+        argsHandler.limits = { timeoutMs: 60_000, maxArgsAgeMs: 60_000, maxRunning: 2 };
+        const running = await addRequest({}, makeServerPayload('listed.example'));
+        const hash = randomMessage();
+        const withdrawal = makeServerPayload('other.example', {
+          payloadType: RelayPayloadType.OXIDE_WITHDRAWAL,
+          flags: RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS,
+          messages: [{ hash }],
+        });
+        await include([makeRequest({}, withdrawal)], [hash]);
+        prove();
+        const early = await addRequest({}, makeServerPayload('listed.example'));
+        l1.mine();
+        dateProvider.advanceTime(SLOT_S);
+        const { ended } = await lookUpEarly(early);
+
+        // All but the last one, which the worker still leaves alone.
+        checkpointedBlock = 2;
+        await worker.sync();
+        expect(argsHandler.lookups.map(({ request }) => request.id)).toEqual([early.id, running.id]);
+        answers[0].resolve(Buffer.alloc(32));
+        await expect(ended).resolves.toMatchObject({ status: 'ok' });
       });
     });
 
@@ -1379,6 +1449,7 @@ describe('RelayWorker', () => {
 /** Gives empty arguments to every request, unless a test says something else. */
 class FakeArgsHandler implements ArgsHandler {
   public readonly earlyTiming = 'on-l1';
+  public limits?: ArgsHandlerLimits;
   public readonly lookups: ArgsLookup[] = [];
   public respond: () => Promise<Buffer> = () => Promise.resolve(Buffer.alloc(0));
 

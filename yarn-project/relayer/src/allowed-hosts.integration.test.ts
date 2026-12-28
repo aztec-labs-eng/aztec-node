@@ -1,4 +1,5 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { times } from '@aztec-labs/foundation/collection';
 import { RelayFlag, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
@@ -8,6 +9,7 @@ import { FakeAppServer } from './test/fake_app_server.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork } from './test/relay_network.js';
 
+const AZTEC = 10n ** 18n;
 const LISTED = 'listed.one.test';
 const OTHER = 'other.one.test';
 
@@ -38,10 +40,10 @@ describeWithAnvil('operators with a list of hosts', () => {
     await host.reset();
   });
 
-  const makeRequest = (hostname: string, flags = 0) => {
+  const makeRequest = (hostname: string, flags = 0, relayTip = 1000n * AZTEC) => {
     const handlerData = Buffer.from(`https://${hostname}/quote`);
     const lookup = { payloadType: RelayPayloadType.PLAIN_HTTP, flags: RelayFlag.RESOLVED_ARGS | flags, handlerData };
-    return network.makeRequest('execution', {}, lookup);
+    return network.makeRequest('execution', { relayTip }, lookup);
   };
   const countConnections = () => [LISTED, OTHER].map(name => network.servers[name].connectionCount);
 
@@ -57,6 +59,18 @@ describeWithAnvil('operators with a list of hosts', () => {
     await alice.restart();
     await network.mineUntil(() => network.isExecuted(ignored), 'the execution');
     expect(countConnections()).toEqual([1, 1]);
+  });
+
+  it('do not let exits that need others keep one out of a bundle', async () => {
+    const alice = await network.addOperator('alice', { allowedHosts, provingJobs: new TestProverJobs(network.chain) });
+    await network.l1.cheatCodes.setBalance(network.l1.contracts.rollup, 10n ** 18n);
+    for (let i = 0; i < 2; i++) {
+      await network.addBlock(times(8, () => makeRequest(OTHER, RelayFlag.REQUIRE_PROVEN, 9000n * AZTEC)));
+    }
+    await network.addRequest('execution', { relayTip: 5000n * AZTEC }, { flags: RelayFlag.REQUIRE_PROVEN });
+    await network.checkpoint();
+    await network.act();
+    await expect(alice.planExits()).resolves.toHaveLength(1);
   });
 
   it('only ask the listed ones while a proof is being made', async () => {

@@ -11,6 +11,7 @@ import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block'
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
+import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
 import { type AssembledRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
@@ -341,7 +342,7 @@ export class RelayWorker implements RelayerComponent {
         if (this.isStopping) {
           return;
         }
-        this.addToQueue(request, histories);
+        await this.addToQueue(request, histories);
       }
       this.isLoaded = true;
     }
@@ -355,7 +356,7 @@ export class RelayWorker implements RelayerComponent {
       try {
         const request = await requests.get(id);
         if (request && isIncluded(request) && request.payload.status === 'available') {
-          this.addToQueue(request, histories);
+          await this.addToQueue(request, histories);
         } else {
           this.queue.deleteIncluded(id);
         }
@@ -376,12 +377,30 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
-  private addToQueue(request: IncludedRelayRequest, histories: Map<string, ExecutionHistory>): void {
+  private async addToQueue(request: IncludedRelayRequest, histories: Map<string, ExecutionHistory>): Promise<void> {
     const { executionAuthorityIds, allowedApps } = this.deps.config;
     const { executionAuthorityId } = unpackRelayTerms(request.core);
-    if (executionAuthorityIds.includes(executionAuthorityId) && allowedApps.has(request.core)) {
+    if (
+      executionAuthorityIds.includes(executionAuthorityId) &&
+      allowedApps.has(request.core) &&
+      (await this.isServerAllowed(request))
+    ) {
       this.queue.put(request, histories.get(request.id.toString())?.attempts);
     }
+  }
+
+  /** Returns whether the operator allows the server that a request names, if any. Only reads the payload for a list. */
+  private async isServerAllowed({ id }: IncludedRelayRequest): Promise<boolean> {
+    const { tracker, lookups } = this.deps;
+    if (lookups.allowedHosts === AllowedHosts.ALL) {
+      return true;
+    }
+    const candidate = await tracker.requests.getExecutable(id);
+    if (candidate && !lookups.allowedHosts.hasServerOf(candidate.payload)) {
+      this.log.verbose(`Relay request ${id} needs a server that the operator does not allow`, { id });
+      return false;
+    }
+    return true;
   }
 
   /** Reads the tips of the L2 chain, and notices if it lost blocks since the last time. */

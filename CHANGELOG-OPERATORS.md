@@ -40,7 +40,7 @@ With `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, a relayer sends H
 |---|---|---|
 | `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | Comma-separated DNS names, such as `quotes.example.com,fleet.example.org`. Each one is exact: the names under it are not included, and there are no wildcards. Allows all of them if it is not set. |
 
-**An empty list is an error, and so is an IP address, a URL, a port or a wildcard.** A node with a relayer does not start with them, so unset the variable to allow all the hosts. The list does not turn on those requests, and it does not apply to the L1 RPC, the private endpoint or any other server of the operator. The metric `aztec.relayer.outbound.request_count` has a new `aztec.status`, `host-not-allowed`, for the requests that it stopped. The [README of the relayer](./yarn-project/relayer/README.md#which-hosts) has the details.
+**An empty list is an error, and so is an IP address, a URL, a port or a wildcard.** A node with a relayer does not start with them, so unset the variable to allow all the hosts. The list does not turn on those requests, and it does not apply to the L1 RPC, the private endpoint or any other server of the operator. A relay request that names another host is left out, with a verbose log. If an L1 contract names it as a gateway, `aztec.relayer.outbound.request_count` counts it with a new `aztec.status`, `host-not-allowed`. The [README of the relayer](./yarn-project/relayer/README.md#which-hosts) has the details.
 
 **Migration**: none. Nothing changes unless it is set.
 
