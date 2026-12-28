@@ -33,6 +33,11 @@ export type SendAndMonitorOpts = {
   onTxSent?: (txHash: Hex) => Promise<void>;
   /** Decides on what the tx may spend. Without one, it is sent and replaced as the config says. */
   spendingControl?: L1TxSpendingControl;
+  /**
+   * Whether to monitor the tx as sent if no L1 node gave a definitive answer to it. One can still have it, so its nonce is
+   * used again only to replace it. Without this, such a send fails.
+   */
+  followUnansweredSend?: boolean;
 };
 
 /** What a signed transaction can cost at most. */

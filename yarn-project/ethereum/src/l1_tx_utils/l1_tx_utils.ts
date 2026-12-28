@@ -165,6 +165,23 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     return this.txs.some(tx => !TerminalTxUtilsState.includes(tx.status));
   }
 
+  /** Returns whether the last transaction can still be mined, even if it timed out, as far as the L1 node knows. */
+  public async canLastTransactionBeMined(): Promise<boolean> {
+    if (this.isMonitoring) {
+      return true;
+    }
+    const last = this.txs.at(-1);
+    if (last?.status !== TxUtilsState.NOT_MINED) {
+      return false;
+    }
+    const address = this.getSenderAddress().toString();
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address, blockTag: 'pending' }),
+    ]);
+    return mined <= last.nonce && pending > last.nonce;
+  }
+
   /**
    * Makes the account idle again after its last transaction timed out. Only for the owner of its nonces, once it knows
    * that the nonce of that transaction was used or can be used by another.
@@ -473,14 +490,14 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     gasConfigOverrides?: L1TxConfig,
     blobInputs?: L1BlobInputs,
     stateChange: TxUtilsState = TxUtilsState.SENT,
-    spendingControl?: L1TxSpendingControl,
+    opts: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend'> = {},
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     if (!this.privateTransaction) {
-      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, spendingControl);
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, opts);
     }
     await this.replacementMutex.acquire();
     try {
-      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, spendingControl);
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, opts);
     } finally {
       this.replacementMutex.release();
     }
@@ -491,7 +508,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     gasConfigOverrides: L1TxConfig | undefined,
     blobInputs: L1BlobInputs | undefined,
     stateChange: TxUtilsState,
-    spendingControl: L1TxSpendingControl | undefined,
+    { spendingControl, followUnansweredSend }: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend'>,
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     try {
       const gasConfig = merge(this.config, gasConfigOverrides);
@@ -539,7 +556,19 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         const signedRequest = await this.prepareSignedTransaction(txData);
         const timeoutMs = this.getRemainingTimeMs(gasConfig, now, now);
         await this.awaitGuard(signedRequest, txData, nonce, { kind: 'initial', timeoutMs });
-        txHash = await this.sendSignedTransaction(signedRequest, nonce);
+        try {
+          txHash = await this.sendSignedTransaction(signedRequest, nonce);
+        } catch (err) {
+          if (!followUnansweredSend || !isTransientL1RpcError(err)) {
+            throw err;
+          }
+          txHash = computeSignedTransactionHash(signedRequest);
+          this.logger.warn(`No L1 node answered to tx ${txHash}, monitoring it since one can have it`, {
+            txHash,
+            nonce,
+            account,
+          });
+        }
         this.lastSentNonce = nonce;
       } finally {
         this.sendMutex.release();
@@ -1103,13 +1132,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     blobInputs?: L1BlobInputs,
     opts: SendAndMonitorOpts = {},
   ): Promise<{ receipt: TransactionReceipt; state: L1TxState }> {
-    const { txHash, state } = await this.sendTransaction(
-      request,
-      gasConfig,
-      blobInputs,
-      TxUtilsState.SENT,
-      opts.spendingControl,
-    );
+    const { txHash, state } = await this.sendTransaction(request, gasConfig, blobInputs, TxUtilsState.SENT, opts);
     if (opts.onTxSent) {
       try {
         await opts.onTxSent(txHash);

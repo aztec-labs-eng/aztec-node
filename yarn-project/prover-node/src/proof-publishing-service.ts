@@ -2,6 +2,7 @@ import type { BatchedBlob } from '@aztec-labs/blob-lib';
 import type { ViemCommitteeAttestations } from '@aztec-labs/ethereum/contracts';
 import { L1TxNotApprovedError } from '@aztec-labs/ethereum/l1-tx-utils';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { BlockNumber, type CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -95,7 +96,14 @@ export type PublisherLike = Pick<
 /** Subset of `PrivateProofAttempts` the service uses. */
 export type PrivateAttemptsLike = Pick<
   PrivateProofAttempts,
-  'canAttempt' | 'attempt' | 'getPending' | 'mayHaveHadAttempt' | 'offersAlone' | 'wasTakenBack' | 'onChange'
+  | 'canAttempt'
+  | 'attempt'
+  | 'getPending'
+  | 'mayHaveHadAttempt'
+  | 'offersAlone'
+  | 'wasProofLost'
+  | 'findMined'
+  | 'onChange'
 >;
 
 /** Config for the publishing service. */
@@ -211,6 +219,8 @@ export class ProofPublishingService {
   private provenChanges = 0;
   /** Mandatory candidates that landed in a private attempt, by its ID, in case an L1 reorg takes them back. */
   private readonly landedPrivately = new Map<string, PublishCandidate>();
+  /** Publishers of mandatory candidates whose transactions timed out and can still be mined, by the ID of each one. */
+  private readonly unsettled = new Map<string, PublisherLike>();
   /** Whether the drain is publishing, or getting an account for it. */
   private isPublishingMandatory = false;
   /** Whether a mandatory candidate that is ready did not get an account in the last drain. */
@@ -391,6 +401,11 @@ export class ProofPublishingService {
         return proven;
       }
       const winner = ready[0];
+      if (await this.isUnsettled(winner)) {
+        heldBack.add(winner.id);
+        this.scheduleRetry(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
+        continue;
+      }
       const bucket = this.epochs.get(winner.epoch)!;
       this.supersedeRivals(bucket, winner, proven);
       const abandoned = this.getAbandonedAttempts(proven);
@@ -568,10 +583,36 @@ export class ProofPublishingService {
     }
   }
 
+  /**
+   * Remembers a mandatory candidate that L1 already has, if that is because of a private attempt, whose receipt could not
+   * be read, or which was mined while the node was stopped.
+   */
+  private rememberLanded(candidate: PublishCandidate): void {
+    const attemptId = this.deps.privateAttempts?.findMined(this.toSubmission(candidate));
+    if (attemptId) {
+      this.landedPrivately.set(attemptId, candidate);
+    }
+  }
+
+  private async wasProofLost(attemptId: string, candidate: PublishCandidate): Promise<boolean | undefined> {
+    try {
+      return await this.deps.privateAttempts?.wasProofLost(attemptId, this.toSubmission(candidate));
+    } catch (err) {
+      this.log.warn(
+        `Cannot tell if L1 still has the proof of candidate ${candidate.id}. Will look on the next L1 block`,
+        {
+          candidateId: candidate.id,
+          reason: describeErrorWithoutUrls(err),
+        },
+      );
+      return false;
+    }
+  }
+
   /** Puts back in the queue the mandatory candidates that an L1 reorg took back, since no L1 node may have them. */
   private async requeueTakenBack(proven: BlockNumber): Promise<void> {
     for (const [attemptId, candidate] of Array.from(this.landedPrivately)) {
-      const wasTakenBack = this.deps.privateAttempts?.wasTakenBack(attemptId);
+      const wasTakenBack = await this.wasProofLost(attemptId, candidate);
       if (wasTakenBack === false) {
         continue;
       }
@@ -692,7 +733,7 @@ export class ProofPublishingService {
   }
 
   /** Returns undefined if the candidate was not sent, or its transaction was given up. */
-  private async trySendDiscretionary(run: DiscretionaryRun): Promise<SubmitEpochProofResult | undefined> {
+  private async trySendDiscretionary(run: DiscretionaryRun): Promise<PublishOutcome | undefined> {
     const { candidate } = run;
     const { approveCost } = candidate.discretionary!;
     const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
@@ -717,7 +758,7 @@ export class ProofPublishingService {
       };
       const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher);
       if (result) {
-        return result;
+        return toOutcome(result);
       }
       const isOnlyPrivate =
         this.deps.config.discretionaryFallback !== 'ordinary' && !!this.deps.privateAttempts?.offersAlone;
@@ -725,7 +766,7 @@ export class ProofPublishingService {
         this.log.info(`Not sending the discretionary proof ${candidate.id} to the public pool`, context);
         return undefined;
       }
-      return await spare.publisher.submitEpochProof(submission);
+      return toOutcome(await spare.publisher.submitEpochProof(submission));
     } catch (err) {
       if (err instanceof L1TxNotApprovedError) {
         this.log.info(`Not paying for the discretionary proof ${candidate.id}`, { ...context, wasSent: err.wasSent });
@@ -812,6 +853,9 @@ export class ProofPublishingService {
     if (this.isBeingSentAsDiscretionary(candidate)) {
       this.abandonDiscretionary('superseded');
     } else {
+      if (!candidate.discretionary) {
+        this.rememberLanded(candidate);
+      }
       this.resolveCandidate(bucket, candidate.id, 'superseded');
     }
   }
@@ -859,8 +903,20 @@ export class ProofPublishingService {
     }
     // Of any epoch, since the account may be the one of another attempt if there is no other.
     const hasPrivate = this.deps.privateAttempts !== undefined && this.deps.privateAttempts.getPending().length > 0;
-    let outcome = await this.runPublish(winner, publisher);
-    if (outcome === 'failed' && (hasTwin || hasPrivate)) {
+    let result = await this.runPublish(winner, publisher);
+    const canTryAgain = hasTwin || hasPrivate;
+    if (canTryAgain && result === 'unknown' && !inFlight.isWithdrawn && !this.isLastChance(winner)) {
+      // Another transaction would revert if this one lands, so the candidate waits for the end of this one.
+      this.log.warn(`The transaction of candidate ${winner.id} timed out. Will try again once it cannot be mined`, {
+        candidateId: winner.id,
+        epoch: winner.epoch,
+      });
+      this.unsettled.set(winner.id, publisher);
+      this.inFlight = undefined;
+      this.scheduleRetry(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
+      return;
+    }
+    if (canTryAgain && (result === 'failed' || result === 'unknown')) {
       // The rollup rejects the second proof of the same checkpoints, so this one reverts if the other one landed right
       // before, or cannot be mined if the other one used its nonce. The publisher looks for that before it sends
       // anything.
@@ -877,10 +933,10 @@ export class ProofPublishingService {
         }
         return;
       }
-      outcome = await this.runPublish(winner, another);
+      result = await this.runPublish(winner, another);
     }
     this.inFlight = undefined;
-    this.settleWinner(bucket, winner, outcome);
+    this.settleWinner(bucket, winner, toOutcome(result));
 
     if (bucket.candidates.size === 0) {
       this.epochs.delete(epoch);
@@ -901,10 +957,8 @@ export class ProofPublishingService {
     // Only one transaction of an account can be mined with the same nonce. A mandatory proof does not wait for the account
     // of a discretionary one, though.
     const attempt = this.getPendingAttempts(winner.epoch).find(({ isDiscretionary }) => !isDiscretionary);
-    // Close to the end, a transaction that reverts because the private one landed is better than no proof.
-    const isLastChance = (winner.deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
     try {
-      return await this.createPublisher(attempt?.sender, isLastChance, preferredAccounts);
+      return await this.createPublisher(attempt?.sender, this.isLastChance(winner), preferredAccounts);
     } catch (err) {
       if (err instanceof NoAffordablePublisherError) {
         // The candidate may have expired or been withdrawn while the publisher was being acquired.
@@ -948,6 +1002,34 @@ export class ProofPublishingService {
     }
   }
 
+  /** Returns whether a mandatory candidate waits for the end of a transaction that it already has. */
+  private async isUnsettled(candidate: PublishCandidate): Promise<boolean> {
+    const publisher = this.unsettled.get(candidate.id);
+    if (!publisher) {
+      return false;
+    }
+    const canBeMined = await publisher.l1TxUtils.canLastTransactionBeMined().catch(err => {
+      this.log.warn(`Cannot tell if the transaction of candidate ${candidate.id} can still be mined`, {
+        candidateId: candidate.id,
+        reason: describeErrorWithoutUrls(err),
+      });
+      return true;
+    });
+    if (canBeMined && !this.isLastChance(candidate)) {
+      return true;
+    }
+    this.unsettled.delete(candidate.id);
+    return false;
+  }
+
+  /**
+   * Returns whether the window of a mandatory proof is about to close. Then, a second transaction that reverts because the
+   * first one landed is better than no proof.
+   */
+  private isLastChance({ deadline }: PublishCandidate): boolean {
+    return (deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
+  }
+
   /**
    * Creates a publisher for a mandatory proof, over the given account if there is one, unless another one is better
    * than none. For a proof that can go from any account, it tries the preferred ones first.
@@ -972,6 +1054,9 @@ export class ProofPublishingService {
   }
 
   private settleWinner(bucket: EpochBucket, winner: PublishCandidate, outcome: PublishOutcome): void {
+    if (outcome === 'already-submitted') {
+      this.rememberLanded(winner);
+    }
     this.resolveCandidate(bucket, winner.id, outcome);
     if (outcome === 'published' || outcome === 'already-submitted') {
       // The archiver takes a moment to see the new proven tip.
@@ -999,7 +1084,7 @@ export class ProofPublishingService {
     };
   }
 
-  private async runPublish(candidate: PublishCandidate, publisher: PublisherLike): Promise<PublishOutcome> {
+  private async runPublish(candidate: PublishCandidate, publisher: PublisherLike): Promise<SubmitEpochProofResult> {
     const submitArgs = this.toSubmission(candidate);
 
     if (this.deps.config.skipSubmitProof) {
@@ -1039,6 +1124,7 @@ export class ProofPublishingService {
     bucket.candidates.delete(id);
     bucket.resolvers.delete(id);
     this.unaffordableCandidates.delete(id);
+    this.unsettled.delete(id);
     if (resolve) {
       this.log.info(`Candidate ${id} resolved as ${outcome}`, { candidateId: id, outcome });
       resolve(outcome);
@@ -1105,4 +1191,9 @@ export class ProofPublishingService {
 /** Returns whether a proof is of no use any more, since L1 has already proven all of its blocks. */
 function isOvertaken({ kind, endBlock }: PublishCandidate, proven: BlockNumber): boolean {
   return kind === 'partial' && endBlock <= proven;
+}
+
+/** A session does not follow a transaction whose monitoring ended, so its proof counts as failed. */
+function toOutcome(result: SubmitEpochProofResult): PublishOutcome {
+  return result === 'unknown' ? 'failed' : result;
 }

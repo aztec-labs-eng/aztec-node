@@ -489,10 +489,7 @@ describe('prover-node-publisher', () => {
       publisher = new ProverNodePublisher(config, { rollupContract: rollup, l1TxUtils: l1Utils });
 
       await publisher.submitEpochProof(setupPublishData(65, 32, 33, 64));
-      expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ to: rollupAddress }),
-        expect.anything(),
-      );
+      expect(l1Utils.sendAndMonitorTransaction.mock.calls.map(([{ to }]) => to)).toEqual([rollupAddress]);
     });
 
     it('redirects the submit tx to the configured proof submission target', async () => {
@@ -504,10 +501,7 @@ describe('prover-node-publisher', () => {
       });
 
       await publisher.submitEpochProof(setupPublishData(65, 32, 33, 64));
-      expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ to: target.toString() }),
-        expect.anything(),
-      );
+      expect(l1Utils.sendAndMonitorTransaction.mock.calls.map(([{ to }]) => to)).toEqual([target.toString()]);
     });
 
     it('sends to a relay proof forwarder with the gas limit estimated for it, also after running out of gas', async () => {

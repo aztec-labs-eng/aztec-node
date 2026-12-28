@@ -278,7 +278,7 @@ describe('relay proof forwarder', () => {
       await cheatCodes.setBlockGasLimit(30_000n);
       await cheatCodes.setNextBlockTimestamp(Number(timestamp) + 60);
       await cheatCodes.evmMine();
-      await expect(result).resolves.toEqual('failed');
+      await expect(result).resolves.toEqual('unknown');
       await expect(getPending()).resolves.toHaveLength(1);
       await expect(getSent()).resolves.toEqual([]);
 

@@ -179,7 +179,7 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
   });
 
   it('cancels a transaction of before a restart that has no replacements left', async () => {
-    await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, control);
+    await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, { spendingControl: control });
     utils.interrupt();
 
     utils = makeUtils({ maxSpeedUpAttempts: 0, stallTimeMs: 1_000 });
@@ -189,7 +189,9 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
   });
 
   it('replaces no transaction of before a restart, and cancels it if it does not land', async () => {
-    const { state } = await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, control);
+    const { state } = await utils.sendTransaction(request, {}, undefined, TxUtilsState.SENT, {
+      spendingControl: control,
+    });
     expect(state.hasSpendingControl).toBe(true);
     utils.interrupt();
 

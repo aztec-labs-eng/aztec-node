@@ -31,6 +31,7 @@ import { PrivateProofAttemptMetrics } from '../metrics.js';
 import {
   type EpochProofSubmission,
   type ProverNodePublisher,
+  hasProofEvent,
   isApprovedWithMinimum,
 } from '../prover-node-publisher.js';
 import { type IPrivateProofAttemptStore, type PrivateProofAttempt, getObligation } from './attempt.js';
@@ -141,6 +142,8 @@ type Journals = {
 export class PrivateProofAttempts {
   private readonly log: Logger;
   private readonly attempts = new Map<string, PrivateProofAttempt>();
+  /** Whether the transaction of an attempt proved its checkpoints in the last L1 block it was seen in, by its ID. */
+  private readonly seenIn = new Map<string, { blockHash: Hex; hasProof: boolean }>();
   /** Two at once could offer two proofs of the same epoch. */
   private isAttempting = false;
   /** Keeps the reads of L1 from interleaving. */
@@ -214,6 +217,53 @@ export class PrivateProofAttempts {
   public wasTakenBack(attemptId: string): boolean | undefined {
     const state = this.getState(attemptId);
     return state && (state.type === 'mined' && state.irreversible ? undefined : state.type !== 'mined');
+  }
+
+  /**
+   * Returns whether L1 lost the proof of an attempt that it had, or undefined once it cannot. A reorg can also move the
+   * transaction to a block where it fails, or where it proves nothing. Throws if L1 cannot be read.
+   */
+  public async wasProofLost(
+    attemptId: string,
+    proof: Pick<EpochProofSubmission, 'toCheckpoint' | 'publicInputs'>,
+  ): Promise<boolean | undefined> {
+    const state = this.getState(attemptId);
+    if (state?.type !== 'mined') {
+      return this.wasTakenBack(attemptId);
+    }
+    let seen = this.seenIn.get(attemptId);
+    if (seen?.blockHash !== state.blockHash) {
+      const { hash } = this.attempts.get(attemptId)!;
+      const receipt = await this.deps.client.getTransactionReceipt({ hash });
+      if (receipt.blockHash !== state.blockHash) {
+        throw new Error(`The receipt of private proof ${hash} is of another block`);
+      }
+      seen = { blockHash: receipt.blockHash, hasProof: hasProofEvent(this.deps.rollup, receipt, proof) };
+      this.seenIn.set(attemptId, seen);
+    }
+    return !seen.hasProof || this.wasTakenBack(attemptId);
+  }
+
+  /**
+   * Returns the ID of the attempt whose transaction is on L1 with a mandatory proof, if there is one, as far as what is
+   * known without reading L1.
+   */
+  public findMined(
+    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
+  ): string | undefined {
+    const obligation = toObligation(proof, false);
+    const isMined = ({ id }: PrivateProofAttempt) => {
+      const state = this.getState(id);
+      const seen = this.seenIn.get(id);
+      return state?.type === 'mined' && (seen?.blockHash !== state.blockHash || seen.hasProof);
+    };
+    return [...this.attempts.values()].find(
+      attempt =>
+        attempt.obligation === obligation &&
+        attempt.toCheckpoint === proof.toCheckpoint &&
+        attempt.rollup.equals(this.deps.rollup) &&
+        isMined(attempt),
+    )?.id;
   }
 
   /** Whether the operator wants private attempts of the proofs without exits. */
@@ -467,6 +517,7 @@ export class PrivateProofAttempts {
     }
     const outcome = await publisher.finishPreparedEpochProof(submission, prepared, receipt, timer.ms(), context);
     if (outcome === 'published') {
+      this.seenIn.set(id, { blockHash: receipt.blockHash, hasProof: true });
       return { type: 'published', attemptId: id };
     }
     return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
@@ -631,7 +682,10 @@ export class PrivateProofAttempts {
       const ids = over.map(({ id }) => id);
       await bundles.forget(ids);
       await attemptStore.delete(ids);
-      ids.forEach(id => this.attempts.delete(id));
+      for (const id of ids) {
+        this.attempts.delete(id);
+        this.seenIn.delete(id);
+      }
     }
     const orphans = settled.filter(({ id }) => !this.attempts.has(id)).map(({ id }) => id);
     if (orphans.length > 0) {

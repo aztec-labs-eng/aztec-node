@@ -11,6 +11,7 @@ import {
 import {
   L1TxNotApprovedError,
   type L1TxSpendingControl,
+  L1TxTimeoutError,
   type L1TxUtils,
   computeSendCost,
 } from '@aztec-labs/ethereum/l1-tx-utils';
@@ -68,9 +69,9 @@ export type L1SubmitEpochProofArgs = {
  * Result of a proof submission attempt. `'already-submitted'` means this prover had already registered a proof of
  * the same length for the epoch on L1, so nothing was sent; it is not a failure. For a full proof, only a full-epoch
  * registration counts: a proof registered while the epoch was still open is non-full, so a full proof is resent to
- * replace it.
+ * replace it. `'failed'` means that nothing that was sent can be mined any more, and `'unknown'` that it still can.
  */
-export type SubmitEpochProofResult = 'published' | 'already-submitted' | 'failed';
+export type SubmitEpochProofResult = 'published' | 'already-submitted' | 'failed' | 'unknown';
 
 /** What became of the transaction of a proof. `'without-proof'` means that it succeeded, but the rollup has no proof. */
 export type MinedProofOutcome = 'published' | 'failed' | 'without-proof';
@@ -246,12 +247,16 @@ export class ProverNodePublisher {
     provenPrefixLength: number,
     initialRoute: SubmissionRoute,
     timer: Timer,
-  ): Promise<MinedProofOutcome> {
+  ): Promise<MinedProofOutcome | 'unknown'> {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
     let route = initialRoute;
     let sent = await this.sendSubmitEpochProofTx(args, route);
-    for (let attempt = 1; sent?.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS; attempt++) {
+    for (
+      let attempt = 1;
+      typeof sent === 'object' && sent.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS;
+      attempt++
+    ) {
       const retryRoute = await this.selectOutOfGasRetryRoute(args, provenPrefixLength, route, sent.gasLimit, ctx);
       if (!retryRoute) {
         break;
@@ -268,9 +273,9 @@ export class ProverNodePublisher {
       sent = await this.sendSubmitEpochProofTx(args, route);
     }
 
-    if (!sent) {
-      this.log.error(`Failed to mine submitEpochProof tx`, undefined, ctx);
-      return 'failed';
+    if (typeof sent !== 'object') {
+      this.log.error(`Failed to mine submitEpochProof tx`, undefined, { ...ctx, outcome: sent });
+      return sent;
     }
     const { receipt } = sent;
     if (receipt.status === 'success') {
@@ -327,7 +332,7 @@ export class ProverNodePublisher {
     ctx: object,
   ): Promise<'published' | 'without-proof'> {
     const { transactionHash } = receipt;
-    if (!this.hasProof(receipt, args)) {
+    if (!hasProofEvent(EthAddress.fromString(this.rollupContract.address), receipt, args)) {
       this.metrics.recordFailedTx();
       this.log.error(
         `No proof in the rollup after transaction ${transactionHash} to ${route.to} succeeded`,
@@ -355,22 +360,6 @@ export class ProverNodePublisher {
     this.log.info(`Published epoch proof to L1 rollup contract`, { ...stats, ...ctx, to: route.to });
     this.metrics.recordSubmitProof(durationMs, stats);
     return 'published';
-  }
-
-  /**
-   * Returns whether the rollup says that it accepted the proof. A transaction can succeed without that, e.g. if an L1 reorg
-   * took back the contract that it was sent to.
-   */
-  private hasProof({ logs }: TransactionReceipt, { toCheckpoint, publicInputs }: EpochProofSubmission): boolean {
-    const proverId = EthAddress.fromField(publicInputs.constants.proverId).toString();
-    return (
-      parseEventLogs({
-        abi: RollupAbi,
-        eventName: 'L2ProofVerified',
-        args: { checkpointNumber: BigInt(toCheckpoint), proverId },
-        logs: logs.filter(log => isAddressEqual(log.address, this.rollupContract.address)),
-      }).length > 0
-    );
   }
 
   /** The L1 node can lack the transaction for a while after it has the receipt. */
@@ -710,7 +699,7 @@ export class ProverNodePublisher {
   private async sendSubmitEpochProofTx(
     args: SubmissionInputs,
     { to, data, recordsProof, gasLimit, minimumNew }: SubmissionRoute,
-  ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint } | undefined> {
+  ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint } | 'failed' | 'unknown'> {
     this.log.info(`Submitting epoch proof to L1 rollup contract`, {
       proofSize: args.proof.withoutPublicInputs().length,
       fromCheckpoint: args.fromCheckpoint,
@@ -722,11 +711,15 @@ export class ProverNodePublisher {
     });
     try {
       const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
-      const { receipt, state } = await (args.discretionary
-        ? this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig, /*blobInputs*/ undefined, {
-            spendingControl: this.toSpendingControl(args.discretionary, { recordsProof, minimumNew }),
-          })
-        : this.l1TxUtils.sendAndMonitorTransaction({ to, data }, gasConfig));
+      const spendingControl =
+        args.discretionary && this.toSpendingControl(args.discretionary, { recordsProof, minimumNew });
+      const opts = { spendingControl, followUnansweredSend: true };
+      const { receipt, state } = await this.l1TxUtils.sendAndMonitorTransaction(
+        { to, data },
+        gasConfig,
+        /*blobInputs*/ undefined,
+        opts,
+      );
       this.onGasLimit?.(state.gasLimit, recordsProof);
       if (receipt.status !== 'success') {
         const errorMsg = await this.l1TxUtils.tryGetErrorFromRevertedTx(
@@ -747,7 +740,7 @@ export class ProverNodePublisher {
         throw err;
       }
       this.log.error(`Rollup submit epoch proof failed`, err);
-      return undefined;
+      return err instanceof L1TxTimeoutError ? 'unknown' : 'failed';
     }
   }
 
@@ -966,5 +959,25 @@ async function reportPublicInputsMismatch(input: {
   return new Error(
     `Root rollup public inputs mismatch (${diffs.length} fields differ):\n${summary}\n` +
       `Rollup:  ${fmt(rollupPublicInputs)}\nComputed:${fmt(argsPublicInputs)}`,
+  );
+}
+
+/**
+ * Returns whether the rollup says that it accepted a proof in a transaction. One can succeed without that, e.g. if an L1
+ * reorg took back the contract that it was sent to.
+ */
+export function hasProofEvent(
+  rollup: EthAddress,
+  { logs }: Pick<TransactionReceipt, 'logs'>,
+  { toCheckpoint, publicInputs }: Pick<EpochProofSubmission, 'toCheckpoint' | 'publicInputs'>,
+): boolean {
+  const proverId = EthAddress.fromField(publicInputs.constants.proverId).toString();
+  return (
+    parseEventLogs({
+      abi: RollupAbi,
+      eventName: 'L2ProofVerified',
+      args: { checkpointNumber: BigInt(toCheckpoint), proverId },
+      logs: logs.filter(({ address }) => isAddressEqual(address, rollup.toString())),
+    }).length > 0
   );
 }

@@ -326,6 +326,21 @@ describeAcrossL1Forks('L1TxUtils', () => {
         await expect(utils.monitorTransaction(state)).resolves.toMatchObject({ transactionHash: txHash });
       }, 30_000);
 
+      it('follows a tx that a node got without ever answering, if asked to', async () => {
+        const silent = await startProxy(async forward => {
+          await forward().catch(() => {});
+          throw new RpcErrorAnswer(-32005, 'request rate limit exceeded');
+        });
+        const utils = makeProxiedL1TxUtils([silent.url]);
+
+        await expect(utils.sendAndMonitorTransaction(request)).rejects.toThrow();
+        const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+          followUnansweredSend: true,
+        });
+
+        expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+      }, 30_000);
+
       it('treats a tx as sent when the first node already knows it and the next one fails it', async () => {
         const knowing = await startProxy(async forward => {
           await forward();

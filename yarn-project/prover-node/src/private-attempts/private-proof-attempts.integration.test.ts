@@ -1,4 +1,5 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import type { SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
 import type {
   ExitPlanner,
@@ -14,7 +15,7 @@ import {
   signBundleTransaction,
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -30,7 +31,7 @@ import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { type Hex, type TransactionSerializable, keccak256, parseEther } from 'viem';
+import { type Hex, type TransactionSerializable, TimeoutError as ViemTimeoutError, keccak256, parseEther } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -880,6 +881,91 @@ describe('private attempts of proofs', () => {
       await expect(next.outcome).resolves.toEqual('published');
     });
 
+    describe('and the L1 RPC does not answer to the next proof', () => {
+      /** Makes the RPC of every account fail in some way after it does something with a transaction. */
+      const failSends = (handle: (send: () => Promise<Hex>) => Promise<unknown>) => {
+        for (const { client } of node!.accounts) {
+          const send = client.sendRawTransaction;
+          jest.spyOn(client, 'sendRawTransaction').mockImplementation(async args => {
+            await handle(() => send(args));
+            throw new ViemTimeoutError({ body: {}, url: 'http://l1-node' });
+          });
+        }
+      };
+
+      const getPools = async () =>
+        (await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())))).flat();
+
+      beforeEach(async () => {
+        const { outcome, candidate } = await submitOfEpoch(1);
+        await waitForBundle();
+        node!.service.withdraw(candidate.id);
+        await mine();
+        await expect(outcome).resolves.toEqual('withdrawn');
+        planner.hasExit = false;
+      });
+
+      it('sends it only once if the RPC got it', async () => {
+        failSends(send => send().catch(() => {}));
+        const next = await submitOfEpoch(2);
+        await retryFastUntil(async () => (await getPools()).length > 0, 'the proof');
+        // More than all the retries of a transaction.
+        await sleep(4000);
+        await expect(getPools()).resolves.toHaveLength(1);
+        await mine();
+        await expect(next.outcome).resolves.toEqual('published');
+        await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      });
+
+      it.each([
+        ['is mined', true],
+        ['leaves the pool', false],
+      ])('sends it again after a timeout, but only once the first one %s', async (_, cancelTxOnTimeout) => {
+        node!.accounts.forEach(account =>
+          account.updateConfig({ txTimeoutMs: 24_000, stallTimeMs: 1_000_000, cancelTxOnTimeout }),
+        );
+        const next = await submitOfEpoch(2);
+        await retryFastUntil(async () => (await getPools()).length > 0, 'the proof');
+        const [proof] = await getPools();
+        const gasLimit = await chain.cheatCodes.getBlockGasLimit();
+        // So that the proof does not fit in the next block.
+        await chain.cheatCodes.setBlockGasLimit(100_000n);
+        await chain.cheatCodes.warp(Number((await client.getBlock()).timestamp) + 24, { silent: true });
+        await chain.cheatCodes.setBlockGasLimit(gasLimit);
+        // More than what it waits before it looks again.
+        await sleep(3000);
+        const pending = await getPools();
+        expect(pending).toMatchObject([{ from: proof.from, nonce: proof.nonce }]);
+        expect(pending[0].hash === proof.hash).toBe(!cancelTxOnTimeout);
+
+        if (cancelTxOnTimeout) {
+          await mine();
+        } else {
+          await chain.cheatCodes.rpcCall('anvil_dropTransaction', [proof.hash]);
+        }
+        const isAnotherProof = ({ input, hash }: { input: Hex; hash: Hex }) => input !== '0x' && hash !== proof.hash;
+        await retryFastUntil(async () => (await getPools()).some(isAnotherProof), 'the proof again', 20);
+        await mine();
+        await expect(next.outcome).resolves.toEqual('published');
+        await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      });
+
+      it('sends it again with the same nonce if the RPC did not get it', async () => {
+        failSends(() => Promise.resolve());
+        node!.accounts.forEach(account => account.updateConfig({ stallTimeMs: 12_000 }));
+        const next = await submitOfEpoch(2);
+        await sleep(4000);
+        await expect(getPools()).resolves.toEqual([]);
+        jest.restoreAllMocks();
+        await mine();
+        await chain.cheatCodes.warp(Number((await client.getBlock()).timestamp) + 24, { silent: true });
+        await retryFastUntil(async () => (await getPools()).length > 0, 'the proof', 20);
+        await expect(getPools()).resolves.toMatchObject([{ nonce: '0x0' }]);
+        await mine();
+        await expect(next.outcome).resolves.toEqual('published');
+      });
+    });
+
     it('uses the one of the next abandoned attempt if the first one cannot pay', async () => {
       for (const epoch of [1, 2]) {
         const { outcome, candidate } = await submitOfEpoch(epoch);
@@ -1153,6 +1239,13 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(0);
     };
 
+    /** Ends the epoch on L1, so that a proof of its checkpoints counts as one of the whole epoch. */
+    const endEpoch = async () => {
+      const end = await chain.rollup.getTimestampForSlot(SlotNumber(DefaultL1ContractsConfig.aztecEpochDuration));
+      await chain.cheatCodes.warp(Number(end), { silent: true });
+      deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
+    };
+
     it('sends the proof again with the same nonce', async () => {
       await startNode();
       const [proof] = (await publish()).txs;
@@ -1193,6 +1286,48 @@ describe('private attempts of proofs', () => {
       await sleep(1000);
       await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
       expect(node!.attempts.getPending()).toEqual([]);
+    });
+
+    it.each([
+      ['full', 'already-submitted'],
+      ['partial', 'superseded'],
+    ] as const)('sends a %s proof again if its receipt could not be read when it was mined', async (kind, expected) => {
+      await endEpoch();
+      let isUnreadable = false;
+      const getTransactionReceipt: ViemPublicClient['getTransactionReceipt'] = async args => {
+        if (isUnreadable) {
+          throw new Error('No connection');
+        }
+        const receipt = await client.getTransactionReceipt(args);
+        // The first read is the one that finds out that it is mined.
+        isUnreadable = true;
+        return receipt;
+      };
+      await startNode({ client: { ...client, getTransactionReceipt } });
+      const { outcome } = await submit(CHECKPOINTS, { kind });
+      await builder.mineHonestly(await waitForBundle());
+      await expect(outcome).resolves.toEqual(expected);
+      isUnreadable = false;
+      await reorgProof();
+      await expectReplacement();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
+    });
+
+    it('sends the proof again if its first transaction was found on L1 after a restart', async () => {
+      await endEpoch();
+      await startNode();
+      await submit();
+      const bundle = await waitForBundle();
+      await node!.stop();
+      await builder.mineHonestly(bundle);
+      await startNode();
+      const { outcome } = await submit(CHECKPOINTS, { kind: 'full' });
+      await expect(outcome).resolves.toEqual('already-submitted');
+      await reorgProof();
+      await expectReplacement();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
     });
 
     it('replaces the private transaction if the reorg is found after a restart', async () => {
@@ -1283,6 +1418,26 @@ describe('private attempts of proofs', () => {
       await mine();
       await expect(outcome).resolves.toEqual('published');
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
+    it('sends the proof to the rollup if a reorg moves the first one to a block without the forwarder', async () => {
+      await startNode();
+      const { outcome } = await submit();
+      const [transaction] = (await waitForBundle()).txs;
+      await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+      await expect(outcome).resolves.toEqual('published');
+
+      await chain.cheatCodes.reorg(1);
+      await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      await removeForwarder();
+      await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+      await expect(getProven()).resolves.toEqual(0);
+      await mine();
+      const { to, nonce } = await waitForOrdinary();
+      expect(EthAddress.fromString(to!)).toEqual(chain.rollupAddress);
+      expect(Number(nonce)).toEqual(1);
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
     });
 
     describe('for a discretionary proof', () => {
