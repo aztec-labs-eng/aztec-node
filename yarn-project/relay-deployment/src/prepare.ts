@@ -52,6 +52,15 @@ export async function prepareRelayDeployment(
   const { number: preparedAtBlock } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
   const factory = computeRelayFactoryAddress(factoryKind);
   const deploymentIndex = await getDeploymentCount(client, factory);
+  const finalCount = await getDeploymentCount(client, factory, preparedAtBlock);
+  if (deploymentIndex < finalCount) {
+    // The manifest would be for contracts that exist already, and nobody would find them from its block on.
+    throw new RelayDeploymentError(
+      'inconsistent_rpc',
+      `The RPC is behind: it says that the factory ${factory} made ${deploymentIndex} deployments, and ${finalCount} ` +
+        `are final in L1 block ${preparedAtBlock}. Try again in some minutes, or use another RPC.`,
+    );
+  }
   const rollupVersion = await checkRollup(client, target);
   const { vault, executor } = computeRelayContractAddresses(factory, deploymentIndex);
   const ledgerInstance = makeLedgerInstance(vault, ledgerClassId);

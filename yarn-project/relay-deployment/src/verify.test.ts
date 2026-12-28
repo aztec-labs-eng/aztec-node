@@ -23,6 +23,7 @@ import {
   type NodeInfo,
   computeContractAddressFromInstance,
 } from '@aztec-labs/stdlib/contract';
+import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type Hex, encodeDeployData, encodeFunctionData, getContractAddress } from 'viem';
 import { foundry } from 'viem/chains';
@@ -82,11 +83,15 @@ describe('relay deployment check', () => {
     return { authorityId, address };
   };
 
+  /** Makes the state so far the one of a final block, which is where the contracts of the deployment are read. */
+  const finalize = () => cheatCodes.mine(3);
+
   /** Replaces the byte at `index` of the code of a contract. */
   const changeCode = async (address: EthAddress, index: number) => {
     const code = Buffer.from((await client.getCode({ address: address.toString() }))!.slice(2), 'hex');
     code[index] ^= 0xff;
     await cheatCodes.etch(address, bufferToHex(code));
+    await finalize();
   };
 
   beforeAll(async () => {
@@ -115,6 +120,7 @@ describe('relay deployment check', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await cheatCodes.rpcCall('evm_revert', [snapshot]);
   });
 
@@ -162,6 +168,7 @@ describe('relay deployment check', () => {
       }),
     });
     const rollup = EthAddress.fromString(contractAddress!);
+    await finalize();
     const failures = await findFailures({ rollup }, { registry });
     expect(failures.map(({ name }) => name)).toEqual([
       'rollup',
@@ -304,6 +311,13 @@ describe('relay deployment check', () => {
     expect(await findFailures(changes)).toEqual([]);
   });
 
+  it('does not take a deployment for final if the RPC did not find it in the final blocks', async () => {
+    jest.spyOn(client, 'getContractEvents').mockResolvedValueOnce([]);
+    expect(await findFailures()).toEqual([
+      { name: 'finality', status: 'failed', detail: expect.stringMatching(/may be behind/) },
+    ]);
+  });
+
   it('fails for a transaction that did not deploy the contracts', async () => {
     const failures = await findFailures({ transaction: other.transaction });
     expect(failures.map(({ name }) => name)).toEqual(['transaction']);
@@ -322,6 +336,7 @@ describe('relay deployment check', () => {
   it('fails if nothing is deployed', async () => {
     await cheatCodes.etch(manifest.vault, '0x');
     await cheatCodes.etch(manifest.executors[0].address, '0x');
+    await finalize();
     const names = (await findFailures()).map(({ name }) => name);
     expect(names).toEqual(expect.arrayContaining(['vault code', 'executor code', 'rollup', 'executors', 'fees']));
   });

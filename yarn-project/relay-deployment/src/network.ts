@@ -79,9 +79,19 @@ export async function findProtocolMismatches(
     );
 }
 
-/** Returns how many deployments a factory has made, which is zero if it does not exist yet. */
-export async function getDeploymentCount(client: ViemClient, factory: EthAddress): Promise<number> {
-  const nonce = await client.getTransactionCount({ address: factory.toString(), blockTag: 'latest' });
+/**
+ * Returns how many deployments a factory has made, which is zero if it does not exist yet.
+ * @param blockNumber - L1 block to count them at, or the latest one.
+ */
+export async function getDeploymentCount(
+  client: ViemClient,
+  factory: EthAddress,
+  blockNumber?: bigint,
+): Promise<number> {
+  const nonce = await client.getTransactionCount({
+    address: factory.toString(),
+    ...(blockNumber === undefined ? { blockTag: 'latest' } : { blockNumber }),
+  });
   // The first nonce of a contract is one, and each deployment uses two.
   return nonce === 0 ? 0 : (nonce - 1) / 2;
 }

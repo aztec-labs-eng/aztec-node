@@ -9,7 +9,7 @@ import { type Hex, concatHex } from 'viem';
 import { type DeployedCode, findCodeMismatch } from './code.js';
 import { RelayDeploymentError } from './errors.js';
 import { hasCode } from './network.js';
-import { sendTransaction, signTransaction } from './transaction.js';
+import { sendTransaction, signTransaction, waitForPendingTransactions } from './transaction.js';
 
 /** A contract whose address comes from its creation code and a salt, through the deterministic deployment proxy. */
 export type ProxyDeployment = {
@@ -29,14 +29,19 @@ export async function deployThroughProxy(
   { name, address, salt, initCode, deployedCode }: ProxyDeployment,
   { log, timeoutMs }: { log?: Logger; timeoutMs: number },
 ): Promise<void> {
-  if (!(await hasCode(client, address))) {
+  const isDeployed = () => hasCode(client, address);
+  if (!(await isDeployed())) {
+    await waitForPendingTransactions(client, name, isDeployed, { log, timeoutMs });
+  }
+  if (!(await isDeployed())) {
     if (!(await hasCode(client, EthAddress.fromString(DEPLOYER_ADDRESS)))) {
       throw new RelayDeploymentError(
         'not_deployed',
         `This chain does not have the deterministic deployment proxy, at ${DEPLOYER_ADDRESS}. Deploy it first.`,
       );
     }
-    const nonce = await client.getTransactionCount({ address: client.account.address, blockTag: 'pending' });
+    // The next nonce of the blocks, so that if the RPC lost an earlier transaction, only one of the two can be included.
+    const nonce = await client.getTransactionCount({ address: client.account.address, blockTag: 'latest' });
     const data = concatHex([salt, initCode]);
     const { serializedTransaction } = await signTransaction(client, { to: DEPLOYER_ADDRESS, data, nonce });
     const hash = await sendTransaction(client, serializedTransaction);

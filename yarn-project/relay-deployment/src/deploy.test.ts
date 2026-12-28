@@ -1,5 +1,5 @@
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
-import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
+import { type Anvil, EthCheatCodes, dumpAnvilStateWithHistory, startAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -16,6 +16,9 @@ import {
 } from '@aztec-labs/relay-lib';
 import { computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
 import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { type Hex, encodeDeployData, keccak256 } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -25,7 +28,7 @@ import { RELEASE_CODE } from './code.js';
 import { deployRelayContracts } from './deploy.js';
 import { computeProofForwarderAddress, deployProofForwarder } from './forwarder.js';
 import { type RelayDeploymentTarget, makeLedgerInstance, prepareRelayDeployment } from './prepare.js';
-import { TEST_RELEASE } from './test/index.js';
+import { TEST_RELEASE, deployRelayForTests } from './test/index.js';
 import { hasPassed, verifyRelayDeployment } from './verify.js';
 
 const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -39,6 +42,9 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
   /** Client of another account, which deploys the mocks. */
   let owner: ExtendedViemWalletClient;
   let rollup: EthAddress;
+
+  /** The chain before any factory exists. */
+  let start: Hex;
 
   /** A new account for each test. */
   let client: ExtendedViemWalletClient;
@@ -72,6 +78,15 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
     return lost;
   };
 
+  /** Makes the RPC take the next transaction, but fail instead of answering. */
+  const loseNextAnswer = () => {
+    const send = client.sendRawTransaction;
+    jest.spyOn(client, 'sendRawTransaction').mockImplementationOnce(async args => {
+      await send(args);
+      throw new Error('No answer');
+    });
+  };
+
   const deployRollup = async (version: number) => {
     const data = encodeDeployData({
       abi: RelayRollupMockAbi,
@@ -88,11 +103,17 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
     cheatCodes = new EthCheatCodes([rpcUrl], new DateProvider());
     owner = createClient(PRIVATE_KEY);
     rollup = await deployRollup(ROLLUP_VERSION);
+    start = await cheatCodes.rpcCall('evm_snapshot', []);
   });
+
+  const fundClient = () => cheatCodes.setBalance(EthAddress.fromString(client.account.address), 10n ** 20n);
+
+  /** So that the only transaction of the tests is the one that they are about. */
+  const deployFactory = () => deployRelayForTests(owner, { rollup });
 
   beforeEach(async () => {
     client = createClient(generatePrivateKey());
-    await cheatCodes.setBalance(EthAddress.fromString(client.account.address), 10n ** 20n);
+    await fundClient();
     target = { factoryKind: 'development', rollup, rollupVersion: ROLLUP_VERSION, governance: GOVERNANCE };
   });
 
@@ -105,23 +126,62 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
     await anvil?.stop();
   });
 
-  it.each(['development', 'production'] as const)(
-    'deploys what the manifest says, with the %s factory, which does not exist at first',
-    async factoryKind => {
-      const prepared = await prepare({ factoryKind });
-      expect(prepared.deploymentIndex).toEqual(0);
-      expect(await client.getCode({ address: prepared.factory.toString() })).toBeUndefined();
-      const deployed = await deploy(prepared);
-      expect(deployed).toEqual({ ...prepared, transaction: expect.anything() });
-      await cheatCodes.mine(2);
-      const checks = await verifyRelayDeployment(client, deployed, TEST_RELEASE, { isNew: true });
-      expect(checks.filter(({ status }) => status === 'failed')).toEqual([]);
-      expect(hasPassed(checks)).toBe(true);
-      expect(checks.find(({ name }) => name === 'factory')?.status).toEqual(
-        factoryKind === 'development' ? 'manual' : 'passed',
-      );
-    },
-  );
+  describe('without a factory', () => {
+    beforeEach(async () => {
+      await cheatCodes.rpcCall('evm_revert', [start]);
+      start = await cheatCodes.rpcCall('evm_snapshot', []);
+      await fundClient();
+    });
+
+    it.each(['development', 'production'] as const)(
+      'deploys what the manifest says, with the %s factory, which does not exist at first',
+      async factoryKind => {
+        const prepared = await prepare({ factoryKind });
+        expect(prepared.deploymentIndex).toEqual(0);
+        expect(await client.getCode({ address: prepared.factory.toString() })).toBeUndefined();
+        const deployed = await deploy(prepared);
+        expect(deployed).toEqual({ ...prepared, transaction: expect.anything() });
+        await cheatCodes.mine(2);
+        const checks = await verifyRelayDeployment(client, deployed, TEST_RELEASE, { isNew: true });
+        expect(checks.filter(({ status }) => status === 'failed')).toEqual([]);
+        expect(hasPassed(checks)).toBe(true);
+        expect(checks.find(({ name }) => name === 'factory')?.status).toEqual(
+          factoryKind === 'development' ? 'manual' : 'passed',
+        );
+      },
+    );
+
+    it('waits for the factory that was sent, and does not send another', async () => {
+      const manifest = await prepare();
+      await cheatCodes.setAutomine(false);
+      await expect(deploy(manifest, 200)).rejects.toMatchObject({ reason: 'not_included' });
+      await expect(deploy(manifest, 200)).rejects.toMatchObject({ reason: 'not_included' });
+      expect(await getNonce('pending')).toEqual(1);
+
+      const deployment = deploy(manifest);
+      await cheatCodes.mine();
+      await retryUntil(async () => (await getNonce('pending')) === 2, 'deployment sent', 5, 0.02);
+      await cheatCodes.mine();
+      expect((await deployment).transaction).toBeDefined();
+      expect(await getNonce('pending')).toEqual(2);
+    });
+
+    it('goes on if the RPC takes the factory but does not answer', async () => {
+      const manifest = await prepare();
+      loseNextAnswer();
+      expect((await deploy(manifest)).transaction).toBeDefined();
+      expect(await getNonce()).toEqual(2);
+    });
+
+    it('sends the factory again if the RPC did not take it', async () => {
+      const manifest = await prepare();
+      loseNextTransaction();
+      await expect(deploy(manifest)).rejects.toMatchObject({ reason: 'not_included' });
+      expect(await getNonce('pending')).toEqual(0);
+      expect((await deploy(manifest)).transaction).toBeDefined();
+      expect(await getNonce()).toEqual(2);
+    });
+  });
 
   it('has addresses that do not depend on the account or on the arguments', async () => {
     const [first, second] = [await prepare(), await prepare({ governance: EthAddress.random() })];
@@ -164,6 +224,8 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
   });
 
   describe('after a stop', () => {
+    beforeAll(deployFactory);
+
     it('waits for the transaction that was sent, and does not send another', async () => {
       const manifest = await prepare();
       await cheatCodes.setAutomine(false);
@@ -180,11 +242,7 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
 
     it('goes on if the RPC takes the transaction but does not answer', async () => {
       const manifest = await prepare();
-      const send = client.sendRawTransaction;
-      jest.spyOn(client, 'sendRawTransaction').mockImplementationOnce(async args => {
-        await send(args);
-        throw new Error('No answer');
-      });
+      loseNextAnswer();
       expect((await deploy(manifest)).transaction).toBeDefined();
       expect(await getNonce()).toEqual(1);
     });
@@ -294,13 +352,39 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
       expect((await deployment).proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
     });
 
+    it('waits for the forwarder that was sent, and does not send another', async () => {
+      const manifest = await deploy(await prepare());
+      const nonce = await getNonce();
+      const deployForwarder = (timeoutMs: number) =>
+        deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs });
+      await cheatCodes.setAutomine(false);
+      await expect(deployForwarder(200)).rejects.toMatchObject({ reason: 'not_included' });
+      await expect(deployForwarder(200)).rejects.toMatchObject({ reason: 'not_included' });
+      expect(await getNonce('pending')).toEqual(nonce + 1);
+
+      const deployment = deployForwarder(5_000);
+      await cheatCodes.mine();
+      expect((await deployment).proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
+      expect(await getNonce('pending')).toEqual(nonce + 1);
+    });
+
+    it('deploys the forwarder once the other transactions of the account are included', async () => {
+      const manifest = await deploy(await prepare());
+      const nonce = await getNonce();
+      await cheatCodes.setAutomine(false);
+      await client.sendTransaction({ to: client.account.address });
+      const deployment = deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs: 5_000 });
+      await sleep(200);
+      expect(await getNonce('pending')).toEqual(nonce + 1);
+      await cheatCodes.mine();
+      await retryUntil(async () => (await getNonce('pending')) === nonce + 2, 'forwarder sent', 5, 0.02);
+      await cheatCodes.mine();
+      expect((await deployment).proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
+    });
+
     it('finds the forwarder if the RPC takes its transaction but does not answer', async () => {
       const manifest = await deploy(await prepare());
-      const send = client.sendRawTransaction;
-      jest.spyOn(client, 'sendRawTransaction').mockImplementationOnce(async args => {
-        await send(args);
-        throw new Error('No answer');
-      });
+      loseNextAnswer();
       const { proofForwarder } = await deployProofForwarder(client, manifest, TEST_RELEASE, { timeoutMs: 5_000 });
       expect(proofForwarder).toEqual(computeProofForwarderAddress(manifest.vault));
     });
@@ -340,6 +424,8 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
   });
 
   describe('if somebody else takes the addresses', () => {
+    beforeAll(deployFactory);
+
     it('never uses that vault, and only gives up once it is final', async () => {
       const manifest = await prepare();
       const taken = await takeAddresses(manifest);
@@ -411,6 +497,97 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
       });
       expect(receipt.status).toEqual('reverted');
       expect((await deploy(second)).transaction).toBeDefined();
+    });
+  });
+
+  describe('with an RPC whose answers come from several nodes', () => {
+    let directory: string;
+    let otherAnvil: Anvil | undefined;
+
+    beforeAll(deployFactory);
+
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), 'relay-deployment-'));
+    });
+
+    afterEach(async () => {
+      await otherAnvil?.stop();
+      otherAnvil = undefined;
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    /**
+     * Makes a manifest, and deploys it on a node that then stops getting blocks. On the chain, somebody else takes its
+     * addresses, or the other way around, and that is final.
+     */
+    const forkAt = async (onChain: 'ours' | 'theirs') => {
+      const ours = await prepare();
+      const theirs = { ...ours, governance: EthAddress.random() };
+      const statePath = join(directory, 'state.json');
+      await dumpAnvilStateWithHistory(owner, statePath);
+      const { anvil, rpcUrl: otherUrl } = await startAnvil({ port: 0, hardfork, loadState: statePath });
+      otherAnvil = anvil;
+      const otherNode = createExtendedL1Client([otherUrl], PRIVATE_KEY, foundry, 20);
+      await deployRelayContracts(otherNode, onChain === 'ours' ? theirs : ours, TEST_RELEASE);
+      const { transaction } = await deployRelayContracts(owner, onChain === 'ours' ? ours : theirs, TEST_RELEASE);
+      await cheatCodes.mine(5);
+      return { manifest: ours, transaction, otherUrl };
+    };
+
+    /** Sends the reads of contracts to another node, either all of them or only the ones that do not name a block. */
+    const readContractsFrom = (url: string, which: 'all' | 'latest') => {
+      const fetchFromRpc = globalThis.fetch;
+      jest.spyOn(globalThis, 'fetch').mockImplementation((target, init) => {
+        const { method, params } = JSON.parse(init!.body as string);
+        const isRead = method === 'eth_call' || method === 'eth_getCode';
+        const isLatest = (params?.[1] ?? 'latest') === 'latest';
+        return fetchFromRpc(isRead && (which === 'all' || isLatest) ? url : target, init);
+      });
+    };
+
+    it('does not verify a deployment that is no longer on the chain', async () => {
+      const { manifest, otherUrl } = await forkAt('theirs');
+      readContractsFrom(otherUrl, 'latest');
+      const checks = await verifyRelayDeployment(client, manifest, TEST_RELEASE);
+      const failed = checks.filter(({ status }) => status === 'failed').map(({ name }) => name);
+      expect(failed).toEqual(['governance']);
+      await expect(deploy(manifest)).rejects.toMatchObject({
+        reason: 'addresses_taken',
+        message: expect.stringMatching(/Prepare another manifest/),
+      });
+    });
+
+    it('does not verify a deployment with a node that does not have the last final block', async () => {
+      const { manifest, otherUrl } = await forkAt('theirs');
+      readContractsFrom(otherUrl, 'all');
+      await expect(verifyRelayDeployment(client, manifest, TEST_RELEASE)).rejects.toThrow();
+      await expect(deploy(manifest)).rejects.toThrow();
+    });
+
+    it('does not give up a deployment that is final, if a node has the one of somebody else', async () => {
+      const { manifest, transaction, otherUrl } = await forkAt('ours');
+      readContractsFrom(otherUrl, 'latest');
+      expect((await deploy(manifest)).transaction).toEqual(transaction);
+      jest.restoreAllMocks();
+      readContractsFrom(otherUrl, 'all');
+      const error = await deploy(manifest).catch(err => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).not.toMatch(/Prepare another/);
+    });
+
+    it('does not prepare a manifest for a deployment that is final already', async () => {
+      const before = await prepare();
+      await deploy(before);
+      await cheatCodes.mine(2);
+      const getTransactionCount = client.getTransactionCount;
+      const spy = jest.spyOn(client, 'getTransactionCount').mockImplementation(async args => {
+        const count = await getTransactionCount(args);
+        const isLatest = isSameHex(args.address, before.factory.toString()) && args.blockNumber === undefined;
+        return isLatest ? count - 2 : count;
+      });
+      await expect(prepare()).rejects.toThrow(/try again/i);
+      spy.mockRestore();
+      expect((await prepare()).deploymentIndex).toEqual(before.deploymentIndex + 1);
     });
   });
 

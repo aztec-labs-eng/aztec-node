@@ -8,6 +8,8 @@ export type RelayDeploymentErrorReason =
   | 'insufficient_funds'
   /** Somebody deployed other contracts at the addresses of the manifest. */
   | 'addresses_taken'
+  /** The answers of the RPC are not from the same chain, or it is behind. Trying again can work. */
+  | 'inconsistent_rpc'
   /** The factory has to make other deployments before the one of the manifest. */
   | 'not_next'
   /** The deployment fails, or cannot be simulated. */

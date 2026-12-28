@@ -26,7 +26,7 @@ import { checkRollup, findOxideAdapter } from './prepare.js';
 import { deployThroughProxy } from './proxy.js';
 import { readInRanges } from './ranges.js';
 import { type RelayRelease, assertManifestOfRelease } from './release.js';
-import { type SignedTransaction, sendTransaction, signTransaction } from './transaction.js';
+import { type SignedTransaction, sendTransaction, signTransaction, waitForPendingTransactions } from './transaction.js';
 
 export const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
@@ -70,7 +70,12 @@ export async function deployRelayContracts(
 
   await deployUntilDone(client, manifest, { log, timeoutMs });
 
-  const transaction = await findDeploymentTransaction(client, manifest);
+  const final = await findFinalDeployment(client, manifest);
+  const mismatches = final ? await findManifestMismatches(client, manifest, final.finalizedBlock) : [];
+  if (mismatches.length > 0) {
+    throw addressesTakenError(manifest, mismatches, true);
+  }
+  const transaction = final?.transaction ?? (await findDeploymentTransaction(client, manifest));
   if (!transaction) {
     throw new RelayDeploymentError(
       'not_deployed',
@@ -102,13 +107,15 @@ export function encodeRelayDeployment({ rollup, ledger, governance, vault }: Rel
 /**
  * Finds the transaction in which the factory of a manifest deployed its vault. **It does not say what the vault is for**,
  * since anyone can deploy at that address.
+ * @param toBlock - Last L1 block to look at, or the latest one.
  */
 export async function findDeploymentTransaction(
   client: ViemClient,
   { factory, vault, preparedAtBlock }: Pick<RelayManifest, 'factory' | 'vault' | 'preparedAtBlock'>,
+  toBlock?: bigint,
 ): Promise<RelayDeploymentTransaction | undefined> {
-  const latest = await client.getBlockNumber({ cacheTime: 0 });
-  const events = await readInRanges(BigInt(preparedAtBlock) + 1n, latest, range =>
+  const lastBlock = toBlock ?? (await client.getBlockNumber({ cacheTime: 0 }));
+  const events = await readInRanges(BigInt(preparedAtBlock) + 1n, lastBlock, range =>
     client.getContractEvents({
       ...range,
       address: factory.toString(),
@@ -119,6 +126,20 @@ export async function findDeploymentTransaction(
     }),
   );
   return events[0] && { hash: events[0].transactionHash, blockNumber: Number(events[0].blockNumber) };
+}
+
+/**
+ * Finds the deployment of the vault of a manifest if it is final. The nodes behind an RPC can have different blocks, so
+ * whatever is concluded from it being final has to be **read at the block that this returns**. A node that does not have
+ * that block fails, while at the latest one it could answer with a vault that is no longer on the chain.
+ */
+async function findFinalDeployment(
+  client: ViemClient,
+  manifest: RelayManifest,
+): Promise<{ transaction: RelayDeploymentTransaction; finalizedBlock: bigint } | undefined> {
+  const { number: finalizedBlock } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+  const transaction = await findDeploymentTransaction(client, manifest, finalizedBlock);
+  return transaction && { transaction, finalizedBlock };
 }
 
 /** Fails if the client is not for the chain of a manifest. */
@@ -135,7 +156,7 @@ async function deployUntilDone(
   manifest: RelayManifest,
   { log, timeoutMs }: { log?: Logger; timeoutMs: number },
 ): Promise<void> {
-  const account = client.account.address;
+  const isDeployed = async () => (await readState(client, manifest)) === 'deployed';
   const timer = new Timer();
   /** The deployment that this run sent. It never sends another one, since the RPC could have lost sight of the first. */
   let sent: Hex | undefined;
@@ -143,18 +164,16 @@ async function deployUntilDone(
   let lastError: unknown;
   do {
     try {
+      if (!sent) {
+        const options = { log, timeoutMs: timeoutMs - timer.ms() };
+        isWaiting = (await waitForPendingTransactions(client, 'vault', isDeployed, options)) || isWaiting;
+      }
       const state = await readState(client, manifest);
       if (state === 'deployed') {
         return;
       }
       if (sent) {
         await assertNotFailed(client, manifest, sent);
-      } else if (await hasPendingTransactions(client)) {
-        // One of them can be the deployment, from a run that stopped.
-        if (!isWaiting) {
-          log?.info(`Account ${account} has transactions that are not included yet. Waiting for them`);
-        }
-        isWaiting = true;
       } else if (state === 'no_factory') {
         await deployFactory(client, manifest, { log, timeoutMs });
         continue;
@@ -174,11 +193,7 @@ async function deployUntilDone(
   throw new RelayDeploymentError(
     'not_included',
     `The contracts are not deployed after ${Math.round(timeoutMs / 1000)}s: ` +
-      (sent
-        ? `the transaction ${sent} is not included`
-        : isWaiting
-          ? `account ${account} has transactions that are not included, and one of them can be the deployment`
-          : `the answers of the RPC are from different blocks`) +
+      (sent ? `the transaction ${sent} is not included` : `the answers of the RPC are from different blocks`) +
       `${lastError ? ` (last error: ${describeErrorWithoutUrls(lastError)})` : ''}. Run this again to continue. Do not ` +
       `prepare another deployment meanwhile.`,
   );
@@ -193,10 +208,7 @@ async function readState(client: ViemClient, manifest: RelayManifest): Promise<D
   // In this order, so that a deployment that is included in between is found.
   const count = await getDeploymentCount(client, factory);
   if (await hasCode(client, vault)) {
-    const mismatches = await findManifestMismatches(client, manifest);
-    if (mismatches.length > 0) {
-      throw addressesTakenError(manifest, mismatches, await isDeploymentFinal(client, manifest));
-    }
+    await assertAddressesNotTaken(client, manifest);
     return 'deployed';
   }
   if (count > deploymentIndex) {
@@ -213,11 +225,21 @@ async function readState(client: ViemClient, manifest: RelayManifest): Promise<D
   return (await hasCode(client, factory)) ? 'open' : 'no_factory';
 }
 
-/** Whether the block that has the deployment of the vault can no longer be replaced. */
-async function isDeploymentFinal(client: ViemClient, manifest: RelayManifest): Promise<boolean> {
-  const { number: finalized } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
-  const transaction = await findDeploymentTransaction(client, manifest);
-  return transaction !== undefined && BigInt(transaction.blockNumber) <= finalized;
+/** Fails if the vault at the address of a manifest is for something else. */
+async function assertAddressesNotTaken(client: ViemClient, manifest: RelayManifest): Promise<void> {
+  const mismatches = await findManifestMismatches(client, manifest);
+  if (mismatches.length === 0) {
+    return;
+  }
+  const final = await findFinalDeployment(client, manifest);
+  if (!final) {
+    throw addressesTakenError(manifest, mismatches, false);
+  }
+  // The first answer can be from a node that still has a vault that is no longer on the chain.
+  const finalMismatches = await findManifestMismatches(client, manifest, final.finalizedBlock);
+  if (finalMismatches.length > 0) {
+    throw addressesTakenError(manifest, finalMismatches, true);
+  }
 }
 
 function addressesTakenError({ vault }: RelayManifest, mismatches: string[], isFinal: boolean): RelayDeploymentError {
@@ -229,13 +251,6 @@ function addressesTakenError({ vault }: RelayManifest, mismatches: string[], isF
           `which would fail. Prepare another manifest, which has other addresses for the L1 contracts and the ledger.`
         : `That is not final yet, so run this again in some minutes, and do not prepare another deployment before.`),
   );
-}
-
-/** Whether the account has sent anything that is not in a block, as far as the RPC knows. */
-async function hasPendingTransactions(client: ExtendedViemWalletClient): Promise<boolean> {
-  const { address } = client.account;
-  const included = await client.getTransactionCount({ address, blockTag: 'latest' });
-  return (await client.getTransactionCount({ address, blockTag: 'pending' })) > included;
 }
 
 async function deployFactory(

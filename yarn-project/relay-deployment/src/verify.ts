@@ -106,6 +106,12 @@ export function hasPassed(checks: RelayCheck[]): boolean {
 class RelayVerifier {
   public readonly checks: RelayCheck[] = [];
 
+  /**
+   * The last final L1 block, if it has the deployment. What does not change after it is read at this block, so that a node
+   * that still has a vault that is no longer on the chain cannot answer for the one that is final.
+   */
+  private finalizedBlock: bigint | undefined;
+
   constructor(
     private readonly client: ViemClient,
     private readonly manifest: RelayManifest,
@@ -131,9 +137,9 @@ class RelayVerifier {
 
     const deployedAt = await this.checkTransaction();
     this.checkFactory();
-    await this.checkCode('factory code', manifest.factory, 'factory');
-    await this.checkCode('vault code', manifest.vault, 'vault');
-    await this.checkCode('executor code', manifest.executors[0].address, 'executor');
+    await this.checkCode('factory code', manifest.factory, 'factory', this.finalizedBlock);
+    await this.checkCode('vault code', manifest.vault, 'vault', this.finalizedBlock);
+    await this.checkCode('executor code', manifest.executors[0].address, 'executor', this.finalizedBlock);
     await this.checkContract('rollup', () => this.checkVaultBindings());
     await this.checkProtocol();
     await this.checkRegistry();
@@ -151,6 +157,7 @@ class RelayVerifier {
         'Oxide adapter code',
         manifest.oxideAdapter,
         'oxideAdapter',
+        undefined,
         !manifest.oxideAdapter.equals(OXIDE_WITHDRAWAL_ADAPTER_ADDRESS) &&
           `it is ${manifest.oxideAdapter}, but relayers only use ${OXIDE_WITHDRAWAL_ADAPTER_ADDRESS}`,
       );
@@ -163,7 +170,9 @@ class RelayVerifier {
   private async checkTransaction(): Promise<bigint> {
     const { client, manifest } = this;
     const { factory, vault, preparedAtBlock, transaction: recorded } = manifest;
-    const found = await findDeploymentTransaction(client, manifest);
+    const { number: finalized } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+    const final = await findDeploymentTransaction(client, manifest, finalized);
+    const found = final ?? (await findDeploymentTransaction(client, manifest));
     if (!found) {
       const problem = `there is no deployment of ${vault} by the factory ${factory} after L1 block ${preparedAtBlock}`;
       this.report('transaction', [problem], '');
@@ -182,10 +191,15 @@ class RelayVerifier {
       `${hash}, in L1 block ${blockNumber}`,
     );
 
-    const { number: finalized } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+    this.finalizedBlock = final && finalized;
     this.report(
       'finality',
-      [finalized < BigInt(blockNumber) && `it is in L1 block ${blockNumber}, and the last final one is ${finalized}`],
+      [
+        !final &&
+          (finalized < BigInt(blockNumber)
+            ? `it is in L1 block ${blockNumber}, and the last final one is ${finalized}`
+            : `the RPC did not have it in the final L1 blocks at first, so it may be behind. Try again`),
+      ],
       `the deployment is final`,
     );
     return BigInt(blockNumber);
@@ -195,9 +209,10 @@ class RelayVerifier {
     name: RelayCheckName,
     address: EthAddress,
     contract: keyof typeof RELEASE_CODE,
+    blockNumber?: bigint,
     otherProblem?: Problem,
   ) {
-    const code = await this.client.getCode({ address: address.toString() });
+    const code = await this.client.getCode({ address: address.toString(), blockNumber });
     const mismatch = findCodeMismatch(code, RELEASE_CODE[contract]);
     this.report(
       name,
@@ -230,7 +245,7 @@ class RelayVerifier {
   private async checkVaultBindings() {
     const { rollup, rollupVersion, governance, vault, ledger } = this.manifest;
     const { isManifestFromChain } = this.options;
-    const actual = await readVaultBindings(this.client, vault);
+    const actual = await readVaultBindings(this.client, vault, this.finalizedBlock);
     this.report(
       'ledger of the vault',
       [differs('LEDGER', actual.ledger, ledger)],
@@ -246,7 +261,7 @@ class RelayVerifier {
       'manual',
     );
 
-    const rollupBindings = await readRollupBindings(this.client, rollup);
+    const rollupBindings = await readRollupBindings(this.client, rollup, this.finalizedBlock);
     this.report(
       'rollup',
       [
@@ -328,11 +343,16 @@ class RelayVerifier {
   private async checkVaultDomains() {
     const { read } = getContract({ address: this.manifest.vault.toString(), abi: RelayVaultAbi, client: this.client });
     const deployment = toRelayDeployment(this.manifest);
+    const blockNumber = this.finalizedBlock;
     this.report(
       'domains',
       [
-        differs('DOMAIN', await read.DOMAIN(), computeRelayDomain(deployment)),
-        differs('WITHDRAWAL_DOMAIN', await read.WITHDRAWAL_DOMAIN(), computeWithdrawalDomain(deployment)),
+        differs('DOMAIN', await read.DOMAIN({ blockNumber }), computeRelayDomain(deployment)),
+        differs(
+          'WITHDRAWAL_DOMAIN',
+          await read.WITHDRAWAL_DOMAIN({ blockNumber }),
+          computeWithdrawalDomain(deployment),
+        ),
       ],
       'requests and withdrawals have the same IDs on both chains',
     );
@@ -366,28 +386,30 @@ class RelayVerifier {
 
   private async checkExecutorValues() {
     const { rollup, vault, executors, rollupVersion, ledger } = this.manifest;
-    const { outbox } = await readRollupBindings(this.client, rollup);
+    const { outbox } = await readRollupBindings(this.client, rollup, this.finalizedBlock);
     const domain = computeRelayDomain(toRelayDeployment(this.manifest));
     const problems: Problem[] = [];
     const otherCode = [];
     for (const { authorityId, address } of executors) {
       const { read } = getContract({ address: address.toString(), abi: RelayExecutorAbi, client: this.client });
+      // The others are registered later, so they may not be in the last final block yet.
+      const blockNumber = authorityId === 0 ? this.finalizedBlock : undefined;
       const describe = (problem: Problem) => problem && `executor ${authorityId}: ${problem}`;
       problems.push(
-        describe(differs('AUTHORITY_ID', await read.AUTHORITY_ID(), authorityId)),
-        describe(differs('VAULT', await read.VAULT(), vault)),
-        describe(differs('DOMAIN', await read.DOMAIN(), domain)),
-        describe(differs('ROLLUP', await read.ROLLUP(), rollup)),
+        describe(differs('AUTHORITY_ID', await read.AUTHORITY_ID({ blockNumber }), authorityId)),
+        describe(differs('VAULT', await read.VAULT({ blockNumber }), vault)),
+        describe(differs('DOMAIN', await read.DOMAIN({ blockNumber }), domain)),
+        describe(differs('ROLLUP', await read.ROLLUP({ blockNumber }), rollup)),
       );
-      const code = await this.client.getCode({ address: address.toString() });
+      const code = await this.client.getCode({ address: address.toString(), blockNumber });
       if (authorityId !== 0 && findCodeMismatch(code, RELEASE_CODE.executor)) {
         otherCode.push(authorityId);
         continue;
       }
       problems.push(
-        describe(differs('VERSION', await read.VERSION(), rollupVersion)),
-        describe(differs('OUTBOX', await read.OUTBOX(), outbox)),
-        describe(differs('LEDGER', await read.LEDGER(), ledger)),
+        describe(differs('VERSION', await read.VERSION({ blockNumber }), rollupVersion)),
+        describe(differs('OUTBOX', await read.OUTBOX({ blockNumber }), outbox)),
+        describe(differs('LEDGER', await read.LEDGER({ blockNumber }), ledger)),
       );
     }
     this.report(

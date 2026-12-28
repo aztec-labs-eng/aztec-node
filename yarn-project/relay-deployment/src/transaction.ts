@@ -1,6 +1,9 @@
 import { getMaxL1TxGasLimit, isAmsterdamBlock } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
+import type { Logger } from '@aztec-labs/foundation/log';
+import { sleep } from '@aztec-labs/foundation/sleep';
+import { Timer } from '@aztec-labs/foundation/timer';
 import { type Address, type Hex, type Log, type TransactionSerializedEIP1559, formatEther, keccak256 } from 'viem';
 
 import { RelayDeploymentError } from './errors.js';
@@ -60,6 +63,56 @@ export async function signTransaction(
     maxPriorityFeePerGas,
   });
   return { serializedTransaction, gas, maxFeePerGas, logs };
+}
+
+/**
+ * Waits until everything that an account sent is in a block, since one of its transactions can be the deployment, from a
+ * run that stopped. Look for the contract again after it, before sending anything.
+ * @param name - What is deployed, for messages.
+ * @param isDeployed - Whether there is nothing left to wait for, no matter which transactions there are.
+ * @returns Whether it had to wait.
+ */
+export async function waitForPendingTransactions(
+  client: ExtendedViemWalletClient,
+  name: string,
+  isDeployed: () => Promise<boolean>,
+  { log, timeoutMs }: { log?: Logger; timeoutMs: number },
+): Promise<boolean> {
+  if (!(await hasPendingTransactions(client))) {
+    return false;
+  }
+  const { address } = client.account;
+  log?.info(`Account ${address} has transactions that are not included yet. Waiting for them`);
+  const timer = new Timer();
+  let lastError: unknown;
+  do {
+    try {
+      if ((await isDeployed()) || !(await hasPendingTransactions(client))) {
+        return true;
+      }
+    } catch (err) {
+      // A failure of the RPC is no reason to stop.
+      if (err instanceof RelayDeploymentError) {
+        throw err;
+      }
+      lastError = err;
+    }
+    await sleep(client.pollingInterval);
+  } while (timer.ms() < timeoutMs);
+  throw new RelayDeploymentError(
+    'not_included',
+    `The ${name} is not deployed after ${Math.round(timeoutMs / 1000)}s: account ${address} has transactions that are ` +
+      `not included, and one of them can be the deployment` +
+      `${lastError ? ` (last error: ${describeErrorWithoutUrls(lastError)})` : ''}. Run this again to continue. Do not ` +
+      `prepare another deployment meanwhile.`,
+  );
+}
+
+/** Whether the account has sent anything that is not in a block, as far as the RPC knows. */
+async function hasPendingTransactions(client: ExtendedViemWalletClient): Promise<boolean> {
+  const { address } = client.account;
+  const included = await client.getTransactionCount({ address, blockTag: 'latest' });
+  return (await client.getTransactionCount({ address, blockTag: 'pending' })) > included;
 }
 
 /**

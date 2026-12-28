@@ -22,12 +22,13 @@ The manifest is `RelayManifest`, in `@aztec-labs/relay-lib`. It has no secrets.
 The addresses of the L1 contracts come from a factory and how many deployments it made before, and the one of the ledger from the vault. So the manifest is complete before the first transaction, and **has to be saved before it**: `prepareRelayDeployment` only returns it.
 
 - The factory only accepts the vault of a manifest if it is its next one. So at most one deployment can work, no matter how many transactions there are for it, or from which accounts. After any failure, run `deployRelayContracts` again with the same manifest.
-- To not pay for a transaction that fails, it first waits for the ones of the account that are pending, and it sends at most one per run. If the RPC lost an earlier one, the new one has the same nonce.
+- To not pay for a transaction that fails, it first waits for the ones of the account that are pending, also for the proof forwarder, and it sends at most one per run. If the RPC lost an earlier one, the new one has the same nonce.
 - **A vault at the address of the manifest can be somebody else's.** Everything that uses one compares its rollup, ledger and governance with the manifest. The event of the factory only says when it was deployed.
+- The nodes behind an RPC can have different blocks, and one that is behind can still have a vault that is no longer on the chain. So what is concluded from a deployment being final is read at the number of the last final block. A node without that block fails, and then the command has to be run again.
 - If somebody else took the addresses, it only says to prepare another deployment once that is final. Then the factory can never go back, so an earlier transaction for the manifest can only fail, even if it is still pending.
 - The proof forwarder has an address that comes from its bytecode and the vault, through the deterministic deployment proxy. The one of the ledger does not depend on who deploys it. So both can be deployed again without any effect.
 
-The gas limit comes from a simulation with the rules of the chain, and not from the estimate of the RPC. The RPC has to support `eth_simulateV1`, with up to 50M gas after Amsterdam.
+The gas limit comes from a simulation with the rules of the chain, and not from the estimate of the RPC. The RPC has to support `eth_simulateV1`, with up to 50M gas after Amsterdam, and to have the state of the last final block.
 
 ## Checks
 
