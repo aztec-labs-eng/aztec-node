@@ -50,7 +50,17 @@ export function createRelayTransport(
   client: ViemPublicClient,
   getIdentity?: () => PrivateKeyAccount,
 ): RelayTransport {
-  return route.type === 'private' ? new PrivateRelayTransport(route, getIdentity) : new MempoolTransport(client);
+  switch (route.type) {
+    case 'private':
+      return new PrivateRelayTransport(route, getIdentity);
+    case 'ordinary':
+      return new MempoolTransport(client);
+    default: {
+      // So that a route that the types do not know never makes a transaction public.
+      const { type }: { type?: unknown } = route satisfies never;
+      throw new Error(`There is no way to send executions with the route '${type}'`);
+    }
+  }
 }
 
 /** Sends through the L1 RPC of the node, where everyone can see the transactions. Cannot sign executions for mainnet. */

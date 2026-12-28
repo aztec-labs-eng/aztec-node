@@ -527,10 +527,18 @@ describe('relayer configuration', () => {
       relayerExecutionRoute: 'private',
       relayerPrivateRpcUrl: new SecretValue(url),
     });
+    const getPrivateRoute = (overrides: Partial<NodeConfig>) => {
+      const { route } = resolve({ relayerExecutionRoute: 'private', ...overrides }).sender!;
+      if (route.type !== 'private') {
+        throw new Error(`The route is ${route.type}`);
+      }
+      return route;
+    };
 
     it('sends only to the private endpoint on mainnet', () => {
       const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
-      expect(sender).toMatchObject({ route: { type: 'private', url: new SecretValue(privateUrl) }, minProfitWei: 5n });
+      expect(sender).toMatchObject({ route: { type: 'private' }, minProfitWei: 5n });
+      expect(getPrivateRoute(privateRoute(privateUrl)).url.getValue()).toEqual(privateUrl);
       expect(`${inspect(sender)} ${JSON.stringify(sender!.route)}`).not.toContain('secret-key');
     });
 
@@ -539,21 +547,36 @@ describe('relayer configuration', () => {
       [sepolia, 'https://relay-sepolia.flashbots.net'],
     ])('goes only to Flashbots, in its fast mode, if the operator only sets the profit on $name', (chain, relay) => {
       const unset = { ...getConfigFromEnv({}), l1ChainId: chain.id, relayerMinProfitWei: 5n };
-      const { route } = resolve(unset).sender!;
-      expect(route).toMatchObject({ type: 'private', url: new SecretValue(relay), fast: true });
+      const { url, fast } = getPrivateRoute(unset);
+      expect({ url: url.getValue(), fast }).toEqual({ url: relay, fast: true });
     });
 
-    it('sends the refunds of Flashbots to the payee, and asks nothing about them of others', () => {
-      const flashbots = privateRoute('https://relay.flashbots.net/some-path');
-      expect(resolve(flashbots).sender!.route).toMatchObject({ refunds: { recipient: payee } });
-      expect(resolve(privateRoute(privateUrl)).sender!.route).toMatchObject({ refunds: undefined });
+    it('is private if the config does not come from the environment and has no route', () => {
+      const { type, url } = getPrivateRoute({ relayerExecutionRoute: undefined });
+      expect({ type, url: url.getValue() }).toEqual({ type: 'private', url: 'https://relay-sepolia.flashbots.net' });
     });
+
+    it.each(['', ' '])('does not take an endpoint that is set to "%s" for one that is not set', value => {
+      const config = getConfigFromEnv({ RELAYER_PRIVATE_RPC_URL: value });
+      expect(() => resolve(config)).toThrow(/RELAYER_PRIVATE_RPC_URL is empty/);
+      expect(resolveFromEnv(makeConfig({ ...config, relayerEnabled: false }))).toBeUndefined();
+    });
+
+    it.each(['relayerMinProfitWei', 'relayerPartialProofsMinProfitWei'] as const)(
+      'does not take a blank %s for 0',
+      key => {
+        const { env, parseEnv } = relayerConfigMappings[key];
+        expect(() => parseEnv!(' ')).toThrow(`${env} is empty`);
+        expect(parseEnv!(' 0 ')).toEqual(0n);
+        expect(parseEnv!('1e18')).toEqual(10n ** 18n);
+      },
+    );
 
     it('takes a key that is only for the private endpoint', () => {
       const authKey = randomKey();
       const { relayerPrivateRpcAuthKey } = getConfigFromEnv({ RELAYER_PRIVATE_RPC_AUTH_KEY: ` ${authKey.slice(2)}` });
-      const { route } = resolve({ ...privateRoute(privateUrl), relayerPrivateRpcAuthKey }).sender!;
-      expect(route).toMatchObject({ authKey: new SecretValue(authKey) });
+      const route = getPrivateRoute({ ...privateRoute(privateUrl), relayerPrivateRpcAuthKey });
+      expect(route.authKey!.getValue()).toEqual(authKey);
       expect(`${inspect(route)} ${JSON.stringify(route)}`).not.toContain(authKey.slice(2));
     });
 

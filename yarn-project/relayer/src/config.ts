@@ -200,8 +200,9 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PRIVATE_RPC_URL',
     description:
       'URL of a private endpoint with eth_sendPrivateTransaction, for the private route. Defaults to the relay of ' +
-      'Flashbots on mainnet and Sepolia, and is required on other L1 chains.',
+      'Flashbots on mainnet and Sepolia, and is required on other L1 chains. An empty value is an error.',
     ...secretStringConfigHelper(),
+    parseEmptyEnv: true,
   },
   relayerPrivateRpcFast: {
     env: 'RELAYER_PRIVATE_RPC_FAST',
@@ -231,7 +232,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'Least that an execution has to earn at current prices, in wei, after its cost and that of its settlement, for ' +
       'the relayer to send it. Required to execute requests.',
-    parseEnv: bigintConfigHelper(0n).parseEnv,
+    parseEnv: (val: string) => parseWei('RELAYER_MIN_PROFIT_WEI', val),
   },
   relayerExecutionTiming: {
     env: 'RELAYER_EXECUTION_TIMING',
@@ -361,7 +362,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'Least that a proof of part of an epoch has to earn after the most that its L1 transactions can cost, in wei. Does ' +
       'not include the work of the prover. Required with RELAYER_PARTIAL_PROOFS_ENABLED.',
-    parseEnv: bigintConfigHelper(0n).parseEnv,
+    parseEnv: (val: string) => parseWei('RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI', val),
   },
   relayerPartialProofsProvingTimeS: {
     env: 'RELAYER_PARTIAL_PROOFS_PROVING_TIME_S',
@@ -489,6 +490,14 @@ function parseAddress(env: EnvVar, value: string, index?: number): EthAddress {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not an L1 address.`);
   }
   return EthAddress.fromString(trimmed);
+}
+
+/** Parses an amount that the operator has to choose, so a blank one is not 0. */
+function parseWei(env: EnvVar, value: string): bigint {
+  if (value.trim() === '') {
+    throw new RelayerConfigError(`${env} is empty. Set it to an amount in wei, which can be 0.`);
+  }
+  return bigintConfigHelper(0n).parseEnv!(value);
 }
 
 /** Returns no apps if there is nothing in the list, which only matters to a node that runs a relayer. */

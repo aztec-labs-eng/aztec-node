@@ -1,12 +1,29 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
 import { FakePrivateEndpoint, type PrivateEndpointBehavior, recoverEndpointSigner } from '@aztec-labs/ethereum/test';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Hex, keccak256, numberToHex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
-import { PrivateRelayTransport } from './relay-transport.js';
+import { MempoolTransport, PrivateRelayTransport, createRelayTransport } from './relay-transport.js';
+import type { RelayRoute } from './sender-config.js';
+
+describe('createRelayTransport', () => {
+  const client = {} as ViemPublicClient;
+
+  it('sends in public only if the route says so', () => {
+    expect(createRelayTransport({ type: 'ordinary' }, client)).toBeInstanceOf(MempoolTransport);
+    const url = new SecretValue('https://private.example');
+    expect(createRelayTransport({ type: 'private', url, fast: true }, client)).toBeInstanceOf(PrivateRelayTransport);
+  });
+
+  it.each([undefined, 'none', 'Private'])('does not send anywhere with the route %s', type => {
+    const route: RelayRoute = Object.assign({ type: 'ordinary' as const }, { type });
+    expect(() => createRelayTransport(route, client)).toThrow(/route/);
+  });
+});
 
 describe('PrivateRelayTransport', () => {
   const serializedTransaction: Hex = `0x02${'ab'.repeat(300)}`;

@@ -20,7 +20,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
 | `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
-| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains |
+| `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains. An empty value is an error |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` by default for the `private` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.relayerPrivateRpcAuthKey` | | Private key that [identifies the relayer](#identity-and-refunds) to that endpoint. The relayer creates and keeps one if it is not set. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.relayerPrivateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the relayer created. Rejected for the other routes |

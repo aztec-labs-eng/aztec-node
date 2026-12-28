@@ -127,6 +127,22 @@ describe('aztec_start_options commander integration', () => {
     expect(getFast('--relayer.relayerPrivateRpcFast', 'true')).toBe(true);
   });
 
+  it('does not take an empty flag of the relayer for one that is not there', () => {
+    const parse = (...flags: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...flags]);
+      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+    };
+    expect(parse().relayerPrivateRpcUrl).toBeUndefined();
+    expect(parse('--relayer.relayerPrivateRpcUrl', '').relayerPrivateRpcUrl!.getValue()).toBe('');
+    for (const flag of ['relayerMinProfitWei', 'relayerPartialProofsMinProfitWei']) {
+      expect(() => parse(`--relayer.${flag}`, '')).toThrow('MIN_PROFIT_WEI is empty');
+    }
+
+    process.env.RELAYER_PRIVATE_RPC_URL = '';
+    expect(parse().relayerPrivateRpcUrl!.getValue()).toBe('');
+  });
+
   it('parses array values for comma-separated flags', () => {
     const cmd = buildCommandWith(['ETHEREUM']);
     cmd.parse(['node', 'cli', '--l1-rpc-urls', 'http://a, http://b']);

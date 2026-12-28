@@ -103,7 +103,7 @@ export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL
 
 function resolveRoute(
   {
-    relayerExecutionRoute: type,
+    relayerExecutionRoute: type = 'private',
     relayerPrivateRpcUrl: url,
     relayerPrivateRpcFast: fast,
     relayerPrivateRpcAuthKey: authKey,
@@ -134,7 +134,13 @@ function resolveRoute(
     return type === 'none' ? undefined : { type };
   }
 
-  const endpointUrl = url?.getValue() || getFlashbotsRelayUrl(l1ChainId);
+  if (url?.getValue().trim() === '') {
+    throw new RelayerConfigError(
+      'RELAYER_PRIVATE_RPC_URL is empty. Set it to the URL of a private endpoint, or remove it to use the relay of ' +
+        'Flashbots, on the L1 chains that have one.',
+    );
+  }
+  const endpointUrl = url?.getValue() ?? getFlashbotsRelayUrl(l1ChainId);
   if (!endpointUrl) {
     throw new RelayerConfigError(
       "RELAYER_EXECUTION_ROUTE is 'private', and there is no default endpoint for this L1 chain. Set " +
