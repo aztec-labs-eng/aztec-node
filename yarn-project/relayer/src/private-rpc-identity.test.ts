@@ -8,7 +8,7 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
 import { jest } from '@jest/globals';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, keccak256 } from 'viem';
@@ -79,12 +79,14 @@ describe('PrivateRpcIdentity', () => {
   describe('key', () => {
     it('is created on the first start, for its owner only, and stays the same after a restart', async () => {
       const address = await start();
-      expect((await stat(keyFile)).mode & 0o777).toEqual(0o600);
+      const { mode, ino } = await stat(keyFile);
+      expect(mode & 0o777).toEqual(0o600);
       expect(privateKeyToAddress((await readFile(keyFile, 'utf-8')).trim() as Hex)).toEqual(address);
       await expect(readdir(join(directory, 'data'))).resolves.toEqual([IDENTITY_KEY_FILE]);
 
       await expect(start()).resolves.toEqual(address);
       await expect(execute()).resolves.toEqual(address);
+      expect((await stat(keyFile)).ino).toEqual(ino);
       expect(identity!.getHealth()).toEqual({ isWorking: true, lastError: undefined });
     });
 
@@ -111,7 +113,8 @@ describe('PrivateRpcIdentity', () => {
     it.each([
       ['is empty', () => writeFile(keyFile, '')],
       ['has something else', () => writeFile(keyFile, `${generatePrivateKey()}00`)],
-      ['cannot be read', () => mkdir(keyFile)],
+      // Fails for any user, also for one that can read every file.
+      ['cannot be read', () => symlink(keyFile, keyFile)],
     ])('is not replaced if the file %s, and executions go on with a temporary one', async (_, breakFile) => {
       await mkdir(join(directory, 'data'));
       await breakFile();
