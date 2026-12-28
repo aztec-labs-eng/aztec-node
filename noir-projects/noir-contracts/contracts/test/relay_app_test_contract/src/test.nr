@@ -1,4 +1,4 @@
-use crate::{exit_payload, finalization_payload, RelayAppTest};
+use crate::{exit_payload, RelayAppTest};
 use aztec::{
     oracle::message_processing::get_tx_effect,
     protocol::{
@@ -183,7 +183,7 @@ unconstrained fn an_exit_is_requested_again_without_sending_its_messages() {
 unconstrained fn the_call_that_finalizes_a_withdrawal_matches_the_vector() {
     let vector = withdrawals::withdrawal();
     let expected = requests::finalize_withdrawal();
-    assert_eq(finalization_payload(vector.withdrawal, vector.deployment).hash(), expected.payload_hash);
+    assert_eq(vector.withdrawal.finalization_payload(vector.deployment).hash(), expected.payload_hash);
 }
 
 #[test]
@@ -195,7 +195,7 @@ unconstrained fn a_transaction_withdraws_and_requests_the_call_that_finalizes_it
     let amount = BALANCE - RESERVATION;
     let withdrawal = RelayWithdrawal { app: setup.app, salt: 5, amount, recipient };
     let withdrawal_id = withdrawal.id(setup.deployment);
-    let payload = finalization_payload(withdrawal, setup.deployment);
+    let payload = withdrawal.finalization_payload(setup.deployment);
     let message_hash = |content| compute_l2_to_l1_message_hash(
         L2ToL1Message { recipient: vault, content }.scope(ledger),
         rollup_version,

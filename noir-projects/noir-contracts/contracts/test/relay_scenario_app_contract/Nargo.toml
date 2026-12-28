@@ -1,0 +1,14 @@
+[package]
+name = "relay_scenario_app_contract"
+authors = [""]
+compiler_version = ">=0.25.0"
+type = "contract"
+
+[dependencies]
+aztec = { path = "../../../../aztec-nr/aztec" }
+compressed_string = { path = "../../../../aztec-nr/compressed-string" }
+relay_ledger_contract = { path = "../../relay/relay_ledger_contract" }
+relay_request_lib = { path = "../../relay/relay_request_lib" }
+relay_test_bridge_contract = { path = "../relay_test_bridge_contract" }
+token = { path = "../../app/token_contract" }
+token_portal_content_hash_lib = { path = "../../libs/token_portal_content_hash_lib" }

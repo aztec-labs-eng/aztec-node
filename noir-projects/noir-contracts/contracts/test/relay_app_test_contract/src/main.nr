@@ -6,41 +6,9 @@ use aztec::{
         address::{AztecAddress, EthAddress},
         hash::compute_l2_to_l1_message_hash,
         messaging::l2_to_l1_message::L2ToL1Message,
-        traits::ToField,
     },
 };
-use relay_request_lib::{
-    payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
-    request::RelayDeployment,
-    withdrawal::RelayWithdrawal,
-};
-
-/// Describes the L1 call that finalizes a withdrawal on the vault.
-fn finalization_payload(withdrawal: RelayWithdrawal, deployment: RelayDeployment) -> RelayPayload<160, 1, 0> {
-    let message = L2ToL1Message { recipient: deployment.vault, content: withdrawal.id(deployment) };
-    RelayPayload {
-        payload_type: VANILLA_PAYLOAD_TYPE,
-        target: deployment.vault,
-        // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
-        selector: 0x809151b0,
-        flags: WITNESSES_FLAG,
-        fixed_args: withdrawal
-            .app
-            .to_field()
-            .to_be_bytes::<32>()
-            .concat(withdrawal.salt.to_be_bytes::<32>())
-            .concat((withdrawal.amount as Field).to_be_bytes::<32>())
-            .concat(withdrawal.recipient.to_field().to_be_bytes::<32>())
-            // The offset of the list of witnesses, which the executor appends.
-            .concat(160.to_be_bytes::<32>()),
-        messages: [MessageReference::new(compute_l2_to_l1_message_hash(
-            message.scope(deployment.ledger),
-            deployment.rollup_version,
-            deployment.l1_chain_id,
-        ))],
-        handler_data: [],
-    }
-}
+use relay_request_lib::payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG};
 
 /// Describes the L1 call that consumes the two messages of an exit.
 ///
@@ -81,7 +49,7 @@ fn exit_payload(
 /// An app that pays for relay requests from its own balance in the ledger.
 #[aztec]
 pub contract RelayAppTest {
-    use super::{exit_payload, finalization_payload};
+    use super::exit_payload;
     use aztec::{
         macros::functions::external,
         protocol::{
@@ -239,11 +207,14 @@ pub contract RelayAppTest {
             vault,
         };
         self.enqueue(RelayLedger::at(ledger).withdraw(amount, recipient, salt));
-        let payload = finalization_payload(
-            RelayWithdrawal { app: self.address, salt, amount, recipient },
-            deployment,
-        );
-        request_relay(self.context, ledger, terms, salt, payload)
+        let withdrawal = RelayWithdrawal { app: self.address, salt, amount, recipient };
+        request_relay(
+            self.context,
+            ledger,
+            terms,
+            salt,
+            withdrawal.finalization_payload(deployment),
+        )
     }
 
     /// Makes the same request twice.
