@@ -559,7 +559,7 @@ Whoever sees the call before it is mined can copy it and earn the payment. `RELA
 | `true`, the default | Flashbots, **all the builders that it has registered**, and searchers that run in secure enclaves (TEEs). These searchers see everything but the signature, also of the transactions that failed | The other searchers |
 | `false` | Flashbots and its block builder | Searchers |
 
-The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** An endpoint of someone else decides what this setting does, if anything.
+The fast mode reaches more blocks, since the transaction can be in the block of any of those builders. You then trust all of them not to copy the call or show it to others. Without it, a transaction only gets mined when Flashbots builds the block, so it can take more tries. **To turn it off, set `RELAYER_PRIVATE_RPC_FAST` to `false`.** Flashbots does not document which builders it reaches on Sepolia. An endpoint of someone else decides what this setting does, if anything.
 
 It also changes the MEV refunds. If a searcher earns something from a transaction, Flashbots gives back 50% of it in the fast mode and 90% without it, and the rest goes to the block.
 
