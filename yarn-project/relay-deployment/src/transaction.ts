@@ -51,7 +51,7 @@ export async function signTransaction(
   if (balance < gas * maxFeePerGas) {
     throw new RelayDeploymentError(
       'insufficient_funds',
-      `Account ${address} has ${formatEther(balance)} ETH, and the deployment can take ${formatEther(gas * maxFeePerGas)}.`,
+      `Account ${address} has ${formatEther(balance)} ETH, and the transaction can take ${formatEther(gas * maxFeePerGas)}.`,
     );
   }
 
@@ -130,7 +130,7 @@ export async function sendTransaction(
     if (!(await client.getTransaction({ hash }).catch(() => undefined))) {
       throw new RelayDeploymentError(
         'not_included',
-        `Could not send the deployment: ${describeErrorWithoutUrls(err)} Run this again to continue.`,
+        `Could not send the transaction: ${describeErrorWithoutUrls(err)} Run this again to continue.`,
       );
     }
   }
@@ -139,7 +139,7 @@ export async function sendTransaction(
 
 async function simulate(client: ExtendedViemWalletClient, { to, data, nonce }: TransactionRequest, gas: bigint) {
   const failure = (reason: string) =>
-    new RelayDeploymentError('simulation_failed', `The deployment does not work with ${gas} gas: ${reason}`);
+    new RelayDeploymentError('simulation_failed', `The transaction does not work with ${gas} gas: ${reason}`);
   let call;
   try {
     const [block] = await client.simulateBlocks({

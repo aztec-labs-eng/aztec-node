@@ -7,6 +7,12 @@
   },
   "references": [
     {
+      "path": "../accounts"
+    },
+    {
+      "path": "../aztec.js"
+    },
+    {
       "path": "../ethereum"
     },
     {
@@ -22,10 +28,16 @@
       "path": "../noir-test-contracts.js"
     },
     {
+      "path": "../relay-deployment"
+    },
+    {
       "path": "../relay-lib"
     },
     {
       "path": "../stdlib"
+    },
+    {
+      "path": "../wallets"
     }
   ],
   "include": ["src"]
