@@ -25,7 +25,7 @@ import {
 } from 'viem';
 
 import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
-import { isAlreadyKnownTxError, isTransientL1RpcError } from '../client.js';
+import { UnansweredL1SendError, isAlreadyKnownTxError, isTransientL1RpcError, mayHaveReachedL1 } from '../client.js';
 import type { ViemClient } from '../types.js';
 import { formatViemError, redactFromError } from '../utils.js';
 import { type L1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
@@ -441,9 +441,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   /**
    * Sends a raw tx, and sends it again a few times if a failure leaves no definitive answer from the node, such as a
    * timeout or a rate limit. viem does not retry sends, and sending the same signed tx again is safe: a node that got
-   * the first attempt answers "already known".
+   * the first attempt answers "already known". Throws {@link UnansweredL1SendError} if the last attempt was rejected and
+   * an earlier one got no answer.
    */
   private async sendRawTransaction(serializedTransaction: Hex, txHash: Hex): Promise<Hex> {
+    let wasUnanswered = false;
     try {
       return await retry(
         async () => {
@@ -453,7 +455,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
             if (this.guard) {
               redactFromError(err, serializedTransaction);
             }
-            throw isTransientL1RpcError(err) ? err : new NoRetryError('L1 tx send failed', { cause: err });
+            if (isTransientL1RpcError(err)) {
+              wasUnanswered = true;
+              throw err;
+            }
+            throw new NoRetryError('L1 tx send failed', { cause: err });
           }
         },
         `Sending L1 tx ${txHash}`,
@@ -462,7 +468,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         true,
       );
     } catch (err) {
-      throw err instanceof NoRetryError ? err.cause : err;
+      if (!(err instanceof NoRetryError)) {
+        throw err;
+      }
+      throw wasUnanswered ? new UnansweredL1SendError(err.cause) : err.cause;
     }
   }
 
@@ -559,11 +568,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         try {
           txHash = await this.sendSignedTransaction(signedRequest, nonce);
         } catch (err) {
-          if (!followUnansweredSend || !isTransientL1RpcError(err)) {
+          if (!followUnansweredSend || !mayHaveReachedL1(err)) {
             throw err;
           }
           txHash = computeSignedTransactionHash(signedRequest);
-          this.logger.warn(`No L1 node answered to tx ${txHash}, monitoring it since one can have it`, {
+          this.logger.warn(`An L1 node did not answer to tx ${txHash}, monitoring it since the node can have it`, {
             txHash,
             nonce,
             account,

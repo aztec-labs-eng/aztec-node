@@ -341,6 +341,48 @@ describeAcrossL1Forks('L1TxUtils', () => {
         expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
       }, 30_000);
 
+      it.each([
+        ['another node', false],
+        ['the same node, when it gets it again,', true],
+      ])(
+        'follows a tx that a node got without answering and %s rejects, if asked to',
+        async (_, isSameNode) => {
+          const reject = () => {
+            throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+          };
+          let isFirst = true;
+          const silent = await startProxy(async forward => {
+            if (isSameNode && !isFirst) {
+              return reject();
+            }
+            isFirst = false;
+            await forward().catch(() => {});
+            throw new RpcErrorAnswer(-32005, 'request rate limit exceeded');
+          });
+          const urls = [silent.url, ...(isSameNode ? [] : [(await startProxy(reject)).url])];
+          const utils = makeProxiedL1TxUtils(urls);
+
+          const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+            followUnansweredSend: true,
+          });
+
+          expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+        },
+        30_000,
+      );
+
+      it('does not follow a tx that every node rejects', async () => {
+        const reject = () => {
+          throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+        };
+        const utils = makeProxiedL1TxUtils([(await startProxy(reject)).url, (await startProxy(reject)).url]);
+
+        await expect(
+          utils.sendAndMonitorTransaction(request, undefined, undefined, { followUnansweredSend: true }),
+        ).rejects.toThrow();
+        expect(utils.isMonitoring).toBe(false);
+      }, 30_000);
+
       it('treats a tx as sent when the first node already knows it and the next one fails it', async () => {
         const knowing = await startProxy(async forward => {
           await forward();
