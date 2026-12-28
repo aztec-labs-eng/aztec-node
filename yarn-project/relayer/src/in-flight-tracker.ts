@@ -7,7 +7,7 @@ import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayCodecError, type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { RelayCall } from './call-assembler.js';
@@ -86,6 +86,8 @@ type Evidence = {
  *   nor if anybody pays for it.
  * - It stops counting if nothing was signed, if another transaction used the nonce, or if no L2 block can have the
  *   request any more.
+ * - If the nonce was used and nobody knows by what, it could be by its own transaction, which L1 does not show yet. So
+ *   the most that it can cost counts until the request is proven or no L2 block can have it.
  *
  * An L1 reorg can undo any of that, and then it counts again. So what was released stays in the record until it is final,
  * and nothing is reserved until all has been compared with the L1 block that the journal is at.
@@ -97,10 +99,14 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   private running: RunningPromise | undefined;
   /** Keeps comparisons from interleaving with each other and with what the journal forgets. */
   private queue = new SerialQueue();
-  /** The last comparison. Unset if it failed. */
-  private compared: { head: L1BlockId; atMs: number } | undefined;
-  /** Requests whose proof was not found in an L1 block. */
+  /** The last comparison. Unset if it failed. It is complete if L1 and the node gave all that it needed. */
+  private compared: { head: L1BlockId; atMs: number; isComplete: boolean } | undefined;
+  /** How many comparisons have started. */
+  private comparisons = 0;
+  /** Requests whose proof is not in an L1 block. */
   private notFound = { blockHash: '', ids: new Set<string>() };
+  /** Requests whose proof could not be found the last time, from the one that has waited the longest for another try. */
+  private readonly failedLookups = new Set<string>();
   private isOverLimit = false;
   private isFailing = false;
   private lastError: RelayerComponentHealth['lastError'];
@@ -157,7 +163,7 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     const { committed, oldestReservedAt } = this.ledger?.getTotals() ?? {};
     const now = dateProvider.now();
     return {
-      isValid: this.compared !== undefined && now - this.compared.atMs < MAX_COMPARISON_AGE_MS,
+      isValid: !!this.compared?.isComplete && now - this.compared.atMs < MAX_COMPARISON_AGE_MS,
       committed,
       limit,
       available: limit === undefined || committed === undefined ? undefined : maxBigint(0n, limit - committed),
@@ -170,18 +176,19 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
    * that already counts.
    */
   public hasRoom(): boolean {
-    const { limit, pool } = this.deps;
+    const { limit } = this.deps;
     if (!this.ledger) {
       return false;
     }
     if (limit === undefined || this.ledger.getTotals().committed < limit) {
       return true;
     }
+    const getSenderStatus = this.createStatusReader();
     return this.ledger
       .getAll()
       .filter(isCounted)
       .some(({ sender, nonce }) => {
-        const status = pool.attempts.getSenderStatus(sender);
+        const status = getSenderStatus(sender);
         return status.type === 'available' && status.nonce === nonce;
       });
   }
@@ -197,16 +204,19 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   }
 
   public async refresh({ block }: { block: L1BlockId }): Promise<void> {
-    if (this.deps.limit === undefined || this.isComparedWith(block)) {
+    if (this.deps.limit === undefined || this.getComparedHead()?.hash === block.hash) {
       return;
     }
+    // Either L1 has moved since the block was read, or the journal is at one that a reorg removed, whatever its number is.
+    const { comparisons } = this;
     await this.queue.put(async () => {
-      // Another execution may have waited for the same.
-      if (!this.isComparedWith(block)) {
+      // One that started after this call, for another execution, is as good.
+      if (this.comparisons === comparisons || !this.compared) {
         await this.compare();
       }
     });
-    if (!this.isComparedWith(block)) {
+    const head = this.getComparedHead();
+    if (!head || (head.hash !== block.hash && head.number <= block.number)) {
       throw new RelayRejectedError(
         'stale',
         'new-state',
@@ -256,11 +266,22 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
       .filter(reservation => reservation.id.equals(id));
   }
 
-  /** Whether the last comparison is of the block that the journal is at, and that block is not before another one. */
-  private isComparedWith({ number, hash }: L1BlockId): boolean {
-    const { compared } = this;
-    const head = this.deps.pool.getHead();
-    return compared !== undefined && compared.head.hash === head?.hash && (head.number > number || head.hash === hash);
+  /** Returns the block of the last comparison, if the journal is still at it. */
+  private getComparedHead(): L1BlockId | undefined {
+    const head = this.compared?.head;
+    return head?.hash === this.deps.pool.getHead()?.hash ? head : undefined;
+  }
+
+  /** Reads the status of each account once, since the journal goes through all its transactions for each. */
+  private createStatusReader(): RelayAttempts['getSenderStatus'] {
+    const { attempts } = this.deps.pool;
+    const statuses = new Map<string, ReturnType<RelayAttempts['getSenderStatus']>>();
+    return sender => {
+      const key = sender.toString();
+      const status = statuses.get(key) ?? attempts.getSenderStatus(sender);
+      statuses.set(key, status);
+      return status;
+    };
   }
 
   /** Reserves what the journal has and the record does not, such as after an upgrade or if the record was deleted. */
@@ -294,9 +315,10 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   /** Compares everything that is reserved with the journal and with L1. */
   private async compare(): Promise<void> {
     const { log, dateProvider } = this.deps;
+    const wasComplete = this.compared?.isComplete ?? true;
+    this.comparisons++;
     try {
-      const head = await this.compareWithHead();
-      this.compared = { head, atMs: dateProvider.now() };
+      this.compared = { ...(await this.compareWithHead()), atMs: dateProvider.now() };
     } catch (err) {
       this.compared = undefined;
       this.onError(err);
@@ -306,10 +328,13 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
       this.isFailing = false;
       log.info('Following what the relayer has in flight again after an error');
     }
+    if (wasComplete && !this.compared.isComplete) {
+      log.warn('L1 or the node did not say what became of some executions, which count as in flight until they do');
+    }
     this.reportOverLimit();
   }
 
-  private async compareWithHead(): Promise<L1BlockId> {
+  private async compareWithHead(): Promise<{ head: L1BlockId; isComplete: boolean }> {
     const { pool, reservations, getL1View, isSigning } = this.deps;
     const ledger = this.getLedger();
     await pool.syncHead();
@@ -320,8 +345,9 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
       throw new Error('The L1 RPC is behind the last block that the relayer has seen');
     }
     const attemptsById = reservations.getAttemptsById();
-    const evidence = ledger.getAll().map((reservation): Evidence => {
-      const status = pool.attempts.getSenderStatus(reservation.sender);
+    const getSenderStatus = this.createStatusReader();
+    const evidence = this.sortByLookup(ledger.getAll()).map((reservation): Evidence => {
+      const status = getSenderStatus(reservation.sender);
       return {
         reservation,
         attempts: getOwnAttempts(reservation, attemptsById.get(reservation.id.toString()) ?? []),
@@ -333,7 +359,7 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     if (this.notFound.blockHash !== head.hash) {
       this.notFound = { blockHash: head.hash, ids: new Set() };
     }
-    const comparison = new Comparison(this.deps, getL1View(head), this.notFound.ids);
+    const comparison = new Comparison(this.deps, getL1View(head), this.notFound.ids, this.failedLookups);
     const changes: ReservationChange[] = [];
     for (const item of evidence) {
       const to = await comparison.review(item);
@@ -344,7 +370,23 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     // What was reserved again in the meantime counts in full, so it can wait for the next comparison.
     const applied = await ledger.update(changes);
     applied.forEach(change => this.report(change));
-    return head;
+    return { head, isComplete: comparison.isComplete };
+  }
+
+  /**
+   * Puts the requests whose proof could not be found last, starting with the one that has waited the longest, so that
+   * they do not take the lookups of the others.
+   */
+  private sortByLookup(all: InFlightReservation[]): InFlightReservation[] {
+    const known = new Set<string>(all.map(({ id }) => id.toString()));
+    for (const id of this.failedLookups) {
+      if (!known.has(id)) {
+        this.failedLookups.delete(id);
+      }
+    }
+    const positions = new Map<string, number>([...this.failedLookups].map((id, i) => [id, i + 1]));
+    const getPosition = ({ id }: InFlightReservation) => positions.get(id.toString()) ?? 0;
+    return all.toSorted((a, b) => getPosition(a) - getPosition(b));
   }
 
   /** Logs and counts what does not count any more, and what does again. */
@@ -419,6 +461,9 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
 
 /** Decides what becomes of reservations as of an L1 block. Reads what they need from L1 and from the node once. */
 class Comparison {
+  /** Whether L1 and the node gave all that was asked. What they did not say counts as in flight. */
+  public isComplete = true;
+
   private finalView: ReturnType<InFlightTrackerDeps['getFinalL1View']> | undefined;
   private provenBlock: Promise<number> | undefined;
   private lookups = 0;
@@ -428,6 +473,8 @@ class Comparison {
     private readonly view: ReturnType<InFlightTrackerDeps['getL1View']>,
     /** Requests whose proof is not in the block. Adds the ones that it does not find. */
     private readonly notFound: Set<string>,
+    /** Requests whose proof could not be found, in the order in which that was tried. */
+    private readonly failedLookups: Set<string>,
   ) {}
 
   /** Returns the same reservation if nothing changes, or undefined if nobody needs it any more. */
@@ -450,10 +497,10 @@ class Comparison {
   private async getSpend({ reservation, attempts, isWinnerUnknown }: Evidence): Promise<SpendState> {
     const spend = readSpend(reservation, attempts);
     if (spend.type === 'pending' && isWinnerUnknown) {
-      const { sender, nonce } = reservation;
-      const isUsed = (await (await this.getFinalView()).getTransactionCount(sender)) > nonce;
-      // The journal goes on looking for it, so this is not the last word.
-      return isUsed ? { type: 'displaced', isFinal: false } : spend;
+      const { id, sender, nonce, spend: previous } = reservation;
+      const isUsed = async () => (await (await this.getFinalView()).getTransactionCount(sender)) > nonce;
+      const isUnknown = previous.type === 'unknown' || (await this.tryRead(id, isUsed, false));
+      return isUnknown ? { type: 'unknown' } : spend;
     }
     return spend;
   }
@@ -467,8 +514,12 @@ class Comparison {
         return { released: 'displaced', proof: known };
       case 'mined':
       case 'unknown': {
-        if (known && (await this.hasRoot(this.view, known))) {
-          return { released: 'proven', proof: known };
+        if (known) {
+          const isThere = () => this.hasRoot(this.view, known);
+          // Nothing can be reserved without knowing whether something that does not count has to.
+          if (reservation.released ? await isThere() : await this.tryRead(reservation.id, isThere, false)) {
+            return { released: 'proven', proof: known };
+          }
         }
         // First, so that the store has all the blocks up to that time when the request is read.
         const finalTimestamp = await this.deps.tracker.requests.getFinalTimestamp();
@@ -490,36 +541,62 @@ class Comparison {
   /** Returns the root that proves a request, if the block has it. If that is not known, there is none. */
   private async findProof(request: IncludedRelayRequest): Promise<ProvenRoot | undefined> {
     const { blockSource, witnessFinder, log } = this.deps;
-    const key = request.id.toString();
-    this.provenBlock ??= blockSource.getBlockNumber({ tag: 'proven' }).then(number => number ?? 0);
-    if (
-      this.notFound.has(key) ||
-      request.inclusion.blockNumber > (await this.provenBlock) ||
-      this.lookups >= MAX_LOOKUPS_PER_PASS
-    ) {
+    const { id } = request;
+    const key = id.toString();
+    if (this.notFound.has(key) || this.lookups >= MAX_LOOKUPS_PER_PASS) {
+      return undefined;
+    }
+    const getProvenBlock = () =>
+      (this.provenBlock ??= blockSource.getBlockNumber({ tag: 'proven' }).then((number): number => number ?? 0));
+    if (request.inclusion.blockNumber > (await this.tryRead<number>(id, getProvenBlock, 0))) {
       return undefined;
     }
     this.lookups++;
+    this.failedLookups.delete(key);
+    const find = async (): Promise<ProvenRoot | undefined> => {
+      try {
+        const witness = await witnessFinder.findPaymentWitness(request, this.view);
+        const epoch = EpochNumber.fromBigInt(witness.epoch);
+        const numCheckpointsInEpoch = Number(witness.numCheckpointsInEpoch);
+        return { epoch, numCheckpointsInEpoch, root: await this.view.getOutboxRoot(epoch, numCheckpointsInEpoch) };
+      } catch (err) {
+        if (!isProofMissing(err)) {
+          throw err;
+        }
+        this.notFound.add(key);
+        const reason = describeError(err);
+        log.verbose(`The proof of relay request ${key} is not on L1: ${reason}`, { id: key, reason });
+        return undefined;
+      }
+    };
+    const proof = await this.tryRead(id, find, undefined);
+    if (!proof) {
+      this.failedLookups.add(key);
+    }
+    return proof;
+  }
+
+  /** Reads something from L1 or from the node. One that they do not give must not stop the comparison of the rest. */
+  private async tryRead<T>(id: Fr, read: () => Promise<T>, fallback: T): Promise<T> {
     try {
-      const witness = await witnessFinder.findPaymentWitness(request, this.view);
-      const epoch = EpochNumber.fromBigInt(witness.epoch);
-      const numCheckpointsInEpoch = Number(witness.numCheckpointsInEpoch);
-      return { epoch, numCheckpointsInEpoch, root: await this.view.getOutboxRoot(epoch, numCheckpointsInEpoch) };
+      return await read();
     } catch (err) {
-      // One request that the node cannot prove must not stop the rest, and it goes on counting.
-      this.notFound.add(key);
+      this.isComplete = false;
       const reason = describeError(err);
-      log.verbose(`Did not find the proof of relay request ${key} on L1: ${reason}`, { id: key, reason });
-      return undefined;
+      this.deps.log.verbose(`Could not find out what became of relay request ${id}: ${reason}`, { id, reason });
+      return fallback;
     }
   }
 
   /** Whether no L1 reorg can bring a reservation back, once the journal has forgotten its transactions. */
-  private async isReleaseFinal({ spend, released, proof }: InFlightReservation): Promise<boolean> {
+  private async isReleaseFinal({ id, spend, released, proof }: InFlightReservation): Promise<boolean> {
     if (!released || ('isFinal' in spend && !spend.isFinal)) {
       return false;
     }
-    return released !== 'proven' || (proof !== undefined && (await this.hasRoot(await this.getFinalView(), proof)));
+    if (released !== 'proven') {
+      return true;
+    }
+    return !!proof && (await this.tryRead(id, async () => this.hasRoot(await this.getFinalView(), proof), false));
   }
 
   private async hasRoot(view: Pick<L1BlockView, 'getOutboxRoot'>, proof: ProvenRoot): Promise<boolean> {
@@ -530,6 +607,11 @@ class Comparison {
   private getFinalView() {
     return (this.finalView ??= this.deps.getFinalL1View());
   }
+}
+
+/** Whether an error says that a proof is not there, and not only that L1 or the node could not tell. */
+function isProofMissing(err: unknown): boolean {
+  return err instanceof RelayCodecError || (err instanceof RelayRejectedError && err.code !== 'unavailable');
 }
 
 function getOwnAttempts(

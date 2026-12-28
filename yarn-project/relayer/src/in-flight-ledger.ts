@@ -19,10 +19,10 @@ export const RELEASE_REASONS = ['proven', 'unsigned', 'displaced', 'impossible']
 
 /**
  * Why a reservation does not count any more:
- * - `proven`: its transaction was mined, and L1 has a proof of its request.
+ * - `proven`: its nonce was used, by its transaction as far as anybody knows, and L1 has a proof of its request.
  * - `unsigned`: nothing was signed.
  * - `displaced`: another transaction used the nonce.
- * - `impossible`: its transaction was mined, and no L2 block can have its request any more.
+ * - `impossible`: its nonce was used in the same way, and no L2 block can have its request any more.
  */
 export type ReleaseReason = (typeof RELEASE_REASONS)[number];
 
@@ -30,7 +30,8 @@ export type ReleaseReason = (typeof RELEASE_REASONS)[number];
  * What L1 did with the transactions for a request with one nonce, as of the last L1 block that was compared:
  * - `pending`: one can still be mined, if any was signed.
  * - `mined`, `displaced`: one of them, or another transaction, used the nonce. An L1 reorg can undo it until it is final.
- * - `unknown`: nobody remembers. Only in reservations of earlier versions, which could forget it.
+ * - `unknown`: a final block used the nonce, and the journal does not know if it was one of them. It also is the state of
+ *   the reservations of earlier versions, which could forget it.
  */
 export type SpendState =
   | { type: 'pending' }

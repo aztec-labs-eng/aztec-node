@@ -5,6 +5,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger } from '@aztec-labs/foundation/log';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
@@ -67,6 +68,11 @@ describe('InFlightTracker', () => {
   let finalTimestamp: bigint;
   let provenBlock: number;
   let isL1Down: boolean;
+  /** Whether L1 gives the last block, but not what a contract has. */
+  let areRootsDown: boolean;
+  let isNodeDown: boolean;
+  /** Requests that the node cannot prove, by the error of each. */
+  let unprovable: Map<string, Error>;
   /** The requests that a part of the relayer works on, and those that a signer does. */
   let reserved: Set<string>;
   let signing: Set<string>;
@@ -92,6 +98,9 @@ describe('InFlightTracker', () => {
     finalTimestamp = 1000n;
     provenBlock = 0;
     isL1Down = false;
+    areRootsDown = false;
+    isNodeDown = false;
+    unprovable = new Map();
     reserved = new Set();
     signing = new Set();
     request = makeIncludedRequest(deployment, { blockNumber: L2_BLOCK });
@@ -105,6 +114,7 @@ describe('InFlightTracker', () => {
 
   const start = async () => {
     const readL1 = <T>(value: T) => (isL1Down ? Promise.reject(new Error('L1 is down')) : Promise.resolve(value));
+    const readRoot = <T>(value: T) => (areRootsDown ? Promise.reject(new Error('No roots')) : readL1(value));
     metrics = new InMemoryMetrics();
     const inFlightMetrics: InFlightMetrics = new InFlightMetrics(metrics, () => created.getStatus());
     const created: InFlightTracker = new InFlightTracker({
@@ -133,17 +143,26 @@ describe('InFlightTracker', () => {
         },
       },
       witnessFinder: {
-        findPaymentWitness: async (_, state) => {
+        findPaymentWitness: async ({ id }, state) => {
+          const err = unprovable.get(id.toString());
+          if (err) {
+            throw err;
+          }
           if ((await state.getOutboxRoot(EpochNumber(1), 1)).isZero()) {
             throw new RelayRejectedError('not-proven', 'new-state', 'No root');
           }
           return { epoch: 1n, numCheckpointsInEpoch: 1n, leafIndex: 0n, path: [] };
         },
       },
-      blockSource: { getBlockNumber: () => Promise.resolve(BlockNumber(provenBlock)) },
-      getL1View: ({ hash }) => ({ getOutboxRoot: () => readL1(roots.get(hash) ?? Fr.ZERO) }),
+      blockSource: {
+        getBlockNumber: () =>
+          isNodeDown
+            ? Promise.reject<BlockNumber>(new Error('The node is down'))
+            : Promise.resolve(BlockNumber(provenBlock)),
+      },
+      getL1View: ({ hash }) => ({ getOutboxRoot: () => readRoot(roots.get(hash) ?? Fr.ZERO) }),
       getFinalL1View: () =>
-        readL1({ getOutboxRoot: () => readL1(finalRoot), getTransactionCount: () => readL1(finalNonce) }),
+        readRoot({ getOutboxRoot: () => readRoot(finalRoot), getTransactionCount: () => readL1(finalNonce) }),
       isSigning: id => signing.has(id.toString()),
       metrics: {
         recordBlocked: () => inFlightMetrics.recordBlocked(),
@@ -402,14 +421,35 @@ describe('InFlightTracker', () => {
       expect(tracker.has(request.id)).toBe(false);
     });
 
-    it('waits for a final block if a transaction that nobody knows used the nonce', async () => {
-      sign();
-      isWinnerUnknown = true;
-      expect(await step()).toEqual(RESERVED);
-      expect(await step(() => finalNonce++)).toEqual(0n);
-      // It was its own after all.
-      isWinnerUnknown = false;
-      expect(await step(() => setStates(mined()))).toEqual(COST);
+    describe('if nobody knows which transaction used the nonce, even in a final block', () => {
+      beforeEach(async () => {
+        sign();
+        isWinnerUnknown = true;
+        expect(await step(include)).toEqual(RESERVED);
+        expect(await step(() => finalNonce++)).toEqual(RESERVED);
+        expect(releases).toEqual([]);
+      });
+
+      it('counts in full until the journal finds out that it was its own', async () => {
+        isWinnerUnknown = false;
+        expect(await step(() => setStates(mined()))).toEqual(COST);
+        expect(await step(prove)).toEqual(0n);
+      });
+
+      it('counts in full until the journal finds out that it was another one', async () => {
+        isWinnerUnknown = false;
+        expect(await step(() => setStates(displaced()))).toEqual(0n);
+      });
+
+      it('is over once the request is proven, and counts in full again if a reorg removes the proof', async () => {
+        expect(await step(prove)).toEqual(0n);
+        expect(await step(orphanProof)).toEqual(RESERVED);
+      });
+
+      it('is over once no L2 block can have the request', async () => {
+        await step(prune);
+        expect(await step(passLastInclusion)).toEqual(0n);
+      });
     });
 
     it('is over once nothing can be signed for it', async () => {
@@ -475,6 +515,32 @@ describe('InFlightTracker', () => {
       await expect(reserve(tooMuch, { of: other })).rejects.toMatchObject({ code: 'spend-limit' });
       expect(getCommitted()).toEqual(COST);
       await reserve(tooMuch - 1n, { of: other });
+    });
+
+    it('compares it again if the journal is at a higher block that an L1 reorg removed', async () => {
+      await reserve(RESERVED);
+      sign();
+      setStates(mined());
+      prove();
+      mineL1();
+      await tracker.sync();
+      nonce++;
+      expect(getCommitted()).toEqual(0n);
+
+      // L1 is one block below the journal now.
+      mineL1({ root: Fr.ZERO, depth: 2 });
+      expect(l1Head.number).toBeLessThan(journalHead!.number);
+      const other = makeIncludedRequest(deployment);
+      await expect(reserve(LIMIT, { of: other })).rejects.toMatchObject({ code: 'spend-limit' });
+      expect(getCommitted()).toEqual(COST);
+    });
+
+    it('accepts an execution that was prepared some blocks before the last one', async () => {
+      const call = makeCall();
+      mineL1();
+      mineL1();
+      await tracker.reserve(call, { sender, nonce, maxSpend: RESERVED });
+      expect(getCommitted()).toEqual(RESERVED);
     });
 
     it('compares it after a restart', async () => {
@@ -736,6 +802,103 @@ describe('InFlightTracker', () => {
     prove();
     await tracker.sync();
     await expect(getMetric('in_flight.released_count', 'aztec.reason')).resolves.toEqual({ ...none, proven: 1 });
+  });
+
+  describe('if it cannot find out whether a request is proven', () => {
+    const UNAVAILABLE = new RelayRejectedError('unavailable', 'after-error', 'The node cannot prove it');
+
+    /** Reserves and mines executions of other requests, all of which the node says that are proven. */
+    const mineOthers = async (count: number) => {
+      const others = times(count, () => makeIncludedRequest(deployment, { blockNumber: L2_BLOCK }));
+      for (const of of others) {
+        await reserve(1n, { of });
+        sign({ of, maxSpend: 1n });
+        setStates(mined({ cost: 1n }));
+        requests.set(of.id.toString(), of);
+        nonce++;
+      }
+      return others;
+    };
+
+    it('looks for the proofs of all the others, however many it cannot find and however often L1 moves', async () => {
+      const others = await mineOthers(60);
+      others.forEach(({ id }) => unprovable.set(id.toString(), UNAVAILABLE));
+      const [last] = await mineOthers(1);
+      prove();
+      for (let i = 0; i < 4; i++) {
+        mineL1();
+        await tracker.sync();
+      }
+      expect(getCommitted()).toEqual(60n);
+      expect(tracker.has(last.id)).toBe(true);
+
+      unprovable.clear();
+      for (let i = 0; i < 3; i++) {
+        mineL1();
+        await tracker.sync();
+      }
+      expect(getCommitted()).toEqual(0n);
+    });
+
+    it('handles that the node fails when it has nothing to look for', async () => {
+      await mineOthers(1);
+      provenBlock = L2_BLOCK;
+      await tracker.sync();
+      isNodeDown = true;
+      await tracker.sync();
+      // An error that nobody handles is only noticed later, and stops the node.
+      await sleep(10);
+      expect(tracker.getStatus()).toMatchObject({ isValid: true, committed: 1n });
+    });
+
+    it.each<[string, () => void, () => void]>([
+      ['the node cannot prove it', () => unprovable.set(request.id.toString(), UNAVAILABLE), () => unprovable.clear()],
+      ['the node does not answer', () => (isNodeDown = true), () => (isNodeDown = false)],
+      ['L1 does not have the roots', () => (areRootsDown = true), () => (areRootsDown = false)],
+    ])('counts it, says that this is not up to date, and goes on if %s', async (_, fail, recover) => {
+      await reserve(RESERVED);
+      sign();
+      setStates(mined());
+      nonce++;
+      prove();
+      fail();
+      await tracker.sync();
+      expect(tracker.getStatus()).toMatchObject({ isValid: false, committed: COST });
+      // It has not become known in the meantime.
+      await tracker.sync();
+      expect(tracker.getStatus()).toMatchObject({ isValid: false, committed: COST });
+      await reserve(LIMIT - COST, { of: makeIncludedRequest(deployment) });
+
+      recover();
+      await tracker.sync();
+      expect(tracker.getStatus()).toMatchObject({ isValid: true, committed: 0n });
+    });
+
+    it('is up to date if the proof is not there', async () => {
+      await reserve(RESERVED);
+      sign();
+      setStates(mined());
+      include();
+      provenBlock = L2_BLOCK;
+      await tracker.sync();
+      expect(tracker.getStatus()).toMatchObject({ isValid: true, committed: COST });
+    });
+
+    it('reserves nothing while it cannot tell whether a proof that released something is still there', async () => {
+      await reserve(RESERVED);
+      sign();
+      setStates(mined());
+      nonce++;
+      prove();
+      await tracker.sync();
+      mineL1();
+      areRootsDown = true;
+      await expect(reserve(1n, { of: makeIncludedRequest(deployment) })).rejects.toThrow('No roots');
+      expect(tracker.getStatus()).toMatchObject({ isValid: false, committed: 0n });
+      areRootsDown = false;
+      await reserve(1n, { of: makeIncludedRequest(deployment) });
+      expect(getCommitted()).toEqual(1n);
+    });
   });
 
   it('says for how long the oldest reservation has counted, also after a reorg brings it back', async () => {

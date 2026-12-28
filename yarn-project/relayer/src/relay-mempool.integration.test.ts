@@ -253,9 +253,10 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
   });
 
   it('counts what it signed without a limit once the operator sets one', async () => {
-    alice = await network.addOperator('alice', { timing: 'l2-block' });
+    alice = await network.addOperator('alice', { timing: 'l1-checkpoint' });
     alice.dropsTransactions = true;
     await network.addRequest('execution');
+    await network.checkpoint();
     await network.act();
     const { committed, available } = alice.getInFlight();
     expect(committed).toBeGreaterThan(0n);
@@ -312,7 +313,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
   });
 
-  it('waits for the final block of a transaction that the operator sent with the nonce of an execution', async () => {
+  it('counts an execution whose nonce the operator used in full, until no block can have its request', async () => {
     await start();
     const { publicClient, cheatCodes } = network.l1;
     alice.dropsTransactions = true;
@@ -329,13 +330,12 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await network.mine(1);
     await expect(publicClient.getTransactionCount({ address })).resolves.toEqual(nonce + 1);
     expect(alice.getInFlight().committed).toEqual(committed);
-    await network.mineUntil(() => alice.getInFlight().committed === 0n, 'the transaction to be final');
-    const [{ number: final }, { number: last }] = await Promise.all([
-      publicClient.getBlock({ blockTag: 'finalized' }),
-      publicClient.getBlock(),
-    ]);
-    expect(final).toBeLessThan(last);
-    await expect(publicClient.getTransactionCount({ address, blockNumber: final })).resolves.toEqual(nonce + 1);
+    await network.mine(6);
+    const { number: blockNumber } = await publicClient.getBlock({ blockTag: 'finalized' });
+    await expect(publicClient.getTransactionCount({ address, blockNumber })).resolves.toEqual(nonce + 1);
+    expect(alice.getInFlight().committed).toEqual(committed);
+    await letExpire();
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
   });
 
   it('counts a transaction once at its highest price when it is replaced', async () => {

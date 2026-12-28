@@ -642,7 +642,9 @@ It stops counting in one of these cases, with its `aztec.reason` in the metrics:
 | `displaced` | Another transaction used the nonce |
 | `unsigned` | Nothing was signed, because of an error or a crash |
 
-None of them waits for a final L1 block, for the settlement or for the operator. The exception is a nonce used by a transaction that the relayer does not know, for example one that you sent yourself. That one needs a final block.
+None of them waits for a final L1 block, for the settlement or for the operator.
+
+If the nonce was used and the relayer does not know by which transaction, for example because you sent one from the account yourself, that may still have been its own. Then the most that it can cost counts until the request is proven, no L2 block can include it, or the relayer finds the transaction.
 
 **An L1 reorg can undo any of them**, and then it counts again. The relayer compares all its reservations with each new L1 block before it signs anything else, and after a restart too. So the total can go over the limit after a reorg, or if you lower the limit. The relayer then logs a warning and commits nothing more until enough of it stops counting. It can still replace a transaction with another one that does not cost more.
 
@@ -677,7 +679,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.in_flight.oldest_age` | Seconds since the oldest reservation that counts was made, or 0 if there is none. If it goes on growing, the network is not proving, or a transaction is stuck |
 | `aztec.relayer.in_flight.blocked_count` | Times that an execution did not fit in the limit |
 | `aztec.relayer.in_flight.released_count` | Reservations that [stopped counting](#what-counts), by `aztec.reason`. One that a reorg brings back can be here twice |
-| `aztec.relayer.snapshot_valid` | With `in_flight` in `aztec.source`: 1 if those amounts were compared with L1 in the last minute. If it is 0, do not trust them |
+| `aztec.relayer.snapshot_valid` | With `in_flight` in `aztec.source`: 1 if those amounts were compared with L1 in the last minute. If it is 0, they are old, or L1 or the node could not say what became of some executions, which then count in full |
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
