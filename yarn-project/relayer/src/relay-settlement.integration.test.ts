@@ -47,6 +47,7 @@ import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { AccountClaims } from './account-claims.js';
 import { BaseFeeHistory } from './base-fee-history.js';
+import { aztecToWei } from './call-price.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
@@ -657,31 +658,94 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(countItems()).toEqual([3]);
     });
 
-    it('does not settle earlier what only returns the gas of an execution, which counts as owed', async () => {
-      await restart({ minAmountWei: 1n });
-      const maxAztecPerGas = AZTEC / 50n;
-      const onlyGas = await addRequest('execution', {
-        maxAztecPerGas,
-        maxPriorityAztecPerGas: maxAztecPerGas,
-        relayTip: 0n,
-      });
+    /** Terms of a request whose gas payment is worth more than its tip and its settlement. */
+    const withGasPayment = {
+      maxAztecPerGas: AZTEC / 50n,
+      maxPriorityAztecPerGas: AZTEC / 50n,
+      relayTip: 10n * AZTEC,
+    };
+
+    const toWei = async (amount: bigint) => {
+      const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      return aztecToWei(amount, ethPerFeeAsset);
+    };
+
+    /** Returns what the vault would pay for the execution of a request that was not settled. */
+    const getShares = async (request: CapturedRequest) => {
+      const tip = unpackRelayTerms(request.core).relayTip;
+      const state = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      return { gasPayment: (await state.getGasPayment(l1.executor, request.id))!, tip };
+    };
+
+    it('settles earlier what only returns the gas of its executions', async () => {
+      const onlyGas = await addRequest('execution', { ...withGasPayment, relayTip: 0n });
       // Worth more than its settlement, which gets cheaper later.
       await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('100'));
       await execute(onlyGas);
       await markExecuted(onlyGas);
       await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
       await prove();
+      const owed = await toWei((await getShares(onlyGas)).gasPayment);
+      await restart({ minAmountWei: owed + 1n });
       await mine(3);
       expect(recorded.size).toEqual(0);
-      const { 'aztec.relayer.settlement.owed': owed } = await metrics.collect();
-      expect(owed[0].value).toBeGreaterThan(0);
 
-      await passTime(WEEK_S);
+      await restart({ minAmountWei: owed });
+      await mine(2);
       await expect(isSettled(onlyGas)).resolves.toBe(true);
-      const withTip = await addExecuted();
+    });
+
+    it('counts the gas that its executions return and the tips together', async () => {
+      const request = await addRequest('execution', withGasPayment);
+      await execute(request);
+      await markExecuted(request);
       await prove();
+      await act();
+      const { gasPayment, tip } = await getShares(request);
+      expect(gasPayment).toBeGreaterThan(tip);
+      expect(tip).toBeGreaterThan(0n);
+      const owed = await toWei(gasPayment + tip);
+
+      await restart({ minAmountWei: owed + 1n });
       await mine(3);
-      await expect(isSettled(withTip)).resolves.toBe(true);
+      expect(recorded.size).toEqual(0);
+      await restart({ minAmountWei: owed });
+      await mine(2);
+      await expect(isSettled(request)).resolves.toBe(true);
+    });
+
+    it('does not count again what is settled, collected, or of others', async () => {
+      const amount = 1_000n * AZTEC;
+      await restart({ minAmountWei: await toWei(2n * amount) });
+      const first = await addRequest('proof-only');
+      await prove();
+      await settleFromOthers(first);
+      // Ready to settle, and then also a balance, but never both.
+      await passTime(60);
+      await passTime(60);
+      await expect(getClaimable(prover)).resolves.toEqual(amount);
+      expect(recorded.size).toEqual(0);
+      const others = await addRequest('execution', { latencyTip: amount });
+      await execute(others, EthAddress.random());
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+
+      // The balance and the tip of another request reach it together.
+      await prove();
+      await passTime(60);
+      await passTime(60);
+      await expect(isSettled(others)).resolves.toBe(true);
+      await mine(4);
+      await expect(getClaimable(prover)).resolves.toEqual(0n);
+      expect(countItems()).toEqual([1, 'collect']);
+
+      // Everything was paid, so the count starts again.
+      const last = await addRequest('proof-only');
+      await prove();
+      await passTime(60);
+      await passTime(60);
+      await expect(isSettled(last)).resolves.toBe(false);
+      expect(countItems()).toEqual([1, 'collect']);
     });
 
     it('waits for cheap gas however old the requests are', async () => {

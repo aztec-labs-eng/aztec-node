@@ -40,7 +40,7 @@ describe('settlement batches', () => {
       id: Fr.random(),
       core: makeRelayCore(undefined, {}),
       witness: { epoch: 1n, numCheckpointsInEpoch: 1n, leafIndex: BigInt(items.length), path: [] },
-      payments: [{ role: 'payee', beneficiary: to, amount: income, tip: 0n }],
+      payments: [{ role: 'payee', beneficiary: to, amount: income }],
       income,
       gasUsed,
       createdAt: 0n,
@@ -126,7 +126,7 @@ describe('settlement batches', () => {
     const changed = addItem(AZTEC);
     unpayable = [stranger];
     // What the operator gets is a tip, and the other payment is only in the logs of the batch.
-    items[1] = { ...changed, payments: [{ role: 'payee', beneficiary: stranger, amount: 1n, tip: 0n }] };
+    items[1] = { ...changed, payments: [{ role: 'payee', beneficiary: stranger, amount: 1n }] };
     await expect(build([items[0], changed])).resolves.toMatchObject({ ids: [good] });
     expect(simulated).toHaveLength(2);
     expect(simulated.at(-1)).toEqual([good]);

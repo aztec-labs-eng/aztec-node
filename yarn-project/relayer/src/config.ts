@@ -326,8 +326,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerSettlementAmountWei: {
     env: 'RELAYER_SETTLEMENT_AMOUNT_WEI',
     description:
-      'If the tips that the relayer is owed are worth this much at current prices, in wei, it settles or collects ' +
-      'them without waiting any longer.',
+      'If what the relayer is owed is worth this much at current prices, in wei, it settles or collects without ' +
+      'waiting for the age. That includes the gas of its executions.',
     ...bigintConfigHelper(DEFAULT_RELAY_SETTLEMENT_CONFIG.minAmountWei),
   },
   relayerProverIds: {

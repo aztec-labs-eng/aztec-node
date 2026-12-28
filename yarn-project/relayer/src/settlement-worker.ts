@@ -24,7 +24,6 @@ import {
   findOtherPayee,
   getWorthwhile,
   selectBatch,
-  sumTips,
 } from './settlement-batch.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import type { SettlementTracker } from './settlement-tracker.js';
@@ -289,16 +288,9 @@ export class SettlementWorker implements RelayerComponent {
     return aztecToWei(sumBigint(amounts), ethPerFeeAsset);
   }
 
-  /** Whether the tips of some requests and those that are already in the vault are enough to not wait any longer. */
-  private hasEnoughTips(ready: ReadySettlement[], { ethPerFeeAsset }: CanonicalL1State): boolean {
-    const { config, settlements } = this.deps;
-    // The vault only holds tips for the operator, since it sends what pays for an execution.
-    const tips = sumTips(
-      ready.flatMap(({ payments }) => payments),
-      settlements.isOurs,
-    );
-    const total = tips + sumBigint(this.balances.map(({ amount }) => amount));
-    return aztecToWei(total, ethPerFeeAsset) >= config.minAmountWei;
+  /** Whether what the vault owes for some requests and as balances is enough to not wait any longer. */
+  private isEnough(ready: ReadySettlement[], state: CanonicalL1State): boolean {
+    return this.getOwedWei(ready, state) >= this.deps.config.minAmountWei;
   }
 
   /** Whether it is time to settle some requests, whatever that costs. */
@@ -306,7 +298,7 @@ export class SettlementWorker implements RelayerComponent {
     const { maxAgeS } = this.deps.config;
     return (
       ready.length > 0 &&
-      (this.hasEnoughTips(ready, state) || ready.some(({ createdAt }) => getAge(createdAt, state) >= maxAgeS))
+      (this.isEnough(ready, state) || ready.some(({ createdAt }) => getAge(createdAt, state) >= maxAgeS))
     );
   }
 
@@ -445,7 +437,7 @@ export class SettlementWorker implements RelayerComponent {
       await tracker.requests.setCollectibleSince(beneficiary, since);
     }
     const isOld = getAge(since, state) >= config.maxAgeS;
-    if (!isOld && !this.hasEnoughTips([], state)) {
+    if (!isOld && !this.isEnough([], state)) {
       return false;
     }
 
