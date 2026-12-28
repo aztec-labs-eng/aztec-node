@@ -1,4 +1,5 @@
 import { delegateGasRefunds } from '@aztec-labs/ethereum/private-bundles';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
@@ -71,7 +72,10 @@ export class PrivateRpcIdentity implements RelayerComponent {
 
   /** Always works, since the executions do not depend on what can go wrong here. */
   public getHealth(): RelayerComponentHealth {
-    return { isWorking: true, lastError: this.delegationError ?? this.keyFileError };
+    const errors = compactArray([this.keyFileError, this.delegationError]);
+    const lastError =
+      errors.length > 0 ? { ...errors.at(-1)!, message: errors.map(e => e.message).join('. ') } : undefined;
+    return { isWorking: true, lastError };
   }
 
   private async loadAccount(): Promise<PrivateKeyAccount> {
@@ -95,8 +99,8 @@ export class PrivateRpcIdentity implements RelayerComponent {
     } catch (err) {
       const account = privateKeyToAccount(generatePrivateKey());
       const message =
-        `Cannot use the key in ${keyFile}, which identifies the relayer to the private endpoint, so ` +
-        `${account.address} does it until the node restarts: ${describeError(err)}`;
+        `The identity for the private endpoint in ${keyFile} could not be read or saved, and is not used. Requests are ` +
+        `signed by the temporary identity ${account.address} until the node restarts. Reason: ${describeError(err)}`;
       this.keyFileError = { message, timestamp: this.deps.dateProvider.now() };
       log.error(message, undefined, { identity: account.address, keyFile });
       return account;

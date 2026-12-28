@@ -571,7 +571,9 @@ Flashbots demands that each request is signed, and knows its sender by that key.
 2. The one in the file `relayer-private-rpc-key` of `DATA_DIRECTORY`, which only its owner can read.
 3. A new one, which the relayer saves in that file. This only happens if there is no file.
 
-When the relayer starts, its log says the address of the key and where it comes from. **Back up the file, or keep the key in the variable.** To change it, set the variable, or move the file away for the relayer to create another one. The relayer never writes in a file that exists. If it cannot read it, or cannot save a new one, it logs an error, shows it in its status, and uses a temporary key until the node restarts, so that the executions go on.
+When the relayer starts, its log says the address of the key and where it comes from. **Back up the file, or keep the key in the variable.** To change it, set the variable, or move the file away for the relayer to create another one. The relayer never writes in a file that exists.
+
+If the relayer cannot read the file, or cannot save a new one, it uses a temporary key until the node restarts, so that the executions go on. An error in the log and in the status has the address of that key, and says that the one in the file is not used. Meanwhile **you lose the reputation of the saved identity at the endpoint, and nobody can cancel there what it sent**, unless they sign with the saved key. Fix or restore the file and restart the node. This is only for the file: with a wrong key in `RELAYER_PRIVATE_RPC_AUTH_KEY`, the node does not start.
 
 These refunds go to the payee, if Flashbots pays any:
 
@@ -580,7 +582,8 @@ These refunds go to the payee, if Flashbots pays any:
 | Gas, when a transaction could have been mined for less | The relayer asks once, when it starts, with [`flashbots_setFeeRefundRecipient`](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint#flashbots_setfeerefundrecipient). Flashbots does this for the key, not for each transaction |
 | MEV, when a searcher earns something from a transaction | Each request names the payee, for the share that Flashbots gives in that [mode](#fast-mode) |
 
-- **A key only has one recipient of gas refunds, wherever it is used, and the last request wins.** Flashbots has no way to look up who that is. So if you set `RELAYER_PRIVATE_RPC_AUTH_KEY`, the relayer warns and leaves it as it is. Set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` to `true` to send them to the payee instead. Relayers with different payees need different keys.
+- **A key only has one recipient of gas refunds, wherever it is used, and the last request wins.** If two deployments with different payees share a key, or one has a copy of the key file of the other, the gas refunds of both go to the payee of whichever asked last. Give each its own key.
+- Flashbots has no way to look up who the recipient is. So if you set `RELAYER_PRIVATE_RPC_AUTH_KEY`, the relayer warns and leaves it as it is. Set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` to `true` to send them to the payee instead.
 - With `false`, the relayer never asks. The gas refunds then go to the key, or to whoever it delegated them to before. That does not change the MEV refunds.
 - If the request fails, or Flashbots confirms another recipient, the relayer warns, shows it in its status, and tries again after a minute, then after twice as long each time, up to an hour. Meanwhile the refunds go to the key. The executions, settlements and proofs do not wait for it, and nothing goes to another endpoint.
 - **Refunds are not income.** They depend on Flashbots, so no check of what an execution earns counts them, and no metric has them.

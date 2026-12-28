@@ -121,13 +121,21 @@ describe('PrivateRpcIdentity', () => {
       const readContent = () => readFile(keyFile, 'utf-8').catch(err => err.code);
       const content = await readContent();
 
+      endpoint.delegationBehavior = 'lacks-method';
       const address = await start();
       await expect(execute()).resolves.toEqual(address);
+      const getError = () => identity!.getHealth().lastError!.message;
+      const isTemporary = new RegExp(`${keyFile}.* not used.* temporary identity ${address}`);
+      expect(getError()).toMatch(isTemporary);
+
+      // Another problem does not hide it, nor does the end of that problem.
+      await retryFastUntil(() => getError().includes('-32601'), 'the error of the delegation');
+      expect(getError()).toMatch(isTemporary);
+      endpoint.delegationBehavior = 'confirms';
       await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
-      expect(identity!.getHealth()).toMatchObject({
-        isWorking: true,
-        lastError: { message: expect.stringContaining(keyFile) },
-      });
+      await retryFastUntil(() => !getError().includes('-32601'), 'no error of the delegation');
+      expect(getError()).toMatch(isTemporary);
+      expect(identity!.getHealth().isWorking).toBe(true);
       await expect(readContent()).resolves.toEqual(content);
       await expect(start()).resolves.not.toEqual(address);
     });

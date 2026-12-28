@@ -249,7 +249,7 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 { "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
 ```
 
-The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories, and the file `relayer-private-rpc-key`, when you move or resync the node. If the relayer cannot read them, it does not run, and the rest of the node does.
+The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories, and the file `relayer-private-rpc-key`, when you move or resync the node. If the relayer cannot read those directories, it does not run, and the rest of the node does.
 
 The L1 RPC has to support `eth_simulateV1` with overrides of the time and the base fee, since the relayer only signs what works and earns enough in a simulation on the last L1 block. It pays at most `L1_GAS_PRICE_MAX` per gas. It can execute a request whose L2 block is never proven, and then it is not paid. It also pays for transactions that revert because someone else executed the request first.
 
