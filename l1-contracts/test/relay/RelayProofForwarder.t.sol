@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity >=0.8.27;
 
-import {RelayDeployer} from "@aztec-node/relay/RelayDeployer.sol";
+import {RelayExecutor} from "@aztec-node/relay/RelayExecutor.sol";
 import {RelayProofForwarder} from "@aztec-node/relay/RelayProofForwarder.sol";
+import {RelayVault} from "@aztec-node/relay/RelayVault.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayProofForwarder} from "@aztec-node/relay/interfaces/IRelayProofForwarder.sol";
 import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
@@ -87,10 +88,11 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
 
   function setUp() external {
     deployRollup();
-    address predicted = vm.computeCreateAddress(vm.computeCreateAddress(address(this), vm.getNonce(address(this))), 2);
-    RelayDeployer deployer =
-      new RelayDeployer(IAztecRollup(address(rollup)), bytes32(uint256(3)), address(this), predicted);
-    vault = IRelayVault(deployer.VAULT());
+    IAztecRollup aztecRollup = IAztecRollup(address(rollup));
+    bytes32 ledger = bytes32(uint256(3));
+    address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+    RelayExecutor executor = new RelayExecutor(aztecRollup, ledger, predicted, 0);
+    vault = IRelayVault(address(new RelayVault(aztecRollup, ledger, address(this), address(executor))));
     forwarder = new RelayProofForwarder(vault);
 
     propose(0, 1, 31);

@@ -19,6 +19,7 @@ contracts=(
   OxideWithdrawalAdapter
   RelayDeployer
   RelayExecutor
+  RelayFactory
   RelayPortalMock
   RelayProofForwarder
   RelayRequestHarness
@@ -32,6 +33,7 @@ deployed_contracts=(
   OxideWithdrawalAdapter
   RelayDeployer
   RelayExecutor
+  RelayFactory
   RelayProofForwarder
   RelayVault
 )
