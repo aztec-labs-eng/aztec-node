@@ -2091,6 +2091,32 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@aztec-labs/relay-testing@workspace:^, @aztec-labs/relay-testing@workspace:relay-testing":
+  version: 0.0.0-use.local
+  resolution: "@aztec-labs/relay-testing@workspace:relay-testing"
+  dependencies:
+    "@aztec-foundation/l1-artifacts": "npm:0.1.0-dummy"
+    "@aztec-labs/ethereum": "workspace:^"
+    "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/l1-contracts.js": "workspace:^"
+    "@aztec-labs/noir-contracts.js": "workspace:^"
+    "@aztec-labs/noir-test-contracts.js": "workspace:^"
+    "@aztec-labs/relay-lib": "workspace:^"
+    "@aztec-labs/stdlib": "workspace:^"
+    "@jest/globals": "npm:^30.0.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^22.15.17"
+    "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
+    jest: "npm:^30.0.0"
+    jest-mock-extended: "npm:^4.0.0"
+    ts-node: "npm:^10.9.1"
+    tslib: "npm:^2.4.0"
+    typescript: "npm:^5.3.3"
+    viem: "npm:2.57.1"
+    zod: "npm:~4.6.7"
+  languageName: unknown
+  linkType: soft
+
 "@aztec-labs/relayer@workspace:^, @aztec-labs/relayer@workspace:relayer":
   version: 0.0.0-use.local
   resolution: "@aztec-labs/relayer@workspace:relayer"

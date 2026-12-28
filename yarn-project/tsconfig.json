@@ -68,6 +68,7 @@
     { "path": "l1-contracts.js/tsconfig.json" },
     { "path": "relay-lib/tsconfig.json" },
     { "path": "relay-deployment/tsconfig.json" },
+    { "path": "relay-testing/tsconfig.json" },
     { "path": "oxide-relay/tsconfig.json" },
     { "path": "relayer/tsconfig.json" }
   ],
