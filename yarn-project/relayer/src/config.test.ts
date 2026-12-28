@@ -1,4 +1,4 @@
-import { SecretValue, getDefaultConfig } from '@aztec-labs/foundation/config';
+import { SecretValue, getConfigFromMappings, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import {
@@ -361,7 +361,7 @@ describe('relayer configuration', () => {
     });
 
     it('are for the prover of the node', () => {
-      expect(resolve({ ...enabled, relayerPartialProofsProvingTimeS: 60 })).toEqual({
+      expect(resolve({ ...enabled, relayerPartialProofsProvingTimeS: 60 })).toMatchObject({
         proverId: id,
         minProfitWei: 5n,
         provingTimeS: 60,
@@ -556,6 +556,89 @@ describe('relayer configuration', () => {
       const { parseEnv } = relayerConfigMappings.relayerExecutionAuthorityIds;
       expect(parseEnv!('0, 3')).toEqual([0, 3]);
       expect(() => parseEnv!('0,,1')).toThrow(/entry 2 of RELAYER_EXECUTION_AUTHORITY_IDS/);
+    });
+  });
+
+  describe('apps', () => {
+    const [listed, other, third] = [5, 6, 7].map(AztecAddress.fromNumberUnsafe);
+    const proving = {
+      enableProverNode: true,
+      relayerPartialProofsEnabled: true,
+      relayerPartialProofsMinProfitWei: 5n,
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+    };
+    /** Returns which apps the relayer executes, and which ones can pay for a proof with their tips. */
+    const getAllowed = (overrides: Partial<NodeConfig>) => {
+      const prover = { id: EthAddress.random(), publisher: randomKey() };
+      const settings = resolveFromEnv(makeConfig({ ...proving, ...overrides }), { schemaVersion: 1, prover })!;
+      const apps = [listed, other, third];
+      return {
+        executed: apps.filter(app => settings.worker.allowedApps.has({ app })),
+        tips: apps.filter(app => settings.partialProofs!.allowedApps.has({ app })),
+      };
+    };
+    /** Reads the settings that the environment has, as the node does. */
+    const readEnv = (env: Record<string, string>) => {
+      const { env: original } = process;
+      process.env = env;
+      try {
+        const { relayerAllowedApps, proverLatencyTipsAllowedApps } = getConfigFromMappings(relayerConfigMappings);
+        return { relayerAllowedApps, proverLatencyTipsAllowedApps };
+      } finally {
+        process.env = original;
+      }
+    };
+
+    it('are all allowed without a list', () => {
+      const all = [listed, other, third];
+      expect(getAllowed(readEnv({}))).toEqual({ executed: all, tips: all });
+    });
+
+    it('are the same for the tips unless these have their own list', () => {
+      const env = { RELAYER_ALLOWED_APPS: ` ${listed}, ${other} ` };
+      expect(getAllowed(readEnv(env))).toEqual({ executed: [listed, other], tips: [listed, other] });
+      expect(getAllowed(readEnv({ ...env, PROVER_LATENCY_TIPS_ALLOWED_APPS: `${other},${third}` }))).toEqual({
+        executed: [listed, other],
+        tips: [other, third],
+      });
+      expect(getAllowed(readEnv({ PROVER_LATENCY_TIPS_ALLOWED_APPS: listed.toString() }))).toEqual({
+        executed: [listed, other, third],
+        tips: [listed],
+      });
+    });
+
+    it('can pay for proofs on a relayer that does not execute requests', () => {
+      const route = { relayerExecutionRoute: 'none' as const };
+      expect(getAllowed({ ...route, relayerAllowedApps: [listed] }).tips).toEqual([listed]);
+      expect(getAllowed({ ...route, proverLatencyTipsAllowedApps: [other] }).tips).toEqual([other]);
+    });
+
+    describe.each(['RELAYER_ALLOWED_APPS', 'PROVER_LATENCY_TIPS_ALLOWED_APPS'])('in %s', setting => {
+      it.each(['', ' ', ',', ' , '])('cannot be an empty list: "%s"', value => {
+        const config = makeConfig({ ...proving, ...readEnv({ [setting]: value }) });
+        expect(() => resolveFromEnv(config)).toThrow(RelayerConfigError);
+        expect(() => resolveFromEnv(config)).toThrow(setting);
+        // Even if nothing uses the list.
+        const unused = { relayerExecutionRoute: 'none' as const, relayerPartialProofsEnabled: false };
+        expect(() => resolveFromEnv({ ...config, ...unused })).toThrow(setting);
+        expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
+      });
+
+      it.each([
+        ['an L1 address', EthAddress.random().toString()],
+        ['an address without a prefix', listed.toString().slice(2)],
+        ['an address that is too long', `${listed}0`],
+        ['zero', AztecAddress.ZERO.toString()],
+        ['a number out of the field', `0x${'f'.repeat(64)}`],
+        ['a wildcard', '*'],
+        ['nothing', ''],
+      ])('cannot have %s, and the error says where but not what', (_, entry) => {
+        const read = () => readEnv({ [setting]: `${listed},${entry}` });
+        expect(read).toThrow(`entry 2 of ${setting}`);
+        if (entry !== '') {
+          expect(read).not.toThrow(entry);
+        }
+      });
     });
   });
 

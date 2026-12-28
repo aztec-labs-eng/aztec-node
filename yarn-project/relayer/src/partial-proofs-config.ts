@@ -1,5 +1,6 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
+import type { AllowedApps } from './allowed-apps.js';
 import type { RelayerConfig } from './config.js';
 import { RelayerConfigError } from './errors.js';
 
@@ -11,12 +12,15 @@ export type PartialProofsConfig = {
   minProfitWei: bigint;
   /** Time that the prover needs for a proof, in seconds. */
   provingTimeS: number;
+  /** The apps whose latency tips can pay for a proof. */
+  allowedApps: AllowedApps;
 };
 
 export const DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S = 1800;
 
 /**
  * Checks the settings of the proofs of part of an epoch. Returns undefined if they are off.
+ * @param allowedApps - The apps whose latency tips can pay for a proof.
  * @param collectedProverIds - IDs of the provers whose tips the relayer collects.
  * @param prover - The prover of the node: its ID, if its accounts have one, and whether the node runs it.
  * @throws RelayerConfigError with the setting to fix.
@@ -26,6 +30,7 @@ export function resolvePartialProofsConfig(
     RelayerConfig,
     'relayerPartialProofsEnabled' | 'relayerPartialProofsMinProfitWei' | 'relayerPartialProofsProvingTimeS'
   >,
+  allowedApps: AllowedApps,
   collectedProverIds: EthAddress[],
   { id: proverId, isProving }: { id?: EthAddress; isProving: boolean },
 ): PartialProofsConfig | undefined {
@@ -49,5 +54,5 @@ export function resolvePartialProofsConfig(
   if (!(provingTimeS >= 0 && Number.isFinite(provingTimeS))) {
     throw new RelayerConfigError('RELAYER_PARTIAL_PROOFS_PROVING_TIME_S is below 0.');
   }
-  return { proverId, minProfitWei, provingTimeS };
+  return { proverId, minProfitWei, provingTimeS, allowedApps };
 }

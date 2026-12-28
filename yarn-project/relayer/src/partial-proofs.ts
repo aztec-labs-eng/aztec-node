@@ -120,10 +120,15 @@ export class PartialProofs implements RelayerComponent {
   private lastError: string | undefined;
 
   constructor(private readonly deps: PartialProofsDeps) {
-    const { tracker, executionAuthorityIds, provingJobs } = deps;
+    const { tracker, executionAuthorityIds, provingJobs, config } = deps;
     this.dateProvider = deps.dateProvider ?? new DateProvider();
     this.log = deps.log ?? createLogger('relayer:partial-proofs');
-    this.tips = new LatencyTips({ tracker, executionAuthorityIds, dateProvider: this.dateProvider });
+    this.tips = new LatencyTips({
+      tracker,
+      executionAuthorityIds,
+      allowedApps: config.allowedApps,
+      dateProvider: this.dateProvider,
+    });
     this.proofs = new ExpectedProofs(provingJobs, job => this.onJobChanged(job));
   }
 

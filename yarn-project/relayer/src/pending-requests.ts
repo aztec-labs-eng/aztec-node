@@ -19,6 +19,7 @@ import { RevertCode } from '@aztec-labs/stdlib/avm';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { PublicSimulationOutput, Tx, TxHash } from '@aztec-labs/stdlib/tx';
 
+import type { AllowedApps } from './allowed-apps.js';
 import type { RelayPayment } from './call-price.js';
 import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
@@ -86,6 +87,8 @@ export type PendingRequestsDeps = {
   blockSource: Pick<L2BlockSource, 'getL2Tips'>;
   /** IDs of the executors in the vault that the relayer uses. */
   executionAuthorityIds: number[];
+  /** The apps whose requests the relayer executes. */
+  allowedApps: AllowedApps;
   /** Whether what the relayer has at risk and to settle leaves room for new executions. If not, nothing is simulated. */
   canExecuteNew: () => boolean;
   /** Whether a request could pay enough for its execution at the current prices. */
@@ -254,14 +257,15 @@ export class PendingRequests implements RelayerComponent {
 
   /** Reads the requests that a transaction could issue and that this relayer could execute, without running anything. */
   private async readRequests(tx: Tx): Promise<FoundPendingRequest[]> {
-    const { executionAuthorityIds, isWorthIt, dateProvider, log } = this.deps;
+    const { executionAuthorityIds, allowedApps, isWorthIt, dateProvider, log } = this.deps;
     const deployment = this.deployment!;
     const effects = { revertCode: RevertCode.OK };
     const now = BigInt(Math.floor(dateProvider.now() / 1000));
     const found: FoundPendingRequest[] = [];
     for (const { core } of findDebitCalls(tx, effects, deployment.ledger)) {
       const { deadline, executionAuthorityId } = unpackRelayTerms(core);
-      if (core.payloadHash.isZero() || deadline < now || !executionAuthorityIds.includes(executionAuthorityId)) {
+      const isForThisRelayer = executionAuthorityIds.includes(executionAuthorityId) && allowedApps.has(core);
+      if (core.payloadHash.isZero() || deadline < now || !isForThisRelayer) {
         continue;
       }
       const id = computeRelayRequestId(core, deployment);

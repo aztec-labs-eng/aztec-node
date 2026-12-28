@@ -8,6 +8,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
+import { AllowedApps } from './allowed-apps.js';
 import { PartialProofMetrics } from './metrics.js';
 import { PartialProofs, type PartialProofsL1State } from './partial-proofs.js';
 import { ProofPricer } from './proof-pricer.js';
@@ -36,6 +37,7 @@ describe('PartialProofs', () => {
   };
   const proverId = EthAddress.random();
   const other = EthAddress.random();
+  const [listedApp, otherApp] = [50, 51].map(AztecAddress.fromNumberUnsafe);
 
   let dateProvider: ManualDateProvider;
   let store: Map<string, RelayRequest>;
@@ -43,6 +45,7 @@ describe('PartialProofs', () => {
   let prover: TestProverJobs;
   let metrics: InMemoryMetrics;
   let partialProofs: PartialProofs;
+  let restart: (allowedApps: AllowedApps) => Promise<void>;
   let firstOfNextEpoch: number;
   let l1: { block: bigint; gasPrice: bigint; provers: EthAddress[]; isDown: boolean };
 
@@ -62,32 +65,38 @@ describe('PartialProofs', () => {
       },
       get: (id: Fr) => Promise.resolve(store.get(id.toString())),
     };
-    partialProofs = new PartialProofs({
-      tracker: { requests },
-      executionAuthorityIds: [0],
-      provingJobs: prover,
-      prover,
-      pricer: new ProofPricer({
-        proverId,
-        recordProofs: false,
-        maxGasPrice: 1000n * GWEI,
-        pool: {
-          getFeeMarket: () =>
-            Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
+    const create = (allowedApps: AllowedApps) =>
+      new PartialProofs({
+        tracker: { requests },
+        executionAuthorityIds: [0],
+        provingJobs: prover,
+        prover,
+        pricer: new ProofPricer({
+          proverId,
+          recordProofs: false,
+          maxGasPrice: 1000n * GWEI,
+          pool: {
+            getFeeMarket: () =>
+              Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
+          },
+        }),
+        blockSource: {
+          getCheckpointsData: async ({ epoch }) =>
+            (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
         },
-      }),
-      blockSource: {
-        getCheckpointsData: async ({ epoch }) =>
-          (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
-      },
-      getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
-      config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S },
-      metrics: new PartialProofMetrics(metrics),
-      dateProvider,
-      pollIntervalMs: 3600_000,
-    });
-    await partialProofs.start();
-    await partialProofs.sync();
+        getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
+        config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S, allowedApps },
+        metrics: new PartialProofMetrics(metrics),
+        dateProvider,
+        pollIntervalMs: 3600_000,
+      });
+    restart = async allowedApps => {
+      await partialProofs?.stop();
+      partialProofs = create(allowedApps);
+      await partialProofs.start();
+      await partialProofs.sync();
+    };
+    await restart(AllowedApps.ALL);
   });
 
   afterEach(async () => {
@@ -128,10 +137,11 @@ describe('PartialProofs', () => {
       await partialProofs.sync();
     }
   };
-  const addTip = (checkpoint: number, latencyTip: bigint, lastsS = 24 * 3600) => {
+  const addTip = (checkpoint: number, latencyTip: bigint, lastsS = 24 * 3600, app = otherApp) => {
     const latencyDeadline = BigInt(getTime() + lastsS);
     const request = makeIncludedRequest(deployment, {
       blockNumber: checkpoint,
+      app,
       terms: { latencyTip, latencyDeadline },
     });
     store.set(request.id.toString(), request);
@@ -335,6 +345,45 @@ describe('PartialProofs', () => {
       await mine();
       addTip(3, ETH);
       await expect(approve()).resolves.toBe(false);
+    });
+  });
+
+  describe('with a list of apps', () => {
+    const addListed = (checkpoint: number, tip: bigint) => addTip(checkpoint, tip, undefined, listedApp);
+    const approve = (maxFeePerGas = GWEI) =>
+      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true });
+
+    beforeEach(() => restart(AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', [listedApp])));
+
+    it('starts nothing for the tips of others, whatever they pay', async () => {
+      addTip(5, 100n * ETH);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      addListed(2, ETH);
+      await mine();
+      expect(getAsked()).toEqual([2]);
+    });
+
+    it('gives up once the tips of the list are gone, although others would pay', async () => {
+      const tip = addListed(3, ETH);
+      addTip(3, 100n * ETH);
+      await mine();
+      expect(getWanted()).toEqual([3]);
+      await expect(approve()).resolves.toBe(true);
+      removeTip(tip);
+      await expect(approve()).resolves.toBe(false);
+      await mine();
+      expect(getWanted()).toEqual([]);
+      expect(await getEnded()).toEqual({ tips: 1 });
+    });
+
+    it('does not pay more for a transaction because of the tips of others', async () => {
+      addListed(3, ETH);
+      addTip(3, 100n * ETH);
+      await mine();
+      const highest = (ETH - MIN_PROFIT - (VAULT_GAS.collect.most + VAULT_GAS.settle.marginal) * GWEI) / PROOF_GAS;
+      await expect(approve(highest)).resolves.toBe(true);
+      await expect(approve(highest + 1n)).resolves.toBe(false);
     });
   });
 

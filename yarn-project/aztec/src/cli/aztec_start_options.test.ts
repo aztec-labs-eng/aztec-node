@@ -2,6 +2,7 @@ import { aztecNodeConfigMappings } from '@aztec-labs/aztec-node/config';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DEFAULT_P2P_PORT } from '@aztec-labs/p2p/config';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { Command } from 'commander';
 
@@ -79,6 +80,24 @@ describe('aztec_start_options commander integration', () => {
     process.env.RELAYER_RECORD_PROOFS = 'false';
     expect(getChoice()).toBe(false);
     expect(getChoice('--relayer.relayerRecordProofs', 'true')).toBe(true);
+  });
+
+  it('tells an operator with an empty list of apps from one without a list', () => {
+    const getApps = (...args: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...args]);
+      const config = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+      return [config.relayerAllowedApps, config.proverLatencyTipsAllowedApps];
+    };
+    const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
+    expect(getApps()).toEqual([undefined, undefined]);
+    expect(getApps('--relayer.relayerAllowedApps', '')).toEqual([[], undefined]);
+    expect(getApps('--relayer.proverLatencyTipsAllowedApps', `${app},${other}`)).toEqual([undefined, [app, other]]);
+
+    process.env.RELAYER_ALLOWED_APPS = '';
+    process.env.PROVER_LATENCY_TIPS_ALLOWED_APPS = ' , ';
+    expect(getApps()).toEqual([[], []]);
+    expect(getApps('--relayer.relayerAllowedApps', app.toString())).toEqual([[app], []]);
   });
 
   it('passes the relayer flags to the config of the node', () => {

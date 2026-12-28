@@ -26,6 +26,7 @@ import {
 } from 'viem';
 
 import { AccountClaims } from '../account-claims.js';
+import { AllowedApps } from '../allowed-apps.js';
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
 import { RelayCallSimulator } from '../call-simulator.js';
@@ -103,6 +104,10 @@ export type TestOperatorOptions = {
   exposure?: ExposureLedgerOptions;
   /** What its store of requests can hold. */
   requestLimits?: RelayRequestLimits;
+  /** The apps whose requests it executes. All of them by default. */
+  allowedApps?: AllowedApps;
+  /** What its sender allows, if not the same as the rest of it. */
+  senderAllowedApps?: AllowedApps;
   /** Whether it executes requests, which is the default. Otherwise it only settles and records proofs. */
   isExecuting?: boolean;
 };
@@ -184,6 +189,11 @@ export class TestOperator {
   /** Lets the relayer start with other settings the next time. */
   public setExposure(exposure: ExposureLedgerOptions | undefined): void {
     this.options.exposure = exposure;
+  }
+
+  /** Lets the relayer start with another list the next time. */
+  public setAllowedApps(allowedApps: AllowedApps): void {
+    this.options.allowedApps = allowedApps;
   }
 
   /** The transactions in the journal of the relayer, whose outcome is not final. */
@@ -367,7 +377,8 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const workerConfig = resolveRelayWorkerConfig({ timing: this.options.timing ?? 'l2-block' });
+    const { timing = 'l2-block', allowedApps = AllowedApps.ALL, senderAllowedApps = allowedApps } = this.options;
+    const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
       const lookups = createArgsLookups(
@@ -375,13 +386,13 @@ export class TestOperator {
         { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
-      const { timing } = workerConfig;
       const pending: PendingRequests | undefined =
         timing === 'mempool'
           ? new PendingRequests({
               txSource: pendingTxSource,
               blockSource,
               executionAuthorityIds: workerConfig.executionAuthorityIds,
+              allowedApps,
               canExecuteNew: () => (exposure?.getTotals()?.free ?? 0n) > 0n && !tracker.requests.isFull,
               isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
               dateProvider,
@@ -393,6 +404,7 @@ export class TestOperator {
         pool,
         claims,
         tracker,
+        allowedApps: senderAllowedApps,
         spendLimit: exposure,
         pending,
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,

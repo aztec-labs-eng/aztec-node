@@ -377,8 +377,9 @@ export class RelayWorker implements RelayerComponent {
   }
 
   private addToQueue(request: IncludedRelayRequest, histories: Map<string, ExecutionHistory>): void {
+    const { executionAuthorityIds, allowedApps } = this.deps.config;
     const { executionAuthorityId } = unpackRelayTerms(request.core);
-    if (this.deps.config.executionAuthorityIds.includes(executionAuthorityId)) {
+    if (executionAuthorityIds.includes(executionAuthorityId) && allowedApps.has(request.core)) {
       this.queue.put(request, histories.get(request.id.toString())?.attempts);
     }
   }

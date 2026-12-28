@@ -7,6 +7,7 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 
+import { AllowedApps } from './allowed-apps.js';
 import { LatencyTips } from './latency-tips.js';
 import type { RelayRequest } from './request.js';
 import { makeExecutionPayload, makeIncludedRequest, makeRelayCore } from './test/requests.js';
@@ -14,6 +15,7 @@ import { makeExecutionPayload, makeIncludedRequest, makeRelayCore } from './test
 const NOW_S = 1_000_000;
 
 describe('LatencyTips', () => {
+  const app = AztecAddress.fromNumberUnsafe(50);
   const deployment: RelayDeployment = {
     l1ChainId: 31337,
     rollupVersion: 7,
@@ -24,6 +26,7 @@ describe('LatencyTips', () => {
   let store: Map<string, RelayRequest>;
   let isBroken: boolean;
   let reading: Promise<void>;
+  let create: (allowedApps: AllowedApps) => LatencyTips;
   let tips: LatencyTips;
 
   beforeEach(() => {
@@ -43,7 +46,9 @@ describe('LatencyTips', () => {
         return store.get(id.toString());
       },
     };
-    tips = new LatencyTips({ tracker: { requests }, executionAuthorityIds: [0, 1], dateProvider });
+    create = allowedApps =>
+      new LatencyTips({ tracker: { requests }, executionAuthorityIds: [0, 1], allowedApps, dateProvider });
+    tips = create(AllowedApps.ALL);
   });
 
   const put = (kind: 'execution' | 'proof-only', checkpoint: number | undefined, terms: Partial<RelayTerms> = {}) => {
@@ -86,6 +91,22 @@ describe('LatencyTips', () => {
     put('execution', 3, { executionAuthorityId: 9 });
     put('proof-only', 4, { executionAuthorityId: 9 });
     expect(await update()).toEqual([[4, 5n]]);
+  });
+
+  it('only counts the tips of the apps of the operator, whether they pay for a call or only for a proof', async () => {
+    tips = create(AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', [app]));
+    const others = [put('proof-only', 1), put('execution', 2)];
+    for (const [kind, checkpoint] of [['proof-only', 3] as const, ['execution', 4] as const]) {
+      const request = put(kind, checkpoint);
+      store.set(request.id.toString(), { ...request, core: { ...request.core, app } });
+    }
+    const expected = [
+      [3, 5n],
+      [4, 5n],
+    ];
+    expect(await update()).toEqual(expected);
+    tips.onRequestsChanged({ updated: others.map(({ id }) => id), removed: [] });
+    expect(await update()).toEqual(expected);
   });
 
   it('waits for an update that is still reading a change', async () => {

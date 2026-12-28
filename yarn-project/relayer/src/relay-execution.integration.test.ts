@@ -63,6 +63,7 @@ import { mnemonicToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
 import { AccountClaims } from './account-claims.js';
+import { AllowedApps } from './allowed-apps.js';
 import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
@@ -326,6 +327,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pool,
         claims: new AccountClaims(),
         tracker,
+        allowedApps: AllowedApps.ALL,
         checkpoints: blockSource,
         transport: hookSigner(transport),
         signTimeoutMs: options.signTimeoutMs,

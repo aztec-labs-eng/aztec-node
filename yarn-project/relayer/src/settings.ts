@@ -2,6 +2,7 @@ import { compactArray, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
+import { AllowedApps } from './allowed-apps.js';
 import {
   type RelayerAccountSourceConfig,
   type RelayerAccountsConfig,
@@ -77,12 +78,17 @@ export function resolveRelayerSettings(
       'set DATA_DIRECTORY. The relayer records its L1 transactions there, so that it does not repeat them after a restart.',
     );
   }
+  const allowedApps = AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', config.relayerAllowedApps);
+  const tipApps = config.proverLatencyTipsAllowedApps
+    ? AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', config.proverLatencyTipsAllowedApps)
+    : allowedApps;
   const worker = resolveRelayWorkerConfig({
     timing: config.relayerExecutionTiming,
     monitoringWindowS: config.relayerMonitoringWindowS,
     initialRetryDelayMs: config.relayerRetryInitialDelayMs,
     maxRetryDelayMs: config.relayerRetryMaxDelayMs,
     executionAuthorityIds: config.relayerExecutionAuthorityIds,
+    allowedApps,
   });
   const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
   const settlement = resolveRelaySettlementConfig(config, nodeProverId, config.enableProverNode);
@@ -98,7 +104,7 @@ export function resolveRelayerSettings(
   };
   const sender = resolveRelaySenderConfig(config);
   const exposure = resolveExposureConfig(config);
-  const partialProofs = resolvePartialProofsConfig(config, settlement.proverIds, {
+  const partialProofs = resolvePartialProofsConfig(config, tipApps, settlement.proverIds, {
     id: nodeProverId,
     isProving: config.enableProverNode ?? false,
   });

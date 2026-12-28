@@ -19,6 +19,7 @@ import { RevertCode } from '@aztec-labs/stdlib/avm';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHeader, type Tx, type TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
+import { AllowedApps } from './allowed-apps.js';
 import { PendingRequests, type PendingRequestsDeps, type PendingTxSource } from './pending-requests.js';
 import { makeExecutionPayload, makeRelayCore } from './test/requests.js';
 
@@ -80,6 +81,7 @@ describe('PendingRequests', () => {
           >,
       },
       executionAuthorityIds: [0],
+      allowedApps: AllowedApps.ALL,
       canExecuteNew: () => canExecuteNew,
       isWorthIt: () => Promise.resolve(true),
       dateProvider,
@@ -155,6 +157,34 @@ describe('PendingRequests', () => {
     await addTx();
     await pending.sync();
     expect(simulated).toEqual([]);
+  });
+
+  it('leaves out the requests of apps that the operator does not allow, before it looks at what they pay', async () => {
+    const [listed, other] = [50, 51].map(AztecAddress.fromNumberUnsafe);
+    const ofApp = (app: AztecAddress, relayTip = 200n) => {
+      const call = makeCall({ relayTip });
+      return { ...call, core: { ...call.core, app } };
+    };
+    const priced: AztecAddress[] = [];
+    await start({
+      allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]),
+      isWorthIt: ({ app }) => {
+        priced.push(app);
+        return Promise.resolve(true);
+      },
+    });
+    await addTx([ofApp(other, 10n ** 6n)]);
+    await pending.sync();
+    expect([simulated, priced]).toEqual([[], []]);
+
+    const mixed = [ofApp(other), ofApp(listed)];
+    const { txHash } = await addTx(mixed);
+    await pending.sync();
+    expect(priced).toEqual([listed]);
+    expect(getIds()).toEqual([computeRelayRequestId(mixed[1].core, deployment)]);
+    await expect(pending.confirm(computeRelayRequestId(mixed[0].core, deployment), txHash)).rejects.toMatchObject({
+      code: 'stale',
+    });
   });
 
   it('does not simulate anything while the relayer can risk nothing', async () => {

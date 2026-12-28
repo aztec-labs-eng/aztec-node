@@ -69,10 +69,13 @@ export function makeCapturedRequest(
   {
     payload = makeExecutionPayload(),
     terms,
+    app,
     ...overrides
-  }: { payload?: ExecutionPayload; terms?: Partial<RelayTerms> } & Partial<Omit<CapturedRequest, 'payload'>> = {},
+  }: { payload?: ExecutionPayload; terms?: Partial<RelayTerms>; app?: AztecAddress } & Partial<
+    Omit<CapturedRequest, 'payload'>
+  > = {},
 ): CapturedRequest {
-  const core = overrides.core ?? makeRelayCore(payload, terms);
+  const core = overrides.core ?? { ...makeRelayCore(payload, terms), ...(app && { app }) };
   const id = computeRelayRequestId(core, deployment);
   return {
     id,
@@ -92,11 +95,12 @@ export function makeIncludedRequest(
   deployment: RelayDeployment,
   {
     terms,
+    app,
     blockNumber = 1,
     timestamp = 1000n,
-  }: { terms?: Partial<RelayTerms>; blockNumber?: number; timestamp?: bigint } = {},
+  }: { terms?: Partial<RelayTerms>; app?: AztecAddress; blockNumber?: number; timestamp?: bigint } = {},
 ): IncludedRelayRequest {
-  const { id, core, txHash, messageHash } = makeCapturedRequest(deployment, { terms });
+  const { id, core, txHash, messageHash } = makeCapturedRequest(deployment, { terms, app });
   return {
     id,
     core,

@@ -7,6 +7,7 @@ import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
+import type { AllowedApps } from './allowed-apps.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
   type RelayPayment,
@@ -83,6 +84,8 @@ export type L1RelaySenderDeps = {
   claims: AccountClaims;
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: Pick<RelayRequestStore, 'get'> };
+  /** The apps whose requests the relayer executes. Nothing is signed for others, whoever asks. */
+  allowedApps: AllowedApps;
   transport: RelayTransport;
   /** Least that an execution has to earn after its cost and that of its settlement, in wei. */
   minProfitWei: bigint;
@@ -449,8 +452,11 @@ export class L1RelaySender implements RelaySender {
     return status.nonce;
   }
 
-  private checkBeforeSigning({ gasLimit, terms }: RelayCall): void {
-    const { dateProvider } = this.deps;
+  private checkBeforeSigning({ gasLimit, terms, request }: RelayCall): void {
+    const { allowedApps, dateProvider } = this.deps;
+    if (!allowedApps.has(request)) {
+      throw new RelayRejectedError('app-not-allowed', 'never', `The operator does not allow the app ${request.app}`);
+    }
     assertOuterGasLimit(gasLimit);
     // The next block can be later than expected, if slots were missed.
     if (terms.deadline < BigInt(Math.floor(dateProvider.now() / 1000))) {

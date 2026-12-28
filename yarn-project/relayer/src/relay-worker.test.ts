@@ -32,6 +32,7 @@ import { join } from 'path';
 import { setImmediate } from 'timers/promises';
 import type { Hex } from 'viem';
 
+import { AllowedApps } from './allowed-apps.js';
 import type { ArgsHandler, ArgsLookup, FoundArgs } from './args-handler.js';
 import { ArgsLookups } from './args-lookups.js';
 import { type RelayCall, RelayCallAssembler } from './call-assembler.js';
@@ -193,12 +194,17 @@ describe('RelayWorker', () => {
 
   const makePayload = (overrides: Partial<ExecutionPayload> = {}) => ({ ...makeExecutionPayload(), ...overrides });
 
-  const makeRequest = (terms: Partial<RelayTerms> = {}, payload = makePayload()): CapturedRequest => {
+  const makeRequest = (
+    terms: Partial<RelayTerms> = {},
+    payload = makePayload(),
+    app?: AztecAddress,
+  ): CapturedRequest => {
     const { fixedArgs, flags, messages } = payload;
     const maxArgsLen = 4096;
     const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
     return makeCapturedRequest(deployment, {
       payload,
+      app,
       anchorTimestamp: getTimestamp(),
       terms: {
         maxArgsLen,
@@ -223,8 +229,8 @@ describe('RelayWorker', () => {
     await store.addBlock(block, requests);
   };
 
-  const addRequest = async (terms?: Partial<RelayTerms>, payload?: ExecutionPayload) => {
-    const request = makeRequest(terms, payload);
+  const addRequest = async (terms?: Partial<RelayTerms>, payload?: ExecutionPayload, app?: AztecAddress) => {
+    const request = makeRequest(terms, payload, app);
     await include([request]);
     return request;
   };
@@ -383,6 +389,81 @@ describe('RelayWorker', () => {
       expect(l1.requestCount).toEqual(requestCount);
       expect(l1.simulatedTargets).toEqual([]);
       expect(sender.calls).toEqual([]);
+    });
+  });
+
+  describe('with a list of apps', () => {
+    const [listed, other] = [50, 51].map(AztecAddress.fromNumberUnsafe);
+    const onlyListed = { allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]) };
+
+    it('ignores the requests of others without using L1, and executes them after a restart with another list', async () => {
+      await start(onlyListed);
+      const [ignored, request] = [await addRequest({}, undefined, other), await addRequest({}, undefined, listed)];
+      await mine(3);
+      expectExecutedOnce(request);
+      expect(l1.simulatedTargets).toHaveLength(1);
+      expect(getSends(ignored)).toEqual([]);
+
+      await start();
+      await mine(3);
+      expectExecutedOnce(ignored);
+      expectExecutedOnce(request);
+    });
+
+    it('does not let the others take the work of a block or a place in the queue', async () => {
+      await start({ ...onlyListed, maxWorkPerL1Block: 1 });
+      await include(times(50, () => makeRequest({ relayTip: 10n ** 20n }, undefined, other)));
+      const request = await addRequest({ relayTip: 1n }, undefined, listed);
+      await mine();
+      expect(getSends(request)).toHaveLength(1);
+      expect(sender.calls).toHaveLength(1);
+    });
+
+    it('does not look up the arguments of others, nor offers them for a proof', async () => {
+      const lookup = {
+        payloadType: RelayPayloadType.L1_RESOLVER,
+        flags: RelayFlag.RESOLVED_ARGS,
+        handlerData: EthAddress.random().toBuffer(),
+      };
+      await start(onlyListed);
+      await addRequest({}, makePayload(lookup), other);
+      await mine();
+      expect(argsHandler.lookups).toEqual([]);
+
+      const waits = { flags: RelayFlag.REQUIRE_PROVEN };
+      await addRequest({}, makePayload(waits), other);
+      const request = await addRequest({}, makePayload(waits), listed);
+      await mine();
+      expect(worker.getWaitingForProof().map(({ id }) => id)).toEqual([request.id]);
+    });
+
+    it('does not repeat a transaction of an app that leaves the list, and gives its account to others', async () => {
+      const removed = await addRequest({}, undefined, other);
+      sender.behavior = 'misses';
+      await mine();
+      expect(getSends(removed)).toHaveLength(1);
+
+      await start(onlyListed);
+      const request = await addRequest({}, undefined, listed);
+      await mine(FINALITY_BLOCKS * 3);
+      expect(getSends(removed)).toEqual([]);
+      expect(getSends(request).map(({ account }) => account)).toEqual([accountA]);
+      expectExecutedOnce(request);
+    });
+
+    it('takes the result of a transaction of an app that leaves the list', async () => {
+      const removed = await addRequest({}, undefined, other);
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      await journal.reconcile(l1.head);
+      await worker.sync();
+      expect(getSends(removed)).toHaveLength(1);
+
+      await start(onlyListed);
+      await mine(FINALITY_BLOCKS * 3);
+      expect(sender.calls).toEqual([]);
+      expectExecutedOnce(removed);
+      await expect(isRetained(removed)).resolves.toBe(true);
     });
   });
 

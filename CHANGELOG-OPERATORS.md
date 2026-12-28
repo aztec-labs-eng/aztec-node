@@ -32,6 +32,19 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_ALLOWED_APPS` and `PROVER_LATENCY_TIPS_ALLOWED_APPS` limit the L2 apps that a relayer works for
+
+An operator can now list the L2 apps whose relay requests the relayer executes, and the ones whose latency tips can pay for a proof of part of an epoch. Without the lists, all the apps are allowed, as before.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_ALLOWED_APPS` | `--relayer.relayerAllowedApps` | Comma-separated addresses of L2 apps. The relayer ignores the requests of others. Allows all of them if it is not set. |
+| `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | Comma-separated addresses of L2 apps. Only matters with `RELAYER_PARTIAL_PROOFS_ENABLED`. Defaults to `RELAYER_ALLOWED_APPS`. |
+
+**An empty list is an error, and so is an entry that is not a whole L2 address.** A node with a relayer does not start with a variable that is set to an empty string, so unset it to allow all the apps. An app that leaves the list gets no more executions. The relayer still settles and collects what it is owed for it. The proofs that the node has to make do not change. The [README of the relayer](./yarn-project/relayer/README.md#which-apps) has the details.
+
+**Migration**: none. Nothing changes unless one of them is set.
+
 ### `RELAYER_EXECUTION_TIMING` executes relay requests before their checkpoint is on L1, up to `RELAYER_MAX_EXPOSURE_WEI`
 
 By default, the relayer executes a request that needs no proof once its L2 block is in a checkpoint on L1. It can do so earlier, and then **others can make it lose money**:

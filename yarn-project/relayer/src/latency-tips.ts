@@ -3,6 +3,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 
+import type { AllowedApps } from './allowed-apps.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 import { type RelayRequest, isExecutedByRelayer, isIncluded } from './request.js';
 
@@ -25,6 +26,8 @@ export type LatencyTipsDeps = {
   tracker: { readonly requests: Pick<RelayRequestStore, 'getAll' | 'get'> };
   /** IDs of the executors in the vault that the operator uses. */
   executionAuthorityIds: number[];
+  /** The apps whose tips count. A proof can also win those of others. */
+  allowedApps: AllowedApps;
   dateProvider: DateProvider;
 };
 
@@ -117,7 +120,7 @@ export class LatencyTips {
       core.payloadHash.isZero() ||
       (executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID &&
         this.deps.executionAuthorityIds.includes(executionAuthorityId));
-    return amount > 0n && isPayable && isIncluded(request)
+    return amount > 0n && isPayable && this.deps.allowedApps.has(core) && isIncluded(request)
       ? { checkpoint: request.inclusion.checkpointNumber, amount, deadline, isExecuted: isExecutedByRelayer(request) }
       : undefined;
   }

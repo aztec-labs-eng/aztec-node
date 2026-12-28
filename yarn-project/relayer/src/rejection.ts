@@ -19,6 +19,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
 /**
  * Why a request cannot be executed now:
  * - `invalid-request`: no call can be built from it. `reason` has the details.
+ * - `app-not-allowed`: the operator does not execute the requests of its app.
  * - `expired`: its deadline is before the next L1 block. The store closes it once that is final.
  * - `already-executed`: the executor has a receipt for it. Can be retried until that receipt is in a final block.
  * - `unknown-executor`: the vault has no executor for its authority ID.
@@ -41,6 +42,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  */
 export type RelayRejectionCode =
   | 'invalid-request'
+  | 'app-not-allowed'
   | 'expired'
   | 'already-executed'
   | 'unknown-executor'

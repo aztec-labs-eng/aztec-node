@@ -4,6 +4,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 
+import { AllowedApps } from './allowed-apps.js';
 import type { TestOperator } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
@@ -38,7 +39,10 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     alice = await network.addOperator('alice', {
       settlement: { proverIds: [prover], recordProofs: true },
       provingJobs: proverNode,
-      partialProofs: { prover: proverNode, config: { proverId: prover, minProfitWei: 1n, provingTimeS: 600 } },
+      partialProofs: {
+        prover: proverNode,
+        config: { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL },
+      },
     });
   });
 

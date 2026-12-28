@@ -29,6 +29,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
+| `RELAYER_ALLOWED_APPS` | `--relayer.relayerAllowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
@@ -39,6 +40,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | | Whether the prover of the node also proves part of an epoch when latency tips pay for it. `false` by default. See [Proofs of part of an epoch](#proofs-of-part-of-an-epoch) |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
+| `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
 | `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to a builder together with a request that waits for it. `false` by default. See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
 | `RELAYER_PROOF_BUNDLES_URL` | `--relayer.relayerProofBundlesUrl` | | Required with it. URL of a BuilderNet endpoint |
 | `RELAYER_PROOF_BUNDLES_AUTH_KEY` | `--relayer.relayerProofBundlesAuthKey` | | Required with it. A new private key, which only signs the requests to that endpoint |
@@ -458,6 +460,16 @@ A request is no longer tried after its deadline, nor 24 hours after the L2 block
 
 By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call with `RELAYER_EXECUTION_AUTHORITY_IDS`.
 
+### Which apps
+
+With `RELAYER_ALLOWED_APPS`, the relayer only executes the requests of the L2 apps in the list. An app is the contract that called the ledger, which authenticates it, so nobody can make a request in the name of another one. The L1 contract that the request calls does not matter. Without the setting, all the apps are allowed. **An empty list, or one with an entry that is not an app, stops the node when it starts.**
+
+The requests of other apps are left out before the relayer spends anything on them: they are not priced, simulated or screened, no server or resolver gets a call for them, and they take no account, turn, attempt or exposure. The sender checks the app again right before it signs, whether the transaction goes alone or in a bundle with a proof.
+
+**What the relayer is owed does not depend on the list.** If an app leaves it, the relayer still follows the transactions that it had sent, and settles, collects and records proofs for all the apps. It signs nothing more for a call of that app. If one of its transactions was not mined, the next execution of another app can use the nonce. The request keeps its place in the store until its deadlines are final on L1, as after a [crash](#who-owns-a-request).
+
+The requests of other apps stay in the store as the rest do, and a restart with another list executes those that are not too old. Two limits do not know about the list. A store that is full [drops the lowest tips](#requests), whatever their app is, so a flood of requests with high tips from other apps can push out those of the list. In the mempool, a transaction has to be read to know its apps, and all of them share the 2000 per slot.
+
 ### When it tries again
 
 | Result | Next try |
@@ -780,10 +792,13 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 
 - Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land.
 - No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
+- `PROVER_LATENCY_TIPS_ALLOWED_APPS` has its app. By default, that is the same list as `RELAYER_ALLOWED_APPS`. With its own list, the prover can work for apps whose requests the relayer does not execute, also with the route `none`.
 - It is worth more than its settlement, and the vault has the AZTEC for it.
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
 - With `RELAYER_SCREENING_LIST_FILE` or a screening service, only requests without an execution count. Anyone can execute the others for an address that the operator does not accept, and the relayer never settles those.
 - It is one of the 50 highest. The rest would only add to the profit.
+
+A proof can also win tips that do not count, such as those of other apps. They never start it nor keep it going, and they are recorded, settled and collected as any other. The list does not change the proofs that the node has to make.
 
 #### When it gives up
 

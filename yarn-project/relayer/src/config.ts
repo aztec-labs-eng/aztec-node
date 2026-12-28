@@ -9,9 +9,11 @@ import {
   numberConfigHelper,
   secretStringConfigHelper,
 } from '@aztec-labs/foundation/config';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
 import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore/types';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
@@ -72,6 +74,8 @@ export type RelayerConfig = {
   relayerRetryMaxDelayMs: number;
   /** IDs of the executors in the vault that the relayer uses. */
   relayerExecutionAuthorityIds: number[];
+  /** L2 apps whose requests the relayer executes. All of them if it is not set. */
+  relayerAllowedApps?: AztecAddress[];
   /** Whether to call the L1 contracts that have the arguments of some requests. */
   relayerL1ResolversEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
@@ -101,6 +105,8 @@ export type RelayerConfig = {
   relayerPartialProofsMinProfitWei?: bigint;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
+  /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
+  proverLatencyTipsAllowedApps?: AztecAddress[];
   /** Whether to offer the proofs of the node to a builder in bundles with an exit. */
   relayerProofBundlesEnabled: boolean;
   /** URL of the builder. Can hold credentials. */
@@ -258,6 +264,14 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     parseEnv: (val: string) => val.split(',').map(parseExecutionAuthorityId),
     defaultValue: DEFAULT_RELAY_WORKER_CONFIG.executionAuthorityIds,
   },
+  relayerAllowedApps: {
+    env: 'RELAYER_ALLOWED_APPS',
+    description:
+      'Addresses of the L2 apps whose requests the relayer executes. It ignores those of others, and still settles and ' +
+      'collects what it is owed for them. Allows all the apps if it is not set. An empty list is an error.',
+    parseEnv: (val: string) => parseApps('RELAYER_ALLOWED_APPS', val),
+    parseEmptyEnv: true,
+  },
   relayerL1ResolversEnabled: {
     env: 'RELAYER_L1_RESOLVERS_ENABLED',
     description:
@@ -343,6 +357,15 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'Time that the prover takes to prove part of an epoch, in seconds. The relayer only counts the latency tips whose ' +
       'deadline is after that.',
     ...numberConfigHelper(DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S),
+  },
+  proverLatencyTipsAllowedApps: {
+    env: 'PROVER_LATENCY_TIPS_ALLOWED_APPS',
+    description:
+      'Addresses of the L2 apps whose latency tips count to decide if a proof of part of an epoch pays. The proof can ' +
+      'also win the tips of others, which are collected as usual. Defaults to RELAYER_ALLOWED_APPS, or to all the apps ' +
+      'if neither is set. An empty list is an error.',
+    parseEnv: (val: string) => parseApps('PROVER_LATENCY_TIPS_ALLOWED_APPS', val),
+    parseEmptyEnv: true,
   },
   relayerProofBundlesEnabled: {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
@@ -467,6 +490,24 @@ function parseAddress(env: EnvVar, value: string, index?: number): EthAddress {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not an L1 address.`);
   }
   return EthAddress.fromString(trimmed);
+}
+
+/** Returns no apps if there is nothing in the list, which only matters to a node that runs a relayer. */
+function parseApps(env: EnvVar, value: string): AztecAddress[] {
+  return splitList(value).map((entry, i) => {
+    // The whole address, so that an L1 address is not taken for the app with the same number.
+    const field = /^0x[0-9a-fA-F]{64}$/.test(entry) ? BigInt(entry) : 0n;
+    if (field === 0n || field >= Fr.MODULUS) {
+      throw new RelayerConfigError(`${describeSetting(env, i)} is not the address of an L2 app.`);
+    }
+    return AztecAddress.fromBigIntUnsafe(field);
+  });
+}
+
+/** Splits a list by its commas. Keeps the empty entries, unless all of them are. */
+function splitList(value: string): string[] {
+  const entries = value.split(',').map(entry => entry.trim());
+  return entries.some(entry => entry !== '') ? entries : [];
 }
 
 function parseExecutionAuthorityId(value: string, index: number): number {
