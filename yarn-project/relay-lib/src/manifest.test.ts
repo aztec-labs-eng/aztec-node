@@ -88,6 +88,7 @@ describe('relay manifest', () => {
     ['a ledger for another vault', json => (json.ledgerInstance.immutablesHash = Fr.ONE.toString()), /for the vault/],
     ['a ledger that only one account can deploy', json => (json.ledgerInstance.deployer = Fr.ONE.toString()), /anyone/],
     ['a ledger to initialize', json => (json.ledgerInstance.initializationHash = Fr.ONE.toString()), /initialization/],
+    ['a ledger with another salt', json => (json.ledgerInstance.salt = Fr.ONE.toString()), /salt of the ledger/],
     [
       'a ledger with other keys',
       json => (json.ledgerInstance.publicKeys = { ...PublicKeys.default(), npkMHash: Fr.ONE }),

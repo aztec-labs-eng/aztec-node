@@ -170,6 +170,9 @@ export function assertRelayManifest(manifest: RelayManifest): void {
   if (!ledgerInstance.immutablesHash.equals(vault.toField())) {
     throw invalid(`the instance of the ledger is not for the vault ${vault}`);
   }
+  if (!ledgerInstance.salt.isZero()) {
+    throw invalid('the salt of the ledger is not zero, so nobody could find it from the vault');
+  }
   if (!ledgerInstance.deployer.isZero()) {
     throw invalid('the instance of the ledger is not one that anyone can deploy');
   }

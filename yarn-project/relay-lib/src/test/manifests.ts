@@ -19,7 +19,7 @@ export async function makeRelayManifest(overrides: Partial<RelayManifest> = {}):
   const { vault, executor } = computeRelayContractAddresses(factory, deploymentIndex);
   const ledgerInstance: ContractInstancePreimage = {
     version: 2,
-    salt: new Fr(1),
+    salt: Fr.ZERO,
     deployer: AztecAddress.ZERO,
     originalContractClassId: new Fr(2),
     initializationHash: Fr.ZERO,
