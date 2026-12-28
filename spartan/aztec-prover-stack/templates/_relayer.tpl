@@ -25,7 +25,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 
 {{- range $key := keys (mergeOverwrite (dict) $env ($r.env | default dict)) | sortAlpha -}}
-{{- if regexMatch "^L1_BUILDER_.*_(URL|AUTH_KEY)$" $key -}}{{- fail (printf "%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
+{{- if regexMatch "^(L1_BUILDER_.*_(URL|AUTH_KEY)|PROVER_NODE_PRIVATE_RPC_URL)$" $key -}}{{- fail (printf "%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
 {{- end -}}
 
 {{- $secrets := list "RELAYER_PUBLISHER_PRIVATE_KEYS" "RELAYER_PRIVATE_RPC_URL" "RELAYER_SCREENING_URL" "RELAYER_SCREENING_API_KEY" -}}

@@ -1427,7 +1427,7 @@ export const PROVER_NODE_CHECKPOINT_PROVING_DURATION: MetricDefinition = {
 export const PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT: MetricDefinition = {
   name: 'aztec.prover_node.private_proof_attempt.count',
   description:
-    'Proofs that could go to a builder with an exit first, by result: published, already-submitted, not-sent, or why it missed',
+    'Proofs that could go to a private endpoint first, by result: published, already-submitted, not-sent, or why it missed',
   valueType: ValueType.INT,
 };
 export const PROVER_NODE_ACTIVE_CHECKPOINTS: MetricDefinition = {

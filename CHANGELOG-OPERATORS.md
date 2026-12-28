@@ -84,14 +84,33 @@ The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.re
 3. Keep the data directory. What is still open there goes on counting, and what was lost stops counting once its request is proven or can no longer be included.
 4. Replace the metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` in dashboards and alerts with `aztec.relayer.in_flight.*`. Nothing replaces the status `lost`. `aztec.relayer.execution.outcome_count` and `aztec.relayer.execution.cost` have the reverts and what they cost.
 
+### `PROVER_NODE_PROOF_ROUTE` offers proofs to a private RPC or to L1 builders first (experimental)
+
+A prover node can now offer each proof once to private endpoints before it sends it through its L1 RPC, so that others do not see it in the public pool. This does not need a relayer. It does not change the contract that proofs go to. It is off by default. **It was never tried with a real endpoint.**
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `PROVER_NODE_PROOF_ROUTE` | `--proverNode.proverNodeProofRoute` | `ordinary`, `protect` for `PROVER_NODE_PRIVATE_RPC_URL`, or `builders` for the [L1 builders](#relayer_proof_bundles_enabled-offers-each-proof-to-l1-builders-with-a-relay-request-that-waits-for-it-experimental) with the `proof` use. Defaults to `ordinary`. The others need `DATA_DIRECTORY`, and a prover that publishes its proofs. |
+| `PROVER_NODE_PRIVATE_RPC_URL` | `--proverNode.proverNodePrivateRpcUrl` | URL with the API of Flashbots Protect. Required with `protect`, and refused without it. Can hold credentials. |
+| `PROVER_NODE_PRIVATE_RPC_FAST` | `--proverNode.proverNodePrivateRpcFast` | Whether to ask it for the fast mode, which shares each proof with all registered builders and with searchers in secure enclaves. Defaults to `false`. |
+| `PROVER_NODE_DISCRETIONARY_FALLBACK` | `--proverNode.proverNodeDiscretionaryFallback` | What to do after a miss with a proof that only latency tips pay for: `hold` to never send it again, or `ordinary` to send it through the L1 RPC if it still pays. Defaults to `hold`. Also for the bundles of `RELAYER_PROOF_BUNDLES_ENABLED`. |
+
+**The proofs that the node has to send are always sent.** After a miss, they go through the L1 RPC up to three L1 slots later than without a private route, with higher fees. **With `hold`, a proof that only latency tips pay for never goes to the public pool**, so it is lost if the endpoints do not include it.
+
+Each attempt is recorded in `DATA_DIRECTORY`, and there is only one, also after a restart or if you change the route. Until something uses its nonce, the account of a proof that is held sends no other proof that only latency tips pay for, so give the prover three accounts or more. In the `aztec-prover-stack` chart, `PROVER_NODE_PRIVATE_RPC_URL` has to be in a Kubernetes Secret.
+
+**Migration**: none. Nothing changes unless you set the route.
+
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to L1 builders with a relay request that waits for it (experimental)
 
-A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to one or more builders, as a private bundle, to all of them at the same time. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
+A node that runs both a relayer and a prover can now try to put a proof and one execution that needs it in the same L1 block, instead of one block apart. It offers both transactions once to one or more builders, as a private bundle, to all of them at the same time. If they do not land, the prover sends the proof as usual, with the same account and nonce, and the relayer executes the request afterwards. A proof that the node has to send does not wait for an execution: it only takes one that is ready. It is off by default, and then the prover and the relayer work as before. **It was never tried with a real builder.**
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
 | `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, an execution route other than `none`, and a builder with the `joint` use. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
-| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. Also for the proofs that `PROVER_NODE_PROOF_ROUTE` offers alone. |
+| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | `--proverNode.proverNodeMaxExitPlanningMs` | Most time that a proof that only latency tips pay for waits for an execution, in milliseconds, from 0 to 4000. Defaults to `4000`. |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | `--proverNode.proverNodeDispatchLeadMs` | Time before the next L1 block at which that wait ends in any case, in milliseconds. At least 750, and less than an L1 slot. Defaults to `2000`. |
 
 These environment variables have the builders. They have no CLI flags, since their names have the IDs that you choose. The node does not start if one is missing or misspelled, or if two builders are on the same server. The list alone sends nothing.
 
@@ -100,11 +119,11 @@ These environment variables have the builders. They have no CLI flags, since the
 | `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` has an effect for now** |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` and `proof` have an effect for now**. `proof` needs [`PROVER_NODE_PROOF_ROUTE`](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-first-experimental) |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 
-After a miss, the proof is sent up to three L1 slots later than without bundles, and with higher fees. The prover stops waiting at once if there is another proof that it has to send. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node, and also if you turn the bundles off: the prover still reads them, so that its next proofs replace what a builder could have. After a bundle that misses and whose proof nobody needs any more, one account of the prover sends no optional proofs until the next proof that the node has to send.
+After a miss, a proof that the node has to send goes up to three L1 slots later than without bundles, and with higher fees. One that only latency tips pay for is not sent again, unless `PROVER_NODE_DISCRETIONARY_FALLBACK` is `ordinary`. The prover stops waiting at once if there is another proof that it has to send. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node, and also if you turn the bundles off: the prover still reads them, so that its next proofs replace what a builder could have. After a bundle that misses and whose proof nobody needs any more, one account of the prover sends no optional proofs until the next proof that the node has to send.
 
 The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
@@ -130,11 +149,11 @@ A node that runs both a relayer and a prover can now prove the first checkpoints
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | Least that a proof has to earn after the most that its L1 transactions can cost, in wei. Does not include the work of the prover. Required if they are enabled. |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | Time that your prover takes for a proof, in seconds. Tips with an earlier deadline do not count. Defaults to `1800`. |
 
-**The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With a single account the relayer logs a warning and asks for nothing. It also needs the proof forwarder of the vault, which [records the proofs](#a-prover-node-with-relayer_vault_address-records-its-proofs-in-that-relay-vault). While proofs go straight to the rollup, the relayer logs a warning and asks for nothing, since no tip would be paid.
+**The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With a single account the relayer logs a warning and asks for nothing. It also needs the proof forwarder of the vault, which [records the proofs](#a-prover-node-with-relayer_vault_address-records-its-proofs-in-that-relay-vault). While proofs go straight to the rollup, the relayer logs a warning and asks for nothing, since no tip would be paid. The forwarder has to be the one of this version, which can make the transaction of such a proof fail if it does not add the checkpoints that pay for it. Deploy it again if yours is of an earlier build.
 
 **If the proving broker runs apart from the prover node, update the broker first.** An older one does not keep the jobs of these proofs behind the others, so they can delay the proofs that the node has to send.
 
-A proof that someone else beats in the last moment still pays for its transaction. There are at most 3 of these proofs per epoch. The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have a new optional field, `isDiscretionary`, which is `true` for them.
+A proof that someone else beats in the last moment still pays for a transaction that fails, but not for its verification. There are at most 3 of these proofs per epoch. The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have a new optional field, `isDiscretionary`, which is `true` for them.
 
 **Migration**: nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set. Before you set it, update the proving broker to this version.
 
@@ -145,6 +164,12 @@ Relay requests whose arguments come from a server or from an Oxide enclave now h
 New metrics: `aztec.relayer.lookup.at_proof_count` says how many lookups were `ready`, `running` or `missing` when the proof landed, and the histograms `aztec.relayer.proof.wait` and `aztec.relayer.execution.proof_delay` have the L1 blocks from a checkpoint to its proof and from there to the execution. `aztec.relayer.outbound.request_count` has a new `aztec.status`, `preempted`, for early requests that gave their place to another.
 
 **Migration**: none. There is no setting for this.
+
+### A prover node follows a proof that its L1 RPC never answered to
+
+If none of the L1 RPCs of a prover node answers when it sends a proof, one of them can still have the transaction. The node now logs a warning that starts with `No L1 node answered to tx`, and follows that transaction, and replaces it if it does not land. Before, it counted as a failure, so the node could give up a proof that was on its way.
+
+**Migration**: none.
 
 ### `prover_getJobs` returns the range of checkpoints that each job proves
 

@@ -1,8 +1,8 @@
 # Private bundles
 
-**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED` turns it on: the [prover node](../../../prover-node/README.md#private-attempts) sends the bundles, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits.
+**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED` turns on the bundles with exits: the [prover node](../../../prover-node/README.md#private-attempts) sends them, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits. `PROVER_NODE_PROOF_ROUTE` turns on the ones with only a proof, which need no relayer.
 
-A bundle has the L1 transaction with the proof of an epoch and the exits that need it, in that order. It asks one or more builders to put all of them in the same block, so that the exits do not wait for the next one. This module writes a bundle down, offers it once, and follows its transactions until L1 decides. It does not choose, price or sign transactions, take nonces, or decide what to do after a miss.
+A bundle has the L1 transaction with the proof of an epoch and the exits that need it, if there are any, in that order. It asks one or more builders to put all of them in the same block, so that the exits do not wait for the next one. This module writes a bundle down, offers it once, and follows its transactions until L1 decides. It does not choose, price or sign transactions, take nonces, or decide what to do after a miss.
 
 | Part | What it does |
 |---|---|
@@ -10,7 +10,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 | `RecordedOffer` | Has the signed transactions of what a journal has, and gives them once. `toExitOffer` makes one of an exit alone, from the `L1AttemptJournal` of its account |
 | `PrivateTransport` | Takes a recorded offer to private endpoints, for one block |
 | `BuildersTransport` | Offers the same bundle to several builders at the same time, with `eth_sendBundle` as [BuilderNet documents it](https://buildernet.org/docs/api) |
-| `ProtectTransport` | Sends one exit with `eth_sendPrivateTransaction` as [Flashbots Protect documents it](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint) |
+| `ProtectTransport` | Sends one proof or one exit with `eth_sendPrivateTransaction` as [Flashbots Protect documents it](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint) |
 | `getL1BuildersFromEnv`, `createPrivateBundleTransport` | Read the settings of the builders, check them, and return their transport |
 
 A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. **Nothing makes such bundles yet.** Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
@@ -81,7 +81,7 @@ The operator lists the builders that the node can use, and what each can get. Th
 | `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` has an effect for now** |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` and `proof` have an effect for now** |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 

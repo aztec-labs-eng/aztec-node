@@ -368,8 +368,9 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerProofBundlesMinWindowShare: {
     env: 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE',
     description:
-      'Part of the time that L1 takes proofs of an epoch that has to be left for the proof of a whole epoch to go in a ' +
-      'bundle first, from 0 to 1. With less time left, it is sent as usual at once.',
+      'Part of the time that L1 takes proofs of an epoch that has to be left for a proof that the prover has to send to go ' +
+      'to private endpoints first, from 0 to 1. With less time left, it is sent as usual at once. Also applies to ' +
+      'PROVER_NODE_PROOF_ROUTE.',
     ...floatConfigHelper(DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE),
   },
   relayerScreeningListFile: {

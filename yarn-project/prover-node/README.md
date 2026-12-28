@@ -210,7 +210,9 @@ transaction can succeed without that, for example if an L1 reorg takes back the 
 `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` is wrong. The node then logs an error, and sends a mandatory proof straight
 to the rollup, unless somebody registered it meanwhile. A discretionary proof fails.
 
-[Discretionary proofs](#discretionary-proofs) that latency tips pay for are only sent if their transaction records them.
+[Discretionary proofs](#discretionary-proofs) are only sent through a forwarder, which has to have the
+`submitEpochRootProofGuarded` function. The transaction fails if the proof does not move the proven tip by the checkpoints
+that pay for it. So there are none with `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`.
 All other proofs are sent in any case.
 
 The errors of the rollup are the same through the forwarder, and so are the rewards, which belong to the prover ID in
@@ -405,17 +407,54 @@ A discretionary proof never delays or replaces a mandatory one:
 
 ## Private attempts
 
-**Experimental and off by default. It was never tried with a real builder.** `RELAYER_PROOF_BUNDLES_ENABLED` turns it on, and
-needs a relayer in the same node. The [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its
-settings. Some L1 transactions, such as the exits of a
-relayer, only work after a proof. A private attempt offers the transaction with the proof and one exit as a bundle to every
-[builder](../ethereum/src/private_bundles/README.md#builders) that can have both, for one L1 block, so that the exit does not wait for the next one. The README of `ethereum/src/private_bundles` has
-the rules of bundles.
+**Experimental and off by default. It was never tried with a real endpoint.** A private attempt offers the transaction with a
+proof once, for one L1 block, to endpoints that do not show it to everybody. There are two kinds, and a node can have both:
+
+- **With an exit.** Some L1 transactions, such as the exits of a relayer, only work after a proof. The proof and one exit go
+  as a bundle to every [builder](../ethereum/src/private_bundles/README.md#builders) with the `joint` use, so that the exit
+  does not wait for the next block. `RELAYER_PROOF_BUNDLES_ENABLED` turns it on, and needs a relayer in the same node. The
+  [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its settings.
+- **Alone.** `PROVER_NODE_PROOF_ROUTE` says where the proofs without an exit go. This needs no relayer.
+
+| `PROVER_NODE_PROOF_ROUTE` | Proofs without an exit go to |
+| --- | --- |
+| `ordinary`, the default | The L1 RPC of the node, without a private attempt |
+| `protect` | `PROVER_NODE_PRIVATE_RPC_URL` first, which has the API of Flashbots Protect |
+| `builders` | The builders with the `proof` use first |
+
+The route does not change the contract that the proof goes to. A route other than `ordinary` needs `DATA_DIRECTORY`. The node
+does not start with a setting that would have no effect, such as a URL without its route.
 
 `ProofPublishingService` decides which proof goes, when, and what happens after a miss. `PrivateProofAttempts` makes the
 attempt that the service asks for, and follows its transaction. The exit comes from an `ExitPlanner`, which only prepares
-and signs it. If there is no exit in a few seconds, or anything is missing, late or in doubt, the proof goes the ordinary
-way at once. That includes a reorg that has replaced the parent of the target block by the time the proof is signed.
+and signs it. The README of `ethereum/src/private_bundles` has the rules of bundles.
+
+### After a miss
+
+A **mandatory** proof always goes the ordinary way, through the L1 RPC of the node. For a **discretionary** one, the operator
+chooses with `PROVER_NODE_DISCRETIONARY_FALLBACK`:
+
+- `hold`, the default: the node never sends it again. It waits until L1 has the proof, from that attempt or from somebody
+  else, or until its deadline. With a route other than `ordinary`, a discretionary proof that could not have an attempt does
+  not go to the public pool either.
+- `ordinary`: the node sends it through its L1 RPC if it still pays, with the same account and nonce. It reads the proven tip
+  and asks for the approval again before it signs. The transaction fails if the proof does not add the checkpoints that pay
+  for it.
+
+Both hold after a restart, and if the route changes meanwhile. A node whose route is `ordinary` again makes no new attempts,
+but still follows the earlier ones. If it cannot read its journals, it counts every discretionary proof as one that had its
+attempt.
+
+### Timing
+
+An attempt is for the block after the last one that the node has seen, since the node can only simulate on a block that
+exists. If less than 750 ms are left before that block, or if L1 moves on while the proof is prepared, the node starts again on
+the new block. It does so for one L1 slot at most, and only as long as it has recorded nothing.
+
+- **No planner, no wait.** A proof is signed and sent as soon as it can be.
+- **A mandatory proof never waits for an exit.** It only takes one that is ready by the time the proof is signed.
+- **A discretionary proof waits for an exit** for `PROVER_NODE_MAX_EXIT_PLANNING_MS`, or until
+  `PROVER_NODE_DISPATCH_LEAD_MS` before the block, whichever comes first. The time left is computed again after each step.
 
 ### Rules
 
@@ -444,15 +483,17 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 
 | State | On disk | What happens next | After a crash here |
 | --- | --- | --- | --- |
-| Planned | Nothing | The exit is ready, and the proof is about to be signed | The epoch still has its attempt, if there is time |
+| Planned | Nothing | The proof is about to be signed, with the exit if there is one | The epoch still has its attempt, if there is time |
 | Signed | The attempt | Its bundle is written | It was never sent. The proof goes the ordinary way, from any account |
 | Recorded | The attempt and the bundle | The bundle is offered to the endpoint once | It may have been sent, so it counts as unknown |
-| Refused | Both | The proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
+| Refused | Both | A mandatory proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
 | Accepted or unknown | Both | The node looks at L1 until the target block passes, or its slot does without a block. It stops earlier if another mandatory proof can go | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
 | Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |
-| Mined | Both, with the block | The proof is `published`, with or without the exit | L1 has the proof. The node does not prove the epoch again if it is the full one |
+| Mined | Both, with the block | The proof is `published`, with or without the exit. If its receipt cannot be read, the service looks for the proof on L1 | L1 has the proof. The node does not prove the epoch again if it is the full one |
+| Held | Both, with the nonce free | Only for a discretionary proof with `hold`. Nothing is sent. See [After a miss](#after-a-miss) | Same |
 | Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
 | Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends | Nothing is left to do |
+| Moved by a reorg | Both, with the new block | The node reads the event of the rollup again. If the transaction proves nothing in its new block, a mandatory proof goes back to the queue | Same, once the epoch has a proof again |
 | Taken back by a reorg | Both, with the nonce free again | A mandatory proof goes back to the queue once the archiver sees the reorg too, and goes the ordinary way with the same account and nonce | Same as after a proof that L1 lost: the node proves the epoch again if it still can |
 | Abandoned | Both, with the nonce free | Nobody wants the proof any more, but it can still be mined. The next mandatory proof, of any epoch, uses the nonce with fees that replace it | Same, with the first mandatory proof after the start |
 
@@ -475,6 +516,10 @@ its nonces were used in final blocks.
   private one, the ordinary one fails, and the service tries once more, which finds the proof on L1 and sends nothing.
 - **A partial proof lands** in the attempt. The full proof of the epoch goes the ordinary way later, since the epoch had
   its attempt.
+- **The L1 RPC does not answer to the ordinary transaction**, which may be in the pool or not. The node follows it as if it
+  were, and replaces it with the same nonce if it does not land. If it times out, the proof is sent again once the first
+  transaction is mined, cancelled or out of the pool, so that two do not land. In the last five minutes it is sent again at
+  once.
 - **The account cannot pay** for the ordinary transaction any more, or is busy. The proof waits for it, but only while there
   is time. In the last five minutes it goes from any account. Then both transactions can be mined, and one of them reverts.
 - **There is only one publisher account.** It works for mandatory proofs, since the attempt and the ordinary transaction
@@ -548,6 +593,12 @@ before their checkpoint lands.
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | unset | L1 address the proof transaction is sent to, instead of the [forwarder or the rollup](#recording-proofs-in-a-relay-vault) |
 | `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | that of `RELAYER_VAULT_ADDRESS`, if set | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
+| `PROVER_NODE_PROOF_ROUTE` | `ordinary` | Where proofs without an exit go first: `ordinary`, `protect` or `builders`. See [Private attempts](#private-attempts) |
+| `PROVER_NODE_PRIVATE_RPC_URL` | unset | Endpoint of the `protect` route, which needs it. Can hold credentials |
+| `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
+| `PROVER_NODE_DISCRETIONARY_FALLBACK` | `hold` | What to do with a discretionary proof [after a private miss](#after-a-miss): `hold` or `ordinary` |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a discretionary proof stops waiting for an exit. At least 750 |
+| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a discretionary proof waits for an exit. From 0 to 4000 |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |
 
