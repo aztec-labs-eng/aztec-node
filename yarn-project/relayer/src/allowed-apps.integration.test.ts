@@ -8,7 +8,6 @@ import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, splitTip } from './test/relay_network.js';
 
 const AZTEC = 10n ** 18n;
-const SLOT_S = 12;
 
 describeWithAnvil('operators with a list of apps', () => {
   jest.setTimeout(120_000);
@@ -49,7 +48,9 @@ describeWithAnvil('operators with a list of apps', () => {
     expect([network.simulatedTxs, alice.getExposure()!.open]).toEqual([[], 0n]);
     const request = await network.addPendingRequest('execution', {}, { app: listed });
     await network.act();
+    expect(network.simulatedTxs.length).toBeGreaterThan(0);
     expect(network.simulatedTxs.every(txHash => txHash.equals(request.txHash))).toBe(true);
+    await expect(alice.getActions()).resolves.toEqual(['execute']);
 
     await network.includeTx(ignored.txHash);
     await network.includeTx(request.txHash);
@@ -79,30 +80,20 @@ describeWithAnvil('operators with a list of apps', () => {
       await network.act();
       return request;
     };
-    const planExits = async (operator: Awaited<ReturnType<TestRelayNetwork['addOperator']>>) => {
-      const { number, hash, timestamp } = await network.l1.publicClient.getBlock();
-      const target = { number: number + 1n, timestamp: timestamp + BigInt(SLOT_S), parent: { number, hash } };
-      const proof = network.chain.makeProofTransaction(network.l1.contracts);
-      return operator.exitPlanner.planExits(
-        proof,
-        { id: 'bundle', provider: 'test', target },
-        new AbortController().signal,
-      );
-    };
 
     it('only put its exits in bundles', async () => {
       const alice = await network.addOperator('alice', { provingJobs: jobs, allowedApps: onlyListed });
       await addExit(other);
-      await expect(planExits(alice)).resolves.toEqual([]);
+      await expect(alice.planExits()).resolves.toEqual([]);
       await addExit(listed);
-      await expect(planExits(alice)).resolves.toHaveLength(1);
+      await expect(alice.planExits()).resolves.toHaveLength(1);
     });
 
     // The rest of the relayer never gets that far with a request of another app.
     it('sign nothing for others, whoever asks', async () => {
       const alice = await network.addOperator('alice', { provingJobs: jobs, senderAllowedApps: onlyListed });
       const exit = await addExit(other);
-      await expect(planExits(alice)).resolves.toEqual([]);
+      await expect(alice.planExits()).resolves.toEqual([]);
       const request = await network.addRequest('execution', {}, { app: other });
       await network.act();
       expect(alice.getAttempts()).toEqual([]);
