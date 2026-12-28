@@ -508,7 +508,8 @@ function parseApps(env: EnvVar, value: string): AztecAddress[] {
   return splitList(value).map((entry, i) => {
     // The whole address, so that an L1 address is not taken for the app with the same number.
     const field = /^0x[0-9a-fA-F]{64}$/.test(entry) ? BigInt(entry) : 0n;
-    if (field === 0n || field >= Fr.MODULUS) {
+    // No contract can have the address that stands for a call without a sender, so it would not match any request.
+    if (field === 0n || field >= Fr.MODULUS || field === AztecAddress.NULL_MSG_SENDER.toBigInt()) {
       throw new RelayerConfigError(`${describeSetting(env, i)} is not the address of an L2 app.`);
     }
     return AztecAddress.fromBigIntUnsafe(field);

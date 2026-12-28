@@ -700,6 +700,7 @@ describe('relayer configuration', () => {
         ['an address without a prefix', listed.toString().slice(2)],
         ['an address that is too long', `${listed}0`],
         ['zero', AztecAddress.ZERO.toString()],
+        ['the sender of calls without one', AztecAddress.NULL_MSG_SENDER.toString()],
         ['a number out of the field', `0x${'f'.repeat(64)}`],
         ['a wildcard', '*'],
         ['nothing', ''],
