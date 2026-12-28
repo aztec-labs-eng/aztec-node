@@ -13,7 +13,7 @@ touch "$work/failures"
 ok() { echo "ok   - $1"; }
 not_ok() {
   echo "FAIL - $1" >&2
-  echo "$1" >> "$work/failures"
+  head -n 1 <<< "$1" >> "$work/failures"
 }
 
 # Runs a check in the background, a few at a time, since each one renders all the charts.
@@ -178,6 +178,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
   reject "autoscaler" "which would undo the stop" "$b" '.agent.autoscaling.keda = { "enabled": true, "maxReplicaCount": 4, "scalingBands": [{ "queueSize": 1, "replicas": 4 }], "prometheus": { "serverAddress": "http://prometheus.invalid" } }'
   reject "prover in A" "operator-a: must not have a prover" "$a" '.node.startCmd = ["--node", "--prover-node"]'
+  reject "option that wins over the settings" "operator-a: runs something other than" "$a" '.node.startCmd = ["--node", "--relayer.relayerExecutionRoute", "ordinary"]'
   reject "partial proofs in A" "partial proofs and bundles need a prover" "$a" "$a_env.RELAYER_PARTIAL_PROOFS_ENABLED = \"true\""
   reject "sequencer in A" "runs something other than" "$a" '.node.startCmd = ["--node", "--sequencer"]'
 
@@ -258,56 +259,72 @@ else
   ok "wrong values from Terraform"
 fi
 
-# The script that runs before each node, with the keystores that the charts make from the public mnemonic of the
-# development tools.
+# The whole command of each node, with the keystores that the charts make from the public mnemonic of the development
+# tools, and with a `node` that only prints its arguments.
 mnemonic="test test test test test test test test test test test junk"
 account() { cast wallet address --mnemonic "$mnemonic" --mnemonic-index "$1"; }
+mkdir -p "$work/bin"
+printf '#!/usr/bin/env bash\necho "started $*"\n' > "$work/bin/node"
+printf '#!/usr/bin/env bash\necho "kubectl $*"\n' > "$work/bin/kubectl"
+chmod +x "$work/bin/node" "$work/bin/kubectl"
+
+# Args: release with the ConfigMap, name of the ConfigMap, directory
+write_config_map() {
+  mkdir -p "$3"
+  yq -o=json -I0 '.' < "$work/rendered/$1.yaml" |
+    jq -sr --arg name "$2" '.[] | select(.kind == "ConfigMap" and .metadata.name == $name) | .data | to_entries[] | [.key, (.value | @base64)] | @tsv' |
+    while read -r name content; do base64 -d <<< "$content" > "$3/$name"; done
+}
 
 # Args: release, workload
 start_node() {
-  local shared="$work/shared-$2" manifests container
-  rm -rf "$shared" && mkdir -p "$shared/config/keys" "$shared/extra"
-  manifests=$(yq -o=json -I0 '.' < "$work/rendered/$1.yaml" | jq -s '.')
-  yq -o=json -I0 '.' < "$work/rendered/relay-testing.yaml" |
-    jq -sr --arg name "$2-extra-scripts" '.[] | select(.metadata.name == $name) | .data | to_entries[] | [.key, (.value | @base64)] | @tsv' |
-    while read -r name content; do base64 -d <<< "$content" > "$shared/extra/$name"; done
-  container=$(jq --arg name "$2" '.[] | select(.kind == "StatefulSet" and .metadata.name == $name) | .spec.template.spec.initContainers[] | select(.name == "setup-relayer-keystore")' <<< "$manifests")
-  (
-    export MNEMONIC="$mnemonic" KEY_STORE_DIRECTORY="$shared/config/keys"
-    eval "$(jq -r '.env[] | select(has("value") and .name != "KEY_STORE_DIRECTORY") | "export \(.name)=\(.value | @sh)"' <<< "$container")"
-    bash -c "$(jq -r '.command[2]' <<< "$container")"
-    if [ "$1" = operator-b ]; then
-      export KEY_INDEX_START=0 PUBLISHER_KEY_INDEX_START=1 PUBLISHERS_PER_PROVER=2
-      jq -r --arg name "$2-scripts" '.[] | select(.metadata.name == $name) | .data["setup-prover-keystore.sh"]' <<< "$manifests" |
-        sed "s|/shared|$shared|g" | bash
-    fi
-    bash "$shared/extra/check-accounts.sh"
-  ) 2>&1
+  local root="$work/node-$2" pod
+  rm -rf "$root" && mkdir -p "$root/shared"
+  write_config_map "$1" "$2-scripts" "$root/scripts"
+  write_config_map relay-testing "$2-extra-scripts" "$root/extra-scripts"
+  pod=$(yq -o=json -I0 '.' < "$work/rendered/$1.yaml" |
+    jq -s --arg name "$2" '.[] | select(.kind == "StatefulSet" and .metadata.name == $name) | .spec.template.spec')
+  sed -i "s|/shared|$root/shared|g" "$root"/scripts/* "$root"/extra-scripts/*.sh
+  local names='KEY_INDEX_START$|^PUBLISHERS_PER_PROVER$|^RELAYER_PUBLISHER_COUNT$|^RELAYER_PAYEE_ADDRESS$|^KEY_STORE_DIRECTORY$|^WEB3_SIGNER_URL$'
+  # Args: jq path of the container
+  run_container() {
+    (
+      export MNEMONIC="$mnemonic" PATH="$work/bin:$PATH"
+      eval "$(jq -r --arg names "$names" "$1"' | .env[] | select(has("value") and (.name | test($names))) | "export \(.name)=\(.value | @sh)"' <<< "$pod" |
+        sed "s|/shared|$root/shared|g")"
+      bash -c "$(jq -r "$1 | .command[2]" <<< "$pod" | sed "s|/shared|$root/shared|g; s|/extra-scripts|$root/extra-scripts|g; s| /scripts| $root/scripts|g")"
+    ) 2>&1
+  }
+  run_container '.initContainers[] | select(.name == "setup-relayer-keystore")' > /dev/null && run_container '.containers[0]'
+}
+
+# Args: label, release, workload, whether it should start
+expect_start() {
+  local output
+  output=$(start_node "$2" "$3") || true
+  if "$4"; then
+    if grep -q "^started .* start --" <<< "$output"; then ok "$1"; else not_ok "$1: $output"; fi
+  elif grep -q "not those of the declared accounts" <<< "$output" && ! grep -q "^started" <<< "$output"; then
+    ok "$1"
+  else
+    not_ok "$1: $output"
+  fi
 }
 
 wait
-edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers = [\"$(account 11)\", \"$(account 10)\"] | .accounts.b.relayerPublishers = [\"$(address 21)\", \"$(address 22)\"] |
+edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers = [\"$(account 11)\", \"$(account 10)\"] | .accounts.b.relayerPublishers = [\"$(account 13)\", \"$(account 12)\"] |
   .accounts.b.proverId = \"$(account 0)\" | .accounts.b.proverPublishers = [\"$(account 1)\", \"$(account 2)\"]"
+edit "$work/sepolia/$b" "$b_relayer.publisherKeyIndexStart = 12"
 check "$work/sepolia" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment with the accounts of a mnemonic"
-if output=$(start_node operator-a operator-a); then ok "node with the declared accounts starts"; else not_ok "node with the declared accounts starts: $output"; fi
-if output=$(start_node operator-b operator-b-node); then
-  not_ok "node with other accounts does not start"
-elif grep -q "not those of the declared accounts" <<< "$output"; then
-  ok "node with other accounts does not start"
-else
-  not_ok "node with other accounts does not start: $output"
-fi
-jq --argjson publishers "[\"$(account 10)\", \"$(account 11)\"]" '.relayer.publishers = $publishers' "$work/shared-operator-b-node/extra/accounts.json" > "$work/accounts.json"
-if KEY_STORE_DIRECTORY="$work/shared-operator-b-node/config/keys" bash "$work/shared-operator-b-node/extra/check-accounts.sh" "$work/accounts.json" > /dev/null; then
-  ok "prover with the declared accounts starts"
-else
-  not_ok "prover with the declared accounts starts"
-fi
+expect_start "A starts with the declared accounts" operator-a operator-a true
+expect_start "B starts with the declared accounts" operator-b operator-b-node true
 
-# The job that stops the agents, with a kubectl that only prints what it is asked.
-mkdir -p "$work/bin"
-printf '#!/usr/bin/env bash\necho "kubectl $*"\n' > "$work/bin/kubectl"
-chmod +x "$work/bin/kubectl"
+edit "$work/sepolia/$testing" ".accounts.a.relayerPublishers[0] = \"$(address 11)\" | .accounts.b.proverPublishers[0] = \"$(address 24)\""
+check "$work/sepolia" rehearsal --output "$work/rendered" > /dev/null || not_ok "environment with other accounts"
+expect_start "A does not start with other accounts" operator-a operator-a false
+expect_start "B does not start with other accounts" operator-b operator-b-node false
+
+# The job that stops the agents, with a `kubectl` that only prints its arguments.
 stop_agents() {
   check "$work/sepolia" rehearsal --stop-time "$1" --output "$work/stop" > /dev/null
   yq -o=json -I0 '.' < "$work/stop/relay-testing.yaml" |

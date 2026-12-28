@@ -9,7 +9,7 @@ node:
   startCmd:
     - --node
   preStartScript: |
-    bash /extra-scripts/check-accounts.sh
+    bash /extra-scripts/check-accounts.sh || exit 1
   configMap:
     extraScriptsEnabled: true
   startupProbe:

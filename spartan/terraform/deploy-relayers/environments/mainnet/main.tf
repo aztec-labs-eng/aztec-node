@@ -43,6 +43,8 @@ provider "google" {
   region  = var.GCP_REGION
 }
 
+provider "external" {}
+
 module "relayers" {
   source = "../../modules/relayers"
 
@@ -50,6 +52,7 @@ module "relayers" {
     helm       = helm.gke-cluster
     kubernetes = kubernetes.gke-cluster
     google     = google
+    external   = external
   }
 
   NAMESPACE          = "relayers-mainnet"

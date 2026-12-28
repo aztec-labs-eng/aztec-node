@@ -60,7 +60,7 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   need($setup.RELAYER_PUBLISHER_COUNT.value == ($declaredAccounts.relayerPublishers | length | tostring);
     "the number of publishers of the relayer is not that of the declared ones"),
   need(($declaredAccounts.relayerPublishers | length) >= 2; "the relayer needs two publishers, so that settlements do not wait for executions"),
-  need($workload | main.command | join("\n") | contains("/extra-scripts/check-accounts.sh"); "the node does not check its accounts before it starts"),
+  need($workload | main.command | join("\n") | contains("bash /extra-scripts/check-accounts.sh || exit 1\n"); "the node does not check its accounts before it starts"),
   (["RELAYER_PUBLISHER_PRIVATE_KEYS", "RELAYER_PUBLISHER_ADDRESSES", "PROVER_PUBLISHER_PRIVATE_KEY", "PROVER_PUBLISHER_PRIVATE_KEYS"][] |
     select($env[.]) | "\(.) is set, and the accounts can only come from the keystore, which is checked"),
 
@@ -106,7 +106,8 @@ def check_nodes:
   need($env.ROLLUP_VERSION.value | is_positive; "\($name): ROLLUP_VERSION must be the number of the rollup, and not canonical"),
   need($manifest == null or $env.ROLLUP_VERSION.value == ($manifest.rollupVersion | tostring); "\($name): ROLLUP_VERSION is not that of the relay manifest"),
   need($env.PROVER_REAL_PROOFS.value == "true"; "\($name): PROVER_REAL_PROOFS is not true"),
-  need($container.command | join("\n") | test("--(sequencer|archiver-only|local-network)") | not; "\($name): runs something other than a node, a prover or a relayer"),
+  need($container.command | join("\n") | contains("\"start\" \({ "operator-a": "--node", "operator-b-node": "--prover-node", "operator-b-broker": "--prover-broker", "operator-b-agent": "--prover-agent" }[$name]))\n");
+    "\($name): runs something other than its role, or has options that win over its settings"),
   need(($container.envFrom // [] | map(.secretRef.name // empty)) | all(find("ExternalSecret"; .) != null);
     "\($name): takes its environment from a Secret that this deployment does not make"),
   (if $name == "operator-b-agent" then empty else

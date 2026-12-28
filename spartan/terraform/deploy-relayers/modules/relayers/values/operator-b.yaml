@@ -6,7 +6,7 @@ node:
     disableAdminApiKey: false
     preStartScript: |
       source /scripts/setup-prover-keystore.sh
-      bash /extra-scripts/check-accounts.sh
+      bash /extra-scripts/check-accounts.sh || exit 1
     configMap:
       extraScriptsEnabled: true
     secret:
