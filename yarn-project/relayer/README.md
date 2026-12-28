@@ -752,7 +752,22 @@ An L1 reorg can undo a settlement. The request is still in the store, so the wor
 
 ### What it costs
 
-Each execution already had to earn enough for [its settlement](#what-is-worth-it), counted as 200,000 gas. Without counting the calldata, one more request in a batch takes about 62,000 gas when others have the same app and payee, and about 95,000 when it is alone. With the gas prices of the Glamsterdam upgrade of L1, it takes about 151,000 and 207,000, and up to 374,000 for a new app and payee, which then costs more than what was counted. The simulation of the batch decides what is worth settling, with the gas that it takes: a request that does not pay for its share waits for cheaper gas.
+Each execution already had to earn enough for [its settlement](#what-is-worth-it), counted as 200,000 gas. This is what `settle` takes for each request with the gas prices of the Glamsterdam upgrade of L1, with the transaction and its calldata:
+
+| | 1 request | 5 at once | 20 at once |
+|---|---|---|---|
+| All for the same app and payee, which were used before | 227,000 | 169,000 | 159,000 |
+| Each for another app and payee, which were used before | 227,000 | 192,000 | 185,000 |
+| All for the same app and payee, both new | 423,000 | 209,000 | 169,000 |
+| Each for another app and payee, all new | 423,000 | 388,000 | 381,000 |
+
+Each request is in an epoch of its own there, without a latency tip or a protocol fee, and its proof has 12 siblings. Before the upgrade, they take from 70,000 to 156,000. A forge test, `RelayVaultReuseGas.t.sol`, prints these and others.
+
+- **Writing to an empty storage slot is the largest part**, about 98,000 gas more than changing one that is in use. The vault keeps the slot of an app or a prover in use after it pays out all of its balance, so only its first use costs that.
+- The vault cannot avoid it for a payee without AZTEC, which costs that much again after it sends all of it elsewhere.
+- Nor can it for the Outbox, which marks each settled message in a word of its epoch. The first message of a word costs that much, and the next ones do not: with the word in use, each request of the first row takes 126,000, 71,000 and 61,000.
+
+**So the estimate is enough for batches with apps and payees that were used before, and too low for a request that is settled alone or that is the first of its app and payee.** It is only used to choose what to execute, and which latency tips are worth a proof. The simulation of each batch decides what is worth settling, with the gas that it takes: a request that does not pay for its share waits for cheaper gas.
 
 ### Latency tips
 
