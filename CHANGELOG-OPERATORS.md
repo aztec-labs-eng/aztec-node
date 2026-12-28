@@ -57,7 +57,7 @@ An operator can now list the L2 apps whose relay requests the relayer executes, 
 
 **Migration**: none. Nothing changes unless one of them is set.
 
-### `RELAYER_EXECUTION_TIMING` executes relay requests before their checkpoint is on L1, up to `RELAYER_MAX_EXPOSURE_WEI`
+### `RELAYER_EXECUTION_TIMING` executes relay requests before their checkpoint is on L1, up to `RELAYER_MAX_IN_FLIGHT_WEI`
 
 By default, the relayer executes a request that needs no proof once its L2 block is in a checkpoint on L1. It can do so earlier, and then **others can make it lose money**:
 
@@ -67,14 +67,22 @@ By default, the relayer executes a request that needs no proof once its L2 block
 | Environment variable | CLI flag | Value |
 |---|---|---|
 | `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | `l1-checkpoint`, `l2-block` or `mempool`. Defaults to `l1-checkpoint`. |
-| `RELAYER_MAX_EXPOSURE_WEI` | `--relayer.relayerMaxExposureWei` | Most that the relayer can lose on executions that are not paid, including those that revert, in wei. **Set it to an amount that you can lose in full.** Required with `l2-block` and `mempool`. Optional with `l1-checkpoint`, which has no limit without it. |
-| `RELAYER_EXPOSURE_REFILL_ID` | `--relayer.relayerExposureRefillId` | A value that was not used before, such as the date, forgives once what the limit has lost so far, when the node starts. Not set by default. |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.relayerMaxInFlightWei` | Most that the relayer can have committed to executions at once, in wei. Required with `l2-block` and `mempool`. Optional with `l1-checkpoint`, which has no limit without it. |
 
-The limit counts the most that each transaction can cost, from before it is signed until a final L1 block uses its nonce. After that it counts what the transaction did cost, until its payment is proven in a final L1 block. A transaction that is never mined is not a loss. No timing makes the payment certain before the proof: if an epoch is not proven in time, all its executions lose their payment at once. So a limit is advisable with `l1-checkpoint` too. What is lost never comes back by itself, not after a restart either. When the limit is reached, requests wait until something that it counts is paid, and once all of it is lost, the relayer executes nothing until you refill it or raise it. The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy, because the limit then forgets what was spent. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each.
+An execution counts at the most that it can cost, from before it is signed until no transaction with its nonce can be mined. Once it is mined it counts at what it did cost, until its request is proven on L1, or until no L2 block can have the request any more. Then that part of the limit is available again by itself, without a restart or a final L1 block. An L1 reorg can bring it back. When the limit is reached, requests wait.
 
-The metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` say how it goes. The [README of the relayer](./yarn-project/relayer/README.md#what-the-relayer-can-lose) has the risks and what counts as lost.
+**It does not limit what the relayer can lose over time**, since what a call that reverted cost is available again once its request is proven. Watch the balances of its accounts too. No timing makes the payment certain before the proof: if an epoch is not proven in time, all its executions lose their payment at once. So a limit is advisable with `l1-checkpoint` too.
 
-**Migration**: none. Nothing changes unless `RELAYER_ENABLED` is set.
+The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each.
+
+The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.relayer.snapshot_valid` if that is up to date. The [README of the relayer](./yarn-project/relayer/README.md#what-the-relayer-has-in-flight) has the details.
+
+**Migration**: none, unless you ran an unreleased version with `RELAYER_MAX_EXPOSURE_WEI` or `RELAYER_EXPOSURE_REFILL_ID`. Those do not exist any more, and a node with a relayer does not start while one of them is set:
+
+1. Set `RELAYER_MAX_IN_FLIGHT_WEI`. The old amount works, but it means something else: it limited all that could ever be lost until a refill, and the new one only what is committed at once.
+2. Remove the two old variables, or their flags `--relayer.relayerMaxExposureWei` and `--relayer.relayerExposureRefillId`.
+3. Keep the data directory. What is still open there goes on counting, and what was lost stops counting once its request is proven or can no longer be included.
+4. Replace the metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` in dashboards and alerts with `aztec.relayer.in_flight.*`. Nothing replaces the status `lost`. `aztec.relayer.execution.outcome_count` and `aztec.relayer.execution.cost` have the reverts and what they cost.
 
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to a builder with a relay request that waits for it (experimental)
 
@@ -170,7 +178,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | Endpoint with `eth_sendPrivateTransaction`, such as the Flashbots relay. Required for the `private` route, and rejected for the others. Cannot be one of the `ETHEREUM_HOSTS` or have a user or password, and has to use `https` on mainnet. |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | `true` for the fast mode of Flashbots Protect, which gives each transaction to all its registered builders and to searchers in secure enclaves, not only to the builder of Flashbots. It is mined sooner, and more parties could copy it. Rejected for the other routes. Defaults to `false`. |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.relayerMinProfitWei` | Least that an execution has to earn after its gas and that of its settlement, in wei, also if its call uses all the gas that the request pays for. The settlement counts as 200,000 gas at the price that the relayer waits for, up to `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`. Required, except with the route `none`. |
-| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | When to execute a request. Defaults to `l1-checkpoint`, once its L2 block is in a checkpoint on L1. See the entry of this setting for the others, which can lose money and need `RELAYER_MAX_EXPOSURE_WEI`. |
+| `RELAYER_EXECUTION_TIMING` | `--relayer.relayerExecutionTiming` | When to execute a request. Defaults to `l1-checkpoint`, once its L2 block is in a checkpoint on L1. See the entry of this setting for the others, which can lose money and need `RELAYER_MAX_IN_FLIGHT_WEI`. |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.relayerMonitoringWindowS` | How long to try to execute a request, in seconds. Defaults to `86400`, and can be up to `604800`. |
 | `RELAYER_RETRY_INITIAL_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs` | Wait after the first failure of L1 or of the node, in milliseconds. Doubles with each one. Defaults to `1000`. |
 | `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryMaxDelayMs` | Longest of those waits. Defaults to `900000`. |
