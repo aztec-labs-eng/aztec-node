@@ -47,4 +47,18 @@ describe('collection of what a relayer is owed', () => {
   it('does not take a relayer that does not know what it is owed for one that is done', async () => {
     await expect(collectAll(new FakeRelayer([], false), OPTIONS)).rejects.toMatchObject({ reason: 'not_included' });
   });
+
+  it('does not start again a collection that gave up, which could cost gas each time', async () => {
+    const blockers = ['No account has enough ETH'];
+    const owed = { completion: 'pending' as const, problems: [], collectible: { amount: 5n } };
+    let starts = 0;
+    const collector: RelayerCollector = {
+      // What an earlier collection left is no reason to not try.
+      getPendingCollection: () =>
+        Promise.resolve({ ...owed, run: { state: 'incomplete', transactions: [], blockers } }),
+      collectPending: () => Promise.resolve({ status: `accepted ${starts++}` }),
+    };
+    await expect(collectAll(collector, { timeoutS: 0.5, pollingIntervalS: 0.01 })).rejects.toThrow(blockers[0]);
+    expect(starts).toBe(1);
+  });
 });

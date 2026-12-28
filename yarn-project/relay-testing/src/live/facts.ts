@@ -51,10 +51,7 @@ export type RunFacts = {
     latencyTip?: { prover: Address; netTip: bigint };
     protocolFee: bigint;
   };
-  /**
-   * What the vault paid, after the settlement, to the prover that earned the latency tip. The settlement itself pays the
-   * relayer.
-   */
+  /** What the vault paid to the prover with the latency tip, after the settlement, which itself pays the relayer. */
   collections: (L1Fact & { beneficiary: Address; amount: bigint })[];
 };
 

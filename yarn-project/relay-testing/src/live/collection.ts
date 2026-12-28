@@ -2,6 +2,7 @@ import { type JsonRpcFetch, createSafeJsonRpcClient, makeFetch } from '@aztec-la
 import { type ApiSchemaFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
+import { LiveTestError } from './errors.js';
 import { type PollOptions, poll } from './poll.js';
 
 /** The part that this uses of what a relayer says about what the vault owes to its operator. */
@@ -66,7 +67,7 @@ export function createRelayerCollector(
 
 /**
  * Makes a relayer collect all that it is owed, and waits until nothing is left. Its operator has to stop it from taking
- * new requests first. After this, it can be stopped for good.
+ * new requests first. After this, it can be stopped for good. Fails if a collection that this started gives up.
  * @param onProgress - Gets what is owed each time that it is read.
  */
 export async function collectAll(
@@ -74,15 +75,25 @@ export async function collectAll(
   options: PollOptions,
   onProgress: (owed: OwedToRelayer) => void = () => {},
 ): Promise<void> {
+  let hasStarted = false;
   await poll('the relayer collects all that it is owed', options, async () => {
     const owed = await collector.getPendingCollection();
     onProgress(owed);
     if (owed.completion === 'done') {
       return true;
     }
+    if (hasStarted && (owed.run?.state === 'incomplete' || owed.run?.state === 'interrupted')) {
+      // Another one could fail in the same way, and each can cost gas.
+      const reasons = owed.run.blockers.join('. ');
+      throw new LiveTestError(
+        'not_included',
+        `The relayer did not collect everything, so look at it first. ${reasons}`,
+      );
+    }
     // More can be collected after each run, such as when another epoch is proven.
     if (owed.collectible && owed.collectible.amount > 0n && owed.run?.state !== 'running') {
       await collector.collectPending();
+      hasStarted = true;
     }
     return undefined;
   });
