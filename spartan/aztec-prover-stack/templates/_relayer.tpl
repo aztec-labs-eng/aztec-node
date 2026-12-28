@@ -173,8 +173,8 @@ the vault and its proof forwarder, since the prover also records its proofs ther
 {{- if $r.vaultAddress -}}{{- $_ := set $env "RELAYER_VAULT_ADDRESS" $r.vaultAddress -}}{{- end -}}
 {{- if $r.proofForwarderAddress -}}{{- $_ := set $env "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" $r.proofForwarderAddress -}}{{- end -}}
 {{- if $r.enabled -}}
-{{- $_ := mergeOverwrite $env (dict "RELAYER_ENABLED" "true" "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled) -}}
-{{- $optional := dict "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
+{{- $_ := mergeOverwrite $env (dict "RELAYER_ENABLED" "true" "RELAYER_EXECUTION_ROUTE" ($r.executionRoute | default "private") "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled) -}}
+{{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
 {{- range $key, $value := $optional -}}
 {{- if not (kindIs "invalid" $value) -}}{{- $_ := set $env $key $value -}}{{- end -}}
 {{- end -}}

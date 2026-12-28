@@ -226,8 +226,12 @@ expect_failure "private route without a secret, on a chain without a default end
   scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { relayer: { executionRoute: private } } } }'
 expect_node "private route without a secret on Sepolia" '.env.RELAYER_EXECUTION_ROUTE == "private"' \
   scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 11155111 } }, node: { node: { relayer: { executionRoute: private } } } }'
-expect_node "no route on mainnet, so that the node uses its default" '.env.RELAYER_ENABLED == "true" and (.env | has("RELAYER_EXECUTION_ROUTE") | not)' \
-  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: null } } } }'
+for route in null '""'; do
+  expect_node "no route ($route) is the private one, and a Secret cannot change it" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "private"' \
+    scheduler <<< "{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: $route } } } }"
+done
+expect_node "a Secret cannot change the route in the values" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "none"' \
+  scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: none } } }'
 expect_failure "no route and no minimum profit" "relayer.minProfitWei requires an explicit nonnegative integer" \
   scheduler <<< 'node: { node: { relayer: { executionRoute: null, minProfitWei: null } } }'
 expect_failure "route that does not exist" "relayer.executionRoute has to be one of private, ordinary, none" \

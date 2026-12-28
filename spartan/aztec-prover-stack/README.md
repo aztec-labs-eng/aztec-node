@@ -21,7 +21,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
 | `vaultAddress` | `vault_address` | L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
-| `executionRoute` | `execution_route` | Optional. `private`, which is the default of the node, `ordinary`, or `none`, which only settles and collects. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
+| `executionRoute` | `execution_route` | Optional. `private` by default, `ordinary`, or `none`, which only settles and collects. A `RELAYER_EXECUTION_ROUTE` in a Secret has no effect. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
 | `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
 | `publisherKeyIndexStart` | `publisher_mnemonic_start_index` | Mnemonic index of the first L1 account of the relayer. No other role can use these accounts |
 | `publisherCount` | `publishers` | How many accounts. Two or more, so that settlements do not wait for executions |
