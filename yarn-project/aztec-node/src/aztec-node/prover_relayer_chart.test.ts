@@ -77,6 +77,12 @@ describe('options of the prover node that the prover chart renders', () => {
     expect(config.proofSubmissionTargetAddress).toBeDefined();
   });
 
+  it('gives the prover the vault also without a relayer', async () => {
+    const { config, settings } = await readAsNode('vaultWithoutRelayer');
+    expect(settings).toBeUndefined();
+    expect(config.relayerVaultAddress!.toString()).toEqual(rendered.vaultWithoutRelayer.env.RELAYER_VAULT_ADDRESS);
+  });
+
   it('gives the prover the vault whose forwarder it uses, or the forwarder that the operator chose', async () => {
     const { config } = await readAsNode('scheduler');
     expect(config.relayerVaultAddress).toBeInstanceOf(EthAddress);

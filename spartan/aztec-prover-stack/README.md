@@ -6,7 +6,7 @@ A prover node can also prove part of an epoch, when users pay latency tips to ha
 
 | | Asks for them | Sends the proofs to | Set with |
 |---|---|---|---|
-| Neither, the default | Nobody. Only whole epochs are proven | The rollup | |
+| Neither, the default | Nobody. Only whole epochs are proven | The rollup, or the `RelayProofForwarder` of the vault if [one is set](#record-proofs-without-a-relayer) | |
 | Scheduler of the node | The relayer in the prover node | The `RelayProofForwarder` of the vault, which records them in the same transaction, or the rollup while that is not deployed | `node.node.relayer`, or `PROVER_RELAYER` in an environment file |
 | Oxide sidecar, **deprecated** | The `oxide-relayer` container next to the prover node | Its own contract | `node.node.oxideSidecar`, or `PROVER_OXIDE_SIDECAR` in an environment file |
 
@@ -19,7 +19,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `node.node.relayer` | In `PROVER_RELAYER` | What |
 |---|---|---|
 | `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
-| `vaultAddress` | `vault_address` | L1 address of the relay vault of the network |
+| `vaultAddress` | `vault_address` | L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
 | `executionRoute` | `execution_route` | `private`, `ordinary` or `none`, which only settles and collects |
 | `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
@@ -36,6 +36,10 @@ Write the amounts in wei as strings. Put the variables that can hold a secret, s
 The L1 accounts come from the mnemonic of the prover node. An init container, `setup-relayer-keystore`, writes them next to those of the prover. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
 
 The scheduler also needs `PUBLISHERS_PER_PROVER` to be 2 or more, since one account always stays free for the proofs of whole epochs.
+
+### Record proofs without a relayer
+
+A relayer in another node can only collect the latency tips of a prover whose proofs are recorded in the vault. For that, set only `vaultAddress` in `node.node.relayer`, or `vault_address` in `PROVER_RELAYER`, without `enabled`. The prover node then sends its proofs through the proof forwarder of that vault, or through the one in `proofForwarderAddress`. Leave out the other settings, which are only for the relayer.
 
 ## Switch from the Oxide sidecar to the scheduler
 

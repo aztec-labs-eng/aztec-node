@@ -53,6 +53,14 @@ node:
       partialProofs: { enabled: true, minProfitWei: "2000" }
 YAML
 
+# A prover whose tips a relayer in another node collects.
+cat > "$work/vault.yaml" <<'YAML'
+node:
+  node:
+    relayer:
+      vaultAddress: "0x1111111111111111111111111111111111111111"
+YAML
+
 cat > "$work/sidecar.yaml" <<'YAML'
 node:
   node:
@@ -145,10 +153,19 @@ expect_node() {
 }
 
 no_relayer='(.env | keys | any(startswith("RELAYER_") or . == "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS") | not) and (.initContainers | index("setup-relayer-keystore") | not)'
+only_vault='(.env | with_entries(select(.key | startswith("RELAYER_"))) == { RELAYER_VAULT_ADDRESS: "0x1111111111111111111111111111111111111111" }) and (.initContainers | index("setup-relayer-keystore") | not)'
 no_sidecar='(.containers | index("oxide-relayer") | not) and (.initContainers | index("derive-prover-identity") | not)'
 
 expect_node "neither is on by default" "$no_relayer and $no_sidecar" <<< '{}'
-expect_node "a relayer that is off leaves nothing" "$no_relayer and $no_sidecar" scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false } } } }'
+expect_node "a relayer that is off without a vault leaves nothing" "$no_relayer and $no_sidecar" \
+  scheduler <<< 'node: { node: { relayer: { enabled: false, vaultAddress: null, partialProofs: { enabled: false } } } }'
+expect_node "a relayer that is off only leaves its vault, for the proofs of the prover" \
+  "$only_vault and $no_sidecar and (.env | has(\"PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS\") | not)" \
+  scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
+expect_node "a vault without a relayer" "$only_vault and $no_sidecar" vault <<< '{}'
+expect_node "a vault and its forwarder without a relayer" \
+  "$only_vault and .env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS == \"0x3333333333333333333333333333333333333333\"" \
+  vault <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333" } } }'
 expect_node "the sidecar works alone" "$no_relayer and (.containers | index(\"oxide-relayer\"))" sidecar <<< '{}'
 expect_node "the scheduler works alone" "$no_sidecar and .env.RELAYER_PARTIAL_PROOFS_ENABLED == \"true\" and (.initContainers | index(\"setup-relayer-keystore\"))" scheduler <<< '{}'
 expect_node "the relayer works with the sidecar if its scheduler is off" \
@@ -183,6 +200,14 @@ expect_failure "no minimum profit of an execution" "relayer.minProfitWei require
 expect_failure "no vault" "relayer.vaultAddress is required" scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
 expect_failure "address that is not one" "relayer.payeeAddress must be a nonzero Ethereum address" \
   scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1234" } } }'
+expect_failure "vault that is not an address, with the relayer off" "relayer.vaultAddress must be a nonzero Ethereum address" \
+  vault <<< 'node: { node: { relayer: { vaultAddress: "0x1234" } } }'
+expect_failure "forwarder that is not an address, with the relayer off" "relayer.proofForwarderAddress must be a nonzero Ethereum address" \
+  vault <<< 'node: { node: { relayer: { proofForwarderAddress: "0x0000000000000000000000000000000000000000" } } }'
+expect_failure "forwarder in two places, with the relayer off" "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" \
+  vault <<< 'node: { node: { env: { PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS: "0x3333333333333333333333333333333333333333" }, relayer: { proofForwarderAddress: "0x4444444444444444444444444444444444444444" } } }'
+expect_failure "vault that the node would not get, with the relayer off" "need node.configMap.envEnabled" \
+  vault <<< 'node: { node: { configMap: { envEnabled: false } } }'
 expect_failure "accounts of the prover" "include some of the publishers of the prover, 8000 to 8001" \
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 8001 } } }'
 expect_failure "account of the prover ID" "include that of the prover ID, 7999" \
@@ -223,6 +248,7 @@ inputs() {
 {
   inputs off <<< '{}'
   inputs sidecar sidecar <<< '{}'
+  inputs vaultWithoutRelayer vault <<< '{}'
   inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
   inputs scheduler scheduler <<< '{}'
   inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'

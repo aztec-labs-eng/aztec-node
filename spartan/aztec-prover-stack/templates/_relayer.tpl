@@ -45,10 +45,21 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.partialProofs.enabled or relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go through relayer.proofForwarderAddress, or the proof forwarder of the vault if that is not set" -}}
 {{- end -}}
 
-{{- if $r.enabled -}}
-{{- if $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS -}}
+{{- if and (or $r.enabled $r.proofForwarderAddress) $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS -}}
 {{- fail "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS in node.env or global.aztecEnv, which would win over it" -}}
 {{- end -}}
+{{- $addresses := dict "vaultAddress" $r.vaultAddress "proofForwarderAddress" $r.proofForwarderAddress -}}
+{{- if $r.enabled -}}{{- $_ := set $addresses "payeeAddress" $r.payeeAddress -}}{{- end -}}
+{{- range $name, $address := $addresses -}}
+{{- if and $address (or (not (regexMatch "^0x[0-9a-fA-F]{40}$" (toString $address))) (eq $address "0x0000000000000000000000000000000000000000")) -}}
+{{- fail (printf "relayer.%s must be a nonzero Ethereum address, in quotes" $name) -}}
+{{- end -}}
+{{- end -}}
+{{- if and (or $r.vaultAddress $r.proofForwarderAddress) (not $r.enabled) (not .Values.node.configMap.envEnabled) -}}
+{{- fail "relayer.vaultAddress and relayer.proofForwarderAddress need node.configMap.envEnabled, since they are in that ConfigMap" -}}
+{{- end -}}
+
+{{- if $r.enabled -}}
 {{- if or (ne .Values.nodeType "prover-node") (ne (int .Values.replicaCount) 1) (not .Values.statefulSet.enabled) -}}
 {{- fail "relayer requires a singleton prover-node StatefulSet, since only one node can use its accounts. Set replicaCount to 1 and statefulSet.enabled to true" -}}
 {{- end -}}
@@ -71,11 +82,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 
 {{- range $name, $address := dict "vaultAddress" $r.vaultAddress "payeeAddress" $r.payeeAddress -}}
 {{- if not $address -}}{{- fail (printf "relayer.%s is required" $name) -}}{{- end -}}
-{{- end -}}
-{{- range $name, $address := dict "vaultAddress" $r.vaultAddress "payeeAddress" $r.payeeAddress "proofForwarderAddress" $r.proofForwarderAddress -}}
-{{- if and $address (or (not (regexMatch "^0x[0-9a-fA-F]{40}$" (toString $address))) (eq $address "0x0000000000000000000000000000000000000000")) -}}
-{{- fail (printf "relayer.%s must be a nonzero Ethereum address, in quotes" $name) -}}
-{{- end -}}
 {{- end -}}
 {{- if eq (lower $r.payeeAddress) (lower $r.vaultAddress) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
 {{- $routes := list "private" "ordinary" "none" -}}
@@ -138,20 +144,24 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- end -}}
 
 {{/*
-Environment of the relayer, for the ConfigMap of the prover node. Empty if it is off. Takes the settings in `relayer`.
+Environment of the relayer, for the ConfigMap of the prover node. Takes the settings in `relayer`. If it is off, only has
+the vault and its proof forwarder, since the prover also records its proofs there without a relayer.
 */}}
 {{- define "prover.relayer.env" -}}
 {{- $r := .relayer | default dict -}}
+{{- $env := dict -}}
+{{- if $r.vaultAddress -}}{{- $_ := set $env "RELAYER_VAULT_ADDRESS" $r.vaultAddress -}}{{- end -}}
+{{- if $r.proofForwarderAddress -}}{{- $_ := set $env "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" $r.proofForwarderAddress -}}{{- end -}}
 {{- if $r.enabled -}}
-{{- $env := dict "RELAYER_ENABLED" "true" "RELAYER_VAULT_ADDRESS" $r.vaultAddress "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled -}}
+{{- $_ := mergeOverwrite $env (dict "RELAYER_ENABLED" "true" "RELAYER_EXECUTION_ROUTE" $r.executionRoute "RELAYER_PARTIAL_PROOFS_ENABLED" $r.partialProofs.enabled) -}}
 {{- $optional := dict "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $r.partialProofs.minProfitWei "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $r.partialProofs.provingTimeSeconds -}}
 {{- range $key, $value := $optional -}}
 {{- if not (kindIs "invalid" $value) -}}{{- $_ := set $env $key $value -}}{{- end -}}
 {{- end -}}
-{{- if $r.proofForwarderAddress -}}{{- $_ := set $env "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" $r.proofForwarderAddress -}}{{- end -}}
-{{- range $key, $value := mergeOverwrite $env ($r.env | default dict) }}
-{{ $key }}: {{ $value | quote }}
+{{- $_ := mergeOverwrite $env ($r.env | default dict) -}}
 {{- end -}}
+{{- range $key, $value := $env }}
+{{ $key }}: {{ $value | quote }}
 {{- end -}}
 {{- end -}}
 

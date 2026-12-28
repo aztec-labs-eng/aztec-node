@@ -266,5 +266,31 @@
         "schemaVersion": 1
       }
     }
+  },
+  "vaultWithoutRelayer": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      }
+    }
   }
 }
