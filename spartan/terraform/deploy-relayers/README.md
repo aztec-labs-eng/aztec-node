@@ -1,0 +1,76 @@
+# Relayers for tests on existing networks
+
+Deploys two relayers next to a network that already exists, to test them for a limited time with apps of our own. It deploys no rollup and no validators, and changes nothing in the network. [RUNBOOK.md](./RUNBOOK.md) has the steps, from the contracts to the recovery of the funds.
+
+- **Operator A** is a full node with a relayer, with the `aztec-node` chart.
+- **Operator B** is a prover node with a relayer, a broker and agents, with the `aztec-prover-stack` chart. It never proves whole epochs, only the parts of them that a tip pays for.
+- **`relay-testing`** is the chart in `spartan/aztec-relay-testing`: the Kubernetes Secrets, an HTTPS service with fixed answers, the accounts that each node has to have, and the job that stops the agents.
+
+Each environment has its own Terraform state, namespace, accounts, volumes, contracts and host name.
+
+| Environment | Network | Profiles |
+|---|---|---|
+| `environments/sepolia` | testnet, on Sepolia | `rehearsal`, `retiring` |
+| `environments/mainnet` | mainnet | `independent`, `combined`, `bundled`, `retiring` |
+
+## Profiles
+
+A profile says which operator executes, and how. `PROFILE` chooses it.
+
+| Profile | A executes | B executes | B proves for tips |
+|---|---|---|---|
+| `rehearsal` | through the L1 RPC | through the L1 RPC | Yes |
+| `independent` | privately | No | Yes |
+| `combined` | No | privately | Yes |
+| `bundled` | No | privately, and first in a bundle with the proof | Yes |
+| `retiring` | No | No | No |
+
+Private executions go through Flashbots Protect in its Fast mode. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
+
+`modules/relayers/profiles.json` lists the values files of each profile, where the last one wins. The ones in `environment/` are those of `environments/<name>/values`.
+
+## Variables
+
+| Variable | |
+|---|---|
+| `PROFILE` | See above. On mainnet it has no default |
+| `AZTEC_DOCKER_IMAGE` | Image of everything, with an exact tag |
+| `STOP_TIME` | When the agents stop, in UTC, such as `2030-01-31T18:00:00Z`. Always required |
+| `AGENTS` | Number of prover agents, 0 by default. If there are any, `STOP_TIME` has to be in the next 72 hours on Sepolia, and 24 on mainnet |
+
+Everything else is in the files of the environment, so that a review sees it. That includes the names of the secrets in GCP Secret Manager. Their values are never in the files, the Terraform state or its outputs: External Secrets copies them to the cluster.
+
+## Checks
+
+Every plan runs `spartan/scripts/check_relayers.sh`, which renders the charts with the same values and fails if they are not safe. It needs `helm`, `jq` and `yq`. It can also run without Terraform, a cluster or credentials:
+
+```bash
+spartan/scripts/check_relayers.sh --environment mainnet --profile combined \
+  --image aztecprotocol/aztec:<tag> --agents 4 --stop-time 2030-01-31T18:00:00Z
+```
+
+It checks these, among others, and `check_relayers.test.sh` has a mistake of each kind:
+
+- The manifest of the relay contracts is of a development deployment on that chain, and has the vault that both use and its proof forwarder. The version of the rollup is that number, and not `canonical`.
+- The lists of apps, of apps with tips and of HTTP hosts are there, and not empty.
+- Executions wait for the L1 checkpoint, and have a limit of what is in flight. Whoever does not execute has neither.
+- On mainnet, executions are private, and only one operator executes.
+- B makes real proofs of parts of epochs, with two publishers or more.
+- All the accounts and payees are declared, and different.
+- Settlements happen soon enough for the run to finish.
+- Nothing can start the agents again after the stop time, there is one HTTPS service, and nothing else is reachable from outside.
+- Nothing that could be a secret has its value in the release.
+
+What a Secret has inside is not known until the nodes start. So before that, each one derives the addresses of its keys, compares them with the declared ones, and does not start if they differ.
+
+## The stop time
+
+The agents are most of the cost. A job in the cluster looks at the time every 5 minutes, and from `STOP_TIME` on it scales them to zero, each time. So it works if nobody is there, and also if somebody starts them again. It cannot change anything else. There is no autoscaler, since the proofs of blocks never stop and it would keep the agents on.
+
+**The job depends on the cluster.** If its scheduler or the image of the job is not available, the agents go on, so look at the time that you planned to stop.
+
+A proof that is running then is lost, with its tip, and nothing else is: the nodes, the broker and the relayers stay on, to settle and collect. Without agents, the prover node still adds the proofs of new blocks to the queue of the broker, so do not leave it like that for days.
+
+## Data
+
+The volumes have the only record of what each relayer sent and is owed. The namespace has `prevent_destroy`, and the volumes stay if a release is removed. Do not delete them before the end of the runbook.
