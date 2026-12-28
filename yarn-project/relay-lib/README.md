@@ -86,7 +86,7 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | How much does the app get back? | `computeCost(terms, { gasPayment, isLatencyTipEarned })`, as the vault splits it |
 | How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
 
-**The relay tip has to pay for the settlement too**, since the gas payment only pays for the execution. Relayers of this repo only execute a request if what it earns them also covers 200,000 gas to settle it, at the L1 gas price of then or at the most that they pay for settlements.
+**The relay tip has to pay for the settlement too**, since the gas payment only pays for the execution. Relayers of this repo only execute a request if what it earns them also covers 200,000 gas to settle it, at the low L1 gas price that they wait for.
 
 `computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 

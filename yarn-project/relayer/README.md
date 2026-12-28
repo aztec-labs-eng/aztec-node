@@ -34,8 +34,8 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
 | `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
-| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once the tips that it is owed are worth this much, in wei. 0.1 ETH by default |
-| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes. 10 by default |
+| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
+| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, with the priority fee, however long it takes. 20 by default. It also waits for a [low base fee](#when-it-settles) |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
 | `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | | Whether the prover of the node also proves part of an epoch when latency tips pay for it. `false` by default. See [Proofs of part of an epoch](#proofs-of-part-of-an-epoch) |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
@@ -191,7 +191,7 @@ Only `CanonicalL1State.latest` throws, if it cannot read the block or its prices
 | `new-state` | A later L1 block can change it, such as when the target reverts. A request past its deadline is here too, until the store closes it |
 | `after-error` | L1, the node or the screener failed. Wait longer after each failure |
 
-The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. The worker checks that with a harmless call before it tries any request, and so does it check what the [screening](#screening) needs. If something is missing, it executes nothing, the state of the relayer is `retrying`, and it checks again after 1 second, then 2, up to 64. The settlements do not wait for that. If the RPC loses the method later, calls are rejected with `simulation-unsupported`.
+The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee. The worker checks that with a harmless call before it tries any request, and so does it check what the [screening](#screening) needs. If something is missing, it executes nothing, the state of the relayer is `retrying`, and it checks again after 1 second, then 2, up to 64. The settlements do not wait for that, but they need [`eth_feeHistory`](#when-it-settles). If the RPC loses the method later, calls are rejected with `simulation-unsupported`.
 
 ## Arguments from elsewhere
 
@@ -538,7 +538,7 @@ The fast mode reaches more blocks, since the transaction can be in the block of 
 
 An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. It does not include what the relayer loses when a transaction reverts, so set it above that.
 
-**The settlement counts as 200,000 gas**, about [what one more request adds to a batch](#what-it-costs) after the Glamsterdam upgrade of L1 and more than twice what it adds before, at the expected gas price of the next L1 block. That is never more than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, since the relayer waits for that price to settle. The gas payment only pays for the execution, so **a request without a tip is almost never worth it**, even with a minimum of 0.
+**The settlement counts as 200,000 gas**, about [what one more request adds to a batch](#what-it-costs) after the Glamsterdam upgrade of L1 and more than twice what it adds before, at the price that the relayer [waits for](#when-it-settles): the low base fee plus the priority fee of now, and never more than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`. While it does not know the low base fee, it uses the one of the next L1 block. The gas payment only pays for the execution, so **a request without a tip is almost never worth it**, even with a minimum of 0.
 
 **The target decides how much gas it uses.** It can use little in the simulation and all of it in the block, for example if it looks at `block.coinbase`, or at something that another transaction changes first. The request pays for all of it, but only up to its own price caps. So if they are under the price of the transaction, the relayer loses the difference for each unit of gas. A tip can make up for that, but it has to be enough for all the gas of the request and for the settlement.
 
@@ -690,12 +690,19 @@ It needs neither the payload of a request nor its L2 transaction, so it also wor
 
 ### When it settles
 
-It looks at each new L1 block, and sends a batch when gas costs less than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and one of these is true:
+It looks at each new L1 block, and starts to look for cheap gas when one of these is true:
 
-- The tips that it is owed, settled or not and without the fee of the protocol, are worth `RELAYER_SETTLEMENT_AMOUNT_WEI`. What only returns the gas of its executions does not count here, so it waits for its age or for the tips, but it is in `aztec.relayer.settlement.owed`.
+- What it is owed, settled or not, is worth `RELAYER_SETTLEMENT_AMOUNT_WEI`. That is the gas of its executions and its tips, without the fee of the protocol, as in `aztec.relayer.settlement.owed`.
 - The L2 block of one of its requests is older than `RELAYER_SETTLEMENT_MAX_AGE_S`.
 
-Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs a warning when it starts to wait for that. The ages come from what is on disk, so restarts do not reset them.
+Then it sends a batch for the next L1 block if both of these are true, however old the requests are:
+
+- **Its base fee is low**: at most the 10th percentile of those of the last 7,168 L1 blocks, which is about a day, or of all of them if the chain is shorter.
+- **The base fee and the priority fee together are at most `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`.** A transaction that replaces another one does not pay more than that either.
+
+Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs a warning when it starts to wait for its highest price, and only an info message when it waits for a low base fee, which is usual. The ages come from what is on disk, so restarts do not reset them.
+
+**The L1 RPC needs `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back.** The relayer reads it again about every 5 minutes. If the RPC does not have it or returns fewer blocks, the relayer does not settle or collect, logs why, and asks again after a minute. The executions go on.
 
 `settle` pays the payee at once, and leaves latency tips in the vault until someone calls `collect`. The worker calls it for each payee and prover of the operator, under the same conditions, also if someone else settled everything.
 
@@ -801,7 +808,7 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 | - | A settlement for each tip, unless the relayer executed the request, which had to [earn enough](#what-is-worth-it) for it already | 200,000 gas each |
 | - | A collection | 250,000 gas |
 
-The collection counts as more than what it takes with the gas costs of Amsterdam, and a settlement as about [what one more takes in a batch](#what-it-costs). With those of Prague, both take less than half. They are priced at the gas price of now, or at `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` if that is lower, since they can wait.
+The collection counts as more than what it takes with the gas costs of Amsterdam, and a settlement as about [what one more takes in a batch](#what-it-costs). With those of Prague, both take less than half. They are priced as [for an execution](#what-is-worth-it), at the price that the relayer waits for.
 
 Everything else counts as zero: the work of the prover, the reward of the rollup, and the executions that the proof makes possible. A tip only counts if the operator can collect it:
 
