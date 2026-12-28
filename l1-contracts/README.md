@@ -151,7 +151,7 @@ Nothing reserves the predicted addresses. Anyone can deploy with the same factor
 
 ## Deploying the proof forwarder
 
-The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node uses it if `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` has its address: see the README of `yarn-project/prover-node`.
+The vault pays the tip for a fast proof only if it knows about the proof in time. `RelayProofForwarder` submits a proof to the rollup and records it in the vault, in one transaction. A prover node with the vault in `RELAYER_VAULT_ADDRESS` finds it by itself once it is deployed, and sends its proofs straight to the rollup until then. See the README of `yarn-project/prover-node`.
 
 It belongs to a vault, and takes the rollup from it. It has no owner, state or funds, and anyone can use it, so one per vault is enough. Anyone can deploy it once the vault exists, from any account, with its key in `PRIVATE_KEY` or `MNEMONIC`:
 
@@ -161,7 +161,7 @@ aztec relay-contracts deploy-forwarder --l1-rpc-urls <urls> --manifest relay.jso
 
 It prints the address, and adds it to the manifest. The address comes from the bytecode and the vault, through the [deterministic deployment proxy](https://github.com/Arachnid/deterministic-deployment-proxy), so running it again finds the same contract. `aztec relay-contracts verify` then checks its code, its vault and its rollup too.
 
-- **The proof comes first.** If the rollup rejects a proof, the transaction fails with the same error. If the vault fails to record it, the proof stays, and the forwarder emits `ProofNotRecorded`. Anyone can then call `recordProvenCheckpoint` of the vault.
+- **The proof comes first.** If the rollup rejects a proof, the transaction fails with the same error. If the vault fails to record it, the proof stays, and the forwarder emits `ProofNotRecorded`. Anyone can then call `recordProvenCheckpoint` of the vault, but neither the prover node nor the relayer does.
 - **The prover is the one in the proof.** The rollup never looks at who calls it, so the forwarder changes nothing about rewards.
 - **Gas.** It sets aside about 370,000 gas for the vault before it calls the rollup, so a transaction needs a limit that is higher by about 380,000. There is no limit at which the proof succeeds and there is too little gas to record it, so gas estimates are safe. What it does not use is not paid for. The first record of an epoch adds about 65,000 gas to a proof before Amsterdam, and about 155,000 with its rules.
 

@@ -35,9 +35,8 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once the tips that it is owed are worth this much, in wei. 0.1 ETH by default |
-| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes, and to record proofs. 10 by default |
+| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.relayerSettlementMaxGasPriceGwei` | | Most to pay per gas for that, however long it takes. 10 by default |
 | `RELAYER_PROVER_IDS` | `--relayer.relayerProverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
-| `RELAYER_RECORD_PROOFS` | `--relayer.relayerRecordProofs` | | Whether to pay to [record proofs](#latency-tips) for those tips. By default, only if the node proves for one of those provers |
 | `RELAYER_PARTIAL_PROOFS_ENABLED` | `--relayer.relayerPartialProofsEnabled` | | Whether the prover of the node also proves part of an epoch when latency tips pay for it. `false` by default. See [Proofs of part of an epoch](#proofs-of-part-of-an-epoch) |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
@@ -152,7 +151,7 @@ Anyone can send many requests with large payloads for the fee of an L2 transacti
 
 #### A store full of requests to settle
 
-**When what is retained reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, until some of it is settled in a final L1 block. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on: executions that missed their block are tried again, and the relayer settles, collects and records proofs as usual.
+**When what is retained reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, until some of it is settled in a final L1 block. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on: executions that missed their block are tried again, and the relayer settles and collects as usual.
 
 The state of the relayer is `retrying` meanwhile, `lastError` says why, and there is a warning in the log. `aztec.relayer.request.store_retained_ratio` says how close it is. That can only happen with many executions whose epochs are not proven, or if settlements have waited for long, such as for a lower gas price. The new requests that arrive meanwhile may be dropped, as in any store that is full.
 
@@ -413,7 +412,7 @@ A stranger can make the relayer ask about new payees, but only with requests who
 - **The block can be different from the check.** Other transactions can come first, and a target can tell a simulation from a real block. The transaction that is mined can then reach addresses that nobody looked at. A `private` route makes this less likely, not impossible.
 - With `simulateV1`, an address that is called and leaves no log is not seen, if it is not in a transfer either. Nor is the one whose code runs in an account that delegates to it with EIP-7702.
 - Neither method sees addresses that are only in the arguments or in the storage of a contract, or tokens that do not emit the standard events.
-- Of the [settlements](#screening-of-settlements), only who else they pay is screened. A settlement can also give credit back to an app on L2, and count tips and fees as balances of others in the vault, which it does not send. The transactions that collect and record proofs are not screened, since they pay the operator or nobody.
+- Of the [settlements](#screening-of-settlements), only who else they pay is screened. A settlement can also give credit back to an app on L2, and count tips and fees as balances of others in the vault, which it does not send. The transactions that collect are not screened, since they pay the operator.
 - The servers that give [arguments](#arguments-from-elsewhere) are asked before the call exists, and so before it is screened.
 
 ## Execution
@@ -477,7 +476,7 @@ With `RELAYER_ALLOWED_APPS`, the relayer only executes the requests of the L2 ap
 
 The requests of other apps are left out before the relayer spends anything on them: they are not priced, simulated or screened, no server or resolver gets a call for them, and they take no account, turn, attempt or exposure. The sender checks the app again right before it signs, whether the transaction goes alone or in a bundle with a proof.
 
-**What the relayer is owed does not depend on the list.** If an app leaves it, the relayer still follows the transactions that it had sent, and settles, collects and records proofs for all the apps. It signs nothing more for a call of that app. If one of its transactions was not mined, the next execution of another app can use the nonce. The request keeps its place in the store until its deadlines are final on L1, as after a [crash](#who-owns-a-request).
+**What the relayer is owed does not depend on the list.** If an app leaves it, the relayer still follows the transactions that it had sent, and settles and collects for all the apps. It signs nothing more for a call of that app. If one of its transactions was not mined, the next execution of another app can use the nonce. The request keeps its place in the store until its deadlines are final on L1, as after a [crash](#who-owns-a-request).
 
 The requests of other apps stay in the store as the rest do, and a restart with another list executes those that are not too old. Two limits do not know about the list. A store that is full [drops the lowest tips](#requests), whatever their app is, so a flood of requests with high tips from other apps can push out those of the list. In the mempool, a transaction has to be read to know its apps, and all of them share the 2000 per slot.
 
@@ -730,15 +729,14 @@ The executions and the calls to the vault use the same accounts. With one that i
 | | Work | When it gets the account |
 |---|---|---|
 | 1 | An execution that missed its block | If it is the one that it used and the execution can go in the next L1 block. It can only be tried again with the same account and nonce |
-| 2 | [The record of a proof](#latency-tips), if tips depend on it | Before any new execution. It cannot wait, since nobody can record it once a later epoch is proven |
-| 3 | New executions | Whenever they are due |
-| 4 | Settlements and collections | When no execution can use the account |
+| 2 | New executions | Whenever they are due |
+| 3 | Settlements and collections | When no execution can use the account |
 
 **What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their block, so each of these can take an L1 block more.
 
 With two accounts or more, settlements and collections never take the last one that is free, unless the relayer does not execute requests or it is their turn as above. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
 
-**An execution that missed its block and cannot go in the next one does not keep its account from what cannot wait**, such as while gas costs more than the request pays, its call reverts, or it waits for its arguments. If no other account is free, the record of a proof uses its nonce, and so does a settlement or a collection whose turn has come. Those that can wait leave the account alone. A request with a close deadline is no exception, or requests could keep the accounts for themselves.
+**An execution that missed its block and cannot go in the next one does not keep its account from what is overdue**, such as while gas costs more than the request pays, its call reverts, or it waits for its arguments. If no other account is free, a settlement or a collection whose turn has come uses its nonce. Those that can wait leave the account alone. A request with a close deadline is no exception, or requests could keep the accounts for themselves.
 
 The old transaction stays in the journal, because its signature is valid until its nonce is used. The one that takes its place pays enough to replace it if it was public, and the [limit on losses](#what-the-relayer-can-lose) counts it until the nonce is used in a final L1 block. Only then is the request tried again, with another nonce, so it is never executed twice.
 
@@ -760,17 +758,9 @@ Each execution already had to earn enough for [its settlement](#what-is-worth-it
 
 A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`. **That has to happen before the rollup has a proof of a later epoch.** Otherwise nobody can earn the tip any more, unless the vault already saw another proof of the same epoch. Such a tip goes back to the app as soon as someone settles the request, so it does not delay the payment of the execution.
 
-If it records proofs, the relayer makes that call when a prover of `RELAYER_PROVER_IDS` was first and the tips that depend on it are worth more than the gas, also after [settling](#what-it-costs) each of their requests. The settlement of a request that the relayer executes does not count again there, since the execution had to pay for it. It never pays more per gas than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, so tips can be lost while gas costs more. It ignores the tips of requests for executors that are not in `RELAYER_EXECUTION_AUTHORITY_IDS`, since such an executor could keep the vault from ever paying them. **Without that call, a tip is usually lost**, unless someone else records the proof or settles a request of the epoch in time: the next epoch can be proven a few minutes later, and the relayer settles after a week.
+**The relayer does not make that call, however much the tips are worth.** A prover node records each proof in the transaction that submits it, if it has the vault in `RELAYER_VAULT_ADDRESS` and the proof forwarder of that vault is deployed: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). That also works for a prover in another node, whose tips a relayer collects with `RELAYER_PROVER_IDS`. Set the vault in that node too.
 
-A prover node can also record its proofs itself, in the transaction that submits them, which costs less and cannot be late: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). The relayer then finds that the vault knows about the proof, and does not send anything. It only pays for the proofs that were not recorded.
-
-It spends ETH now for tips that are collected later, so who does it depends on `RELAYER_RECORD_PROOFS`:
-
-| `RELAYER_RECORD_PROOFS` | Records proofs |
-|---|---|
-| Not set | If the node also runs a prover node, and the ID of its prover is in `RELAYER_PROVER_IDS`, as it is by default. A node that only relays does not, even if it collects the tips of provers elsewhere |
-| `true` | Yes. The node does not start if there is no prover to collect tips for |
-| `false` | No |
+A tip can be lost when a proof goes straight to the rollup, or when the vault fails to record it. It is still paid if someone else records the proof or settles a request of the epoch in time, but do not count on that: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 
 If you change the ID of your prover, list the old one too in `RELAYER_PROVER_IDS` until its tips are collected.
 
@@ -780,7 +770,7 @@ With `RELAYER_PARTIAL_PROOFS_ENABLED`, the relayer asks the prover of its node t
 
 - **A prover node in the same node.** One in another process is not supported: its API cannot stop a transaction that does not pay any more.
 - **Two publisher accounts or more for the prover**, with enough ETH for a proof each. One always stays free for the proofs that the node has to send. With a single account, the relayer logs a warning and asks for nothing.
-- Something that records the proofs in the vault: `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, which costs less, or `RELAYER_RECORD_PROOFS`.
+- **The proof forwarder of the vault**, which the prover [uses by default](../prover-node/README.md#recording-proofs-in-a-relay-vault) once it is deployed. While the prover can only send proofs straight to the rollup, or `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` is set, no tip counts, and the relayer logs a warning and asks for nothing.
 - **A proving broker of this version or later**, if it runs apart from the prover node. Update the broker first, and then the prover node. An older broker does not keep the jobs of these proofs behind the mandatory ones, so they can delay the proofs that the node has to send.
 
 The proofs of whole epochs, and those that an operator asks for, do not depend on this and never wait for it. The [README of the prover node](../prover-node/README.md#discretionary-proofs) says how.
@@ -792,15 +782,15 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 | | What | Where it comes from |
 |---|---|---|
 | + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
-| - | The most that the transaction with the proof can cost: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
-| - | The record, unless that same transaction makes it | 350,000 gas |
+| - | The most that the transaction with the proof can cost, with the record in the vault: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
 | - | A settlement for each tip, unless the relayer executed the request, which had to [earn enough](#what-is-worth-it) for it already | 200,000 gas each |
 | - | A collection | 250,000 gas |
 
-The record and the collection count as more than what they take with the gas costs of Amsterdam, and a settlement as about [what one more takes in a batch](#what-it-costs). With those of Prague, all take less than half. They are priced at the gas price of now, and the settlements and the collection at `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` if that is lower, since they can wait.
+The collection counts as more than what it takes with the gas costs of Amsterdam, and a settlement as about [what one more takes in a batch](#what-it-costs). With those of Prague, both take less than half. They are priced at the gas price of now, or at `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` if that is lower, since they can wait.
 
 Everything else counts as zero: the work of the prover, the reward of the rollup, and the executions that the proof makes possible. A tip only counts if the operator can collect it:
 
+- The transaction with the proof also records it in the vault. The prover says so before each signature, so a proof that can only go straight to the rollup by then is not sent.
 - Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land.
 - No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
 - `PROVER_LATENCY_TIPS_ALLOWED_APPS` has its app. By default, that is the same list as `RELAYER_ALLOWED_APPS`. With its own list, the prover can work for apps whose requests the relayer does not execute, also with the route `none`.
@@ -843,7 +833,7 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | `aztec.relayer.settlement.pending_count` | Those of them that could be settled now |
 | `aztec.relayer.settlement.owed` | What the vault owes for the ones that could be settled now, and as balances to collect, in ETH. **It can be 0 while others are not proven** |
 | `aztec.relayer.settlement.oldest_age` | Seconds since the L2 block of the oldest open request. An alert well above `RELAYER_SETTLEMENT_MAX_AGE_S` finds a request that is not proven or a relayer that cannot settle |
-| `aztec.relayer.settlement.outcome_count` | Final outcomes in `aztec.status`: `included`, `reverted` or `missed`, by what the transaction does in `aztec.l1.tx_type`: `settle`, `collect` or `record-proof` |
+| `aztec.relayer.settlement.outcome_count` | Final outcomes in `aztec.status`: `included`, `reverted` or `missed`, by what the transaction does in `aztec.l1.tx_type`: `settle` or `collect` |
 | `aztec.relayer.settlement.cost` | ETH paid in fees, by what the transaction does |
 
 While the relayer cannot read L1 or the store, all of them except `is_done` keep their last value.

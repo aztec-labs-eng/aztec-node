@@ -10,6 +10,7 @@ Deploys the contracts by which L2 contracts pay for L1 calls, and checks deploym
 | `deploy` | Deploys the vault and its executor on L1, and their factory if it is not there |
 | `proxy` | Deploys a contract through the deterministic deployment proxy |
 | `forwarder` | Deploys the contract with which provers record their proofs |
+| `forwarder-address` | Computes the address of that contract from the vault. Prover nodes use it too, from `@aztec-labs/relay-deployment/forwarder-address`, so that they look where it is deployed |
 | `ledger` | Deploys the ledger on L2, and keeps the compiled ledger with a manifest. It has the compiled contract, so it is only in `@aztec-labs/relay-deployment/ledger` |
 | `verify` | Compares a deployment with its manifest and with the code of this release |
 | `find` | Makes a manifest from what is on L1, given the vault |

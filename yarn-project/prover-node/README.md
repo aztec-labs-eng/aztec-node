@@ -169,29 +169,45 @@ partial proof in that position is `superseded`.
 
 ### Recording proofs in a relay vault
 
-A relay vault pays a tip for proving a request early, if it learns of the proof in time. The rollup does not tell it. With
-`PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` set to the `RelayProofForwarder` of the vault, the proof transaction goes to
-that contract. It passes the proof on to the rollup, and then records it in the vault. The README of `l1-contracts` says
-how to deploy one. The node does not need the relayer role for this.
+A relay vault pays a tip for proving a request early, if it learns of the proof in time. The rollup does not tell it, so
+the proof transaction goes to the `RelayProofForwarder` of the vault, which passes the proof on to the rollup, and then
+records it in the vault. The node does not need the relayer role for this. The first of these that applies says where
+proofs go:
+
+| Setting | Proofs go to |
+| --- | --- |
+| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | That contract, without any check. They are not recorded. It can be the rollup |
+| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | That forwarder, once it passes the checks below |
+| `RELAYER_VAULT_ADDRESS` | The forwarder that this release deploys for that vault, once it passes the checks below |
+| None | The rollup |
+
+The address of the forwarder only depends on its bytecode and on the vault, so the node computes it as
+`aztec relay-contracts deploy-forwarder` does. The README of `l1-contracts` says how to deploy one.
 
 The proof comes first, so nothing about recording can stop it:
 
-- When it starts, the node checks that the contract exists and submits proofs, that its rollup is the one of the node,
-  and that its vault is `RELAYER_VAULT_ADDRESS`. If a check fails, it logs an error, and checks again every minute. Until
-  the forwarder passes, proofs go straight to the rollup. If `RELAYER_VAULT_ADDRESS` is not set, the node only logs which
-  vault the forwarder is for, so compare it with the one that you expect. You can set it without the relayer role.
+- When it starts and before each proof, the node checks that the contract exists and submits proofs, that its rollup is
+  the one of the node, and that its vault is `RELAYER_VAULT_ADDRESS`. If a check fails, it logs why, and checks again
+  every minute. Until the forwarder passes, proofs go straight to the rollup, so one that is deployed later is used
+  without a restart. If `RELAYER_VAULT_ADDRESS` is not set, the node only logs which vault the forwarder is for, so
+  compare it with the one that you expect.
 - The node estimates the transaction through the forwarder before it sends anything. If that fails, it logs an error
   and sends the proof to the rollup. It never does so after sending the first transaction, since both could land.
 - The gas limit is higher by about 455,000 with the default `L1_GAS_LIMIT_BUFFER_PERCENTAGE`, since the forwarder sets gas
   aside for the vault. The account needs ETH for it, although most of it is not spent. The node chooses the account as it
   does without a forwarder, and sends the proof to the rollup if that account does not have 25% more than the cost.
-- If the vault does not record a proof that the rollup accepted, the node logs a warning, and does not send it again.
+- A transaction that ran out of gas is the only one after which the node chooses again, since it is mined by then.
+- If the vault does not record a proof that the rollup accepted, the node logs a warning, and sends nothing else: neither
+  the proof again nor a transaction to record it. The tips of that proof may be lost.
 
-The errors of the rollup are the same through the forwarder, and so are the rewards, which belong to the prover ID in the
-proof. If a proof goes to the rollup, a relayer with `RELAYER_RECORD_PROOFS` can still record it with another transaction.
+[Discretionary proofs](#discretionary-proofs) that latency tips pay for are only sent if their transaction records them.
+All other proofs are sent in any case.
 
-`PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` is for other contracts, which the node uses without checking them. If both
-are set, that one wins and proofs are not recorded, with a warning when the node starts.
+The errors of the rollup are the same through the forwarder, and so are the rewards, which belong to the prover ID in
+the proof.
+
+If both `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` and `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` are set, the node
+warns about it when it starts.
 `SEQ_PUBLISHER_FORWARDER_ADDRESS` is not related: it wraps the transactions of a sequencer in tests.
 
 ## When things do not go to plan
@@ -520,8 +536,8 @@ before their checkpoint lands.
 | `PROVER_NODE_DISABLE_PROOF_PUBLISH` | false | Estimate the L1 cost of each proof without submitting it |
 | `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` | false | Prove only the epochs requested through `startProof` |
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
-| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | rollup address | L1 address the proof transaction is sent to |
-| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | unset | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
+| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | unset | L1 address the proof transaction is sent to, instead of the [forwarder or the rollup](#recording-proofs-in-a-relay-vault) |
+| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | that of `RELAYER_VAULT_ADDRESS`, if set | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |
 

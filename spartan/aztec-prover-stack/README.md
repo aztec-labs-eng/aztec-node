@@ -7,7 +7,7 @@ A prover node can also prove part of an epoch, when users pay latency tips to ha
 | | Asks for them | Sends the proofs to | Set with |
 |---|---|---|---|
 | Neither, the default | Nobody. Only whole epochs are proven | The rollup | |
-| Scheduler of the node | The relayer in the prover node | The rollup, or the `RelayProofForwarder` of the vault, which records them in the same transaction | `node.node.relayer`, or `PROVER_RELAYER` in an environment file |
+| Scheduler of the node | The relayer in the prover node | The `RelayProofForwarder` of the vault, which records them in the same transaction, or the rollup while that is not deployed | `node.node.relayer`, or `PROVER_RELAYER` in an environment file |
 | Oxide sidecar, **deprecated** | The `oxide-relayer` container next to the prover node | Its own contract | `node.node.oxideSidecar`, or `PROVER_OXIDE_SIDECAR` in an environment file |
 
 The chart does not render if both are on, or if a setting contradicts another. The error says what to change.
@@ -28,8 +28,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `partialProofs.enabled` | `partial_proofs.enabled` | Whether the scheduler is on. Has to be `true` or `false` if there is a relayer |
 | `partialProofs.minProfitWei` | `partial_proofs.min_profit_wei` | Least that a proof of part of an epoch has to earn. Does not include the work of the prover |
 | `partialProofs.provingTimeSeconds` | `partial_proofs.proving_time_seconds` | Optional. Time that this prover takes for such a proof |
-| `proofForwarderAddress` | `proof_forwarder_address` | Optional. The `RelayProofForwarder` of the vault. Without it, proofs go straight to the rollup, and the relayer records them in another transaction |
-| `recordProofs` | `record_proofs` | Optional. Whether the relayer records proofs. Leave it unset unless you know that something else does |
+| `proofForwarderAddress` | `proof_forwarder_address` | Optional. Another `RelayProofForwarder` to use. Without it, the prover node finds the one of the vault by itself |
 | `env` | `env` | Optional. Other `RELAYER_*` variables without secrets. `PROVER_LATENCY_TIPS_ALLOWED_APPS` goes in `node.node.env` instead |
 
 Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for the route `private`, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it.
@@ -40,7 +39,7 @@ The scheduler also needs `PUBLISHERS_PER_PROVER` to be 2 or more, since one acco
 
 ## Switch from the Oxide sidecar to the scheduler
 
-You need the relay vault of the network, and a node version with `RELAYER_PARTIAL_PROOFS_ENABLED`, which 5.x does not have. The names below are those of the files in `spartan/environments`.
+You need the relay vault of the network with its [proof forwarder](../../l1-contracts/README.md#deploying-the-proof-forwarder), without which the scheduler asks for nothing, and a node version with `RELAYER_PARTIAL_PROOFS_ENABLED`, which 5.x does not have. The names below are those of the files in `spartan/environments`.
 
 1. Check that the node that runs now is the version to use. Do not upgrade it in the same deployment.
 2. Make all these changes in **one** commit to the environment file:
@@ -58,7 +57,6 @@ You need the relay vault of the network, and a node version with `RELAYER_PARTIA
        "min_profit_wei": "<wei>",
        "publisher_mnemonic_start_index": <first index that nothing else uses>,
        "publishers": 2,
-       "proof_forwarder_address": "<RelayProofForwarder, or remove this line>",
        "partial_proofs": { "enabled": true, "min_profit_wei": "<wei>" }
      }'
      ```
@@ -72,7 +70,7 @@ You need the relay vault of the network, and a node version with `RELAYER_PARTIA
 
 - **One restart of the prover node pod.** The broker and the agents go on. A whole epoch that was being proven starts again, and takes the finished jobs from the broker.
 - The `oxide-relayer` container is gone, and so are the `*-oxide-startup` ConfigMap and the `*-oxide-rpc` Secret. There is a new init container, `setup-relayer-keystore`, which logs the addresses of the accounts of the relayer.
-- New proofs go to the rollup or to the forwarder, not to the contract of Oxide. The metrics `aztec.relayer.partial_proof.*` count those of part of an epoch.
+- New proofs go to the forwarder of the vault, or to the rollup if that is not deployed, and not to the contract of Oxide. The log of the prover node says which. The metrics `aztec.relayer.partial_proof.*` count those of part of an epoch.
 - **The pending jobs of the sidecar are not migrated, on purpose.** The scheduler only looks at the requests in the relay vault, and the sidecar only at those of Oxide. A request that waits for the sidecar during the switch may get no early proof: it waits for the proof of the whole epoch, and its tip may expire.
 - The database of the sidecar stays in the volume of the prover node, in `/data/oxide-relayer`, and nothing reads it. Delete it once you will not go back.
 
