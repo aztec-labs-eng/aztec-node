@@ -31,6 +31,8 @@ import { createPrivateProofAttemptStore } from './store.js';
 
 /** Code that returns zero, as a verifier does with a wrong proof. */
 const RETURN_FALSE = '0x60206000f3';
+/** Code that returns one after a loop that takes about 2,600,000 gas. */
+const RETURN_TRUE_SLOWLY = '0x620186a05b6001900380600457600160005260206000f3';
 const CHECKPOINTS = 3;
 const SLOT_SECONDS = 12;
 
@@ -359,6 +361,24 @@ describe('private attempts of proofs', () => {
       },
     );
 
+    it('sends the proof again with the next nonce and more gas if it runs out of gas in a block', async () => {
+      node = await TestProofPublisher.start({ chain, builder, keys, dataDirectory });
+      const { outcome } = await submit();
+      const first = await waitForOrdinary();
+      await chain.cheatCodes.etch(await chain.getVerifier(), RETURN_TRUE_SLOWLY);
+      await mine();
+      await expect(getNonce(node.accounts[0].getSenderAddress())).resolves.toEqual(1);
+      await expect(getProven()).resolves.toEqual(0);
+
+      const second = await waitForOrdinary();
+      expect(Number(second.nonce)).toEqual(Number(first.nonce) + 1);
+      expect(BigInt(second.gas!)).toBeGreaterThan(BigInt(first.gas!));
+      expect(second.input).toEqual(first.input);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
     it('sends the proof if the stores cannot be read', async () => {
       await startNode({ openBundleStore: () => Promise.reject(new Error('Wrong version')) });
       await expectOrdinary();
@@ -418,6 +438,20 @@ describe('private attempts of proofs', () => {
       await expect(outcome).resolves.toEqual('published');
       await expect(builder.mine(...bundle.txs)).resolves.toEqual([undefined, 'success']);
       await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+    });
+
+    it('sends nothing to the pool when the endpoint does not answer in time, until the target block passes', async () => {
+      builder.answer = () => undefined;
+      const { outcome } = await submit();
+      await waitForBundle();
+      // Longer than any wait for the endpoint, and shorter than the slot of the target block.
+      await sleep(4500);
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      await mine();
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(builder.bundles).toHaveLength(1);
     });
 
     it('replaces it without waiting for other slots if the one of the target block has no block', async () => {
