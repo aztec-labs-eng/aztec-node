@@ -5,6 +5,7 @@
  */
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
+import { compactArray, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
 import { makeBackoff, retry } from '@aztec-labs/foundation/retry';
@@ -350,6 +351,19 @@ export class KeystoreManager {
     }
     const { payee, publisher } = this.keystore.relayer;
     return { payee, signers: this.createSignersFromEthAccounts(publisher, this.keystore.remoteSigner) };
+  }
+
+  /** Returns the addresses of the accounts of every role. An account that several roles use is more than once in it. */
+  getAllAddresses(): EthAddress[] {
+    const signers = [
+      ...times(this.getValidatorCount(), i => this.createAttesterSigners(i)).flat(),
+      ...this.createAllValidatorPublisherSigners(),
+      ...(this.createProverSigners()?.signers ?? []),
+      ...(this.createRelayerSigners()?.signers ?? []),
+      ...this.createSlasherSigners(),
+      ...compactArray([this.createFundingSigner()]),
+    ];
+    return signers.map(({ address }) => address);
   }
 
   /**

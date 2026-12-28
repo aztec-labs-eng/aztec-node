@@ -2,6 +2,7 @@
  * Tests for KeystoreManager
  */
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
+import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { describe, expect, it, jest } from '@jest/globals';
@@ -1121,6 +1122,24 @@ describe('KeystoreManager', () => {
         relayer: { payee, publisher: { mnemonic, addressCount: 2 } },
       });
       expect(fromMnemonic.createRelayerSigners()!.signers).toHaveLength(2);
+    });
+
+    it('should return the addresses of the accounts of all the roles', () => {
+      const [attester, publisher, prover, relayer, slasher, fundingAccount] = times(6, () => EthAddress.random());
+      const manager = new KeystoreManager({
+        schemaVersion: 1,
+        remoteSigner: 'http://localhost:9000',
+        validators: [{ attester, publisher, feeRecipient: AztecAddress.fromNumberUnsafe(1) }],
+        prover: { id: EthAddress.random(), publisher: [prover] },
+        relayer: { payee: EthAddress.random(), publisher: [relayer] },
+        slasher,
+        fundingAccount,
+      });
+      const toStrings = (addresses: EthAddress[]) => addresses.map(address => address.toString()).sort();
+      expect(toStrings(manager.getAllAddresses())).toEqual(
+        toStrings([attester, publisher, prover, relayer, slasher, fundingAccount]),
+      );
+      expect(new KeystoreManager({ schemaVersion: 1 }).getAllAddresses()).toEqual([]);
     });
 
     it('should have no relayer signers unless configured', () => {

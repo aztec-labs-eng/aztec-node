@@ -1,7 +1,12 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import {
+  FakePrivateEndpoint,
+  type RecordingRpcServer,
+  describeWithAnvil,
+  startRecordingRpcServer,
+} from '@aztec-labs/ethereum/test';
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
@@ -87,7 +92,6 @@ import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import { burnGasCode } from './test/bytecode.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
-import { FakePrivateEndpoint } from './test/fake_private_endpoint.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';

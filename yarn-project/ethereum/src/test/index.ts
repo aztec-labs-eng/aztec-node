@@ -10,3 +10,4 @@ export * from './rollup_cheat_codes.js';
 export * from './recording_rpc_server.js';
 export * from './bundle_transactions.js';
 export * from './fake_bundle_builder.js';
+export * from './fake_private_endpoint.js';

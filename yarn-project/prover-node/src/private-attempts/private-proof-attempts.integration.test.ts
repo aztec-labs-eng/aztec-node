@@ -7,9 +7,15 @@ import type {
   PlannedBundle,
   PlannedProof,
 } from '@aztec-labs/ethereum/private-bundles';
-import { FakeBundleBuilder, type ReceivedBundle, signBundleTransaction } from '@aztec-labs/ethereum/test';
+import {
+  FakeBundleBuilder,
+  FakePrivateEndpoint,
+  type ReceivedBundle,
+  signBundleTransaction,
+} from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -34,6 +40,7 @@ import { TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '../test/proof_pub
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
 import type { IPrivateProofAttemptStore } from './attempt.js';
 import type { PrivateProofAttemptsDeps } from './private-proof-attempts.js';
+import type { ProofRouteConfig } from './proof-offers-config.js';
 import { createPrivateProofAttemptStore } from './store.js';
 
 /** Code that returns zero, as a verifier does with a wrong proof. */
@@ -91,6 +98,10 @@ describe('private attempts of proofs', () => {
     Promise.resolve(costs.push(cost) > 0 ? { minimumNew: 1 } : undefined);
   /** Settings of the builders, if it is not only one with everything. */
   let builders: L1Builder[] | undefined;
+  /** Whether the node has a relayer that prepares exits. */
+  let hasPlanner: boolean;
+  /** Where the proofs without exits go. */
+  let route: Partial<ProofRouteConfig>;
 
   const startNode = async (overrides?: Partial<PrivateProofAttemptsDeps>) => {
     const getSyncedProvenCheckpoint = async () => {
@@ -102,7 +113,8 @@ describe('private attempts of proofs', () => {
       chain,
       builder,
       builders,
-      planner,
+      planner: hasPlanner ? planner : undefined,
+      route,
       keys,
       dataDirectory,
       relayVault,
@@ -224,6 +236,8 @@ describe('private attempts of proofs', () => {
     relayVault = undefined;
     costs = [];
     builders = undefined;
+    hasPlanner = true;
+    route = {};
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -397,6 +411,138 @@ describe('private attempts of proofs', () => {
       await expect(outcome).resolves.toEqual('published');
       expect(planner.planned).toEqual([]);
       expect(builder.requests).toEqual([]);
+    });
+  });
+
+  describe('of proofs without exits', () => {
+    let endpoint: FakePrivateEndpoint;
+
+    beforeEach(async () => {
+      hasPlanner = false;
+      endpoint = await FakePrivateEndpoint.start(async tx => {
+        await builder.mine(tx);
+      });
+    });
+
+    afterEach(() => endpoint.stop());
+
+    const routes: ['protect' | 'builders', string][] = [
+      ['protect', 'the private RPC'],
+      ['builders', 'the builders'],
+    ];
+
+    const useRoute = (type: 'protect' | 'builders') => {
+      const proverNodePrivateRpcUrl = type === 'protect' ? new SecretValue(endpoint.url) : undefined;
+      route = { proverNodeProofRoute: type, proverNodePrivateRpcUrl };
+    };
+
+    const countRequests = () => endpoint.requests.length + builder.requests.length;
+
+    /** Waits for the proof, which has to be the only transaction in what is sent. */
+    const waitForProof = async (): Promise<Hex> => {
+      await retryFastUntil(() => countRequests() > 0, 'the proof', 30);
+      expect(countRequests()).toEqual(1);
+      const transactions = [...endpoint.transactions, ...builder.bundles.flatMap(({ txs }) => txs)];
+      expect(transactions).toHaveLength(1);
+      return transactions[0];
+    };
+
+    it.each(routes)('publishes one through %s of a prover without a relayer', async type => {
+      useRoute(type);
+      endpoint.behavior = 'drops';
+      await startNode();
+      const { outcome } = await submit();
+      const proof = await waitForProof();
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      const target = (await client.getBlockNumber({ cacheTime: 0 })) + 1n;
+      const [offer] = type === 'protect' ? endpoint.requests[0].params : builder.bundles;
+      expect(BigInt('maxBlockNumber' in offer ? offer.maxBlockNumber : offer.blockNumber)).toEqual(target);
+      await expect(builder.mine(proof)).resolves.toEqual(['success']);
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
+      expect(countRequests()).toEqual(1);
+    });
+
+    it.each(routes)('replaces a mandatory one after a miss of %s', async type => {
+      useRoute(type);
+      endpoint.behavior = 'drops';
+      await startNode();
+      const { outcome } = await submit();
+      await waitForProof();
+      await expect(getPool(node!.accounts[0].getSenderAddress())).resolves.toEqual([]);
+      await mine();
+      expect(Number((await waitForOrdinary()).nonce)).toEqual(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(countRequests()).toEqual(1);
+    });
+
+    it('offers nothing after a restart with the ordinary route, and replaces what it offered before', async () => {
+      useRoute('protect');
+      endpoint.behavior = 'drops';
+      await startNode();
+      await submit();
+      await waitForProof();
+      route = {};
+      await restartNode();
+      expect(node!.attempts.getPending()).toHaveLength(1);
+      const { outcome } = await submit();
+      expect(Number((await waitForOrdinary()).nonce)).toEqual(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(countRequests()).toEqual(1);
+    });
+
+    it('makes no other attempt after a restart with another route', async () => {
+      useRoute('protect');
+      endpoint.behavior = 'drops';
+      await startNode();
+      await submit();
+      await waitForProof();
+      useRoute('builders');
+      await restartNode();
+      const { outcome } = await submit();
+      expect(Number((await waitForOrdinary()).nonce)).toEqual(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(countRequests()).toEqual(1);
+    });
+
+    it('sends one the ordinary way if there is not enough of the window left', async () => {
+      useRoute('protect');
+      await startNode();
+      const { outcome } = await submit(CHECKPOINTS, {
+        deadline: new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS / 5),
+      });
+      await waitForOrdinary();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(countRequests()).toEqual(0);
+    });
+
+    it('goes only to the private RPC if the relayer has no exit for it', async () => {
+      useRoute('protect');
+      hasPlanner = true;
+      planner.hasExit = false;
+      await startNode();
+      const { outcome } = await submit();
+      await expect(outcome).resolves.toEqual('published');
+      expect(planner.planned).toHaveLength(1);
+      expect(endpoint.requests).toHaveLength(1);
+      expect(builder.requests).toEqual([]);
+    });
+
+    it('goes only to the builders if the relayer has an exit for it', async () => {
+      useRoute('protect');
+      hasPlanner = true;
+      await startNode();
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      expect(bundle.txs).toHaveLength(2);
+      await builder.mineHonestly(bundle);
+      await expect(outcome).resolves.toEqual('published');
+      expect(endpoint.requests).toEqual([]);
     });
   });
 

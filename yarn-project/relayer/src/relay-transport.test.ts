@@ -1,11 +1,11 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
+import { FakePrivateEndpoint, type PrivateEndpointBehavior } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
 
 import { PrivateRelayTransport } from './relay-transport.js';
-import { FakePrivateEndpoint, type PrivateEndpointBehavior } from './test/fake_private_endpoint.js';
 
 describe('PrivateRelayTransport', () => {
   const serializedTransaction: Hex = `0x02${'ab'.repeat(300)}`;

@@ -11,6 +11,7 @@ import { foundry } from 'viem/chains';
 import { getProverNodeConfigFromEnv } from '../config.js';
 import { createPrivateProofAttempts } from '../private-attempts/factory.js';
 import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
+import { type ProofRouteConfig, resolveProofOffers } from '../private-attempts/proof-offers-config.js';
 import { ProofPublishingService } from '../proof-publishing-service.js';
 import { ProverPublisherFactory } from '../prover-publisher-factory.js';
 import type { RollupWithCheckpoints } from './rollup_with_checkpoints.js';
@@ -22,8 +23,10 @@ export type TestProofPublisherOptions = {
   builder: FakeBundleBuilder;
   /** Settings of all the builders. Defaults to only the one above, for everything. */
   builders?: L1Builder[];
-  /** Without it, there are no private attempts. */
+  /** Without it, proofs are only offered alone. */
   planner?: ExitPlanner;
+  /** Where the proofs without exits go. Defaults to the ordinary way. */
+  route?: Partial<ProofRouteConfig>;
   /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
   makesAttempts?: boolean;
   /** Keys of the accounts of the prover. */
@@ -52,6 +55,7 @@ export class TestProofPublisher {
     builder,
     builders = [builder.getSettings()],
     planner,
+    route,
     makesAttempts = true,
     keys,
     dataDirectory,
@@ -74,18 +78,21 @@ export class TestProofPublisher {
     });
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
-    const transport = createPrivateBundleTransport({
-      builders,
-      accounts: factory.getAccounts(),
-      l1ChainId: foundry.id,
-      l1RpcUrls: [rpcUrl],
-      dateProvider,
-    });
+    const l1Config = { l1ChainId: foundry.id, l1RpcUrls: [rpcUrl] };
+    const getAccounts = () => factory.getAccounts();
+    const offers = resolveProofOffers(
+      { ...l1Config, dataDirectory, l1Builders: builders, relayerProofBundlesMinWindowShare: 0.25, ...route },
+      {
+        getAccounts,
+        joint: createPrivateBundleTransport({ ...l1Config, builders, accounts: getAccounts(), dateProvider }),
+        dateProvider,
+      },
+    );
     const attempts = createPrivateProofAttempts(storeConfig, {
       client: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: foundry.id }),
       l1ChainId: foundry.id,
       rollup: chain.rollupAddress,
-      offers: makesAttempts ? { transport, minWindowShare: 0.25 } : undefined,
+      offers: makesAttempts ? offers : undefined,
       findAccount: address => factory.findAccountByAddress(address),
       getSubmissionWindowMs: () => Promise.resolve(TEST_SUBMISSION_WINDOW_MS),
       config: { ethereumSlotDuration: 12 },

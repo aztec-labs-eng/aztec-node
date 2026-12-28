@@ -85,7 +85,10 @@ export type PrivateProofRequest = {
 
 /** Where to offer proofs, and when. */
 export type ProofOffers = {
-  transport: PrivateTransport;
+  /** Takes proofs with exits. Unset if the node has no exits for them. */
+  joint?: PrivateTransport;
+  /** Takes proofs without exits. Unset if those go the ordinary way. */
+  alone?: PrivateTransport;
   /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
   minWindowShare: number;
 };
@@ -119,7 +122,7 @@ type Journals = {
 };
 
 /**
- * Offers proofs to private endpoints in bundles with an exit, at most once per obligation, and follows their
+ * Offers proofs to private endpoints, alone or in bundles with an exit, at most once per obligation, and follows their
  * transactions until the nonces are used for good. The publishing service decides when, and what to do after a miss.
  *
  * While the nonce of an attempt is free, its account replaces the private transaction with whatever it sends next. This
@@ -182,7 +185,7 @@ export class PrivateProofAttempts {
     this.journals = undefined;
   }
 
-  /** Sets who prepares the exits. Until then there are no attempts, but the earlier ones are followed. */
+  /** Sets who prepares the exits. Until then, proofs are only offered without them. */
   public setExitPlanner(planner: ExitPlanner): void {
     this.planner = planner;
   }
@@ -206,7 +209,9 @@ export class PrivateProofAttempts {
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
   public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
     const { epochNumber: epoch, deadline, discretionary } = submission;
-    if (!this.deps.offers || !this.journals || !this.planner || !this.head || !deadline || this.isAttempting) {
+    const { offers } = this.deps;
+    const hasTransport = offers?.alone !== undefined || this.getJointTransport() !== undefined;
+    if (!offers || !hasTransport || !this.journals || !this.head || !deadline || this.isAttempting) {
       return false;
     }
     const obligation = toObligation(submission);
@@ -219,13 +224,13 @@ export class PrivateProofAttempts {
     }
     const { ethereumSlotDuration } = this.deps.config;
     const attemptTimeMs = PLANNING_TIMEOUT_MS + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
-    const shareMs = discretionary ? 0 : this.deps.offers.minWindowShare * (await this.deps.getSubmissionWindowMs());
+    const shareMs = discretionary ? 0 : offers.minWindowShare * (await this.deps.getSubmissionWindowMs());
     return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
   }
 
   /**
-   * Offers a proof with an exit for the next L1 block, and waits until L1 shows what happened, or until the signal of
-   * the request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the
+   * Offers a proof for the next L1 block, with an exit if there is one, and waits until L1 shows what happened, or until
+   * the signal of the request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the
    * transaction can be mined.
    */
   public async attempt(request: PrivateProofRequest): Promise<PrivateProofResult> {
@@ -258,7 +263,6 @@ export class PrivateProofAttempts {
     if (!deadline || !offers) {
       return { type: 'not-sent', reason: offers ? 'its epoch has no known deadline' : 'new attempts are off' };
     }
-    const { transport } = offers;
 
     const prepared = await publisher.prepareEpochProof(submission);
     if (prepared === 'already-submitted') {
@@ -283,8 +287,12 @@ export class PrivateProofAttempts {
     }
 
     // Before anyone signs, so that nothing is signed that no endpoint can have.
-    const endpointIds = transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: size(data) });
-    if (endpointIds.length === 0) {
+    const { alone } = offers;
+    const joint = this.getJointTransport();
+    const shape = { type: 'proof' as const, dataBytes: size(data) };
+    const aloneIds = alone?.getEndpointsFor(shape) ?? [];
+    const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
+    if (aloneIds.length === 0 && jointIds.length === 0) {
       return { type: 'not-sent', reason: 'no endpoint can take it' };
     }
     const target = this.chooseTarget(await this.sync());
@@ -293,15 +301,20 @@ export class PrivateProofAttempts {
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const sender = l1TxUtils.getSenderAddress();
     const endArchiveRoot = publicInputs.endArchiveRoot;
-    const exits = await this.planExits(
-      { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
-      { id, endpointIds, target },
-      signal,
-    );
+    const exits =
+      jointIds.length > 0
+        ? await this.planExits(
+            { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
+            { id, endpointIds: jointIds, target },
+            signal,
+          )
+        : [];
     if (signal.aborted) {
       return { type: 'not-sent', reason: 'something else has to be sent first' };
     }
-    if (exits.length === 0) {
+    const transport = exits.length > 0 ? joint : alone;
+    const endpointIds = exits.length > 0 ? jointIds : aloneIds;
+    if (!transport || endpointIds.length === 0) {
       return { type: 'not-sent', reason: 'there is no exit for it' };
     }
 
@@ -404,6 +417,11 @@ export class PrivateProofAttempts {
       return { type: 'published', attemptId: id };
     }
     return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
+  }
+
+  /** Returns where proofs with exits go, or undefined while nobody prepares any. */
+  private getJointTransport(): PrivateTransport | undefined {
+    return this.planner && this.deps.offers?.joint;
   }
 
   /** Returns the exits of the planner, or none if it fails, takes too long, or nobody waits for it any more. */

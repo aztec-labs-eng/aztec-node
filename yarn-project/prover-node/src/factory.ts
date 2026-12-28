@@ -52,8 +52,8 @@ export type ProverNodeDeps = {
   keyStoreManager?: KeystoreManager;
   /** AVM execution backend (simulator pool + CDB server) for public simulation. */
   avmSimulator: AvmSimulator;
-  /** How to offer the proofs to a builder first. Without it, they are only sent the ordinary way. */
-  proofBundles?: ProofOffers;
+  /** How to offer the proofs to private endpoints first. Without it, they are only sent the ordinary way. */
+  proofOffers?: ProofOffers;
 };
 
 /** Creates a new prover node subsystem given a config and dependencies */
@@ -155,6 +155,9 @@ export async function createProverNode(
     txGatheringMaxParallelRequestsPerNode: config.txGatheringMaxParallelRequestsPerNode,
     proofSubmissionTargetAddress: config.proofSubmissionTargetAddress,
     relayProofForwarderAddress: config.relayProofForwarderAddress,
+    proverNodeProofRoute: config.proverNodeProofRoute,
+    proverNodePrivateRpcUrl: config.proverNodePrivateRpcUrl,
+    proverNodePrivateRpcFast: config.proverNodePrivateRpcFast,
   } satisfies Record<keyof SpecificProverNodeConfig, unknown> & SpecificProverNodeConfig;
 
   const proverNodeConfig = {
@@ -173,7 +176,7 @@ export async function createProverNode(
       client: publicClient,
       l1ChainId: config.l1ChainId,
       rollup: config.rollupAddress,
-      offers: deps.proofBundles,
+      offers: deps.proofOffers,
       findAccount: address => publisherFactory.findAccountByAddress(address),
       getSubmissionWindowMs: async () => {
         const { proofSubmissionEpochs, epochDuration, slotDuration } = await archiver.getL1Constants();

@@ -18,7 +18,7 @@ import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
-import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
+import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
 import { type PendingTxSource, type RelayerService, createRelayer, resolveRelayerSettings } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
@@ -164,6 +164,13 @@ export async function createAztecNodeService(
 
   // Fails on settings that the operator has to fix. Later problems of the relayer do not affect the rest of the node.
   const relayerSettings = resolveRelayerSettings(config, keyStoreManager);
+  const proofOffers = config.enableProverNode
+    ? resolveProofOffers(config, {
+        getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],
+        joint: relayerSettings?.proofBundles?.transport,
+        dateProvider,
+      })
+    : undefined;
 
   await keyStoreManager?.validateSigners();
 
@@ -730,7 +737,7 @@ export async function createAztecNodeService(
         blobClient,
         keyStoreManager,
         avmSimulator,
-        proofBundles: relayerSettings?.proofBundles,
+        proofOffers,
       });
 
       if (!options.dontStartProverNode) {

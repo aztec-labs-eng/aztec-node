@@ -112,12 +112,7 @@ export function resolveRelayerSettings(
     isProving: config.enableProverNode ?? false,
   });
   const screening = resolveRelayScreeningConfig(config);
-  const otherAccounts = getOtherRoles(keyStoreManager!).flatMap(({ accounts }) => accounts);
-  const proofBundles = resolveProofBundlesConfig(
-    config,
-    [...accounts.publishers, ...otherAccounts],
-    screening !== undefined,
-  );
+  const proofBundles = resolveProofBundlesConfig(config, keyStoreManager!.getAllAddresses(), screening !== undefined);
   return { ...accounts, worker, sender, maxInFlightWei, screening, lookups, settlement, partialProofs, proofBundles };
 }
 

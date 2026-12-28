@@ -1,10 +1,13 @@
 import type { ACVMConfig, BBConfig } from '@aztec-labs/bb-prover/config';
 import {
   type ConfigMappingsType,
+  type SecretValue,
   booleanConfigHelper,
+  enumConfigHelper,
   getConfigFromMappings,
   numberConfigHelper,
   pickConfigMappings,
+  secretStringConfigHelper,
 } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type KeyStoreConfig, keyStoreConfigMappings } from '@aztec-labs/node-keystore/config';
@@ -38,6 +41,11 @@ export type ProverNodeConfig = ProverClientUserConfig &
   SpecificProverNodeConfig &
   Pick<SharedNodeConfig, 'web3SignerUrl'>;
 
+const PROOF_ROUTES = ['ordinary', 'protect', 'builders'] as const;
+
+/** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
+export type ProofRoute = (typeof PROOF_ROUTES)[number];
+
 export type SpecificProverNodeConfig = {
   proverNodeMaxPendingJobs: number;
   proverNodePollingIntervalMs: number;
@@ -53,6 +61,10 @@ export type SpecificProverNodeConfig = {
   txGatheringMaxParallelRequestsPerNode: number;
   proofSubmissionTargetAddress?: EthAddress;
   relayProofForwarderAddress?: EthAddress;
+  proverNodeProofRoute?: ProofRoute;
+  /** Can hold credentials. */
+  proverNodePrivateRpcUrl?: SecretValue<string>;
+  proverNodePrivateRpcFast?: boolean;
 };
 
 export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
@@ -138,6 +150,28 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'which wraps the transactions of a sequencer in tests.',
     parseEnv: (val: string) => EthAddress.fromString(val),
     defaultValue: undefined,
+  },
+  proverNodeProofRoute: {
+    env: 'PROVER_NODE_PROOF_ROUTE',
+    description:
+      "How to send the proofs that go without exits: 'ordinary' for through the L1 RPC of the node, 'protect' for first " +
+      "to PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for first to the L1 builders with the proof use. Does not change " +
+      'the contract that they go to. Proofs with exits are set up with RELAYER_PROOF_BUNDLES_ENABLED.',
+    ...enumConfigHelper<ProofRoute>([...PROOF_ROUTES], 'ordinary'),
+  },
+  proverNodePrivateRpcUrl: {
+    env: 'PROVER_NODE_PRIVATE_RPC_URL',
+    description:
+      "URL of an endpoint with the API of Flashbots Protect. Required if PROVER_NODE_PROOF_ROUTE is 'protect', and only " +
+      'valid then.',
+    ...secretStringConfigHelper(),
+  },
+  proverNodePrivateRpcFast: {
+    env: 'PROVER_NODE_PRIVATE_RPC_FAST',
+    description:
+      'Whether to ask PROVER_NODE_PRIVATE_RPC_URL for the fast mode of Flashbots Protect, which shares each proof with ' +
+      'all registered builders and with searchers in secure enclaves.',
+    ...booleanConfigHelper(false),
   },
 };
 

@@ -456,15 +456,13 @@ describe('relayer configuration', () => {
     });
 
     it('go to the builders that can have them', () => {
-      const { transport, minWindowShare } = resolve({
+      const { transport } = resolve({
         ...enabled,
         l1Builders: [
           makeBuilder(),
           { ...makeBuilder({ url: 'https://other.example', uses: ['proof', 'exit'] }), id: 'B' },
         ],
-        relayerProofBundlesMinWindowShare: 0.5,
       }).proofBundles!;
-      expect(minWindowShare).toEqual(0.5);
       expect(transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: 1 })).toEqual(['A']);
     });
 
@@ -474,8 +472,6 @@ describe('relayer configuration', () => {
       ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
       ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
       ['no builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],
-      ['more than the whole window', { relayerProofBundlesMinWindowShare: 1.1 }, /MIN_WINDOW_SHARE/],
-      ['a share that is not a number', { relayerProofBundlesMinWindowShare: NaN }, /MIN_WINDOW_SHARE/],
       ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
       ['the L1 RPC', { l1Builders: [makeBuilder({ url: 'http://l1-node:8545/secret-path' })] }, /L1_BUILDER_A_URL/],
       [
