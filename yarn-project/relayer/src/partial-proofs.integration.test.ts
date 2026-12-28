@@ -35,9 +35,9 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     prover = network.addParty('prover');
     proverNode = new TestProverJobs(network.chain);
     const { baseFeePerGas } = await network.l1.publicClient.getBlock();
-    proverNode.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: false };
+    proverNode.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: true };
     alice = await network.addOperator('alice', {
-      settlement: { proverIds: [prover], recordProofs: true },
+      settlement: { proverIds: [prover] },
       provingJobs: proverNode,
       partialProofs: {
         prover: proverNode,
@@ -69,7 +69,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     return sumBigint(receipts.map(receipt => receipt?.gasUsed ?? 0n));
   };
 
-  it('asks for a proof of two requests, records it and collects its tips, and then drops another that stops paying', async () => {
+  it('asks for a proof of two requests, collects its tips, and then drops another that stops paying', async () => {
     const requests = [await addTip(), await addTip()];
     await network.act();
     expect(proverNode.requests).toHaveLength(1);
@@ -78,7 +78,9 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     proverNode.update(proverNode.requests[0].jobId, 'publishing-proof');
     await expect(approve()).resolves.toBe(true);
     await expect(approve({ gasLimit: 10n ** 12n })).resolves.toBe(false);
-    await network.prove(prover);
+    // The forwarder may not work any more by the time that the prover signs.
+    await expect(approve({ recordsProof: false })).resolves.toBe(false);
+    await network.proveWithForwarder(prover);
     proverNode.end(proverNode.requests[0].jobId);
     for (const request of requests) {
       await network.mineUntil(() => network.isSettled(request), 'the settlement');
@@ -89,8 +91,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await expect(network.getBalances()).resolves.toEqual(balances);
 
     // What the relayer paid for that is not more than what it had counted.
-    await expect(alice.getActions()).resolves.toEqual(['recordProvenCheckpoint', 'settle', 'collect']);
-    expect(await getGasUsed('recordProvenCheckpoint')).toBeLessThanOrEqual(VAULT_GAS.record.most);
+    await expect(alice.getActions()).resolves.toEqual(['settle', 'collect']);
     expect(await getGasUsed('settle')).toBeLessThanOrEqual(2n * VAULT_GAS.settle.marginal);
     expect(await getGasUsed('collect')).toBeLessThanOrEqual(VAULT_GAS.collect.most);
     expect(proverNode.requests).toHaveLength(1);
@@ -105,6 +106,6 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     expect(proverNode.requests[1].isReleased).toBe(false);
     await network.act();
     expect(proverNode.requests[1].isReleased).toBe(true);
-    await expect(alice.getActions()).resolves.toHaveLength(3);
+    await expect(alice.getActions()).resolves.toHaveLength(2);
   });
 });

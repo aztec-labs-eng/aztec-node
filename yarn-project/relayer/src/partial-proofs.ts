@@ -28,7 +28,7 @@ import type { RelayRequestChanges } from './request-store.js';
 
 /** Short enough to see each L1 block. */
 const DEFAULT_POLL_INTERVAL_MS = 4000;
-/** Time for a transaction with a proof to land, and for another one to record it. */
+/** Time for a transaction with a proof to land. */
 const LANDING_TIME_S = 60n;
 /**
  * A proof only starts if it would still pay with a transaction that costs this much more, in hundredths. The base fee can
@@ -117,6 +117,7 @@ export class PartialProofs implements RelayerComponent {
   private seen: PartialProofsL1State | undefined;
   private waitUntilMs = 0;
   private hasWarnedAccounts = false;
+  private hasWarnedRoute = false;
   private lastError: string | undefined;
 
   constructor(private readonly deps: PartialProofsDeps) {
@@ -231,6 +232,11 @@ export class PartialProofs implements RelayerComponent {
       return;
     }
     this.hasWarnedAccounts = false;
+    if (!submission.recordsProof) {
+      this.warnRoute();
+      return;
+    }
+    this.hasWarnedRoute = false;
 
     const checkpoints = await blockSource.getCheckpointsData({ epoch });
     const last = checkpoints.at(-1)?.checkpointNumber ?? provenTip;
@@ -417,6 +423,17 @@ export class PartialProofs implements RelayerComponent {
       this.log.warn(
         'Latency tips could pay for a proof of part of an epoch, but the prover has no publisher account to spare. It ' +
           'needs another one that is free and has enough ETH for a proof',
+      );
+    }
+  }
+
+  /** Tells the operator that these proofs would not win any tip, once until they would. */
+  private warnRoute(): void {
+    if (!this.hasWarnedRoute) {
+      this.hasWarnedRoute = true;
+      this.log.warn(
+        'Latency tips could pay for a proof of part of an epoch, but the prover does not send proofs through a proof ' +
+          'forwarder that it could check, so the relay vault would not know about them. The log of the prover says why',
       );
     }
   }

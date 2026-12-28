@@ -537,7 +537,7 @@ export class TestOperator {
             executionAuthorityIds,
             provingJobs,
             prover: partial.prover,
-            pricer: new ProofPricer({ proverId: partial.config.proverId, recordProofs, maxGasPrice, pool }),
+            pricer: new ProofPricer({ proverId: partial.config.proverId, maxGasPrice, pool }),
             blockSource: chain,
             getL1State,
             config: partial.config,

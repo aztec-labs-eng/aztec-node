@@ -152,13 +152,13 @@ describeWithAnvil('operators with a list of apps', () => {
     const prover = network.addParty('prover');
     const jobs = new TestProverJobs(network.chain);
     const { baseFeePerGas } = await network.l1.publicClient.getBlock();
-    jobs.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: false };
+    jobs.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: true };
     const tipApps = AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', [listed]);
     const config = { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: tipApps };
     await network.addOperator('alice', {
       ...options,
       allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [network.app]),
-      settlement: { proverIds: [prover], recordProofs: true },
+      settlement: { proverIds: [prover] },
       provingJobs: jobs,
       partialProofs: { prover: jobs, config },
     });
@@ -176,7 +176,7 @@ describeWithAnvil('operators with a list of apps', () => {
     jobs.update(jobs.requests[0].jobId, 'publishing-proof');
     await expect(jobs.requests[0].approveCost(jobs.cost)).resolves.toBe(true);
 
-    await network.prove(prover);
+    await network.proveWithForwarder(prover);
     jobs.end(jobs.requests[0].jobId);
     for (const request of [uncounted, counted]) {
       await network.mineUntil(() => network.isSettled(request), 'the settlement');

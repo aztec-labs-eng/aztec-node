@@ -28,15 +28,14 @@ describe('ProofPricer', () => {
 
   const price = (
     tips: [checkpoint: number, amount: bigint, isExecuted?: boolean][],
-    { provenTip = 2, recordProofs = false, cost = submission, maxFeePerGas = 100n * GWEI } = {},
+    { provenTip = 2, cost = submission } = {},
   ) => {
     const pricer = new ProofPricer({
       proverId,
-      recordProofs,
       maxGasPrice: 10n * GWEI,
       pool: {
         getFeeMarket: () =>
-          Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas }),
+          Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas: 100n * GWEI }),
       },
     });
     const state: ProofPricingState = {
@@ -95,27 +94,12 @@ describe('ProofPricer', () => {
     expect(summarize((await price([[3, 10n, true]])).offers)).toEqual([{ toCheckpoint: 3, income: 9n, tips: 1 }]);
   });
 
-  it('counts the record if the transaction with the proof does not make it', async () => {
-    const [recorded] = (await price([[3, TIP]], { recordProofs: true })).offers;
+  it('counts nothing if the transaction with the proof does not record it', async () => {
     const cost = { ...submission, recordsProof: false };
-    const [apart] = (await price([[3, TIP]], { recordProofs: true, cost })).offers;
-    expect(apart.cost - recorded.cost).toBe(VAULT_GAS.record.most * 3n * GWEI);
-  });
-
-  it('counts nothing if nobody records the proof', async () => {
-    const cost = { ...submission, recordsProof: false };
-    expect((await price([[3, TIP]], { cost })).offers).toEqual([]);
-    // The relayer does not record proofs at this price, and a record cannot wait.
-    baseFee = 10n * GWEI;
-    expect((await price([[3, TIP]], { cost, recordProofs: true })).offers).toEqual([]);
+    const { offers, getOffer } = await price([[3, TIP]], { cost });
+    expect(offers).toEqual([]);
+    expect(getOffer(CheckpointNumber(3))).toMatchObject({ income: 0n, tips: [] });
     expect((await price([[3, TIP]])).offers).toHaveLength(1);
-  });
-
-  it('counts nothing if a record would cost more per gas than any transaction can', async () => {
-    const cost = { ...submission, recordsProof: false };
-    const limits = { cost, recordProofs: true };
-    expect((await price([[3, TIP]], { ...limits, maxFeePerGas: 3n * GWEI })).offers).toHaveLength(1);
-    expect((await price([[3, TIP]], { ...limits, maxFeePerGas: 2n * GWEI })).offers).toEqual([]);
   });
 
   it('settles at the highest price that the relayer accepts if gas costs more now', async () => {

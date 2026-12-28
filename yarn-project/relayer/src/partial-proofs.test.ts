@@ -73,7 +73,6 @@ describe('PartialProofs', () => {
         prover,
         pricer: new ProofPricer({
           proverId,
-          recordProofs: false,
           maxGasPrice: 1000n * GWEI,
           pool: {
             getFeeMarket: () =>
@@ -234,6 +233,18 @@ describe('PartialProofs', () => {
       expect(getAsked()).toEqual([3]);
     });
 
+    it('nothing while the prover sends proofs straight to the rollup', async () => {
+      const { cost } = prover;
+      prover.cost = { ...cost!, recordsProof: false };
+      addTip(3, 100n * ETH);
+      await mine(2);
+      expect(getAsked()).toEqual([]);
+      // Its forwarder can be used now.
+      prover.cost = cost;
+      await mine();
+      expect(getAsked()).toEqual([3]);
+    });
+
     it('nothing if the checkpoint of the node is not the one on L1', async () => {
       addTip(3, ETH);
       chain.checkpointedBlock = 2;
@@ -253,6 +264,13 @@ describe('PartialProofs', () => {
 
     it('at once if the request goes away', async () => {
       removeTip(tip);
+      await mine();
+      expect(getWanted()).toEqual([]);
+      expect(await getEnded()).toEqual({ tips: 1 });
+    });
+
+    it('at once if the prover can only send it straight to the rollup now', async () => {
+      prover.cost = { ...prover.cost!, recordsProof: false };
       await mine();
       expect(getWanted()).toEqual([]);
       expect(await getEnded()).toEqual({ tips: 1 });

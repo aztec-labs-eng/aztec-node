@@ -38,6 +38,7 @@ import { type FakeAppServer, createTestConnector } from './fake_app_server.js';
 import { TestL2Chain } from './l2_chain.js';
 import { TestOperator, type TestOperatorOptions } from './operator.js';
 import { TestOxideChain } from './oxide_deployment.js';
+import { deployRecordingForwarder, encodeProofSubmission } from './proof_forwarder.js';
 import { type RelayL1, deployRelayTarget, getTokens, setArchiveRoot, setVaultFunds, startRelayL1 } from './relay_l1.js';
 import { makeExecutionPayload, makeRelayCore } from './requests.js';
 
@@ -174,6 +175,8 @@ export class TestRelayNetwork {
   private readonly parties = new Map<string, EthAddress>();
   private readonly apps = new Map<string, AztecAddress>();
   private readonly rollup: RollupContract;
+  /** Submits proofs and records them in the vault. Deployed once a test needs it. */
+  private forwarder: EthAddress | undefined;
   /** The app of the requests that do not name one. */
   public readonly app: AztecAddress;
 
@@ -385,6 +388,16 @@ export class TestRelayNetwork {
     await this.chain.proveAs(prover, this.l1.rollupCheatCodes, this.rollup);
     this.blockSource.setProvenBlockNumber(this.chain.length);
     await this.replaceArchive(archive);
+  }
+
+  /** Proves all the L2 blocks with a transaction that also records the proof in the vault. */
+  public async proveWithForwarder(prover: EthAddress): Promise<void> {
+    this.forwarder ??= await deployRecordingForwarder(this.l1);
+    await this.proveInNextBlock(prover);
+    const data = encodeProofSubmission(CheckpointNumber(this.chain.length));
+    if (!(await this.sendFromOthers(this.forwarder, data))) {
+      throw new Error('The transaction with the proof failed');
+    }
   }
 
   /** Proves a later epoch, after which nobody can tell the vault that the L2 blocks here are proven. */

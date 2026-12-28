@@ -1,4 +1,4 @@
-import { maxBigint, minBigint, sumBigint } from '@aztec-labs/foundation/bigint';
+import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -52,9 +52,7 @@ export type ProofPricingState = Pick<
 export type ProofPricerDeps = {
   /** ID of the prover that makes the proofs. */
   proverId: EthAddress;
-  /** Whether the relayer records proofs in the vault. */
-  recordProofs: boolean;
-  /** Most that the relayer pays per gas to settle, collect and record proofs, in wei. */
+  /** Most that the relayer pays per gas to settle and collect, in wei. */
   maxGasPrice: bigint;
   pool: Pick<RelayPublisherPool, 'getFeeMarket'>;
 };
@@ -70,7 +68,7 @@ export class ProofPricer {
   /**
    * @param tips - The tips whose deadline leaves enough time for the proof.
    * @param provenTip - Last checkpoint that will be proven before, whose tips others win or are won already.
-   * @param submission - What the transaction with the proof can cost.
+   * @param submission - What the transaction with the proof can cost. No tip counts unless it also records the proof.
    */
   public async price(
     tips: LatencyTip[],
@@ -78,14 +76,11 @@ export class ProofPricer {
     submission: ProofSubmissionCost,
     state: ProofPricingState,
   ): Promise<ProofPrices> {
-    const { recordProofs, maxGasPrice, pool } = this.deps;
+    const { maxGasPrice, pool } = this.deps;
     const market = await pool.getFeeMarket();
-    const { fees, maxFeePerGas } = market;
     const { baseFee } = state.nextBlock;
-    const gasPrice = baseFee + fees.maxPriorityFeePerGas;
-    // A record cannot wait, so without it the vault never knows about the proof.
-    const isRecorded = submission.recordsProof || (recordProofs && gasPrice <= minBigint(maxGasPrice, maxFeePerGas));
-    const collectible = isRecorded
+    // The vault only pays a tip if it learns of the proof in time, and nothing else is sure to tell it.
+    const collectible = submission.recordsProof
       ? await this.findCollectible(
           tips.filter(({ checkpoint }) => checkpoint > provenTip),
           estimateSettlementCost(market, baseFee, maxGasPrice).cost,
@@ -95,7 +90,6 @@ export class ProofPricer {
 
     const fixedCost =
       submission.gasLimit * submission.maxFeePerGas +
-      (submission.recordsProof ? 0n : VAULT_GAS.record.most * gasPrice) +
       VAULT_GAS.collect.most * computeSettlementGasPrice(market, baseFee, maxGasPrice);
     const getOffer = (toCheckpoint: CheckpointNumber): ProofOffer => {
       const won = collectible.filter(({ checkpoint }) => checkpoint <= toCheckpoint);

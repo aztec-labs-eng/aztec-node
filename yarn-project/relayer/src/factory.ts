@@ -351,12 +351,7 @@ export function createRelayer(
           executionAuthorityIds: screening ? [] : executionAuthorityIds,
           provingJobs,
           prover,
-          pricer: new ProofPricer({
-            proverId: settings.partialProofs.proverId,
-            recordProofs,
-            maxGasPrice,
-            pool: publisherPool,
-          }),
+          pricer: new ProofPricer({ proverId: settings.partialProofs.proverId, maxGasPrice, pool: publisherPool }),
           blockSource,
           getL1State,
           config: settings.partialProofs,
