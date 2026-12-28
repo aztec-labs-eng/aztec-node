@@ -162,8 +162,9 @@ impl MessageDelivery {
     /// ## Guarantees
     ///
     /// The message will be stored on-chain in a private log, as part of the transaction's effects, and will be
-    /// retrievable in the future without requiring any backups. The recipient is guaranteed to find the message and
-    /// decrypt it, and the sender cannot alter its contents. No third party can make the delivery fail.
+    /// retrievable in the future without requiring any backups. If the recipient's address is valid, they are
+    /// guaranteed to find the message and decrypt it. If it is invalid, the delivery still succeeds, but nobody can
+    /// find the message. The sender cannot alter its contents, and no third party can make the delivery fail.
     ///
     /// ## Concurrent Deliveries
     ///

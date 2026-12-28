@@ -320,6 +320,7 @@ export class LogService {
       case MessagingSecretKind.HANDSHAKE:
       case MessagingSecretKind.HYBRID:
       case MessagingSecretKind.ECDH:
+      case MessagingSecretKind.INVALID_RECIPIENT:
         throw new Error(`PXE does not derive or store messaging secrets of kind ${MessagingSecretKind[kind]}`);
       default: {
         const _exhaustive: never = kind;

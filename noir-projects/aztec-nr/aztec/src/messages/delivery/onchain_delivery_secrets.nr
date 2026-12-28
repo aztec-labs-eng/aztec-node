@@ -205,11 +205,7 @@ impl OnchainDeliverySecrets {
         } else if self.kind == OnchainDeliverySecretsKind::arbitrary_secret() {
             MessagingSecretKind::arbitrary_secret()
         } else if self.kind == OnchainDeliverySecretsKind::invalid_recipient() {
-            // Nothing constrains this pre messaging secret, so the sender can pick any value. With a kind that
-            // supports constrained delivery, such as the handshake kind, they could pick another sender's pre
-            // messaging secret, and emit the tags of that sender's constrained messages. No constrained message to a
-            // valid recipient has an arbitrary secret, so with this kind, no value they pick yields one of those tags.
-            MessagingSecretKind::arbitrary_secret()
+            MessagingSecretKind::invalid_recipient()
         } else if self.kind.is_handshake() {
             MessagingSecretKind::handshake()
         } else {

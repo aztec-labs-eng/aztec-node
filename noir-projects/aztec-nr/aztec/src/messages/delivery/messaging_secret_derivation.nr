@@ -63,7 +63,7 @@ pub(crate) global DOM_SEP__MESSAGING_SECRET: u32 = 569875836;
 
 /// A kind of messaging secret.
 ///
-/// There is one for each derivation of pre messaging secrets.
+/// There is one for each derivation of pre messaging secrets, plus [`MessagingSecretKind::invalid_recipient`].
 #[derive(Eq, Serialize)]
 pub(crate) struct MessagingSecretKind {
     inner: u8,
@@ -101,6 +101,14 @@ impl MessagingSecretKind {
     /// Derived from an ECDH shared secret.
     pub(crate) fn ecdh() -> Self {
         Self { inner: 7 }
+    }
+
+    /// The random secret of a message to an invalid recipient.
+    ///
+    /// The sender chooses it freely, so no message to a valid recipient shares its kind: whatever value they choose,
+    /// it yields none of those messages' tags.
+    pub(crate) fn invalid_recipient() -> Self {
+        Self { inner: 8 }
     }
 }
 

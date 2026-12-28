@@ -526,7 +526,7 @@ mod test {
                 assert_eq(
                     resolve_and_derive_log_tag(context, mode, INVALID_RECIPIENT, derivation),
                     tag_from_secret_and_index(
-                        compute_messaging_secret(MessagingSecretKind::arbitrary_secret(), random_secret),
+                        compute_messaging_secret(MessagingSecretKind::invalid_recipient(), random_secret),
                         0,
                         mode,
                     ),
@@ -561,7 +561,7 @@ mod test {
                         INVALID_RECIPIENT_DERIVATIONS[i],
                     ),
                     tag_from_secret_and_index(
-                        compute_messaging_secret(MessagingSecretKind::arbitrary_secret(), random_secret),
+                        compute_messaging_secret(MessagingSecretKind::invalid_recipient(), random_secret),
                         0,
                         mode,
                     ),
