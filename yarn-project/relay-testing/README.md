@@ -2,7 +2,7 @@
 
 What it takes to test relayers on a live network: L1 and L2 contracts that make real relay requests, and a server that resolves their arguments. Not for production.
 
-The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/relay/testing), `relay_scenario_app_contract` and `relay_test_bridge_contract`. This package computes their addresses, builds the same requests that they make, and has the server. **It sends no transactions**, so whoever uses it can save what it is going to do first.
+The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/relay/testing), `relay_scenario_app_contract` and `relay_test_bridge_contract`. This package computes their addresses, builds the same requests that they make, and has the server. Only `live` sends transactions: it sets up the contracts, makes requests, and reports what became of them. `aztec relay-test` and the tests in `end-to-end/src/spartan/relayer` use it.
 
 | Module | What it does |
 |---|---|
@@ -12,10 +12,11 @@ The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/r
 | `scenarios` | The scenarios of the server, and the URLs that select them |
 | `answers` | Computes the answer that the L1 contracts expect for a question |
 | `server` | The server. It is only in `@aztec-labs/relay-testing/server` |
+| `live` | What runs a test on a live network. It is only in `@aztec-labs/relay-testing/live` |
 
 ## Setup
 
-All the addresses are known before the first transaction, and anyone can deploy the contracts without getting any power over them. After a failure, compute them again with the same parameters and continue.
+`setUpLiveTest` does all of this. All the addresses are known before the first transaction, and anyone can deploy the contracts without getting any power over them. After a failure, compute them again with the same parameters and continue.
 
 1. Deploy the L1 contracts of `computeL1Fixtures` through the deterministic deployment proxy, and the L2 ones of `computeL2TokenFixtures` and `computeScenarioApp` with `universalDeploy`. There is one app per scenario, so that an operator can choose with `RELAYER_ALLOWED_APPS` which ones to execute.
 2. As the first admin of the token, call `set_minter(bridge, true)`, `set_minter(admin, false)` and `set_admin(bridge)`. Then nobody can mint without a deposit on L1.
@@ -28,6 +29,51 @@ All the addresses are known before the first transaction, and anyone can deploy 
 - Only the operator can deposit for a sweep, because the ID of a run is public on L2 before its deposit, and a run works once.
 - Only the operator can claim deposits on L2, so the secret of their messages is public, and the portal always uses the same one.
 - An exit needs the authorization of the operator for the bridge to burn the tokens, with the salt of the request as its nonce.
+
+## Live tests
+
+`aztec relay-test --help` lists the commands. `aztec --help` does not, since they are only for whoever operates the tests.
+
+| Command | What it does |
+|---|---|
+| `setup` | Deploys the contracts, reads back what they were set to, and only then deposits for the apps |
+| `run <scenario>` | Makes a request, follows it until the vault settles it, and saves a report |
+| `status <id>`, `balances`, `report` | Only read, also while another command runs |
+| `withdraw` | Takes the AZTEC of the apps back to L1 |
+| `collect` | Makes a relayer collect all that it is owed, for an operator that is about to stop it |
+
+They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory, and there is none for the Fee Juice of the L2 account.
+
+### The L2 account
+
+It has to be deployed and have Fee Juice before the setup. `aztec-wallet create-account` creates it. **The address depends on the type of the account and not only on its key**, so the commands take the address that `aztec-wallet` printed in `--account`, and stop if their own is another one. They never bridge Fee Juice.
+
+### The journal
+
+The directory of a test has everything that it did and is about to do. Each transaction is there, signed, before it is sent, and so is each request with its ID. After any failure, **run the same command again with the same directory**:
+
+- What the chain has already is not sent again.
+- A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted or another transaction used its nonce, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node refuses it and knows nothing of it.
+- A run keeps the terms and the ID of its request. Other terms need another run.
+
+Only one process can send with a directory at a time, and nothing else can use the L1 account meanwhile. It has no keys, but do not lose it or share it: the relay requests that it has are the only record of what to get back.
+
+### Reports
+
+There is a JSON file for each run in `reports`, whose format is `runReportSchema`. It comes from what both chains say. The logs of the operators, with `report --operator-logs`, only add when a proof started and what happened with each bundle.
+
+- `problems` is empty unless something happened that never should, such as two executions or a payment to the wrong account.
+- If another prover has the first proof, `provenBy` is `somebody else` and the tip goes to it. That is right, and it is not a success of the operator.
+- If somebody else makes the call before the relayer, `execution` is `done-by-somebody-else`, and the request then expires.
+- **A proof and an exit in the same block do not show that a bundle worked**, so `bundle` is `unknown` without the logs of the operator that made it.
+
+### Spartan
+
+```bash
+spartan/bootstrap.sh single_test relayers-sepolia relayer/calls.test.ts
+```
+
+`end-to-end/src/spartan/relayer/config.ts` lists the variables that they need. They use the directory of `aztec relay-test setup`, never run on L1 mainnet, and are in no list of tests. Run `refusals` first. `restart` asks a person to restart a node, and waits.
 
 ## The server
 
