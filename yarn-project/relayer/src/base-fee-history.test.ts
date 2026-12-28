@@ -64,11 +64,11 @@ describe('BaseFeeHistory', () => {
     const results = await Promise.all([history.getLowBaseFee(), history.getLowBaseFee()]);
     expect(results).toEqual([5n, 5n]);
     chain = [9n];
-    dateProvider.advanceTimeMs(3 * MINUTE_MS);
+    dateProvider.advanceTimeMs(2 * MINUTE_MS);
     await expect(history.getLowBaseFee()).resolves.toBe(5n);
     expect(history.peekLowBaseFee()).toBe(5n);
     expect(requests).toHaveLength(1);
-    dateProvider.advanceTimeMs(2 * MINUTE_MS);
+    dateProvider.advanceTimeMs(3 * MINUTE_MS);
     await expect(history.getLowBaseFee()).resolves.toBe(9n);
     expect(requests).toHaveLength(2);
   });
@@ -113,6 +113,23 @@ describe('BaseFeeHistory', () => {
     answer = result => result;
     dateProvider.advanceTimeMs(10_000);
     await expect(history.getLowBaseFee()).resolves.toBe(5n);
+  });
+
+  it('always has a sample if a single read fails', async () => {
+    chain = [5n];
+    await history.getLowBaseFee();
+    chain = [9n];
+    answer = () => {
+      answer = result => result;
+      return Promise.reject(new Error('down'));
+    };
+    // Asks once per L1 block, as the relayer does.
+    for (let i = 0; i < 40; i++) {
+      dateProvider.advanceTimeMs(12_000);
+      expect(history.peekLowBaseFee()).toBeDefined();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    expect(history.peekLowBaseFee()).toBe(9n);
   });
 
   it('keeps a sample that is still good if the next one fails, but not for longer', async () => {

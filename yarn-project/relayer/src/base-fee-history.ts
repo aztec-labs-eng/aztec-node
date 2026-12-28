@@ -11,9 +11,9 @@ const BLOCKS_PER_REQUEST = 1024n;
 const MAX_REQUESTS = 7;
 const LOW_PERCENTILE = 10;
 
-/** How long a sample is good for. A new one is read a bit earlier, so that nobody has to wait for it. */
+/** How long a sample is good for. A new one is read earlier, with time for another try if that fails. */
 const MAX_AGE_MS = 5 * 60_000;
-const REFRESH_AGE_MS = 4 * 60_000;
+const REFRESH_AGE_MS = 3 * 60_000;
 /** How long to wait after a read that fails. */
 const RETRY_MS = 60_000;
 
