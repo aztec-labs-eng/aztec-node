@@ -339,11 +339,12 @@ export class SettlementWorker implements RelayerComponent {
     let hasRestored = false;
     if (manual?.isReady) {
       await run('read again the L2 blocks of latency tips', async () => {
-        const found = await settlements.restoreDeferred(signal);
-        if (found) {
-          manual.addToScope(found, this.deps.dateProvider.now());
+        const { isAnyRead, toSettle } = await settlements.restoreDeferred(signal);
+        manual.addToScope(toSettle);
+        if (isAnyRead) {
+          manual.recordProgress(this.deps.dateProvider.now());
         }
-        return (hasRestored = found !== undefined);
+        return (hasRestored = isAnyRead);
       });
     }
     let hasMoreToSettle = false;
@@ -352,8 +353,8 @@ export class SettlementWorker implements RelayerComponent {
       async () => (hasMoreToSettle = await this.settle(state, getFinalState)),
     );
     // The settlements of a collection add to the balances, so it waits for them, but not for those that fail.
-    const hasToWait = hasRestored || hasMoreToSettle || (manual && this.getManualCandidates(manual).length > 0);
-    if (!(manual && canSettle && hasToWait)) {
+    const hasToWait = hasMoreToCheck || hasRestored || hasMoreToSettle;
+    if (!(manual && canSettle && (hasToWait || this.getManualCandidates(manual).length > 0))) {
       await run('collect from the vault', () => this.collect(state));
     }
     this.updateSummary();

@@ -1750,6 +1750,28 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         expect(getCollection()).toMatchObject({ completion: 'done' });
       });
 
+      it('also settles the tips that take the room of the ones that it has to find again', async () => {
+        const requests = await addFlood();
+        await prove();
+        await mine(8);
+        const first = chain.length + 1;
+        for (let i = 0; i < 4; i++) {
+          requests.push(await addRequest('proof-only', { latencyTip: 2n }));
+        }
+        await stack.store.commitToProof({
+          prover,
+          fromCheckpoint: CheckpointNumber(first),
+          toCheckpoint: CheckpointNumber(chain.length),
+        });
+        expect(stack.store.hasRoomForTips).toBe(false);
+        // They are not proven when it starts.
+        await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+        await mine(2);
+        await prove();
+        await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+        await expect(Promise.all(requests.map(isSettled))).resolves.toEqual(requests.map(() => true));
+      });
+
       it('says that the node does not have their blocks, and tries again the next time', async () => {
         const requests = await addFlood();
         await prove();

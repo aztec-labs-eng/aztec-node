@@ -173,7 +173,7 @@ Anyone can make many requests with a latency tip that is worth less than its set
 What has no room is not lost. The store **defers its L2 block**: it saves the number of the block, the prover that won it and which tip comes next, which takes the same space for one tip as for a thousand. The relayer does not read a deferred block again by itself, not even when there is room.
 
 - `relayer_getPendingCollection` has them in `waiting` with the reason `deferred`. It counts blocks, since it does not know the amounts, and `completion` is never `done` while there is one.
-- [`relayer_collectPending`](#collecting-on-request) reads them again, 5 blocks at a time and the highest tips of each first, as long as there is room, and settles them to make room for the next ones. It saves how far it got, so another call goes on from there.
+- [`relayer_collectPending`](#collecting-on-request) reads them again, 5 blocks at a time and the highest tips of each first, as long as there is room, and settles them to make room for the next ones. There is room once a final L1 block has the settlements, so each round takes about 15 minutes, and meanwhile it collects what they paid. It also settles the other tips that take the room. It saves how far it got, so another call goes on from there.
 - The node may not have an old block any more. Then the reason is `block-missing`, and each new call tries again. **The vault still owes those tips**, but the relayer needs a node that has the block to settle them.
 
 #### A store full of requests to settle

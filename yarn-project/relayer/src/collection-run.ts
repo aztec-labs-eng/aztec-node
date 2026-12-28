@@ -77,9 +77,13 @@ export class ManualCollection {
     this.left = this.scope.size;
   }
 
-  /** Adds requests that it found again because it runs. That is progress, even if others have settled them. */
-  public addToScope(ids: Fr[], now: number): void {
+  /** Adds requests that could not be settled when it started. */
+  public addToScope(ids: Fr[]): void {
     ids.forEach(id => this.scope?.add(id.toString()));
+  }
+
+  /** Gives it more time, because it did something other than a transaction. */
+  public recordProgress(now: number): void {
     this.lastProgressMs = now;
   }
 

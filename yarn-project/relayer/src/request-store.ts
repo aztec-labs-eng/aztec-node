@@ -379,11 +379,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
           const range = { start: [event.block.number + 1] as [number], reverse: true, limit: 1 };
           const [last] = await toArray(this.byBlock.all.map.valuesAsync(range));
           if (!last) {
-            for (const map of [this.incompleteBlocks, this.deferredBlocks, this.missingBlocks]) {
-              for (const key of await toArray(map.keysAsync({ start: event.block.number + 1 }))) {
-                await map.delete(key);
-              }
-            }
+            await this.forgetBlocksFrom(event.block.number + 1);
             await this.tips.handleBlockStreamEvent(event);
             return true;
           }
@@ -393,6 +389,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
             const outOfChain = { inclusion: undefined, tipProver: undefined, isTipDeferred: undefined };
             await this.update(id, current => current && { ...current, ...outOfChain }, changes);
           }
+          await this.forgetBlocksFrom(blockNumber);
           const previous = BlockNumber(blockNumber - 1);
           const hash = previous > event.block.number ? await this.tips.getL2BlockHash(previous) : undefined;
           if (hash) {
@@ -510,7 +507,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Saves who won the latency tips of some requests in a final block: a prover of the operator, or nobody of it. */
   public async setTipProver(ids: Fr[], tipProver: EthAddress | undefined): Promise<void> {
     await this.updateMany(ids, current => ({ ...current, tipProver }));
-    await this.commit(changes => this.enforceLimits(changes));
   }
 
   /** Returns the blocks with latency tips that the store dropped, and nobody knows yet who won. */
@@ -529,13 +525,21 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
    * lowest, until one has no room and is not higher than another that is there. Then the block is deferred, and the next
    * call goes on with that one.
    * @param won - All the requests of the block with a latency tip.
-   * @returns The IDs of those that it has now.
+   * @returns The IDs of those that it has now. None if a reorg removed the block.
    */
   public async completeBlock(block: L2Block, won: CapturedRequest[], tipProver: EthAddress): Promise<Fr[]> {
     const blockHash = (await block.hash()).toString();
     return await this.commit(async changes => {
-      const saved: Fr[] = [];
       const finalTimestamp = await this.getFinalTimestamp();
+      const saved: Fr[] = [];
+      const checkpoint = await this.getBlockCheckpoint(block.number);
+      if (checkpoint === undefined) {
+        return saved;
+      }
+      const currentHash = await this.tips.getL2BlockHash(block.number);
+      if (checkpoint !== block.checkpointNumber || (currentHash && currentHash !== blockHash)) {
+        throw new Error(`L2 block ${block.number} is not the one with the latency tips, because of a reorg`);
+      }
       const start = (await this.getDeferred(block.number))?.value[2];
       await this.deleteBlock(block.number);
       const inOrder = won
@@ -581,6 +585,9 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     prover: EthAddress,
   ): Promise<void> {
     await this.store.transactionAsync(async () => {
+      if ((await this.getBlockCheckpoint(blockNumber)) === undefined) {
+        return;
+      }
       const next = (await this.getDeferred(blockNumber))?.value[2];
       await this.deleteBlock(blockNumber);
       await this.missingBlocks.set(blockNumber, [checkpoint, prover.toString(), next]);
@@ -624,6 +631,19 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     return undefined;
   }
 
+  /** Returns the checkpoint of an incomplete or deferred block, or undefined for any other. */
+  private async getBlockCheckpoint(number: number): Promise<number | undefined> {
+    return (await this.incompleteBlocks.getAsync(number)) ?? (await this.getDeferred(number))?.value[0];
+  }
+
+  private async forgetBlocksFrom(start: number): Promise<void> {
+    for (const map of [this.incompleteBlocks, this.deferredBlocks, this.missingBlocks]) {
+      for (const key of await toArray(map.keysAsync({ start }))) {
+        await map.delete(key);
+      }
+    }
+  }
+
   private async deleteBlock(number: number): Promise<void> {
     for (const map of [this.incompleteBlocks, this.deferredBlocks, this.missingBlocks]) {
       await map.delete(number);
@@ -631,7 +651,9 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   /** Remembers the block of a request with a latency tip that has no room. */
-  private async rememberBlock(request: IncludedRelayRequest): Promise<void> {
+  private async rememberBlock(request: IncludedRelayRequest, changes: ChangedIds): Promise<void> {
+    // Reported even if nobody saw the request, since what the operator may be owed changes.
+    changes.set(request.id.toString(), { before: true, after: true });
     const { blockNumber, checkpointNumber } = request.inclusion;
     const deferred = await this.getDeferred(blockNumber);
     if (deferred) {
@@ -890,6 +912,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
         for (const id of batch) {
           await this.update(id.toString(), current => current && change(current), changes);
         }
+        await this.enforceLimits(changes);
       });
     }
   }
@@ -928,7 +951,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     for (const id of excessTips > 0 ? await this.getIds(this.byTip, { limit: excessTips }) : []) {
       const request = (await this.read(id))!;
       if (isIncluded(request)) {
-        await this.rememberBlock(request);
+        await this.rememberBlock(request, changes);
       }
       // One that can be executed stays for that, as any other.
       const canStay = isExecutable(request);
@@ -943,7 +966,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     for (const id of ids) {
       const request = (await this.read(id))!;
       if (hasProvers && isIncluded(request) && unpackRelayTerms(request.core).latencyTip > 0n) {
-        await this.rememberBlock(request);
+        await this.rememberBlock(request, changes);
       }
       await this.update(id, () => undefined, changes);
     }

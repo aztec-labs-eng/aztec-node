@@ -685,6 +685,17 @@ describe('RelayRequestStore', () => {
       const getIncomplete = async () => (await store.getIncompleteBlocks()).map(({ blockNumber }) => blockNumber);
       const getTips = async () => (await store.getSize()).tipRequests;
 
+      /** Adds two blocks with more tips than there is room for in each of them. */
+      const addTwoBlocks = async () => {
+        await store.commitToProof(proofOf(1, 2));
+        const [tips, others] = times(2, () => times(6, () => makeProofOnly({ latencyTip: 1n })));
+        const block = await addBlock(1, tips);
+        await addBlock(2, others);
+        await store.forget(await getIds('all'));
+        await expect(getIncomplete()).resolves.toEqual([1, 2]);
+        return { block, tips };
+      };
+
       beforeEach(() => makeStore({ limits: share }));
 
       it('has room for executions and for other proofs, whatever the number of tips', async () => {
@@ -742,6 +753,7 @@ describe('RelayRequestStore', () => {
 
       it('finds the tips of a block again in parts, each of them once, also after a restart', async () => {
         const tips = times(10, () => makeProofOnly({ latencyTip: 1n }));
+        await store.commitToProof(proofOf(1));
         const block = await addBlock(1, tips);
         await store.forget(tips.map(({ id }) => id));
         const found: Fr[] = [];
@@ -760,6 +772,7 @@ describe('RelayRequestStore', () => {
 
       it('goes back in a deferred block for a tip that a higher one displaces', async () => {
         const tips = times(6, () => makeProofOnly({ latencyTip: 1n }));
+        await store.commitToProof(proofOf(1));
         const block = await addBlock(1, tips);
         await store.forget(tips.map(({ id }) => id));
         const saved = await store.completeBlock(block, tips, prover);
@@ -774,10 +787,10 @@ describe('RelayRequestStore', () => {
 
       it('takes the highest tips of a block first, also instead of lower ones that it has', async () => {
         const low = times(6, () => makeProofOnly({ latencyTip: 5n }));
-        const mixed = [1n, 9n, 5n, 7n].map(latencyTip => makeProofOnly({ latencyTip }));
+        const mixed = [1n, 9n, 5n, 7n, 1n].map(latencyTip => makeProofOnly({ latencyTip }));
+        await store.commitToProof(proofOf(1, 2));
         const block = await addBlock(1, mixed);
         await store.forget(mixed.map(({ id }) => id));
-        await store.commitToProof(proofOf(2));
         await addBlock(2, low);
         await expect(store.completeBlock(block, mixed, prover)).resolves.toEqual([mixed[1].id, mixed[3].id]);
         await expect(getTips()).resolves.toEqual(4);
@@ -786,13 +799,65 @@ describe('RelayRequestStore', () => {
       });
 
       it('forgets a deferred block that a reorg removes', async () => {
-        const tips = times(6, () => makeProofOnly({ latencyTip: 1n }));
-        const block = await addBlock(1, tips);
+        const { block, tips } = await addTwoBlocks();
         await store.completeBlock(block, tips, prover);
         await store.setMissingBlock({ blockNumber: BlockNumber(2), checkpoint: CheckpointNumber(2) }, prover);
         await expect(store.countDeferredBlocks()).resolves.toEqual({ available: 1, missing: 1 });
         await pruneTo(0);
         await expect(store.countDeferredBlocks()).resolves.toEqual({ available: 0, missing: 0 });
+      });
+
+      it('does not bring back a block that a reorg removed while the node was asked for it', async () => {
+        const { block, tips } = await addTwoBlocks();
+        await pruneTo(0);
+        await expect(store.completeBlock(block, tips, prover)).resolves.toEqual([]);
+        await store.setMissingBlock({ blockNumber: BlockNumber(2), checkpoint: CheckpointNumber(2) }, prover);
+        await expect(store.countDeferredBlocks()).resolves.toEqual({ available: 0, missing: 0 });
+        await expect(store.getSize()).resolves.toMatchObject({ requests: 0 });
+      });
+
+      it('does not take the tips of another block with the same number', async () => {
+        const { tips } = await addTwoBlocks();
+        await expect(store.completeBlock(await makeBlock(1), tips, prover)).rejects.toThrow('reorg');
+        await expect(getIncomplete()).resolves.toEqual([1, 2]);
+      });
+
+      it('forgets each block with its requests, also if it fails in the middle of a reorg', async () => {
+        await store.commitToProof(proofOf(1, 3));
+        for (let i = 1; i <= 3; i++) {
+          await addBlock(i, [makeRequest(), ...times(6, () => makeProofOnly({ latencyTip: 1n }))]);
+        }
+        await expect(getIncomplete()).resolves.toEqual([1, 2, 3]);
+        failWrite('_requests', 1);
+        await expect(pruneTo(0)).rejects.toThrow('disk full');
+        await expect(getProposedNumber()).resolves.toEqual(2);
+        await expect(getIncomplete()).resolves.toEqual([1, 2]);
+      });
+
+      it('is never full only with tips, not even while it finds out who won many', async () => {
+        const tips = times(8, () => makeProofOnly({ latencyTip: 1n }));
+        await store.addProver(prover);
+        await addBlock(1, tips);
+        const wasFull: boolean[] = [];
+        makeStore({ limits: share, onChange: () => wasFull.push(store.isFull) });
+        await store.setTipProver(
+          tips.map(({ id }) => id),
+          prover,
+        );
+        expect(wasFull).not.toContain(true);
+        await expect(getTips()).resolves.toEqual(4);
+      });
+
+      it('reports a tip that has no room when its block arrives', async () => {
+        await store.commitToProof(proofOf(1, 2));
+        await addBlock(
+          1,
+          times(4, () => makeProofOnly({ latencyTip: 5n })),
+        );
+        const low = makeProofOnly({ latencyTip: 1n });
+        changes = [];
+        await addBlock(2, [low]);
+        expect(changes).toEqual([{ updated: [], removed: [low.id] }]);
       });
 
       it('forgets the blocks that a reorg removes, and protects the tips again where they come back', async () => {
