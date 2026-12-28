@@ -204,7 +204,18 @@ interface IRelayVault {
    */
   function scheduleFeePolicy(uint40 _effectiveAt, uint16 _bps, address _recipient) external;
 
+  /**
+   * @notice Returns the AZTEC that `pushCredits` can send to the balance of an app on L2
+   * @param _app - The app to look up
+   * @return The actual amount, which can all be sent
+   */
   function pendingCredits(bytes32 _app) external view returns (uint256);
+
+  /**
+   * @notice Returns the AZTEC that `collect` pays to an account
+   * @param _beneficiary - The account to look up
+   * @return The actual amount, which can all be collected
+   */
   function claimable(address _beneficiary) external view returns (uint256);
 
   /**

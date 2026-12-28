@@ -8,6 +8,7 @@ import {IRelayExecutor} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecutorMetadata.sol";
 import {IRelayVault, RelayTipKind, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {FeePolicy, FeeSchedule, FeeScheduleLib} from "@aztec-node/relay/libraries/FeeScheduleLib.sol";
+import {OffsetBalance, OffsetBalanceLib} from "@aztec-node/relay/libraries/OffsetBalanceLib.sol";
 import {ProofObservationLib, ProofObservations} from "@aztec-node/relay/libraries/ProofObservationLib.sol";
 import {RelayRequestLib, RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {RelayWithdrawalLib} from "@aztec-node/relay/libraries/RelayWithdrawalLib.sol";
@@ -30,6 +31,7 @@ import {Math} from "@oz/utils/math/Math.sol";
 contract RelayVault is IRelayVault {
   using SafeERC20 for IERC20;
   using FeeScheduleLib for FeeSchedule;
+  using OffsetBalanceLib for OffsetBalance;
   using ProofObservationLib for ProofObservations;
 
   /// @dev A transfer to make at the end of a settlement
@@ -55,8 +57,8 @@ contract RelayVault is IRelayVault {
   /// @notice The domain of the withdrawal IDs, which covers the same values
   bytes32 public immutable WITHDRAWAL_DOMAIN;
 
-  mapping(bytes32 app => uint256 amount) public override(IRelayVault) pendingCredits;
-  mapping(address beneficiary => uint256 amount) public override(IRelayVault) claimable;
+  mapping(bytes32 app => OffsetBalance balance) private credits;
+  mapping(address beneficiary => OffsetBalance balance) private claims;
 
   mapping(uint16 id => address executor) private executors;
   FeeSchedule private feeSchedule;
@@ -124,10 +126,11 @@ contract RelayVault is IRelayVault {
 
   /// @inheritdoc IRelayVault
   function pushCredits(bytes32 _app) external override(IRelayVault) {
-    uint256 pending = pendingCredits[_app];
+    OffsetBalance storage balance = credits[_app];
+    uint256 pending = balance.get();
     require(pending > 0, RelayVault__NoPendingCredits(_app));
     uint256 amount = Math.min(pending, type(uint128).max);
-    pendingCredits[_app] = pending - amount;
+    balance.sub(amount);
     // forge-lint: disable-next-line(unsafe-typecast)
     sendCredit(_app, address(0), uint128(amount));
   }
@@ -155,11 +158,12 @@ contract RelayVault is IRelayVault {
 
   /// @inheritdoc IRelayVault
   function collect(address _beneficiary) external override(IRelayVault) {
-    uint256 amount = claimable[_beneficiary];
+    OffsetBalance storage balance = claims[_beneficiary];
+    uint256 amount = balance.get();
     if (amount == 0) {
       return;
     }
-    claimable[_beneficiary] = 0;
+    balance.sub(amount);
     emit Collected(_beneficiary, amount);
     IERC20(AZTEC).safeTransfer(_beneficiary, amount);
   }
@@ -205,6 +209,16 @@ contract RelayVault is IRelayVault {
   {
     feeSchedule.append(FeePolicy({effectiveAt: _effectiveAt, bps: _bps, recipient: _recipient}));
     emit FeePolicyScheduled(_effectiveAt, _bps, _recipient);
+  }
+
+  /// @inheritdoc IRelayVault
+  function pendingCredits(bytes32 _app) external view override(IRelayVault) returns (uint256) {
+    return credits[_app].get();
+  }
+
+  /// @inheritdoc IRelayVault
+  function claimable(address _beneficiary) external view override(IRelayVault) returns (uint256) {
+    return claims[_beneficiary].get();
   }
 
   /// @inheritdoc IRelayVault
@@ -264,11 +278,11 @@ contract RelayVault is IRelayVault {
     if (prover != address(0)) {
       unused -= terms.latencyTip;
       uint80 netTip = chargeFee(requestId, RelayTipKind.Latency, terms.latencyTip, terms.latencyDeadline);
-      claimable[prover] += netTip;
+      claims[prover].add(netTip);
       emit LatencyTipAccrued(requestId, prover, netTip);
     }
 
-    pendingCredits[request.app] += unused;
+    credits[request.app].add(unused);
     // The largest reservation has 97 bits.
     // forge-lint: disable-next-line(unsafe-typecast)
     emit RequestSettled(requestId, request.app, payee, gasPayment, netRelayTip, uint128(unused));
@@ -304,7 +318,7 @@ contract RelayVault is IRelayVault {
     // forge-lint: disable-next-line(unsafe-typecast)
     uint80 fee = uint80(uint256(_tip) * policy.bps / FeeScheduleLib.MAX_BPS);
     if (fee > 0) {
-      claimable[policy.recipient] += fee;
+      claims[policy.recipient].add(fee);
       emit ProtocolFeeAccrued(_requestId, _kind, policy.recipient, fee);
     }
     return _tip - fee;

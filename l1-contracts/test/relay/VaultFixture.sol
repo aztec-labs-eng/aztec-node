@@ -9,14 +9,11 @@ import {IInbox} from "@aztec/core/interfaces/messagebridge/IInbox.sol";
 import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {TestERC20} from "@aztec/mock/TestERC20.sol";
-import {StdStorage, stdStorage} from "forge-std/StdStorage.sol";
 import {Vm} from "forge-std/Vm.sol";
 import {ExecutorFixture} from "./ExecutorFixture.sol";
 
 /// @notice Deploys the vault and its executor, with the published Inbox, Outbox and token
 abstract contract VaultFixture is ExecutorFixture {
-  using stdStorage for StdStorage;
-
   uint256 private constant BUCKET_RING_SIZE = 4096;
 
   address internal governance = makeAddr("governance");
@@ -52,10 +49,24 @@ abstract contract VaultFixture is ExecutorFixture {
 
   /// @dev Writes to the balances of an app and of a beneficiary, for tests that need no settlement. It adds no tokens.
   function accrue(bytes32 _app, uint256 _credit, address _beneficiary, uint256 _reward) internal {
-    uint256 pending = relayVault.pendingCredits(_app) + _credit;
-    stdstore.target(vault).sig(IRelayVault.pendingCredits.selector).with_key(_app).checked_write(pending);
-    uint256 claimable = relayVault.claimable(_beneficiary) + _reward;
-    stdstore.target(vault).sig(IRelayVault.claimable.selector).with_key(_beneficiary).checked_write(claimable);
+    if (_credit > 0) {
+      uint256 pending = relayVault.pendingCredits(_app) + _credit;
+      vm.store(vault, creditsSlot(_app), bytes32(pending + 1));
+      assertEq(relayVault.pendingCredits(_app), pending);
+    }
+    if (_reward > 0) {
+      uint256 claimable = relayVault.claimable(_beneficiary) + _reward;
+      vm.store(vault, claimsSlot(_beneficiary), bytes32(claimable + 1));
+      assertEq(relayVault.claimable(_beneficiary), claimable);
+    }
+  }
+
+  function creditsSlot(bytes32 _app) internal pure returns (bytes32) {
+    return keccak256(abi.encode(_app, uint256(0)));
+  }
+
+  function claimsSlot(address _beneficiary) internal pure returns (bytes32) {
+    return keccak256(abi.encode(_beneficiary, uint256(1)));
   }
 
   /// @dev Checks that the recorded logs have one message to the Inbox, and the event of the vault for the same credit

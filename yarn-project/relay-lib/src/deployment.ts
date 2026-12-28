@@ -31,7 +31,7 @@ const RELAY_FACTORY_SALTS: Record<RelayFactoryKind, Hex> = {
  * Hash of the creation code of `RelayFactory` in this release. That code has the hashes of the ones of the vault and the
  * executor, so this one identifies all the contracts that the factory deploys.
  */
-export const RELAY_FACTORY_CODE_HASH: Hex = '0x0de91b1bd0388d4229f200ec0d84c54e1479b64a12c0284e04d38e39e6efc09f';
+export const RELAY_FACTORY_CODE_HASH: Hex = '0x71da910ac3c510b793958ca066481de4955ace74b0470552e3af4839f9a2941b';
 
 /**
  * Address of `OxideWithdrawalAdapter` on every chain, which is the target of requests that withdraw from Oxide. It

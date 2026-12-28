@@ -22,7 +22,7 @@ contract RelayFactory is IRelayFactory {
     0xdb0e772dc36ee3d5ff5043a1410627f338cee91b7f1ce226235941c674c8d819;
   /// @inheritdoc IRelayFactory
   bytes32 public constant override(IRelayFactory) VAULT_CODE_HASH =
-    0x08756305161e35e50fc93fad58f9d02f2e473b8f4c09f2ad9d971f0692fbca8d;
+    0x490332894778774468139c3a02b790588ef24ac4b6d12ec82d78a0032ee0b447;
 
   uint256 private deploymentCount;
 
