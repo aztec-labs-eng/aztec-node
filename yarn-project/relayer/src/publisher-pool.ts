@@ -1,5 +1,5 @@
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
-import { type IL1AttemptStore, L1AttemptJournal } from '@aztec-labs/ethereum/l1-attempts';
+import { type IL1AttemptStore, L1AttemptJournal, type L1BlockRef } from '@aztec-labs/ethereum/l1-attempts';
 import {
   type FeesPerGas,
   type IL1TxMetrics,
@@ -116,8 +116,20 @@ export class RelayPublisherPool implements RelayerComponent {
    * that leaves a lower one.
    */
   public getHeadNumber(): bigint | undefined {
-    const { tracker } = this.pool ?? {};
-    return tracker?.hasHead ? tracker.getHeadNumber() : undefined;
+    return this.getHead()?.number;
+  }
+
+  /** Returns the L1 block that the journal is at, or undefined while it is not at any. */
+  public getHead(): L1BlockRef | undefined {
+    return this.pool?.tracker.getHead();
+  }
+
+  /**
+   * Moves the journal to the last L1 block now, without waiting for the next poll. Throws if L1 cannot be read. The
+   * accounts that this leaves without anything on its way are free after the next poll.
+   */
+  public async syncHead(): Promise<void> {
+    await this.getOpen().tracker.sync();
   }
 
   /**

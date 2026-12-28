@@ -17,7 +17,7 @@ import {
   computeProfit,
   estimateRelayPrice,
 } from './call-price.js';
-import type { L1Fees } from './l1-state.js';
+import type { CanonicalL1State, L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
 import type { PendingRequests } from './pending-requests.js';
 import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
@@ -36,7 +36,7 @@ import { getExecutionWorkKey } from './work-keys.js';
 /** Time to simulate a call once it has an account, before the account goes back to the others. */
 const LEASE_EXPIRY_MS = 60_000;
 
-/** What an execution puts at risk. */
+/** What an execution can spend. */
 export type RiskedTransaction = {
   sender: EthAddress;
   nonce: number;
@@ -44,18 +44,26 @@ export type RiskedTransaction = {
   maxSpend: bigint;
 };
 
-/** Limits what the relayer can lose in total, on top of the profit that each execution needs. */
+/** Limits what the relayer can have committed to executions at once, on top of the profit that each one needs. */
 export interface RelaySpendLimit {
   /**
-   * Checks whether the relayer could risk an execution now, before it is simulated. Reserves nothing.
-   * @throws RelayRejectedError if it could not.
+   * Finds out what is committed as of the L1 block of a state, or a later one. Has to be called before the other methods.
+   * @throws RelayRejectedError if it is not known yet.
+   */
+  refresh(state: Pick<CanonicalL1State, 'block'>): Promise<void>;
+
+  /** Returns whether an execution fits now, to choose its account. */
+  hasRoomFor(call: RelayCall, tx: RiskedTransaction): boolean;
+
+  /**
+   * Checks whether an execution fits now, before it is simulated. Reserves nothing.
+   * @throws RelayRejectedError if it does not.
    */
   check(call: RelayCall, tx: RiskedTransaction): void;
 
   /**
-   * Reserves the cost of an execution, which is signed right after. The reservation has to be on disk by the time that
-   * this resolves. It stays if nothing is signed in the end, since nobody could tell after a crash.
-   * @throws RelayRejectedError if the relayer cannot risk it.
+   * Reserves the cost of an execution, which is signed right after this resolves. By then the reservation is on disk.
+   * @throws RelayRejectedError if it does not fit, or if what is committed is not known yet.
    */
   reserve(call: RelayCall, tx: RiskedTransaction): Promise<void>;
 }
@@ -94,8 +102,8 @@ export type L1RelaySenderDeps = {
   maxSettlementGasPrice: bigint;
   /** Says which base fee the settlement will wait for. */
   baseFees: Pick<BaseFeeHistory, 'peekLowBaseFee'>;
-  /** Unset if nothing limits what the relayer can lose. */
-  spendLimit?: RelaySpendLimit;
+  /** Records what each execution can cost, whether or not the operator limits it. */
+  spendLimit: RelaySpendLimit;
   /** Checks the transactions that are still in the mempool of L2. Their requests are not executed without this. */
   pending?: Pick<PendingRequests, 'confirm'>;
   /** The L2 chain of the node, if requests can only be executed while their blocks are in checkpoints on L1. */
@@ -177,16 +185,17 @@ export class L1RelaySender implements RelaySender {
     if (this.isSigning(call.request.id)) {
       return undefined;
     }
-    const lease = await this.tryLease(call, account);
+    const { block, nextBlock } = call.state;
+    const blocksAhead = Number(nextBlock.number - block.number) - 1;
+    const market = await this.getMarket(block.hash);
+    const getFees = (sender: EthAddress) =>
+      computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, this.getReplaced(sender, block.number));
+    const lease = await this.tryLease(call, getFees, account);
     if (!lease) {
       return undefined;
     }
     try {
-      const { block, nextBlock } = call.state;
-      const blocksAhead = Number(nextBlock.number - block.number) - 1;
-      const replaced = getReplaceableAttempts(this.deps.pool.attempts.getAttempts(), lease.address, block.number);
-      const market = await this.getMarket(block.hash);
-      const fees = computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, replaced);
+      const fees = getFees(lease.address);
       // The last base fee that the transaction can pay, which leaves the least of what the request pays.
       const lastBaseFee = fees.maxFeePerGas - fees.maxPriorityFeePerGas;
       const atLastBaseFee = {
@@ -243,12 +252,16 @@ export class L1RelaySender implements RelaySender {
     if (this.isSigning(call.request.id)) {
       return undefined;
     }
-    const lease = await this.tryLease(call, account);
+    const { block, nextBlock } = call.state;
+    const market = await this.getMarket(block.hash);
+    const getFees = (sender: EthAddress) =>
+      computeRelayFees(market, nextBlock.baseFee, this.getReplaced(sender, block.number));
+    const lease = await this.tryLease(call, getFees, account);
     if (!lease) {
       return undefined;
     }
     try {
-      const costs = await this.getCosts(call.state, lease.address);
+      const costs = { fees: getFees(lease.address), settlement: this.estimateSettlement(market, nextBlock.baseFee) };
       const { fees, settlement } = costs;
       this.assertCanEarnEnough(call, fees, settlement);
       this.checkSpend(call, lease.address, fees);
@@ -266,11 +279,18 @@ export class L1RelaySender implements RelaySender {
   }
 
   /**
-   * Leases an account, if possible one without a transaction in the mempool that could be mined instead of the execution.
+   * Leases an account. If possible, one whose nonce has nothing in the mempool that could be mined instead of the
+   * execution. But if only the limit of what is in flight allows it, one that replaces something that already counts.
+   * @param getFees - Returns what an account has to pay per gas, or throws if it cannot.
    * @param account - The only one to use, which no other work can take.
    */
-  private async tryLease(call: RelayCall, account?: EthAddress): Promise<RelayPublisherLease | undefined> {
-    const { pool, claims } = this.deps;
+  private async tryLease(
+    call: RelayCall,
+    getFees: (sender: EthAddress) => L1Fees,
+    account?: EthAddress,
+  ): Promise<RelayPublisherLease | undefined> {
+    const { pool, claims, spendLimit } = this.deps;
+    await spendLimit.refresh(call.state);
     const tryAcquire = (filter: (address: EthAddress) => boolean) =>
       pool.tryAcquireLease({
         requirement: { gasLimit: call.gasLimit, blobCount: 0 },
@@ -280,15 +300,28 @@ export class L1RelaySender implements RelaySender {
     if (account) {
       return tryAcquire(address => address.equals(account));
     }
-    const attempts = pool.attempts.getAttempts();
-    const { number } = call.state.block;
     // The one to lease may not be free any more by the time that this is asked.
     const isUnclaimed = (address: EthAddress) =>
       claims.canExecuteWith(address, [...pool.getFreeAccounts().filter(other => !other.equals(address)), address]);
-    const lease = await tryAcquire(
-      address => isUnclaimed(address) && getReplaceableAttempts(attempts, address, number).length === 0,
+    const isClean = (address: EthAddress) => this.getReplaced(address, call.state.block.number).length === 0;
+    const hasRoom = (address: EthAddress) => {
+      try {
+        return spendLimit.hasRoomFor(call, this.getRisk(call, address, getFees(address)));
+      } catch {
+        return false;
+      }
+    };
+    return (
+      (await tryAcquire(address => isUnclaimed(address) && isClean(address) && hasRoom(address))) ??
+      (await tryAcquire(address => isUnclaimed(address) && hasRoom(address))) ??
+      // None of these can execute it. The checks that follow say why.
+      (await tryAcquire(isUnclaimed))
     );
-    return lease ?? (await tryAcquire(isUnclaimed));
+  }
+
+  /** Returns the transactions of an account that may still be in the mempool, which the next one has to outbid. */
+  private getReplaced(account: EthAddress, blockNumber: bigint) {
+    return getReplaceableAttempts(this.deps.pool.attempts.getAttempts(), account, blockNumber);
   }
 
   /**
@@ -296,8 +329,7 @@ export class L1RelaySender implements RelaySender {
    * @param account - Has to pay more than its transactions that may still be in the mempool, if there is one.
    */
   private async getCosts({ block, nextBlock }: RelayPayment['state'], account?: EthAddress): Promise<ExecutionCosts> {
-    const attempts = this.deps.pool.attempts.getAttempts();
-    const replaced = account ? getReplaceableAttempts(attempts, account, block.number) : [];
+    const replaced = account ? this.getReplaced(account, block.number) : [];
     const market = await this.getMarket(block.hash);
     return {
       fees: computeRelayFees(market, nextBlock.baseFee, replaced),
@@ -403,11 +435,11 @@ export class L1RelaySender implements RelaySender {
    * @throws RelayRejectedError if it does not any more.
    */
   private async confirmRequest({ request: { id, txHash, inclusion } }: RelayCall): Promise<void> {
-    const { pending, spendLimit } = this.deps;
+    const { pending } = this.deps;
     if (inclusion) {
       return this.confirmCheckpoint(inclusion);
     }
-    if (!pending || !spendLimit) {
+    if (!pending) {
       throw new RelayRejectedError('invalid-request', 'when-proven', `Transaction ${txHash} is not in a block`);
     }
     await pending.confirm(id, txHash);
@@ -430,21 +462,18 @@ export class L1RelaySender implements RelaySender {
     }
   }
 
-  private checkSpend(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): void {
-    const { spendLimit } = this.deps;
-    if (spendLimit) {
-      spendLimit.check(call, { sender, nonce: this.getNonce(sender), maxSpend: call.gasLimit * maxFeePerGas });
-    }
+  private checkSpend(call: RelayCall, sender: EthAddress, fees: L1Fees): void {
+    this.deps.spendLimit.check(call, this.getRisk(call, sender, fees));
   }
 
-  /** @returns The only nonce that the transaction can have, or undefined if there is no limit. */
-  private async reserveSpend(call: RelayCall, sender: EthAddress, maxSpend: bigint): Promise<number | undefined> {
-    const { spendLimit } = this.deps;
-    if (!spendLimit) {
-      return undefined;
-    }
+  private getRisk(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): RiskedTransaction {
+    return { sender, nonce: this.getNonce(sender), maxSpend: call.gasLimit * maxFeePerGas };
+  }
+
+  /** @returns The only nonce that the transaction can have. */
+  private async reserveSpend(call: RelayCall, sender: EthAddress, maxSpend: bigint): Promise<number> {
     const nonce = this.getNonce(sender);
-    await spendLimit.reserve(call, { sender, nonce, maxSpend });
+    await this.deps.spendLimit.reserve(call, { sender, nonce, maxSpend });
     return nonce;
   }
 

@@ -99,7 +99,7 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
     const start = async (settlement: { maxAgeS: number; minAmountWei?: bigint }) => {
       operator = await network.addOperator('operator', {
         accountCount: 1,
-        exposure: { maxExposureWei: LIMIT },
+        maxInFlightWei: LIMIT,
         settlement: { minAmountWei: 10n ** 30n, ...settlement },
       });
     };
@@ -110,7 +110,7 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
       held = await network.addRequest('execution');
       await network.act();
       expect((await operator.getActions()).slice(before)).toEqual(['execute']);
-      expect(operator.getExposure()!.open).toBeGreaterThan(0n);
+      expect(operator.getInFlight().committed).toBeGreaterThan(0n);
       operator.dropsTransactions = false;
     };
 

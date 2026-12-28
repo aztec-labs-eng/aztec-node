@@ -76,6 +76,10 @@ export const TX_HASH = 'aztec.tx.hash';
 export const OK = 'aztec.ok';
 /** Generic status attribute */
 export const STATUS = 'aztec.status';
+/** Generic attribute for why something happened, with a value of a small set */
+export const REASON = 'aztec.reason';
+/** Generic attribute for where some data comes from, with a value of a small set */
+export const SOURCE = 'aztec.source';
 /** Generic error type attribute */
 export const ERROR_TYPE = 'aztec.error_type';
 /** Blob filestore upload kind: blobs or healthcheck. */

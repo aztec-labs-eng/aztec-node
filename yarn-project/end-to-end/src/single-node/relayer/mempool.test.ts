@@ -8,7 +8,7 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RelayTargetMockAbi } from '@aztec-labs/l1-contracts.js';
 import { type RelayTerms, computeReservation, relayTermsToNoir } from '@aztec-labs/relay-lib';
 import { GasFees } from '@aztec-labs/stdlib/gas';
-import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
+import { Metrics } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { formatEther, getAddress, parseEventLogs } from 'viem';
@@ -16,7 +16,7 @@ import { formatEther, getAddress, parseEventLogs } from 'viem';
 import { waitForProvenBlock } from '../../fixtures/wait_helpers.js';
 import { RELAY_FEE_BPS, RelayerTest } from './relayer_test.js';
 
-/** Most that the relayer can lose, in wei. */
+/** Most that the relayer can have in flight, in wei. */
 const LIMIT = 10n ** 18n;
 
 const HOUR = 3600n;
@@ -41,7 +41,7 @@ describe('single-node/relayer/mempool', () => {
     telemetry = new InMemoryMetrics();
     relayerNode = await t.startRelayer({
       relayerExecutionTiming: 'mempool',
-      relayerMaxExposureWei: LIMIT,
+      relayerMaxInFlightWei: LIMIT,
       relayerSettlementAmountWei: 0n,
       telemetry,
     });
@@ -59,26 +59,25 @@ describe('single-node/relayer/mempool', () => {
 
   const toEth = (wei: bigint) => parseFloat(formatEther(wei));
 
-  /** Returns what the relayer says in its metrics that it can lose. */
-  const getExposure = async () => {
-    const points = (await telemetry.collect())[Metrics.RELAYER_EXPOSURE_AMOUNT.name] ?? [];
-    return Object.fromEntries(points.map(({ attributes, value }) => [attributes[Attributes.STATUS], value]));
+  /** Returns what the relayer says in its metrics that it has in flight, and what is left of the limit. */
+  const getInFlight = async () => {
+    const metrics = await telemetry.collect();
+    const [committed, available] = [Metrics.RELAYER_IN_FLIGHT_COMMITTED, Metrics.RELAYER_IN_FLIGHT_AVAILABLE].map(
+      ({ name }) => metrics[name]?.at(0)?.value,
+    );
+    return { committed, available };
   };
 
-  /** Waits until the relayer has some amounts at risk and lost, and checks that the rest of the limit is free. */
-  const waitForExposure = async ({ open = 0n, lost = 0n }) => {
-    const expected = { open: toEth(open), lost: toEth(lost), free: toEth(LIMIT - open - lost) };
-    const isExpected = async () => {
-      const exposure = await getExposure();
-      return exposure.open === expected.open && exposure.lost === expected.lost;
-    };
-    await retryUntil(isExpected, `${open} wei at risk and ${lost} lost`, 240, 0.5);
-    expect(await getExposure()).toEqual(expected);
+  /** Waits until the relayer has some amount in flight, and checks that the rest of the limit is available. */
+  const waitForInFlight = async (committed: bigint) => {
+    const isExpected = async () => (await getInFlight()).committed === toEth(committed);
+    await retryUntil(isExpected, `${committed} wei in flight`, 240, 0.5);
+    expect(await getInFlight()).toEqual({ committed: toEth(committed), available: toEth(LIMIT - committed) });
   };
 
   /**
-   * Sends a transaction with a request while the sequencer is paused, waits until L1 has the execution in a final
-   * block, and checks that it costs what the relayer says that it can lose.
+   * Sends a transaction with a request while the sequencer is paused, waits until L1 has the execution, and
+   * checks that it costs what the relayer says that it has in flight.
    */
   const executeWhilePending = async (interaction: ContractFunctionInteraction | BatchCall) => {
     const { txHash } = await interaction.send({ from: t.user, wait: NO_WAIT });
@@ -87,7 +86,7 @@ describe('single-node/relayer/mempool', () => {
     expect(args.payee).toEqual(getAddress(t.payee.toString()));
     const receipt = await t.l1Client.getTransactionReceipt({ hash: transactionHash });
     const cost = receipt.gasUsed * receipt.effectiveGasPrice;
-    await waitForExposure({ open: cost });
+    await waitForInFlight(cost);
     expect((await t.context.aztecNode.getTxReceipt(txHash)).status).toEqual(TxStatus.PENDING);
     return { txHash, request, receipt, cost, gasPayment: args.gasPayment };
   };
@@ -112,9 +111,8 @@ describe('single-node/relayer/mempool', () => {
     expect((await t.getRequest(txHash)).id).toEqual(request.id);
     await t.endEpochOf(blockNumber!);
 
-    // Once the payment is proven for good, nothing is at risk any more.
     const settlement = await t.waitForSettlement(request);
-    await waitForExposure({});
+    await waitForInFlight(0n);
     const fee = (terms.relayTip * RELAY_FEE_BPS) / 10_000n;
     const unused = reserved - gasPayment - terms.relayTip;
     expect(settlement.args).toMatchObject({
@@ -174,7 +172,7 @@ describe('single-node/relayer/mempool', () => {
     const isLater = async () => (await t.getAnchorTimestamp()) > lastInclusion;
     await retryUntil(isLater, 'block a day after the deadline', 180, 0.5);
     await t.endEpochOf(await node.getBlockNumber('checkpointed'));
-    await waitForExposure({ lost: cost });
+    await waitForInFlight(0n);
     expect(await t.getExecutions(request)).toHaveLength(1);
     expect(await t.getSettlements(request)).toEqual([]);
     expect(await getState()).toEqual({

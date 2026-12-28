@@ -74,7 +74,7 @@ describeWithAnvil('a relayer whose store is full of requests to settle', () => {
   it('does not even simulate what is in the mempool', async () => {
     const operator = await network.addOperator('operator', {
       timing: 'mempool',
-      exposure: { maxExposureWei: 10n ** 18n },
+      maxInFlightWei: 10n ** 18n,
       requestLimits: { maxRequests: 2, maxPayloadBytes: 1_000_000 },
     });
     await fill(operator);

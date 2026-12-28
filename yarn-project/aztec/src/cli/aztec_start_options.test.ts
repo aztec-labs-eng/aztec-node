@@ -102,8 +102,7 @@ describe('aztec_start_options commander integration', () => {
       ...['--relayer.relayerExecutionRoute', 'ordinary'],
       ...['--relayer.relayerMinProfitWei', '1000000000000000000'],
       ...['--relayer.relayerExecutionAuthorityIds', '0,2'],
-      ...['--relayer.relayerMaxExposureWei', '2000000000000000000'],
-      ...['--relayer.relayerExposureRefillId', '7'],
+      ...['--relayer.relayerMaxInFlightWei', '2000000000000000000'],
     ]);
     expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
       relayerEnabled: true,
@@ -113,8 +112,7 @@ describe('aztec_start_options commander integration', () => {
       relayerExecutionRoute: 'ordinary',
       relayerMinProfitWei: 10n ** 18n,
       relayerExecutionAuthorityIds: [0, 2],
-      relayerMaxExposureWei: 2n * 10n ** 18n,
-      relayerExposureRefillId: '7',
+      relayerMaxInFlightWei: 2n * 10n ** 18n,
     });
   });
 

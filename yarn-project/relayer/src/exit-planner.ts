@@ -50,8 +50,8 @@ export type RelayExitPlannerDeps = {
   /** The ones of the worker, which have what was looked up while the proof was being made. */
   lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof'>;
   simulator: Pick<RelayCallSimulator, 'simulateAfterProof'>;
-  /** Knows the requests that may have been executed from the mempool, which are not for this. Unset if none can. */
-  exposure?: { wasFromMempool(id: Fr): boolean };
+  /** Knows the requests that may have been executed from the mempool, which are not for this. */
+  inFlight: { wasFromMempool(id: Fr): boolean };
   sender: Pick<L1RelaySender, 'checkPayment' | 'tryReserveForBundle'>;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData'>;
@@ -130,8 +130,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   private canTake(id: Fr): boolean {
-    const { reservations, exposure } = this.deps;
-    return !reservations.isReserved(id) && !exposure?.wasFromMempool(id);
+    const { reservations, inFlight } = this.deps;
+    return !reservations.isReserved(id) && !inFlight.wasFromMempool(id);
   }
 
   private async findExits(plan: Plan): Promise<SignedBundleTransaction[]> {
@@ -217,7 +217,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (history?.isPending || history?.wasMined) {
       throw stale('An earlier transaction for the request can still count');
     }
-    if (this.deps.exposure?.wasFromMempool(item.id)) {
+    if (this.deps.inFlight.wasFromMempool(item.id)) {
       throw stale('The request may have been executed from the mempool in the meantime');
     }
     const candidate = await tracker.requests.getExecutable(item.id);

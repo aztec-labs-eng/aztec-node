@@ -45,6 +45,7 @@ describe('ExecutionFollower', () => {
         },
       },
       getL1State: () => Promise.reject(new Error('Not needed')),
+      inFlight: { recordOutcomes: () => Promise.resolve() },
       metrics: { recordOutcome: outcome => void outcomes.push(outcome) },
       dateProvider: new ManualDateProvider(),
       log: createLogger('relayer:test:execution-follower'),
@@ -71,7 +72,7 @@ describe('ExecutionFollower', () => {
   it('forgets a transaction only once what became of it is saved', async () => {
     let isFull = true;
     const saved: Hex[] = [];
-    const exposure = {
+    const inFlight = {
       recordOutcomes: (_: Fr, final: L1Attempt[]) => {
         if (isFull) {
           return Promise.reject(new Error('disk full'));
@@ -80,7 +81,7 @@ describe('ExecutionFollower', () => {
         return Promise.resolve();
       },
     };
-    const follower = makeFollower({ exposure });
+    const follower = makeFollower({ inFlight });
     await follower.start();
     await follower.sync();
     expect(attempts).toHaveLength(1);

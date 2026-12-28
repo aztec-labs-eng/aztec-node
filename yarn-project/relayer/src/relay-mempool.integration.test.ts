@@ -3,14 +3,13 @@ import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RelayFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag } from '@aztec-labs/relay-lib';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
 import { TxEffect } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { parseGwei } from 'viem';
 
-import type { RelayCall } from './call-assembler.js';
-import type { SentTransaction, TestOperator } from './test/operator.js';
+import type { SentTransaction, TestOperator, TestOperatorOptions } from './test/operator.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest } from './test/relay_network.js';
 
 const DAY_S = 24 * 3600;
@@ -39,8 +38,8 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await host.reset();
   });
 
-  const start = async (maxExposureWei = LIMIT) =>
-    (alice = await network.addOperator('alice', { timing: 'mempool', exposure: { maxExposureWei } }));
+  const start = async (maxInFlightWei = LIMIT, options: Partial<TestOperatorOptions> = {}) =>
+    (alice = await network.addOperator('alice', { timing: 'mempool', maxInFlightWei, ...options }));
 
   const getExecutionsSent = async (operator = alice) =>
     (await operator.getSent()).filter(({ action }) => action === 'execute');
@@ -51,14 +50,14 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     return gasUsed * effectiveGasPrice;
   };
 
-  const isFinal = ({ open }: { open: bigint }) => open === 0n;
+  const NOTHING_IN_FLIGHT = { committed: 0n, available: LIMIT };
 
-  /** Proves the request, whose block becomes final on L1, and lets the relayer settle it. */
+  /** Proves the request, after which nothing is in flight, and lets the relayer settle it. */
   const settle = async (request: TestRequest) => {
     await network.prove(network.addParty('prover'));
+    await network.act();
+    expect(alice.getInFlight().committed).toEqual(0n);
     await network.mineUntil(() => network.isSettled(request), 'the settlement');
-    network.finalize();
-    await network.mineUntil(() => isFinal(alice.getExposure()!), 'the payment to be final');
   };
 
   /** Makes the time to include any request go by, with an L2 block that says so. */
@@ -86,9 +85,9 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     };
     await network.act();
     await expect(getExecutionsSent()).resolves.toHaveLength(1);
-    const { open, free } = alice.getExposure()!;
-    expect(open).toBeGreaterThan(0n);
-    expect(free).toEqual(LIMIT - open);
+    const { committed, available } = alice.getInFlight();
+    expect(committed).toBeGreaterThan(0n);
+    expect(available).toEqual(LIMIT - committed);
 
     await restartAfter('sent');
     await network.mine(6);
@@ -100,11 +99,11 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await restartAfter('included');
     await network.mine(2);
     const cost = await getCost((await getExecutionsSent())[0]);
-    expect(cost).toBeLessThan(open);
-    expect(alice.getExposure()).toEqual({ open: cost, lost: 0n, free: LIMIT - cost });
+    expect(cost).toBeLessThan(committed);
+    expect(alice.getInFlight()).toEqual({ committed: cost, available: LIMIT - cost });
 
     await settle(request);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
     await expect(getExecutionsSent()).resolves.toHaveLength(1);
     const { fee, payment, credit } = await network.getShares(request);
     await expect(network.getBalances()).resolves.toMatchObject({
@@ -117,7 +116,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
   it.each(['l2-block', 'l1-checkpoint'] as const)(
     'does not execute one earlier than the timing %s because of a limit',
     async timing => {
-      alice = await network.addOperator('alice', { timing, exposure: { maxExposureWei: LIMIT } });
+      alice = await network.addOperator('alice', { timing, maxInFlightWei: LIMIT });
       const request = await network.addPendingRequest('execution');
       await network.mine(2);
       expect(network.simulatedTxs).toEqual([]);
@@ -131,14 +130,14 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       }
       await network.act();
       await expect(getExecutionsSent()).resolves.toHaveLength(1);
-      expect(alice.getExposure()!.open).toBeGreaterThan(0n);
+      expect(alice.getInFlight().committed).toBeGreaterThan(0n);
       await network.mineUntil(() => network.isExecuted(request), 'the execution');
       await settle(request);
-      expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+      expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
     },
   );
 
-  it('loses for good what one that is never paid costs, until the operator forgives it', async () => {
+  it('counts what one that is never paid cost, until no block can have its request', async () => {
     await start();
     const request = await network.addPendingRequest('execution');
     await network.act();
@@ -147,17 +146,141 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     network.pendingTxs.clear();
     await network.mine(2);
     const cost = await getCost((await getExecutionsSent())[0]);
-    expect(alice.getExposure()).toEqual({ open: cost, lost: 0n, free: LIMIT - cost });
+    expect(alice.getInFlight()).toEqual({ committed: cost, available: LIMIT - cost });
+    await alice.restart();
+    expect(alice.getInFlight()).toEqual({ committed: cost, available: LIMIT - cost });
 
     await letExpire();
-    const lost = { open: 0n, lost: cost, free: LIMIT - cost };
-    expect(alice.getExposure()).toEqual(lost);
-    await alice.restart();
-    expect(alice.getExposure()).toEqual(lost);
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
+  });
 
-    alice.setExposure({ maxExposureWei: LIMIT, refillId: 'first' });
+  describe.each([
+    ['without restarts', () => Promise.resolve()],
+    ['with a restart after each step', () => alice.restart()],
+  ])('while the proof is not final, %s', (_, afterStep) => {
+    /** Neither settles nor collects, so that only executions use the accounts. */
+    const settlement = { maxAgeS: 365 * DAY_S, minAmountWei: 10n ** 30n };
+    /** The root of the Outbox that a proof writes is there from the parent of its block, so a reorg removes both. */
+    const PROOF_BLOCKS = 2;
+
+    const step = async (change: () => unknown) => {
+      await change();
+      await network.act();
+      await afterStep();
+      return alice.getInFlight();
+    };
+    const prove = () => network.prove(network.addParty('prover'));
+
+    it.each(['executes its request', 'reverts'])(
+      'counts what an execution that %s cost until L1 has the proof, and again if a reorg removes the proof',
+      async outcome => {
+        await start(LIMIT, { settlement });
+        const request = await network.addPendingRequest('execution');
+        await network.act();
+        if (outcome === 'reverts') {
+          await network.l1.cheatCodes.rpcCall('anvil_setCode', [request.payload!.target.toString(), '0x5f5ffd']);
+        }
+        await network.mine(1);
+        await network.includeTx(request.txHash);
+        const [sent] = await getExecutionsSent();
+        const cost = await getCost(sent);
+        await expect(network.isExecuted(request)).resolves.toBe(outcome === 'executes its request');
+        const counted = { committed: cost, available: LIMIT - cost };
+        await expect(step(() => network.mine(PROOF_BLOCKS))).resolves.toEqual(counted);
+
+        await expect(step(prove)).resolves.toEqual(NOTHING_IN_FLIGHT);
+
+        const orphan = () => network.l1.cheatCodes.reorgWithReplacement(PROOF_BLOCKS);
+        await expect(step(orphan)).resolves.toEqual(counted);
+        await expect(step(prove)).resolves.toEqual(NOTHING_IN_FLIGHT);
+      },
+    );
+
+    it('counts in full an execution that an L1 reorg removes together with the proof', async () => {
+      await start(LIMIT, { settlement });
+      const request = await network.addPendingRequest('execution');
+      await network.act();
+      const { committed } = alice.getInFlight();
+      await network.mine(1);
+      await network.includeTx(request.txHash);
+      await expect(step(prove)).resolves.toEqual(NOTHING_IN_FLIGHT);
+
+      alice.dropsTransactions = true;
+      await step(() => network.l1.cheatCodes.reorgWithReplacement(PROOF_BLOCKS));
+      await expect(network.isExecuted(request)).resolves.toBe(false);
+      expect(alice.getInFlight().committed).toBeGreaterThanOrEqual(committed);
+      // The proof goes first this time.
+      await step(prove);
+      expect(alice.getInFlight().committed).toBeGreaterThanOrEqual(committed);
+      alice.dropsTransactions = false;
+      await network.mineUntil(() => network.isExecuted(request), 'the execution');
+      await expect(step(() => {})).resolves.toEqual(NOTHING_IN_FLIGHT);
+    });
+
+    it('counts in full an execution that can still be mined after the proof', async () => {
+      await start(LIMIT, { settlement });
+      alice.dropsTransactions = true;
+      const request = await network.addPendingRequest('execution');
+      await network.act();
+      const { committed } = alice.getInFlight();
+      await network.includeTx(request.txHash);
+      await step(prove);
+      expect(alice.getInFlight().committed).toBeGreaterThanOrEqual(committed);
+      alice.dropsTransactions = false;
+      await network.mineUntil(() => network.isExecuted(request), 'the execution');
+      await expect(step(() => {})).resolves.toEqual(NOTHING_IN_FLIGHT);
+    });
+  });
+
+  it('waits to execute another request until the first one is proven, if there is no room for both', async () => {
+    await start();
+    const request = await network.addPendingRequest('execution');
+    await network.act();
+    const { committed } = alice.getInFlight();
+    await network.mine(1);
+    const cost = await getCost((await getExecutionsSent())[0]);
+
+    // Without what the first one cost, there is room for another.
+    alice.setMaxInFlight(committed + cost / 2n);
     await alice.restart();
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    const other = await network.addPendingRequest('execution');
+    await network.mine(3);
+    await expect(getExecutionsSent()).resolves.toHaveLength(1);
+    await network.includeTx(request.txHash);
+    await network.prove(network.addParty('prover'));
+    await network.act();
+    await network.mineUntil(() => network.isExecuted(other), 'the execution');
+  });
+
+  it('counts what it signed without a limit once the operator sets one', async () => {
+    alice = await network.addOperator('alice', { timing: 'l2-block' });
+    alice.dropsTransactions = true;
+    await network.addRequest('execution');
+    await network.act();
+    const { committed, available } = alice.getInFlight();
+    expect(committed).toBeGreaterThan(0n);
+    expect(available).toBeUndefined();
+    alice.setMaxInFlight(LIMIT);
+    await alice.restart();
+    expect(alice.getInFlight()).toEqual({ committed, available: LIMIT - committed });
+  });
+
+  it('uses the account whose transaction takes most of the limit for another request, after a restart', async () => {
+    await start();
+    await network.addPendingRequest('execution');
+    await network.act();
+    const { committed } = alice.getInFlight();
+    const [{ hash }] = await getExecutionsSent();
+    await network.l1.cheatCodes.rpcCall('anvil_dropTransaction', [hash]);
+    network.pendingTxs.clear();
+    await network.mine(1);
+
+    alice.setMaxInFlight((committed * 3n) / 2n);
+    await alice.restart();
+    const other = await network.addPendingRequest('execution');
+    await network.mineUntil(() => network.isExecuted(other), 'the execution', 5);
+    const [first, second] = await getExecutionsSent();
+    expect([second.from, second.nonce]).toEqual([first.from, first.nonce]);
   });
 
   it('gets the limit back if neither the transactions nor their requests land', async () => {
@@ -166,11 +289,11 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await Promise.all([network.addPendingRequest('execution'), network.addPendingRequest('execution')]);
     await network.act();
     await expect(getExecutionsSent()).resolves.toHaveLength(2);
-    const { open } = alice.getExposure()!;
+    const { committed } = alice.getInFlight();
     network.pendingTxs.clear();
     // Both can still be mined, so they count for as long as their nonces are free.
     await letExpire();
-    expect(alice.getExposure()).toEqual({ open, lost: 0n, free: LIMIT - open });
+    expect(alice.getInFlight()).toEqual({ committed, available: LIMIT - committed });
 
     alice.dropsTransactions = false;
     const others = await Promise.all([network.addPendingRequest('execution'), network.addPendingRequest('execution')]);
@@ -184,45 +307,35 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await network.mine(6);
     const costs = await Promise.all((await getExecutionsSent()).slice(-2).map(getCost));
     const spent = costs[0] + costs[1];
-    expect(alice.getExposure()).toEqual({ open: spent, lost: 0n, free: LIMIT - spent });
+    expect(alice.getInFlight()).toEqual({ committed: spent, available: LIMIT - spent });
     await settle(others[0]);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
   });
 
-  it('waits for the final block of a transaction that the operator sent with a nonce that was reserved', async () => {
+  it('waits for the final block of a transaction that the operator sent with the nonce of an execution', async () => {
     await start();
     const { publicClient, cheatCodes } = network.l1;
-    const [paid, unsigned] = [
-      await network.addPendingRequest('execution'),
-      await network.addPendingRequest('execution'),
-    ];
+    alice.dropsTransactions = true;
+    await network.addPendingRequest('execution');
     await network.act();
-    const [{ from: address }] = await getExecutionsSent();
-    await network.mine(3);
-    for (const { txHash } of [paid, unsigned]) {
-      await network.includeTx(txHash);
-    }
-    await settle(paid);
-    expect(alice.getExposure()!.open).toEqual(0n);
-
-    const nonce = await publicClient.getTransactionCount({ address });
-    // The relayer reserved this, and stopped before it signed anything.
-    const { core } = network.makeRequest('execution');
-    const call = { request: { id: Fr.random() }, terms: unpackRelayTerms(core) } as Partial<RelayCall> as RelayCall;
-    const sender = EthAddress.fromString(address);
-    await alice.exposureTracker.reserve(call, { sender, nonce, maxSpend: 5n });
-    await network.act();
-    expect(alice.getExposure()!.open).toEqual(5n);
-    await cheatCodes.startImpersonating(sender);
+    network.pendingTxs.clear();
+    const { committed } = alice.getInFlight();
+    const [{ from: address, nonce }] = await getExecutionsSent();
+    await cheatCodes.startImpersonating(EthAddress.fromString(address));
     await publicClient.request({
       method: 'eth_sendTransaction' as never,
       params: [{ from: address, to: address }] as never,
     });
     await network.mine(1);
     await expect(publicClient.getTransactionCount({ address })).resolves.toEqual(nonce + 1);
-    expect(alice.getExposure()!.open).toEqual(5n);
-    await network.mine(6);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight().committed).toEqual(committed);
+    await network.mineUntil(() => alice.getInFlight().committed === 0n, 'the transaction to be final');
+    const [{ number: final }, { number: last }] = await Promise.all([
+      publicClient.getBlock({ blockTag: 'finalized' }),
+      publicClient.getBlock(),
+    ]);
+    expect(final).toBeLessThan(last);
+    await expect(publicClient.getTransactionCount({ address, blockNumber: final })).resolves.toEqual(nonce + 1);
   });
 
   it('counts a transaction once at its highest price when it is replaced', async () => {
@@ -230,23 +343,22 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     alice.dropsTransactions = true;
     const request = await network.addPendingRequest('execution');
     await network.act();
-    const before = alice.getExposure()!;
+    const before = alice.getInFlight();
     await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
     await network.mineUntil(async () => (await getExecutionsSent()).length > 1, 'the replacement');
     const sent = await getExecutionsSent();
     expect(new Set(sent.map(({ from, nonce }: SentTransaction) => `${from}:${nonce}`)).size).toEqual(1);
-    const { open, lost } = alice.getExposure()!;
-    expect(lost).toEqual(0n);
-    expect(open).toBeGreaterThan(before.open);
+    const { committed } = alice.getInFlight();
+    expect(committed).toBeGreaterThan(before.committed);
     const costs = alice.getAttempts().map(({ gasLimit, maxFeePerGas }) => gasLimit * maxFeePerGas);
-    expect(open).toEqual(maxBigint(...costs));
+    expect(committed).toEqual(maxBigint(...costs));
 
     alice.dropsTransactions = false;
     await network.mineUntil(() => network.isExecuted(request), 'the execution');
     await network.includeTx(request.txHash);
     await network.act();
     await settle(request);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
   });
 
   it('executes a request once although an L2 reorg takes its block away', async () => {
@@ -258,11 +370,11 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await network.act();
     network.prune(0);
     await network.mine(3);
-    expect(alice.getExposure()!.open).toBeGreaterThan(0n);
+    expect(alice.getInFlight().committed).toBeGreaterThan(0n);
     await network.includeTx(request.txHash);
     await network.act();
     await settle(request);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
     await expect(getExecutionsSent()).resolves.toHaveLength(1);
     await expect(network.getExecutions(request)).resolves.toHaveLength(1);
   });
@@ -274,16 +386,15 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await network.act();
     await network.mine(1);
     await expect(network.isExecuted(request)).resolves.toBe(true);
-    const { open } = alice.getExposure()!;
+    const { committed } = alice.getInFlight();
     await cheatCodes.reorgWithReplacement(1);
     await expect(network.isExecuted(request)).resolves.toBe(false);
     await network.mineUntil(() => network.isExecuted(request), 'the execution');
-    expect(alice.getExposure()!.open).toBeGreaterThanOrEqual(open);
-    expect(alice.getExposure()!.lost).toEqual(0n);
+    expect(alice.getInFlight().committed).toBeGreaterThanOrEqual(committed);
     await network.includeTx(request.txHash);
     await network.act();
     await settle(request);
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+    expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
     await expect(network.getExecutions(request)).resolves.toHaveLength(1);
   });
 
@@ -291,19 +402,18 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await start();
     await network.addPendingRequest('execution');
     await network.act();
-    const { open: cost } = alice.getExposure()!;
+    const { committed: cost } = alice.getInFlight();
     network.pendingTxs.clear();
     await alice.destroy();
 
     const limit = (cost * 3n) / 2n;
-    alice = await network.addOperator('alice again', { timing: 'mempool', exposure: { maxExposureWei: limit } });
+    alice = await network.addOperator('alice again', { timing: 'mempool', maxInFlightWei: limit });
     const requests = await Promise.all(times(4, () => network.addPendingRequest('execution')));
     await network.act();
     await expect(getExecutionsSent()).resolves.toHaveLength(1);
     for (let i = 0; i < 8; i++) {
       await network.mine();
-      const { open, lost } = alice.getExposure()!;
-      expect(open + lost).toBeLessThanOrEqual(limit);
+      expect(alice.getInFlight().committed).toBeLessThanOrEqual(limit);
     }
     for (const { txHash } of requests) {
       await network.includeTx(txHash);
@@ -312,14 +422,12 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     for (const request of requests) {
       await network.mineUntil(() => network.isSettled(request), 'the settlement');
     }
-    network.finalize();
-    await network.mineUntil(() => isFinal(alice.getExposure()!), 'the payments to be final');
-    expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: limit });
+    expect(alice.getInFlight()).toEqual({ committed: 0n, available: limit });
   });
 
-  it('pays one of two relayers that try at once, and both know what they lost', async () => {
+  it('pays one of two relayers that try at once, and both have their limit back once it is proven', async () => {
     await start();
-    const bob = await network.addOperator('bob', { timing: 'mempool', exposure: { maxExposureWei: LIMIT } });
+    const bob = await network.addOperator('bob', { timing: 'mempool', maxInFlightWei: LIMIT });
     const request = await network.addPendingRequest('execution');
     await network.act();
     await expect(getExecutionsSent(alice)).resolves.toHaveLength(1);
@@ -327,28 +435,27 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
     await network.mine(6);
     const [{ payee }, ...others] = await network.getExecutions(request);
     expect(others).toEqual([]);
-    const [winner, loser] = payee.equals(alice.payee) ? [alice, bob] : [bob, alice];
-    const [{ hash }] = await getExecutionsSent(loser);
-    const { status } = await network.l1.publicClient.getTransactionReceipt({ hash });
+    for (const operator of [alice, bob]) {
+      const cost = await getCost((await getExecutionsSent(operator))[0]);
+      expect(operator.getInFlight()).toEqual({ committed: cost, available: LIMIT - cost });
+    }
 
     await network.includeTx(request.txHash);
     await network.act();
     await network.prove(network.addParty('prover'));
+    await network.act();
+    expect([alice, bob].map(operator => operator.getInFlight())).toEqual([NOTHING_IN_FLIGHT, NOTHING_IN_FLIGHT]);
     await network.mineUntil(() => network.isSettled(request), 'the settlement');
-    network.finalize();
-    await network.mineUntil(() => isFinal(alice.getExposure()!) && isFinal(bob.getExposure()!), 'both to know');
-    expect(winner.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
-    expect(loser.getExposure()!.lost).toEqual(status === 'reverted' ? await getCost({ hash }) : 0n);
+    const loser = payee.equals(alice.payee) ? bob : alice;
     await expect(getExecutionsSent(loser)).resolves.toHaveLength(1);
   });
 
   describe('does not send', () => {
-    it('anything, nor simulate it, if the operator does not accept a loss', async () => {
+    it('anything, nor simulate it, if the operator does not say to', async () => {
       alice = await network.addOperator('alice');
       const request = await network.addPendingRequest('execution');
       await network.mine(2);
       expect(network.simulatedTxs).toEqual([]);
-      expect(alice.getExposure()).toBeUndefined();
       await expect(alice.getSent()).resolves.toEqual([]);
       await network.includeTx(request.txHash);
       await network.act();
@@ -367,15 +474,11 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       await network.includeTx(own.txHash);
       await network.mine(2);
       await expect(getExecutionsSent()).resolves.toEqual([]);
-      expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+      expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
       await network.prove(network.addParty('prover'));
       await network.mineUntil(() => network.isExecuted(proven), 'the execution');
       await network.mineUntil(() => network.isExecuted(own), 'the execution');
-      // They could still revert after an L1 reorg.
-      expect(alice.getExposure()!.open).toBeGreaterThan(0n);
-      network.finalize();
-      await network.mineUntil(() => isFinal(alice.getExposure()!), 'the executions to be final');
-      expect(alice.getExposure()).toEqual({ open: 0n, lost: 0n, free: LIMIT });
+      expect(alice.getInFlight()).toEqual(NOTHING_IN_FLIGHT);
     });
 
     it('a request of a transaction that fails in the next block', async () => {
@@ -387,7 +490,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       await network.mine(2);
       expect(network.simulatedTxs).toHaveLength(1);
       await expect(alice.getSent()).resolves.toEqual([]);
-      expect(alice.getExposure()!.open).toEqual(0n);
+      expect(alice.getInFlight().committed).toEqual(0n);
     });
 
     it('a request whose transaction leaves the mempool right before the signature', async () => {
@@ -399,7 +502,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       expect(network.simulatedTxs).toHaveLength(1);
       await expect(alice.getSent()).resolves.toEqual([]);
       expect(alice.getAttempts()).toEqual([]);
-      expect(alice.getExposure()!.open).toEqual(0n);
+      expect(alice.getInFlight().committed).toEqual(0n);
       network.pendingTxSource.getTxStatus = getTxStatus;
       await network.mine(1);
       await expect(getExecutionsSent()).resolves.toHaveLength(1);
@@ -418,7 +521,7 @@ describeWithAnvil('executions of requests that are in the mempool', () => {
       await network.act();
       await expect(alice.getSent()).resolves.toEqual([]);
       expect(alice.getAttempts()).toHaveLength(1);
-      expect(alice.getExposure()!.open).toBeGreaterThan(0n);
+      expect(alice.getInFlight().committed).toBeGreaterThan(0n);
     });
   });
 });

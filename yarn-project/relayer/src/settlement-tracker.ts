@@ -69,8 +69,8 @@ export type SettlementTrackerDeps = {
   witnessFinder: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
-  /** Needs a request until it knows if it was paid. Unset if nothing limits what the relayer can lose. */
-  exposure?: { isOpen(id: Fr): boolean };
+  /** Needs a request until no L1 reorg can change whether it is proven. */
+  inFlight: { has(id: Fr): boolean };
   vault: EthAddress;
   proverIds: EthAddress[];
   dateProvider: DateProvider;
@@ -254,7 +254,7 @@ export class SettlementTracker {
     state: CanonicalL1State,
     getFinalState: () => Promise<CanonicalL1State>,
   ): Promise<void> {
-    const { tracker, reservations, exposure, vault, dateProvider, log } = this.deps;
+    const { tracker, reservations, inFlight, vault, dateProvider, log } = this.deps;
     const histories = reservations.getHistories();
     const found: { entry: TrackedRequest; request: RelayRequest; item: SettlementItem; createdAt: bigint }[] = [];
     const forgettable: Fr[] = [];
@@ -328,7 +328,7 @@ export class SettlementTracker {
     }
     // Reads the journal again, since it can have something new by now.
     const recent = reservations.getHistories();
-    const forgotten = forgettable.filter(id => !recent.has(id.toString()) && !exposure?.isOpen(id));
+    const forgotten = forgettable.filter(id => !recent.has(id.toString()) && !inFlight.has(id));
     if (forgotten.length > 0) {
       await tracker.requests.forget(forgotten);
       log.verbose(`Forgot ${forgotten.length} relay requests that owe nothing more`, { ids: forgotten });

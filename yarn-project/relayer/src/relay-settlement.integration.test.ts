@@ -1,6 +1,6 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
-import { type IL1AttemptStore, type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
+import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { type RecordingRpcServer, describeWithAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { SecretValue } from '@aztec-labs/foundation/config';
@@ -110,7 +110,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     accounts: number;
     payee: EthAddress;
     screening?: RelayScreeningConfig;
-    exposure?: SettlementWorkerDeps['exposure'];
     /** Any base fee is low by default. If it is not set, the worker asks L1 for the history. */
     baseFees?: SettlementWorkerDeps['baseFees'];
   };
@@ -255,6 +254,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       reservations: { getHistories: () => new Map([...reservations.getHistories(), ...histories]) },
       witnessFinder: new MessageWitnessFinder(chain),
       blockSource: chain,
+      inFlight: { has: () => false },
       vault,
       proverIds,
       dateProvider,
@@ -267,7 +267,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       baseFees: options.baseFees ?? new BaseFeeHistory({ client, dateProvider, log }),
       payeeScreener: options.screening && createScreening(options.screening, { dateProvider, log }).payees,
       pool,
-      exposure: options.exposure,
       getL1State: () => CanonicalL1State.latest(client, contracts, SLOT_S),
       getFinalL1State: () => CanonicalL1State.finalized(client, contracts, SLOT_S),
       vault,
@@ -543,30 +542,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       expect(countItems()).toEqual([4, 'collect']);
       expect(stack.pool.attempts.getAttempts()).toEqual([]);
       await expect(getOutcomes()).resolves.toEqual({ 'settle:included': 1, 'collect:included': 1 });
-    });
-
-    it('forgets its transactions only once the limit of what can be lost knows that they used their nonces', async () => {
-      let isFull = true;
-      const saved: Hex[] = [];
-      const recordOutcomes = (id: Fr | undefined, attempts: L1Attempt[]) => {
-        if (isFull) {
-          return Promise.reject(new Error('disk full'));
-        }
-        expect(id).toBeUndefined();
-        saved.push(...attempts.map(({ hash }) => hash));
-        return Promise.resolve();
-      };
-      await restart({ exposure: { recordOutcomes } });
-      const request = await addExecuted();
-      await prove();
-      await mine(8);
-      await expect(isSettled(request)).resolves.toBe(true);
-      const [{ hash }] = stack.pool.attempts.getAttempts();
-      expect(stack.pool.attempts.getAttempts().every(isIrreversibleAttempt)).toBe(true);
-      isFull = false;
-      await mine(1);
-      expect(saved).toContain(hash);
-      expect(stack.pool.attempts.getAttempts().map(attempt => attempt.hash)).not.toContain(hash);
     });
 
     it('settles the others if one of them only fails with the final gas limit', async () => {

@@ -15,7 +15,7 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { formatEther } from 'viem';
 
-import type { ExposureTotals } from './exposure-ledger.js';
+import { RELEASE_REASONS, type ReleaseReason } from './in-flight-ledger.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
 
@@ -275,37 +275,68 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
   }
 }
 
-const EXPOSURE_OUTCOMES = ['paid', 'unpaid', 'reverted', 'not-executed', 'unknown'] as const;
+/** What the relayer has committed to executions. */
+export type InFlightStatus = {
+  /** Whether it was compared with the last L1 block a short time ago. */
+  isValid: boolean;
+  /** In wei. Unset while it is not known, before the relayer runs. */
+  committed?: bigint;
+  /** In wei. Unset if there is none. */
+  limit?: bigint;
+  /** What is left of the limit, in wei. */
+  available?: bigint;
+  /** Seconds since the oldest reservation that counts, or 0 if there is none. */
+  oldestAge?: number;
+};
 
-/**
- * What became of an execution that was signed before a block had its request, once it is final:
- * - `paid`, `unpaid`: it executed the request, and the vault can pay for it or never will.
- * - `reverted`: it was mined and failed.
- * - `not-executed`: it was not mined.
- * - `unknown`: nobody remembers it, because the relayer ran without the record of what it can lose.
- */
-export type ExposureOutcome = (typeof EXPOSURE_OUTCOMES)[number];
+/** Telemetry of what the relayer has committed to executions whose requests are not proven. */
+export class InFlightMetrics {
+  private readonly blocked: UpDownCounter;
+  private readonly released: UpDownCounter;
 
-/** Telemetry of what the relayer can lose on executions that are signed before their payment is proven. */
-export class ExposureMetrics {
-  private readonly outcomes: UpDownCounter;
-
-  /** @param getTotals - Returns undefined while it is not known. */
-  constructor(client: TelemetryClient, getTotals: () => ExposureTotals | undefined) {
+  constructor(client: TelemetryClient, getStatus: () => InFlightStatus) {
     const meter = client.getMeter('Relayer');
-    this.outcomes = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXPOSURE_OUTCOME_COUNT, {
-      [Attributes.STATUS]: [...EXPOSURE_OUTCOMES],
+    this.blocked = createUpDownCounterWithDefault(meter, Metrics.RELAYER_IN_FLIGHT_BLOCKED_COUNT);
+    this.released = createUpDownCounterWithDefault(meter, Metrics.RELAYER_IN_FLIGHT_RELEASED_COUNT, {
+      [Attributes.REASON]: [...RELEASE_REASONS],
     });
-    const amount = meter.createObservableGauge(Metrics.RELAYER_EXPOSURE_AMOUNT);
-    amount.addCallback(observer => {
-      for (const [status, value] of Object.entries(getTotals() ?? {})) {
-        observer.observe(toEth(value), { [Attributes.STATUS]: status });
-      }
-    });
+    const isEnabled = meter.createObservableGauge(Metrics.RELAYER_IN_FLIGHT_ENABLED);
+    const committed = meter.createObservableGauge(Metrics.RELAYER_IN_FLIGHT_COMMITTED);
+    const limit = meter.createObservableGauge(Metrics.RELAYER_IN_FLIGHT_LIMIT);
+    const available = meter.createObservableGauge(Metrics.RELAYER_IN_FLIGHT_AVAILABLE);
+    const oldestAge = meter.createObservableGauge(Metrics.RELAYER_IN_FLIGHT_OLDEST_AGE);
+    const isValid = meter.createObservableGauge(Metrics.RELAYER_SNAPSHOT_VALID);
+    meter.addBatchObservableCallback(
+      observer => {
+        const status = getStatus();
+        observer.observe(isEnabled, status.limit === undefined ? 0 : 1);
+        // A gauge that is not observed goes on with its last value, so this one has to say when the others are not known.
+        observer.observe(isValid, status.isValid ? 1 : 0, { [Attributes.SOURCE]: 'in_flight' });
+        if (status.committed !== undefined) {
+          observer.observe(committed, toEth(status.committed));
+        }
+        if (status.limit !== undefined) {
+          observer.observe(limit, toEth(status.limit));
+        }
+        if (status.available !== undefined) {
+          observer.observe(available, toEth(status.available));
+        }
+        if (status.oldestAge !== undefined) {
+          observer.observe(oldestAge, status.oldestAge);
+        }
+      },
+      [isEnabled, committed, limit, available, oldestAge, isValid],
+    );
   }
 
-  public recordOutcome(outcome: ExposureOutcome): void {
-    this.outcomes.add(1, { [Attributes.STATUS]: outcome });
+  /** Records an execution that did not fit in the limit. */
+  public recordBlocked(): void {
+    this.blocked.add(1);
+  }
+
+  /** Records a reservation that does not count any more. */
+  public recordReleased(reason: ReleaseReason): void {
+    this.released.add(1, { [Attributes.REASON]: reason });
   }
 }
 

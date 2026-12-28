@@ -34,7 +34,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  * - `screened-out`: the screener refused it.
  * - `screening-failed`: the screener could not tell, because its service or the traces of L1 do not work.
  * - `unprofitable`: it does not earn the minimum of the operator at the current prices.
- * - `spend-limit`: it could cost more than what the operator still wants to risk.
+ * - `spend-limit`: what it can cost does not fit in what the operator accepts to have in flight.
  * - `stale`: the call was for another L1 block, L2 block or sender than the current one, or the store does not hold the
  *   request to execute it.
  * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.

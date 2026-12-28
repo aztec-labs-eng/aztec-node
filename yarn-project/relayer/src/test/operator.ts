@@ -35,13 +35,13 @@ import { RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { RelayExitPlanner } from '../exit-planner.js';
-import { type ExposureLedgerOptions, openExposureDatabase } from '../exposure-ledger.js';
-import { ExposureTracker } from '../exposure-tracker.js';
+import { openInFlightDatabase } from '../in-flight-ledger.js';
+import { InFlightTracker } from '../in-flight-tracker.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
-import { CanonicalL1State } from '../l1-state.js';
+import { CanonicalL1State, L1BlockView } from '../l1-state.js';
 import { MessageWitnessFinder } from '../message-witnesses.js';
 import {
-  ExposureMetrics,
+  InFlightMetrics,
   PartialProofMetrics,
   ProofLatencyMetrics,
   RelaySenderMetrics,
@@ -102,8 +102,8 @@ export type TestOperatorOptions = {
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
   /** When it executes requests. By default, once a block has them. */
   timing?: RelayTiming;
-  /** What it can lose. By default, there is no limit. The timing `mempool` needs one. */
-  exposure?: ExposureLedgerOptions;
+  /** Most that it can have in flight, in wei. By default, there is no limit. The timing `mempool` needs one. */
+  maxInFlightWei?: bigint;
   /** What its store of requests can hold. */
   requestLimits?: RelayRequestLimits;
   /** The apps whose requests it executes. All of them by default. */
@@ -123,7 +123,7 @@ type RunningRelayer = {
   tracker: RelayRequestTracker;
   pool: RelayPublisherPool;
   follower: ExecutionFollower;
-  exposure: ExposureTracker | undefined;
+  inFlight: InFlightTracker;
   pending: PendingRequests | undefined;
   worker: RelayWorker | undefined;
   earlyLookups: EarlyLookups | undefined;
@@ -180,19 +180,20 @@ export class TestOperator {
     return this.getRelayer().tracker.getHealth();
   }
 
-  /** What it has at risk, what it lost for good and what is left. Undefined if nothing limits it. */
-  public getExposure() {
-    return this.getRelayer().exposure?.getTotals();
+  /** What it has in flight, and what is left of the limit if there is one, in wei. */
+  public getInFlight() {
+    const { committed, available } = this.inFlight.getStatus();
+    return { committed: committed!, available };
   }
 
-  /** Knows what it has at risk. */
-  public get exposureTracker(): ExposureTracker {
-    return this.getRelayer().exposure!;
+  /** Knows what it has in flight. */
+  public get inFlight(): InFlightTracker {
+    return this.getRelayer().inFlight;
   }
 
-  /** Lets the relayer start with other settings the next time. */
-  public setExposure(exposure: ExposureLedgerOptions | undefined): void {
-    this.options.exposure = exposure;
+  /** Lets the relayer start with another limit the next time. */
+  public setMaxInFlight(maxInFlightWei: bigint | undefined): void {
+    this.options.maxInFlightWei = maxInFlightWei;
   }
 
   /** Lets the relayer start with another list the next time. */
@@ -258,13 +259,13 @@ export class TestOperator {
 
   /** Lets the relayer act on the last blocks of L1 and L2. */
   public async act(): Promise<void> {
-    const { tracker, pool, follower, exposure, pending, worker, earlyLookups, settlementWorker, partialProofs } =
+    const { tracker, pool, follower, inFlight, pending, worker, earlyLookups, settlementWorker, partialProofs } =
       this.getRelayer();
     const { number } = await this.network.l1.publicClient.getBlock();
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
     await follower.sync();
-    await exposure?.sync();
+    await inFlight.sync();
     await pending?.sync();
     await worker?.sync();
     await earlyLookups?.sync();
@@ -357,28 +358,28 @@ export class TestOperator {
     const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
     const reservations = new RequestReservations(tracker, pool);
     const claims = new AccountClaims();
-    const exposure: ExposureTracker | undefined =
-      this.options.exposure &&
-      new ExposureTracker({
-        openDatabase: () => openExposureDatabase(storeConfig),
-        options: this.options.exposure,
-        reservations,
-        pool,
-        tracker,
-        witnessFinder: new MessageWitnessFinder(chain),
-        blockSource,
-        getFinalL1State,
-        isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
-        metrics: new ExposureMetrics(telemetry, () => exposure?.getTotals()),
-        dateProvider,
-        log,
-        pollIntervalMs,
-      });
+    const { maxInFlightWei } = this.options;
+    const inFlight: InFlightTracker = new InFlightTracker({
+      openDatabase: () => openInFlightDatabase(storeConfig),
+      limit: maxInFlightWei,
+      reservations,
+      pool,
+      tracker,
+      witnessFinder: new MessageWitnessFinder(chain),
+      blockSource,
+      getL1View: block => new L1BlockView(client, contracts.outbox, block),
+      getFinalL1View: () => L1BlockView.finalized(client, contracts.outbox),
+      isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+      metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
     const follower = new ExecutionFollower({
       pool,
       reservations,
       tracker,
-      exposure,
+      inFlight,
       getL1State,
       metrics: senderMetrics,
       latency:
@@ -411,7 +412,7 @@ export class TestOperator {
               blockSource,
               executionAuthorityIds: workerConfig.executionAuthorityIds,
               allowedApps,
-              canExecuteNew: () => (exposure?.getTotals()?.free ?? 0n) > 0n && !tracker.requests.isFull,
+              canExecuteNew: () => inFlight.hasRoom() && !tracker.requests.isFull,
               isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
               dateProvider,
               log,
@@ -423,7 +424,7 @@ export class TestOperator {
         claims,
         tracker,
         allowedApps: senderAllowedApps,
-        spendLimit: exposure,
+        spendLimit: inFlight,
         pending,
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
         transport: createRelayTransport({ type: 'ordinary' }, client),
@@ -474,7 +475,7 @@ export class TestOperator {
         witnessFinder,
         lookups,
         simulator,
-        exposure,
+        inFlight,
         sender,
         blockSource: chain,
         getL1State,
@@ -506,7 +507,7 @@ export class TestOperator {
         reservations,
         witnessFinder: new MessageWitnessFinder(chain),
         blockSource: chain,
-        exposure,
+        inFlight,
         vault,
         proverIds,
         dateProvider,
@@ -515,7 +516,6 @@ export class TestOperator {
       sender: vaultSender,
       baseFees: ANY_BASE_FEE,
       pool,
-      exposure,
       getL1State,
       getFinalL1State,
       vault,
@@ -549,12 +549,12 @@ export class TestOperator {
           })
         : undefined;
     const execute = [pending, worker, earlyLookups, exitPlanner];
-    const components = compactArray([tracker, pool, exposure, follower, ...execute, settlementWorker, partialProofs]);
+    const components = compactArray([tracker, pool, inFlight, follower, ...execute, settlementWorker, partialProofs]);
     return {
       tracker,
       pool,
       follower,
-      exposure,
+      inFlight,
       pending,
       worker,
       earlyLookups,

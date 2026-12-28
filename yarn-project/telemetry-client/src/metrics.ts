@@ -2089,19 +2089,52 @@ export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
-export const RELAYER_EXPOSURE_AMOUNT: MetricDefinition = {
-  name: 'aztec.relayer.exposure.amount',
+export const RELAYER_IN_FLIGHT_ENABLED: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.enabled',
+  description: 'Whether the relayer limits what it has committed to executions at once (1), or not (0)',
+  valueType: ValueType.INT,
+};
+export const RELAYER_IN_FLIGHT_COMMITTED: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.committed',
   description:
-    'What the relayer can lose on executions signed before their payment is proven on L1: open if it may still be ' +
-    'paid or never spent, lost if it was spent and will not be paid, and free for what is left of the limit',
+    'ETH that the relayer has committed to executions: the most that each can cost until it is mined, and then what it ' +
+    'did cost until its request is proven on L1. Can be over the limit after an L1 reorg, or if the limit was lowered',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
-export const RELAYER_EXPOSURE_OUTCOME_COUNT: MetricDefinition = {
-  name: 'aztec.relayer.exposure.outcome_count',
+export const RELAYER_IN_FLIGHT_LIMIT: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.limit',
+  description: 'Most ETH that the relayer can have committed to executions at once. Absent if there is no limit',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_IN_FLIGHT_AVAILABLE: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.available',
+  description: 'ETH that the relayer can still commit to executions. Absent if there is no limit',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_IN_FLIGHT_OLDEST_AGE: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.oldest_age',
+  description: 'Time since the relayer first reserved the oldest amount that is still committed, or 0 if there is none',
+  unit: 's',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_IN_FLIGHT_BLOCKED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.blocked_count',
+  description: 'Times that an execution did not fit in what the relayer can have in flight, also those for bundles',
+  valueType: ValueType.INT,
+};
+export const RELAYER_IN_FLIGHT_RELEASED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.in_flight.released_count',
   description:
-    'Executions signed while their request was in the mempool, once it is final what became of them: paid, unpaid, ' +
-    'reverted, not-executed or unknown',
+    'Reservations for executions that stopped counting, by reason: proven, unsigned, displaced by another transaction ' +
+    'with the nonce, or impossible to include in L2. Counts again those that an L1 reorg brings back',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SNAPSHOT_VALID: MetricDefinition = {
+  name: 'aztec.relayer.snapshot_valid',
+  description: 'Whether the metrics of the relayer from a source are up to date (1), or old or not known (0)',
   valueType: ValueType.INT,
 };
 export const RELAYER_SETTLEMENT_IS_DONE: MetricDefinition = {

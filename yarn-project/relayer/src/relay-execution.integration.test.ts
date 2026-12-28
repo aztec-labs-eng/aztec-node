@@ -118,6 +118,13 @@ type Behavior = 'includes' | 'includes-without-answer' | 'drops' | 'refuses' | '
 
 type SignedCall = ReturnType<typeof parseTransaction<TransactionSerializedEIP1559>> & { hash: Hex; from: Hex };
 
+const NO_SPEND_LIMIT: RelaySpendLimit = {
+  refresh: () => Promise.resolve(),
+  hasRoomFor: () => true,
+  check: () => {},
+  reserve: () => Promise.resolve(),
+};
+
 /** What a restart replaces. */
 type Stack = {
   database: AztecAsyncKVStore;
@@ -314,6 +321,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pool,
         reservations,
         tracker,
+        inFlight: { recordOutcomes: () => Promise.resolve() },
         getL1State,
         metrics: senderMetrics,
         dateProvider,
@@ -337,7 +345,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         minProfitWei: options.minProfitWei,
         maxSettlementGasPrice: options.maxSettlementGasPrice ?? 0n,
         baseFees: { peekLowBaseFee: () => options.lowBaseFee },
-        spendLimit: options.spendLimit,
+        spendLimit: options.spendLimit ?? NO_SPEND_LIMIT,
         metrics: senderMetrics,
         dateProvider,
         log,
@@ -1517,7 +1525,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         }
       };
       options.spendLimit = {
-        check: () => {},
+        ...NO_SPEND_LIMIT,
         reserve: async (_, tx) => {
           expect(recorded.size).toEqual(0);
           await sleep(1);

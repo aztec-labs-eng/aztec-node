@@ -76,6 +76,7 @@ describe('SettlementTracker', () => {
         },
       },
       blockSource: chain,
+      inFlight: { has: () => false },
       vault,
       proverIds: [],
       dateProvider,

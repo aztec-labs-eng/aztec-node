@@ -29,13 +29,13 @@ import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { RelayExitPlanner } from './exit-planner.js';
-import { openExposureDatabase } from './exposure-ledger.js';
-import { ExposureTracker } from './exposure-tracker.js';
+import { openInFlightDatabase } from './in-flight-ledger.js';
+import { InFlightTracker } from './in-flight-tracker.js';
 import { L1RelaySender } from './l1-relay-sender.js';
-import { CanonicalL1State } from './l1-state.js';
+import { CanonicalL1State, L1BlockView } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import {
-  ExposureMetrics,
+  InFlightMetrics,
   PartialProofMetrics,
   ProofLatencyMetrics,
   RelaySenderMetrics,
@@ -164,30 +164,30 @@ export function createRelayer(
   const claims = new AccountClaims();
   const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
   const { timing } = settings.worker;
-  if (timing === 'mempool' && !(pendingTxSource && settings.exposure)) {
+  const { maxInFlightWei } = settings;
+  if (timing === 'mempool' && !(pendingTxSource && maxInFlightWei !== undefined)) {
     throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
   }
-  const exposure: ExposureTracker | undefined =
-    settings.exposure &&
-    new ExposureTracker({
-      openDatabase: () => openExposureDatabase(config, log.getBindings()),
-      options: settings.exposure,
-      reservations,
-      pool: publisherPool,
-      tracker: requestTracker,
-      witnessFinder: new MessageWitnessFinder(blockSource),
-      blockSource,
-      getFinalL1State,
-      isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
-      metrics: new ExposureMetrics(telemetry, () => exposure?.getTotals()),
-      dateProvider,
-      log: log.createChild('exposure-tracker'),
-    });
+  const inFlight: InFlightTracker = new InFlightTracker({
+    openDatabase: () => openInFlightDatabase(config, log.getBindings()),
+    limit: maxInFlightWei,
+    reservations,
+    pool: publisherPool,
+    tracker: requestTracker,
+    witnessFinder: new MessageWitnessFinder(blockSource),
+    blockSource,
+    getL1View: block => new L1BlockView(l1Client, contracts.outbox, block),
+    getFinalL1View: () => L1BlockView.finalized(l1Client, contracts.outbox),
+    isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+    metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
+    dateProvider,
+    log: log.createChild('in-flight-tracker'),
+  });
   const follower = new ExecutionFollower({
     pool: publisherPool,
     reservations,
     tracker: requestTracker,
-    exposure,
+    inFlight,
     getL1State,
     metrics: senderMetrics,
     latency:
@@ -226,7 +226,7 @@ export function createRelayer(
             blockSource,
             executionAuthorityIds: settings.worker.executionAuthorityIds,
             allowedApps: settings.worker.allowedApps,
-            canExecuteNew: () => (exposure?.getTotals()?.free ?? 0n) > 0n && !requestTracker.requests.isFull,
+            canExecuteNew: () => inFlight.hasRoom() && !requestTracker.requests.isFull,
             isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
             dateProvider,
             log: log.createChild('pending-requests'),
@@ -237,7 +237,7 @@ export function createRelayer(
       claims,
       tracker: requestTracker,
       allowedApps: settings.worker.allowedApps,
-      spendLimit: exposure,
+      spendLimit: inFlight,
       pending,
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
       transport: createRelayTransport(senderConfig.route, l1Client),
@@ -289,7 +289,7 @@ export function createRelayer(
         witnessFinder,
         lookups,
         simulator,
-        exposure,
+        inFlight,
         sender,
         blockSource,
         getL1State,
@@ -320,7 +320,7 @@ export function createRelayer(
       reservations,
       witnessFinder: new MessageWitnessFinder(blockSource),
       blockSource,
-      exposure,
+      inFlight,
       vault,
       proverIds,
       dateProvider,
@@ -330,7 +330,6 @@ export function createRelayer(
     baseFees,
     payeeScreener: screening?.payees,
     pool: publisherPool,
-    exposure,
     getL1State,
     getFinalL1State,
     vault,
@@ -368,7 +367,7 @@ export function createRelayer(
   const components: RelayerComponent[] = [
     requestTracker,
     publisherPool,
-    ...compactArray([exposure]),
+    inFlight,
     follower,
     ...compactArray([execution?.pending, execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
     settlementWorker,

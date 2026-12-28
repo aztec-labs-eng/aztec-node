@@ -63,10 +63,8 @@ export type RelayerConfig = {
   relayerMinProfitWei?: bigint;
   /** When the relayer can execute a request. */
   relayerExecutionTiming: RelayTiming;
-  /** Most that the relayer can lose on executions that are not paid, in wei. Optional with the timing `l1-checkpoint`. */
-  relayerMaxExposureWei?: bigint;
-  /** A value that was not used before forgives, once, what the relayer has lost so far from that limit. */
-  relayerExposureRefillId?: string;
+  /** Most that the relayer can have committed to executions at once, in wei. Optional with the timing `l1-checkpoint`. */
+  relayerMaxInFlightWei?: bigint;
   /** How long to try to execute a request, in seconds. */
   relayerMonitoringWindowS: number;
   /** Time to wait after a failure of L1 or of the node, in milliseconds. Doubles with each one in a row. */
@@ -221,21 +219,16 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       "When to execute a request: 'l1-checkpoint' for once its block is in a checkpoint that was mined on L1, " +
       "'l2-block' for once an L2 block has it, or 'mempool' for before any block has it. With the last two, others can " +
-      'make the relayer lose up to RELAYER_MAX_EXPOSURE_WEI.',
+      'make the relayer lose what executions cost, and it needs RELAYER_MAX_IN_FLIGHT_WEI.',
     ...enumConfigHelper([...RELAY_TIMINGS], DEFAULT_RELAY_WORKER_CONFIG.timing),
   },
-  relayerMaxExposureWei: {
-    env: 'RELAYER_MAX_EXPOSURE_WEI',
+  relayerMaxInFlightWei: {
+    env: 'RELAYER_MAX_IN_FLIGHT_WEI',
     description:
-      "Most that the relayer can lose on executions that are not paid, in wei. Required with the timings 'l2-block' and " +
-      "'mempool', and there is no limit without it. What is lost only comes back with RELAYER_EXPOSURE_REFILL_ID.",
+      'Most that the relayer can have committed at once to executions, in wei. Each one counts until it is mined and its ' +
+      "request is proven on L1, even if it reverted. Required with the timings 'l2-block' and 'mempool', and there is no " +
+      'limit without it. It does not limit what the relayer can lose over time.',
     parseEnv: bigintConfigHelper(0n).parseEnv,
-  },
-  relayerExposureRefillId: {
-    env: 'RELAYER_EXPOSURE_REFILL_ID',
-    description:
-      'Forgives what the relayer has lost from RELAYER_MAX_EXPOSURE_WEI when it starts, so that it can risk that again. ' +
-      'Each value works once, so use another one each time, such as the date.',
   },
   relayerMonitoringWindowS: {
     env: 'RELAYER_MONITORING_WINDOW_S',

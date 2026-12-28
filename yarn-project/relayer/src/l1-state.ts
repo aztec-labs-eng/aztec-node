@@ -218,10 +218,9 @@ export class CanonicalL1State {
 
   /** Returns the root of the Outbox for the first checkpoints of an epoch, or zero if there is none. */
   public getOutboxRoot(epoch: EpochNumber, numCheckpointsInEpoch: number): Promise<Fr> {
-    return remember(this.cache.roots, `${epoch}:${numCheckpointsInEpoch}`, async () => {
-      const outbox = new OutboxContract(this.client, this.contracts.outbox);
-      return Fr.fromString(await outbox.getRootData(epoch, numCheckpointsInEpoch, { blockHash: this.block.hash }));
-    });
+    return remember(this.cache.roots, `${epoch}:${numCheckpointsInEpoch}`, () =>
+      readOutboxRoot(this.client, this.contracts.outbox, this.block.hash, epoch, numCheckpointsInEpoch),
+    );
   }
 
   /** Returns the ID of the prover that first proved a checkpoint, or undefined if it is not proven. */
@@ -294,14 +293,6 @@ export class CanonicalL1State {
     return remember(this.cache.balances, address, () =>
       this.client.getBalance({ address, blockHash: this.block.hash }),
     );
-  }
-
-  /**
-   * Returns the first nonce of an account that is not used. Only for a final block, since it is read by number, as not
-   * every RPC takes a hash here.
-   */
-  public getTransactionCount(address: EthAddress): Promise<number> {
-    return this.client.getTransactionCount({ address: address.toString(), blockNumber: this.block.number });
   }
 
   /** Returns whether the block of this state is still the last one. */
@@ -487,6 +478,52 @@ export class CanonicalL1State {
     });
     return payee === zeroAddress ? undefined : gasPayment;
   }
+}
+
+/**
+ * What a block of the L1 chain says about proofs and nonces. Creating one reads nothing, so it can be for any block that
+ * is known. Remembers what it read.
+ */
+export class L1BlockView {
+  private readonly roots = new Map<string, Promise<Fr>>();
+
+  constructor(
+    private readonly client: ViemPublicClient,
+    private readonly outbox: EthAddress,
+    public readonly block: Readonly<L1BlockId>,
+  ) {}
+
+  /** Takes the last final L1 block, which no reorg can undo. */
+  public static async finalized(client: ViemPublicClient, outbox: EthAddress): Promise<L1BlockView> {
+    const { number, hash } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+    return new L1BlockView(client, outbox, { number, hash });
+  }
+
+  /** Returns the root of the Outbox for the first checkpoints of an epoch, or zero if there is none. */
+  public getOutboxRoot(epoch: EpochNumber, numCheckpointsInEpoch: number): Promise<Fr> {
+    return remember(this.roots, `${epoch}:${numCheckpointsInEpoch}`, () =>
+      readOutboxRoot(this.client, this.outbox, this.block.hash, epoch, numCheckpointsInEpoch),
+    );
+  }
+
+  /**
+   * Returns the first nonce of an account that is not used. Only for a final block, since it is read by number, as not
+   * every RPC takes a hash here.
+   */
+  public getTransactionCount(address: EthAddress): Promise<number> {
+    return this.client.getTransactionCount({ address: address.toString(), blockNumber: this.block.number });
+  }
+}
+
+async function readOutboxRoot(
+  client: ViemPublicClient,
+  outbox: EthAddress,
+  blockHash: Hex,
+  epoch: EpochNumber,
+  numCheckpointsInEpoch: number,
+): Promise<Fr> {
+  const contract = new OutboxContract(client, outbox);
+  return Fr.fromString(await contract.getRootData(epoch, numCheckpointsInEpoch, { blockHash }));
 }
 
 /** What several requests can share of the state of a block. */

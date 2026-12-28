@@ -40,12 +40,12 @@ describeWithAnvil('operators with a list of apps', () => {
   it('execute only its requests from the mempool and from blocks, and the others once the list has them', async () => {
     const alice = await network.addOperator('alice', {
       timing: 'mempool',
-      exposure: { maxExposureWei: 10n ** 18n },
+      maxInFlightWei: 10n ** 18n,
       allowedApps: onlyListed,
     });
     const ignored = await network.addPendingRequest('execution', { relayTip: 5000n * AZTEC }, { app: other });
     await network.act();
-    expect([network.simulatedTxs, alice.getExposure()!.open]).toEqual([[], 0n]);
+    expect([network.simulatedTxs, alice.getInFlight().committed]).toEqual([[], 0n]);
     const request = await network.addPendingRequest('execution', {}, { app: listed });
     await network.act();
     expect(network.simulatedTxs.length).toBeGreaterThan(0);
