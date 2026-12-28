@@ -1,5 +1,5 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import type { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { type BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, partition, unique } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -7,7 +7,9 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayCodecError, type SettlementItem, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { CollectionWaitReason } from '@aztec-labs/stdlib/interfaces/server';
 
+import { computeNetRelayTip, computeNetTip } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { MessageWitnessFinder } from './message-witnesses.js';
@@ -32,6 +34,13 @@ const MAX_RETRY_MS = 6 * 60 * MINUTE_MS;
 /** Added to the deadlines of a request, so that the L1 state to look at is after them. */
 const DEADLINE_MARGIN_S = 60n;
 
+/** L1 blocks whose settlements are read again, since a reorg can change them. */
+const REORG_BLOCKS = 64n;
+/** L1 blocks after which to read again what a request that waits may pay. */
+const ESTIMATE_BLOCKS = 64n;
+/** Most checkpoints to ask L1 about for proofs that the node does not know yet. */
+const MAX_UNKNOWN_CHECKPOINTS = 100;
+
 /** A request that the relayer may have to settle. */
 type TrackedRequest = {
   readonly id: Fr;
@@ -51,6 +60,24 @@ type TrackedRequest = {
   ready?: ReadySettlement;
   /** The latency tip, if the operator can only earn that. */
   readonly tip?: bigint;
+  /** Why it cannot be settled now, if it is not ready. */
+  waitsFor: CollectionWaitReason;
+  /** About what it will pay, or undefined if that is not known. */
+  estimate?: bigint;
+  /** L1 block from which the estimate is. */
+  estimatedAt?: bigint;
+};
+
+/** Something that the vault owes to the operator, or that it may owe. */
+export type Claim = {
+  /** Unset for the latency tips of an L2 block that the store dropped. */
+  id?: Fr;
+  /** Set if it can be settled now. */
+  ready?: ReadySettlement;
+  /** Why it cannot, if it is not ready. */
+  waitsFor: CollectionWaitReason;
+  /** About what it may pay, in AZTEC base units, or undefined if nothing is known. */
+  estimate?: bigint;
 };
 
 /** A latency tip that nobody has won for good. */
@@ -59,8 +86,11 @@ type UndecidedTip = {
   readonly checkpoint: CheckpointNumber;
   readonly amount: bigint;
   readonly createdAt: bigint;
+  readonly latencyDeadline: bigint;
   /** The prover of the operator that the store has for it. */
   readonly tipProver: EthAddress | undefined;
+  /** What the operator gets if it wins it. */
+  estimate?: bigint;
 };
 
 export type SettlementTrackerDeps = {
@@ -68,7 +98,14 @@ export type SettlementTrackerDeps = {
   tracker: {
     readonly requests: Pick<
       RelayRequestStore,
-      'getAll' | 'get' | 'getFinalTimestamp' | 'setTipProver' | 'getIncompleteBlocks' | 'dismissBlock' | 'forget'
+      | 'getAll'
+      | 'get'
+      | 'getL2Tips'
+      | 'getFinalTimestamp'
+      | 'setTipProver'
+      | 'getIncompleteBlocks'
+      | 'dismissBlock'
+      | 'forget'
     >;
     /** Saves again the latency tips of a block that the store dropped. */
     restoreTips(block: IncompleteBlock, prover: EthAddress): Promise<void>;
@@ -77,7 +114,7 @@ export type SettlementTrackerDeps = {
   reservations: Pick<RequestReservations, 'getHistories'>;
   witnessFinder: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
   /** The L2 chain of the node. */
-  blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
+  blockSource: Pick<L2BlockSource, 'getBlockNumber' | 'getBlockData'>;
   /** Needs a request until no L1 reorg can change whether it is proven. */
   inFlight: { has(id: Fr): boolean };
   vault: EthAddress;
@@ -102,6 +139,10 @@ export class SettlementTracker {
   private isLoaded = false;
   private beneficiaries = new Set<string>();
   private provers = new Set<string>();
+  /** Tips that nobody has won for good, but a prover of the operator may have. Those of dropped requests have no ID. */
+  private possibleTips: (UndecidedTip | undefined)[] = [];
+  /** Last L1 block whose settlements were read. */
+  private settledUntil: bigint | undefined;
 
   constructor(private readonly deps: SettlementTrackerDeps) {}
 
@@ -113,6 +154,8 @@ export class SettlementTracker {
     this.requests.clear();
     this.tips.clear();
     this.changed.clear();
+    this.possibleTips = [];
+    this.settledUntil = undefined;
     this.isLoaded = false;
     this.beneficiaries = new Set([...payees, ...provers].map(String));
     this.provers = new Set(provers.map(String));
@@ -149,6 +192,15 @@ export class SettlementTracker {
     return { count: requests.length, oldest: times.length > 0 ? minBigint(...times) : undefined };
   }
 
+  /** Returns all that the vault owes or may owe to the operator, apart from what it already has for it, each thing once. */
+  public getClaims(): Claim[] {
+    const open = [...this.requests.values()].filter(({ isClosed }) => !isClosed);
+    return [
+      ...open.map(({ id, ready, waitsFor, estimate }) => ({ id, ready, waitsFor, estimate })),
+      ...this.possibleTips.map(tip => ({ id: tip?.id, estimate: tip?.estimate, waitsFor: 'tip-undecided' as const })),
+    ];
+  }
+
   private getTracked(state?: CanonicalL1State): TrackedRequest[] {
     const minWei = state ? VAULT_GAS.settle.least * state.nextBlock.baseFee : 0n;
     return [...this.requests.values()].filter(
@@ -163,6 +215,13 @@ export class SettlementTracker {
     }
   }
 
+  /** Checks again all the requests, except those that wait for a proof, also if the vault refused them not long ago. */
+  public recheckAll(): void {
+    for (const request of this.requests.values()) {
+      request.checkAtMs = 0;
+    }
+  }
+
   /**
    * Reads what changed in the store, and checks the requests that are due.
    * @param getFinalState - Takes the state of the last final L1 block.
@@ -174,7 +233,8 @@ export class SettlementTracker {
     signal: AbortSignal,
   ): Promise<boolean> {
     await this.readChanges(signal);
-    const failedBlocks = await this.decideTips(getFinalState);
+    const failedBlocks = await this.decideTips(state, getFinalState);
+    await this.recheckSettled(state);
     const due = await this.getDue(state);
     due.sort((a, b) => a.checkAtMs - b.checkAtMs);
     await this.check(due.slice(0, MAX_CHECKS_PER_PASS), state, getFinalState);
@@ -183,6 +243,85 @@ export class SettlementTracker {
       throw failedBlocks[0];
     }
     return due.length > MAX_CHECKS_PER_PASS;
+  }
+
+  /**
+   * Finds out about how much the requests that cannot be settled may pay, from the receipts of their executions and their
+   * terms. Only looks at some of them each time.
+   */
+  public async estimateWaiting(state: CanonicalL1State, signal: AbortSignal): Promise<void> {
+    const { number } = state.block;
+    const isOld = ({ estimate, estimatedAt }: TrackedRequest) =>
+      estimatedAt === undefined ||
+      estimatedAt > number ||
+      number - estimatedAt >= (estimate === undefined ? 1n : ESTIMATE_BLOCKS);
+    const due = [...this.requests.values()]
+      .filter(entry => !entry.isClosed && !entry.ready && entry.waitsFor !== 'not-final' && isOld(entry))
+      .sort((a, b) => Number((a.estimatedAt ?? -1n) - (b.estimatedAt ?? -1n)))
+      .slice(0, MAX_CHECKS_PER_PASS);
+    for (const entry of due) {
+      signal.throwIfAborted();
+      const request = await this.deps.tracker.requests.get(entry.id);
+      entry.estimate = request && (await this.estimate(request, state));
+      entry.estimatedAt = number;
+    }
+    for (const tip of compactArray(this.possibleTips)) {
+      signal.throwIfAborted();
+      tip.estimate ??= await computeNetTip(tip.amount, tip.latencyDeadline, state);
+    }
+  }
+
+  private async estimate(
+    { id, core, attempted, tipProver }: RelayRequest,
+    state: CanonicalL1State,
+  ): Promise<bigint | undefined> {
+    const terms = unpackRelayTerms(core);
+    const tip = tipProver ? await computeNetTip(terms.latencyTip, terms.latencyDeadline, state) : 0n;
+    if (!attempted) {
+      return tip;
+    }
+    const executor = await state.getExecutor(terms.executionAuthorityId);
+    const receipt = executor && (await state.getReceipt(executor, id));
+    if (!receipt) {
+      return undefined;
+    }
+    return this.isOurs(receipt.payee) ? tip + receipt.gasPayment + (await computeNetRelayTip(terms, state)) : tip;
+  }
+
+  /**
+   * Whether the operator may have won latency tips in blocks that the store does not have yet, because the node or the
+   * relayer are behind L1.
+   */
+  public async mayMissTips(state: CanonicalL1State): Promise<boolean> {
+    if (this.provers.size === 0) {
+      return false;
+    }
+    const { blockSource, tracker } = this.deps;
+    const provenBlock = await blockSource.getBlockNumber({ tag: 'proven' });
+    if (!provenBlock) {
+      // Nothing is proven for the node, so all the proofs of L1 are new.
+      return this.hasOwnProof(0, state);
+    }
+    if ((await tracker.requests.getL2Tips()).proposed.number < provenBlock) {
+      return true;
+    }
+    const data = await blockSource.getBlockData({ number: provenBlock });
+    return !data || this.hasOwnProof(data.checkpointNumber, state);
+  }
+
+  /** Whether a prover of the operator was the first to prove a checkpoint after one, or there are too many to know. */
+  private async hasOwnProof(after: number, state: CanonicalL1State): Promise<boolean> {
+    const last = await state.getProvenCheckpoint();
+    if (last - after > MAX_UNKNOWN_CHECKPOINTS) {
+      return true;
+    }
+    for (let checkpoint = after + 1; checkpoint <= last; checkpoint++) {
+      const prover = await state.getFirstProver(CheckpointNumber(checkpoint));
+      if (prover && this.provers.has(prover.toString())) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Checks some requests again on an L1 state, and returns the ones that can still be settled. */
@@ -200,8 +339,28 @@ export class SettlementTracker {
   public postpone(id: Fr): void {
     const request = this.requests.get(id.toString());
     if (request) {
+      const income = request.ready?.income;
       this.retryLater(request);
+      request.estimate = income ?? request.estimate;
     }
+  }
+
+  /** Checks again the requests that someone settled since the last time, so that what they paid is not counted twice. */
+  private async recheckSettled(state: CanonicalL1State): Promise<void> {
+    const { number } = state.block;
+    if (![...this.requests.values()].some(({ ready }) => ready)) {
+      this.settledUntil = number;
+      return;
+    }
+    const oldest = number > REORG_BLOCKS ? number - REORG_BLOCKS : 0n;
+    const settled = await state.getSettledRequests(minBigint(this.settledUntil ?? number, oldest));
+    for (const id of settled) {
+      const request = this.requests.get(id.toString());
+      if (request?.ready) {
+        request.checkAtMs = 0;
+      }
+    }
+    this.settledUntil = number;
   }
 
   /** Returns the requests to look at now. Those that wait for a proof only cost one question to the node for all. */
@@ -246,13 +405,13 @@ export class SettlementTracker {
   private track(request: RelayRequest): void {
     const { id, core, attempted, tipProver } = request;
     const key = id.toString();
-    const { latencyTip: amount } = unpackRelayTerms(core);
+    const { latencyTip: amount, latencyDeadline } = unpackRelayTerms(core);
     const createdAt = isIncluded(request) ? request.inclusion.blockTimestamp : undefined;
     if (attempted) {
-      this.requests.set(key, { id, createdAt, checkAtMs: 0, tries: 0 });
+      this.requests.set(key, { id, createdAt, checkAtMs: 0, tries: 0, waitsFor: 'not-checked' });
     } else if (amount > 0n && isIncluded(request) && this.provers.size > 0) {
       const { checkpointNumber: checkpoint, blockTimestamp } = request.inclusion;
-      this.tips.set(key, { id, amount, checkpoint, createdAt: blockTimestamp, tipProver });
+      this.tips.set(key, { id, amount, checkpoint, createdAt: blockTimestamp, latencyDeadline, tipProver });
     }
   }
 
@@ -261,8 +420,12 @@ export class SettlementTracker {
    * What it says is saved before anything relies on it, and what is not saved is tried again.
    * @returns The errors of the blocks that could not be read again, which do not hold back the rest.
    */
-  private async decideTips(getFinalState: () => Promise<CanonicalL1State>): Promise<unknown[]> {
+  private async decideTips(
+    state: CanonicalL1State,
+    getFinalState: () => Promise<CanonicalL1State>,
+  ): Promise<unknown[]> {
     const { tracker } = this.deps;
+    this.possibleTips = [];
     const blocks = await tracker.requests.getIncompleteBlocks();
     const tips = new Map<CheckpointNumber, UndecidedTip[]>();
     for (const tip of this.tips.values()) {
@@ -270,10 +433,14 @@ export class SettlementTracker {
       others ? others.push(tip) : tips.set(tip.checkpoint, [tip]);
     }
     const errors: unknown[] = [];
-    for (const checkpoint of unique([...tips.keys(), ...blocks.map(block => block.checkpoint)]).sort((a, b) => a - b)) {
-      const prover = await (await getFinalState()).getFirstProver(checkpoint);
+    const checkpoints = unique([...tips.keys(), ...blocks.map(({ checkpoint }) => checkpoint)]).sort((a, b) => a - b);
+    const undecided: CheckpointNumber[] = [];
+    for (const checkpoint of checkpoints) {
+      const finalState = undecided.length === 0 ? await getFinalState() : undefined;
+      const prover = await finalState?.getFirstProver(checkpoint);
       if (!prover) {
-        break;
+        undecided.push(checkpoint);
+        continue;
       }
       const winner = this.provers.has(prover.toString()) ? prover : undefined;
       const decided = tips.get(checkpoint) ?? [];
@@ -285,7 +452,8 @@ export class SettlementTracker {
       for (const { id, amount, createdAt } of decided) {
         this.tips.delete(id.toString());
         if (winner) {
-          this.requests.set(id.toString(), { id, createdAt, checkAtMs: 0, tries: 0, tip: amount });
+          const entry: TrackedRequest = { id, createdAt, checkAtMs: 0, tries: 0, tip: amount, waitsFor: 'not-checked' };
+          this.requests.set(id.toString(), entry);
         }
       }
       for (const block of blocks.filter(block => block.checkpoint === checkpoint)) {
@@ -296,7 +464,31 @@ export class SettlementTracker {
         }
       }
     }
+    this.possibleTips = await this.findPossibleTips(undecided, tips, blocks, state);
     return errors;
+  }
+
+  /**
+   * Returns the tips of some checkpoints that a prover of the operator committed to, or won on the last L1 block. There is
+   * an undefined one for each block that the store dropped tips from.
+   */
+  private async findPossibleTips(
+    checkpoints: CheckpointNumber[],
+    tips: Map<CheckpointNumber, UndecidedTip[]>,
+    blocks: IncompleteBlock[],
+    state: CanonicalL1State,
+  ): Promise<(UndecidedTip | undefined)[]> {
+    const possible: (UndecidedTip | undefined)[] = [];
+    let isProven = true;
+    for (const checkpoint of checkpoints) {
+      const prover: EthAddress | undefined = isProven ? await state.getFirstProver(checkpoint) : undefined;
+      isProven = prover !== undefined;
+      const isWon = prover !== undefined && this.provers.has(prover.toString());
+      possible.push(...(tips.get(checkpoint) ?? []).filter(({ tipProver }) => isWon || tipProver));
+      const own = blocks.filter(block => block.checkpoint === checkpoint && (isWon || block.committedProver));
+      possible.push(...own.map(() => undefined));
+    }
+    return possible;
   }
 
   private async check(
@@ -321,7 +513,7 @@ export class SettlementTracker {
           forgettable.push(entry.id);
         }
       } else if (!isIncluded(request)) {
-        this.retryLater(entry, request);
+        this.retryLater(entry, request, 'not-in-chain');
         if (!history && (await this.isGone(request))) {
           forgettable.push(entry.id);
         }
@@ -332,6 +524,7 @@ export class SettlementTracker {
           // The outcome of the execution may never be known, but what is final does not depend on it.
           done.push(...compactArray([item]));
           entry.ready = undefined;
+          entry.waitsFor = 'execution-pending';
           entry.tries = 0;
           entry.checkAtMs = dateProvider.now() + RECHECK_DONE_MS;
         } else if (item) {
@@ -354,6 +547,7 @@ export class SettlementTracker {
       entry.tries = 0;
       if (income === 0n) {
         entry.ready = undefined;
+        entry.waitsFor = 'not-final';
         entry.checkAtMs = dateProvider.now() + RECHECK_DONE_MS;
         done.push(item);
         continue;
@@ -416,10 +610,11 @@ export class SettlementTracker {
         this.waitForProof(entry, request.inclusion.blockNumber);
       } else if (retry === 'new-state' && state.block.number <= (entry.oldStateBlock ?? state.block.number)) {
         entry.ready = undefined;
+        entry.waitsFor = 'not-proven';
         entry.oldStateBlock = state.block.number;
         entry.checkAtMs = this.deps.dateProvider.now();
       } else {
-        this.retryLater(entry, request);
+        this.retryLater(entry, request, 'no-witness');
       }
       return undefined;
     }
@@ -433,6 +628,7 @@ export class SettlementTracker {
   /** Leaves a request out until its L2 block is proven. If a reorg moves it to another, the store says so. */
   private waitForProof(entry: TrackedRequest, blockNumber: BlockNumber): void {
     entry.ready = undefined;
+    entry.waitsFor = 'not-proven';
     entry.awaitedBlock = blockNumber;
     entry.checkAtMs = this.deps.dateProvider.now();
     entry.tries = 0;
@@ -440,7 +636,7 @@ export class SettlementTracker {
   }
 
   /** Waits longer after each try, but not past the next deadline of the request, since that can change the answer. */
-  private retryLater(entry: TrackedRequest, request?: RelayRequest): void {
+  private retryLater(entry: TrackedRequest, request?: RelayRequest, waitsFor: CollectionWaitReason = 'refused'): void {
     const now = this.deps.dateProvider.now();
     const { deadline = 0n, latencyDeadline = 0n } = request ? unpackRelayTerms(request.core) : {};
     const deadlines = [deadline, latencyDeadline]
@@ -448,6 +644,7 @@ export class SettlementTracker {
       .filter(time => time > now);
     const delay = Math.min(MIN_RETRY_MS * 2 ** Math.min(entry.tries, 10), MAX_RETRY_MS);
     entry.ready = undefined;
+    entry.waitsFor = waitsFor;
     entry.tries++;
     entry.checkAtMs = Math.min(now + delay, ...deadlines);
   }

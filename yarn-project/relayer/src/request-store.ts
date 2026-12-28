@@ -22,6 +22,7 @@ import type {
   L2BlockStreamLocalDataProvider,
   LocalL2Tips,
 } from '@aztec-labs/stdlib/block';
+import type { CollectionRun } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { Buffer } from 'buffer';
 
@@ -109,7 +110,15 @@ const EMPTY_TOTALS: Totals = { requests: 0, payloadBytes: 0, retainedRequests: 0
 export type CommittedProof = { prover: EthAddress; fromCheckpoint: CheckpointNumber; toCheckpoint: CheckpointNumber };
 
 /** An L2 block with latency tips that the store had no room for. It has to be read again if the operator won them. */
-export type IncompleteBlock = { blockNumber: BlockNumber; checkpoint: CheckpointNumber };
+export type IncompleteBlock = {
+  blockNumber: BlockNumber;
+  checkpoint: CheckpointNumber;
+  /** The prover of the operator that committed to a proof of it, if any did. */
+  committedProver?: EthAddress;
+};
+
+/** The last collection that the operator asked for, with times in milliseconds. */
+export type SavedCollectionRun = { startedAt: number; endedAt?: number; state: CollectionRun['state'] };
 
 /** Whether each request that changed was in the store before the change, and whether it is there after it. */
 type ChangedIds = Map<string, { before: boolean; after: boolean }>;
@@ -174,6 +183,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly collectibleSince: AztecAsyncMap<string, string>; // key: address, value: time in seconds
   private readonly proofs: AztecAsyncMap<string, [from: number, to: number, prover: string]>; // key: all of them
   private readonly incompleteBlocks: AztecAsyncMap<number, number>; // key: L2 block, value: checkpoint
+  private readonly collectionRun: AztecAsyncSingleton<SavedCollectionRun>;
 
   private readonly byBlock: Record<RelayRequestFilter, RequestIndex>;
   private readonly byDeadline: RequestIndex;
@@ -209,6 +219,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.collectibleSince = store.openMap(`${domain}_collectible_since`);
     this.proofs = store.openMap(`${domain}_committed_proofs`);
     this.incompleteBlocks = store.openMap(`${domain}_incomplete_blocks`);
+    this.collectionRun = store.openSingleton(`${domain}_collection_run`);
     this.byBlock = {
       all: openIndex('by_block', request => request.inclusion?.blockNumber),
       'awaiting-payload': openIndex('awaiting_payload', ({ payload, inclusion }) =>
@@ -460,10 +471,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Returns the blocks with latency tips that the store dropped, and nobody knows yet who won. */
   public async getIncompleteBlocks(): Promise<IncompleteBlock[]> {
     const entries = await toArray(this.incompleteBlocks.entriesAsync());
-    return entries.map(([number, checkpoint]) => ({
-      blockNumber: BlockNumber(number),
-      checkpoint: CheckpointNumber(checkpoint),
-    }));
+    const proofs = entries.length > 0 ? await this.getCommittedProofs() : [];
+    return entries.map(([number, value]) => {
+      const checkpoint = CheckpointNumber(value);
+      const committedProver = findProof(checkpoint, proofs)?.prover;
+      return { blockNumber: BlockNumber(number), checkpoint, committedProver };
+    });
   }
 
   /** Saves the requests of an incomplete block that a prover of the operator won, and stops looking for them. */
@@ -627,6 +640,17 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   public async setCollectibleSince(beneficiary: EthAddress, since: bigint | undefined): Promise<void> {
     const key = beneficiary.toString();
     await (since === undefined ? this.collectibleSince.delete(key) : this.collectibleSince.set(key, since.toString()));
+  }
+
+  // Collections that the operator asks for
+
+  /** Returns the last one, which may not have ended if the process stopped. */
+  public getCollectionRun(): Promise<SavedCollectionRun | undefined> {
+    return this.collectionRun.getAsync();
+  }
+
+  public async setCollectionRun(run: SavedCollectionRun): Promise<void> {
+    await this.collectionRun.set(run);
   }
 
   /** Runs a change in a transaction, and reports it once it is saved. */
@@ -882,9 +906,11 @@ function findTipProver(
   if (!inclusion || unpackRelayTerms(core).latencyTip === 0n) {
     return undefined;
   }
-  const { checkpointNumber } = inclusion;
-  return proofs.find(proof => proof.fromCheckpoint <= checkpointNumber && checkpointNumber <= proof.toCheckpoint)
-    ?.prover;
+  return findProof(inclusion.checkpointNumber, proofs)?.prover;
+}
+
+function findProof(checkpoint: CheckpointNumber, proofs: CommittedProof[]): CommittedProof | undefined {
+  return proofs.find(({ fromCheckpoint, toCheckpoint }) => fromCheckpoint <= checkpoint && checkpoint <= toCheckpoint);
 }
 
 function parseRequest(id: string, value: string | undefined): RelayRequest | undefined {

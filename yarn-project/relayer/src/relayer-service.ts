@@ -6,13 +6,21 @@ import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider, Timer, execWithSignal, withTimeout } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
-import type { ProofClaimRecorder, RelayerApi, RelayerState, RelayerStatus } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  CollectPendingResult,
+  PendingCollection,
+  ProofClaimRecorder,
+  RelayerApi,
+  RelayerState,
+  RelayerStatus,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { RelayVaultMismatchError } from './deployment.js';
 import { describeError } from './errors.js';
 import { RelayerMetrics } from './metrics.js';
 import type { RelayerAccounts } from './settings.js';
+import type { SettlementWorker } from './settlement-worker.js';
 
 const DEFAULT_STOP_TIMEOUT_MS = 10_000;
 
@@ -51,6 +59,8 @@ export type RelayerServiceDeps = {
   components: RelayerComponent[];
   /** One of the components, for the prover of the node. */
   claimRecorder: ProofClaimRecorder;
+  /** One of the components, which knows what the operator is owed. */
+  collector: Pick<SettlementWorker, 'getPendingCollection' | 'collectPending'>;
   /** One of the components, if the prover of the node can use it. */
   exitPlanner?: ExitPlanner;
   telemetry?: TelemetryClient;
@@ -71,6 +81,7 @@ export class RelayerService implements RelayerApi {
   public readonly claimRecorder: ProofClaimRecorder;
   /** Prepares exits for the prover of the node, if the operator wants that. Has none while the relayer does not run. */
   public readonly exitPlanner: ExitPlanner | undefined;
+  private readonly collector: RelayerServiceDeps['collector'];
   private readonly settings: RelayerAccounts;
   private readonly components: RelayerComponent[];
   private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
@@ -96,6 +107,7 @@ export class RelayerService implements RelayerApi {
     this.settings = deps.settings;
     this.components = deps.components;
     this.claimRecorder = deps.claimRecorder;
+    this.collector = deps.collector;
     this.exitPlanner = deps.exitPlanner;
     this.checkKeyStore = deps.checkKeyStore;
     this.verifyDeployment = deps.verifyDeployment;
@@ -145,6 +157,14 @@ export class RelayerService implements RelayerApi {
       publishers: this.settings.publishers,
       payee: this.settings.payee,
     });
+  }
+
+  public getPendingCollection(): Promise<PendingCollection> {
+    return Promise.resolve(this.collector.getPendingCollection());
+  }
+
+  public collectPending(): Promise<CollectPendingResult> {
+    return this.collector.collectPending();
   }
 
   private getHealth(): RelayerComponentHealth[] {

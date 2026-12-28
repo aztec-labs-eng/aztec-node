@@ -76,7 +76,7 @@ A mistake that can be found by looking at the configuration alone stops the node
 | `failed` | A component failed to start and then did not stop. Needs a restart of the node |
 | `stopped` | The node is stopping |
 
-The `relayer_getStatus` method of the admin API returns the state, the last error, the verified deployment, the publishers and the payee. The `aztec.relayer.state` metric is 1 for the current state in its `aztec.status` attribute, and 0 for the others. The health endpoint of the node does not include the relayer.
+The `relayer_getStatus` method of the admin API returns the state, the last error, the verified deployment, the publishers and the payee. [Two others](#collecting-on-request) say what the vault owes, and collect it. The `aztec.relayer.state` metric is 1 for the current state in its `aztec.status` attribute, and 0 for the others. The health endpoint of the node does not include the relayer.
 
 ## L1 accounts
 
@@ -875,11 +875,78 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH |
 | `aztec.relayer.partial_proof.income` | What those that the prover was the first to prove are worth, in ETH. Lower than the previous one if others were faster |
 
+### Collecting on request
+
+The admin API has two methods for what the vault owes to the operator. They also work with the route `none`, and while the relayer executes requests.
+
+```bash
+curl -s http://localhost:8880 -H "x-api-key: $ADMIN_API_KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"relayer_getPendingCollection","params":[]}'
+curl -s http://localhost:8880 -H "x-api-key: $ADMIN_API_KEY" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"relayer_collectPending","params":[]}'
+```
+
+#### `relayer_getPendingCollection`
+
+It answers with what the relayer found out on the last L1 block that it looked at, and changes nothing. Amounts of AZTEC are in its base units, and those of ETH in wei, all as strings.
+
+| Field | What it says |
+|---|---|
+| `completion` | `done`, `pending` or `unknown`, as [below](#when-nothing-is-left) |
+| `isComplete`, `problems` | Whether the answer has everything that the relayer tracks and is recent, and why not |
+| `l1Block` | The L1 block that the amounts are from, and when it was read |
+| `collectible` | What `relayer_collectPending` can get now: `balances` that the vault already has for the operator, and `settlements` that it would pay for requests. `amount` is the sum, `value` what it is worth in ETH, and `gasCost` about what the gas to get it costs now |
+| `waiting` | What cannot be collected now, by `reason`. `amount` is what is known, `estimate` what others may pay, and `unknownCount` those about which nothing is known |
+| `beneficiaries` | What there is for each payee and prover, including those that the operator does not use any more |
+| `run` | The last collection that the operator asked for: its state, its transactions, and what holds it back |
+
+A request is either in `settlements` or in `waiting`. When it is settled, its latency tip goes from there to `balances`, so nothing is counted twice. **An amount that is missing is not known, which is not zero**: read `problems` then.
+
+| Reason | What it waits for |
+|---|---|
+| `not-proven` | A proof of its L2 block. The estimate is what its execution charged |
+| `tip-undecided` | The proof of a prover of the operator, or that proof to be final. **The operator may win nothing** |
+| `execution-pending` | The outcome of a transaction that executes it |
+| `refused` | The vault, for example until a deadline passes. It pays nothing for a request that nobody executed |
+| `screening` | The [screening](#screening-of-settlements), which does not accept the other payee, or did not answer yet |
+| `transaction-pending` | A transaction of the relayer that settles or collects it |
+| `gas-price-limit`, `no-funds` | Gas to cost less than `L1_GAS_PRICE_MAX`, or ETH in the accounts of the relayer |
+| `no-witness`, `not-in-chain`, `not-checked` | The node to prove its message, an L2 block to include it again, or the relayer to look at it |
+| `not-final` | Nothing: it is paid or owes nothing, but an L1 reorg can still change that |
+
+#### `relayer_collectPending`
+
+**It pays for gas even if that costs more than what it gets.** It settles and collects everything that can be now, however little it is worth and whatever gas costs. Compare `value` with `gasCost` first, or call it when gas is cheap. Use it to retire a relayer, or to get what the relayer leaves for later because it is worth too little.
+
+It answers at once with `accepted`, `already-running` or `nothing-to-collect`, and goes on in the background. Look at `run` to follow it:
+
+| `state` | Meaning |
+|---|---|
+| `running` | It settles the requests that could be settled when it started, in as many batches as needed, and then collects the balances |
+| `finished` | Nothing of that is left |
+| `incomplete` | Something is left, and `blockers` says why. It gives up after 30 minutes without a transaction that works, after 5 that revert, or after 6 hours |
+| `interrupted` | The relayer stopped in the middle. It does not go on after a restart, but takes into account what it sent. Call it again |
+
+It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. A batch does not wait for the one before to be final.
+
+A request that is refused does not hold back the others. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
+
+#### When nothing is left
+
+`completion` is `done` only if all of this is true, and `aztec.relayer.settlement.is_done` is 1 in the same cases:
+
+- The vault owes nothing for any request in the store, in a final L1 block. That includes tips that are worth less than their gas.
+- No prover of the operator committed to a proof that can still win a tip, nor won one that is not final.
+- The vault has no balance for any payee or prover that the operator has had, not even one that is worth less than a wei, on the last L1 block and on the last final one.
+- The relayer read all of it a few minutes ago at most, and the node has all the L2 blocks that provers of the operator proved.
+
+If it cannot find out, it is `unknown`. **It only knows about the requests in its data directory**: with a new one, it says `done` although the vault may still owe for requests from before. A new request or an L1 reorg makes it `pending` again.
+
 ### Settlement metrics
 
 | Metric | What it says |
 |---|---|
-| `aztec.relayer.settlement.is_done` | 1 if nothing is owed for the requests in the store and all of that is final on L1. 0 if something may be, or if the relayer does not know: after a start, while it is stopped, and while it cannot read L1 or the store |
+| `aztec.relayer.settlement.is_done` | 1 if [nothing is left](#when-nothing-is-left) to settle or collect, and that is final on L1. 0 if something may be, however little, or if the relayer does not know: after a start, while it is stopped, and while it cannot read L1 or the store |
 | `aztec.relayer.settlement.open_count` | Requests that may still owe something, until a final L1 block says that they do not. Includes those that are not proven, and those that the vault does not settle yet |
 | `aztec.relayer.settlement.pending_count` | Those of them that could be settled now |
 | `aztec.relayer.settlement.owed` | What the vault owes for the ones that could be settled now, and as balances to collect, in ETH. **It can be 0 while others are not proven** |
@@ -893,8 +960,9 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 
 1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
 2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
+3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
 
-What costs more gas than it is worth is not settled or collected, nor is what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. In that case `pending_count` is equal to `open_count`, and `owed` is what you give up if you stop. Tips worth less than 40,000 gas do not count, so do not stop the relayer while gas is much more expensive than usual.
+By itself, the relayer does not settle or collect what costs more gas than it is worth, nor what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. `relayer_collectPending` gets the first, at a loss. If you stop before that, you give up what `relayer_getPendingCollection` has in `collectible` and `waiting`.
 
 ## Adding components
 

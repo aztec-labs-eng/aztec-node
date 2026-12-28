@@ -24,7 +24,7 @@ export type ReadySettlement = SettlementItem & {
   readonly createdAt: bigint;
 };
 
-/** A transaction that settles some requests and earns more than it costs. */
+/** A transaction that settles some requests and pays the operator for each one. */
 export type SettlementBatch = { items: ReadySettlement[]; income: bigint; call: SimulatedVaultCall };
 
 /** Returns the requests that may be worth their share of a batch. The simulation of the batch has the last word. */
@@ -35,11 +35,11 @@ export function getWorthwhile(items: ReadySettlement[], gasPrice: bigint, ethPer
 }
 
 /** Chooses the requests that pay the most for their gas, up to what fits in a transaction. */
-export function selectBatch(items: ReadySettlement[]): ReadySettlement[] {
+export function selectBatch(items: ReadySettlement[], maxItems = MAX_BATCH_ITEMS): ReadySettlement[] {
   const selected: ReadySettlement[] = [];
   let gas = 0n;
   for (const item of [...items].sort((a, b) => compare(b.income * a.gasUsed, a.income * b.gasUsed))) {
-    if (selected.length < MAX_BATCH_ITEMS && gas + item.gasUsed <= MAX_BATCH_GAS) {
+    if (selected.length < maxItems && gas + item.gasUsed <= MAX_BATCH_GAS) {
       selected.push(item);
       gas += item.gasUsed;
     }
@@ -48,9 +48,9 @@ export function selectBatch(items: ReadySettlement[]): ReadySettlement[] {
 }
 
 /**
- * Finds a batch that works and in which every request pays for its share of the cost. If the vault rejects them
- * together, leaves out as few as possible.
- * @param onRefused - Called with each request that the vault does not settle even alone.
+ * Finds a batch that works and in which every request pays the operator, also for its share of the cost if that is needed.
+ * If the vault rejects them together, leaves out as few as possible.
+ * @param onRefused - Called with each request that the vault does not settle even alone, or that pays nothing in a batch.
  */
 export async function buildSettlementBatch(
   selected: ReadySettlement[],
@@ -60,6 +60,7 @@ export async function buildSettlementBatch(
     vault,
     isOurs,
     canPay = () => true,
+    hasToPayGas = true,
     onRefused,
   }: {
     /** Runs a transaction to the vault in the next L1 block. Returns undefined if it reverts. */
@@ -69,6 +70,8 @@ export async function buildSettlementBatch(
     isOurs: (address: EthAddress) => boolean;
     /** Whether the batch can pay someone who is not of the operator. Asked about what its last simulation pays. */
     canPay?: (payee: EthAddress) => boolean;
+    /** Whether to leave out the requests that pay less than the gas that they take. */
+    hasToPayGas?: boolean;
     onRefused: (item: ReadySettlement) => void;
   },
 ): Promise<SettlementBatch | undefined> {
@@ -101,8 +104,13 @@ export async function buildSettlementBatch(
     const { cost } = batch.call;
     const totalGas = sumBigint(batch.items.map(({ gasUsed }) => gasUsed));
     items = batch.items.filter(item => {
-      const payee = findOtherPayee(getPayments(batch.call.logs, [item], vault), isOurs);
-      const isWorthIt = aztecToWei(item.income, ethPerFeeAsset) * totalGas > cost * item.gasUsed;
+      const payments = getPayments(batch.call.logs, [item], vault);
+      if (sumIncome(payments, isOurs) === 0n) {
+        onRefused(item);
+        return false;
+      }
+      const payee = findOtherPayee(payments, isOurs);
+      const isWorthIt = !hasToPayGas || aztecToWei(item.income, ethPerFeeAsset) * totalGas > cost * item.gasUsed;
       return isWorthIt && (!payee || canPay(payee));
     });
     if (items.length === batch.items.length) {

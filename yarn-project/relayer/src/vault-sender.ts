@@ -1,5 +1,6 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
 import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
+import { maxBy, partition } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { MAX_OUTER_GAS_LIMIT, type RelayDeployment, assertOuterGasLimit } from '@aztec-labs/relay-lib';
@@ -12,7 +13,7 @@ import type { RelayPublisherPool } from './publisher-pool.js';
 import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelayTransport } from './relay-transport.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
-import { computeVaultGasLimit } from './vault-costs.js';
+import { VAULT_GAS, computeVaultGasLimit } from './vault-costs.js';
 import { type VaultTask, getVaultTask, getVaultWorkKey } from './work-keys.js';
 
 /** Longest wait before a transaction that was not mined is replaced, in L1 blocks. */
@@ -39,6 +40,8 @@ export type SimulatedVaultCall = { tx: RelayTransaction; /** In wei. */ cost: bi
  */
 export type VaultSlot = Readonly<{
   task: VaultTask;
+  /** Records the transaction in the journal of L1 attempts. */
+  workKey: string;
   /** Whether the task goes before new executions. */
   isFirst: boolean;
   account: EthAddress;
@@ -130,16 +133,26 @@ export class VaultSender {
    * for it from then on, also if none is free yet.
    * @param opts.maxGasPrice - Most to pay per gas with the priority fee, in wei. Also limits a replacement.
    * @param opts.maxBaseFee - Highest base fee of the next L1 block with which to send it, in wei.
+   * @param opts.canFollowMined - Whether to go on after a transaction for the same work that the state already has, although
+   *   an L1 reorg can still undo it. By default, the work waits until it is final.
    * @returns `busy` if the work has to wait for an account or for its last transaction, `not-low` if it has to wait for a
    *   base fee of at most `maxBaseFee`, and `expensive` if the base fee is that low, but the gas price is above the limit.
    */
   public async openSlot(
     task: VaultTask,
     state: CanonicalL1State,
-    { maxGasPrice, maxBaseFee, priority }: { maxGasPrice: bigint; maxBaseFee: bigint; priority: VaultPriority },
+    {
+      maxGasPrice,
+      maxBaseFee,
+      priority,
+      canFollowMined = false,
+    }: { maxGasPrice: bigint; maxBaseFee: bigint; priority: VaultPriority; canFollowMined?: boolean },
   ): Promise<VaultSlot | 'busy' | 'expensive' | 'not-low'> {
     const { pool, claims } = this.deps;
-    if (this.isInFlight(task)) {
+    const isDone = ({ state: outcome }: L1Attempt) =>
+      canFollowMined && outcome.type === 'mined' && outcome.blockNumber <= state.block.number;
+    const [done, pending] = partition(this.getPending(task), isDone);
+    if (this.isInFlight(task, pending)) {
       this.forget(task);
       return 'busy';
     }
@@ -157,7 +170,7 @@ export class VaultSender {
     }
     const getFees = (account: EthAddress) =>
       computeRelayFees({ ...market, maxFeePerGas: limit }, baseFee, this.getReplaced(account, state));
-    const { account, claimed } = await this.findAccount(task, state, isFirst, getFees);
+    const { account, claimed } = await this.findAccount(pending, state, isFirst, getFees);
     if (isFirst && (account || claimed)) {
       claims.set(task, {
         account: account ?? claimed?.account,
@@ -171,7 +184,12 @@ export class VaultSender {
     }
     const fees = getFees(account);
     const gasPrice = minBigint(baseFee + fees.maxPriorityFeePerGas, fees.maxFeePerGas);
-    return { task, isFirst, account, fees, gasPrice, state, [Symbol.dispose]: () => this.close(task) };
+    const last = maxBy(
+      done.filter(({ sender }) => sender.equals(account)),
+      ({ nonce }) => nonce,
+    );
+    const workKey = getVaultWorkKey(task, account, last?.hash);
+    return { task, workKey, isFirst, account, fees, gasPrice, state, [Symbol.dispose]: () => this.close(task) };
   }
 
   /**
@@ -228,8 +246,24 @@ export class VaultSender {
     return isSigned;
   }
 
+  /** Whether the last transaction for a task was sent for a block that is not known yet. */
+  public isAwaitingBlock(task: VaultTask): boolean {
+    return this.isSigning(task) || this.getPending(task).some(({ state }) => state.type === 'live');
+  }
+
+  /** Returns why no transaction to the vault can be sent now, whatever it does, or undefined if one can. */
+  public async getObstacle(state: CanonicalL1State): Promise<'gas-price-limit' | 'no-funds' | undefined> {
+    const { fees, maxFeePerGas } = await this.deps.pool.getFeeMarket();
+    const gasPrice = state.nextBlock.baseFee + fees.maxPriorityFeePerGas;
+    if (gasPrice > maxFeePerGas) {
+      return 'gas-price-limit';
+    }
+    const balances = await Promise.all(this.getUsableAccounts().map(account => state.getBalance(account.toString())));
+    return balances.some(balance => balance >= VAULT_GAS.collect.least * gasPrice) ? undefined : 'no-funds';
+  }
+
   private async trySend(
-    { task, account, state, isFirst }: VaultSlot,
+    { task, workKey, account, state, isFirst }: VaultSlot,
     tx: RelayTransaction,
     signal: AbortSignal,
     canSign: () => boolean,
@@ -251,7 +285,7 @@ export class VaultSender {
     if ((!isFirst && this.hasToGiveWay(state, free)) || this.isHeld(account, state, isFirst) || !canSign()) {
       return false;
     }
-    const work = [{ key: getVaultWorkKey(task, account) }];
+    const work = [{ key: workKey }];
     const target = { blockNumber: state.nextBlock.number, parentHash: state.block.hash };
     await this.dispatcher.dispatch(lease, { ...unsigned, target, role: 'vault', work }, state, signal);
     log.info(`Signed an L1 transaction for the vault from ${account}`, {
@@ -307,36 +341,38 @@ export class VaultSender {
     return freeAccounts < minFreeAccounts || (this.deps.executions?.isWaitingForAccount(state) ?? false);
   }
 
-  /** Whether the last transaction for a task may still be mined in its block. */
-  private isInFlight(task: VaultTask): boolean {
-    return (
-      this.deps.accounts.some(account => this.dispatcher.isSigning(getVaultWorkKey(task, account))) ||
-      !this.getPending(task).every(({ state }) => state.type === 'missed')
-    );
+  /** Whether the last transaction for a task, out of the ones that count, may still be mined in its block. */
+  private isInFlight(task: VaultTask, pending: L1Attempt[]): boolean {
+    return this.isSigning(task) || !pending.every(({ state }) => state.type === 'missed');
+  }
+
+  private isSigning(task: VaultTask): boolean {
+    return this.dispatcher.isSigningAny(key => getVaultTask(key) === task);
   }
 
   /**
    * Finds an account that can sign now for a task. If there is none, says if it is because the task has to wait for one to
    * be free, and for which one if it cannot be any.
+   * @param pending - The transactions for the task whose outcome can still change.
    * @param isFirst - Whether the task can also use an account that an execution has to use again, but not in the next L1
    *   block. It only does if there is no other.
    * @param getFees - Returns what a transaction of an account has to offer.
    */
   private async findAccount(
-    task: VaultTask,
+    pending: L1Attempt[],
     state: CanonicalL1State,
     isFirst: boolean,
     getFees: (account: EthAddress) => L1Fees,
   ): Promise<FoundAccount> {
-    const found = await this.findAccountExcept(account => this.isHeld(account, state, false), task, state, getFees);
+    const found = await this.findAccountExcept(account => this.isHeld(account, state, false), pending, state, getFees);
     return found.account || !isFirst
       ? found
-      : this.findAccountExcept(account => this.isHeld(account, state, true), task, state, getFees);
+      : this.findAccountExcept(account => this.isHeld(account, state, true), pending, state, getFees);
   }
 
   private async findAccountExcept(
     isHeld: (account: EthAddress) => boolean,
-    task: VaultTask,
+    pending: L1Attempt[],
     state: CanonicalL1State,
     getFees: (account: EthAddress) => L1Fees,
   ): Promise<FoundAccount> {
@@ -353,7 +389,6 @@ export class VaultSender {
       free.some(other => getBalance(other) > getBalance(account));
 
     // The same account goes on with the task, unless it cannot any more.
-    const pending = this.getPending(task);
     const missed = (account: EthAddress) => pending.filter(({ sender }) => sender.equals(account));
     const holders = this.getUsableAccounts().filter(account => missed(account).length > 0);
     const holder = holders.find(account => !isTooPoor(account) && !isHeld(account));

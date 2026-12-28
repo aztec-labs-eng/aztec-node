@@ -115,6 +115,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     accounts: number;
     payee: EthAddress;
     maxRequests: number;
+    /** Most that the node pays per gas for any transaction. */
+    maxGwei?: number;
+    maxBatchItems?: number;
     screening?: RelayScreeningConfig;
     /** Any base fee is low by default. If it is not set, the worker asks L1 for the history. */
     baseFees?: SettlementWorkerDeps['baseFees'];
@@ -252,7 +255,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       client,
       signers: keyStore.createRelayerSigners()!.signers,
       payee: options.payee,
-      config: { ethereumSlotDuration: SLOT_S },
+      config: { ethereumSlotDuration: SLOT_S, ...(options.maxGwei ? { maxGwei: options.maxGwei } : {}) },
       openAttemptStore: async () => recordSaves(await createL1AttemptStore(storeConfig)),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       dateProvider,
@@ -293,6 +296,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       dateProvider,
       log,
       pollIntervalMs: WEEK_S * 1000,
+      maxBatchItems: options.maxBatchItems,
     });
     await pool.start(deployment);
     await worker.start(deployment);
@@ -1270,6 +1274,411 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       }
       await stack.worker.stop();
       await expect(getReport()).resolves.toMatchObject({ isDone: false });
+    });
+  });
+
+  describe('when the operator asks to collect', () => {
+    /** Neither the amount nor the age make it time to settle anything. */
+    const never = { minAmountWei: 10n ** 30n, maxAgeS: 100 * WEEK_S };
+    const EXPENSIVE = parseGwei('1000');
+
+    beforeEach(() => restart(never));
+
+    const getCollection = () => stack.worker.getPendingCollection();
+
+    const mineAt = async (baseFee: bigint) => {
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(baseFee);
+      await mine();
+    };
+
+    /** Adds L1 blocks until the collection ends. */
+    const finishRun = async () => {
+      for (let i = 0; i < 30 && getCollection().run?.state === 'running'; i++) {
+        await mine();
+      }
+      return getCollection().run;
+    };
+
+    const collect = async () => {
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      return finishRun();
+    };
+
+    const getWaiting = () =>
+      Object.fromEntries(getCollection().waiting!.map(({ reason, ...rest }) => [reason, rest] as const));
+
+    it('gets tips that are worth less than their gas, without the history of the base fee, and only that once', async () => {
+      // A base fee that only a collection that the operator asks for accepts.
+      isFailing = ({ method }) => method === 'eth_feeHistory';
+      await restart({ baseFees: undefined, minAmountWei: 0n, maxAgeS: 0 });
+      const request = await addRequest('proof-only');
+      await prove();
+      for (let i = 0; i < 5; i++) {
+        await mineAt(EXPENSIVE);
+      }
+      expect(recorded.size).toEqual(0);
+      const { collectible } = getCollection();
+      expect(collectible).toMatchObject({
+        balances: { count: 0, amount: 0n },
+        settlements: { count: 1, amount: 1_000n * AZTEC },
+      });
+      expect(collectible!.gasCost).toBeGreaterThan(collectible!.value);
+
+      await expect(collect()).resolves.toMatchObject({
+        state: 'finished',
+        requests: { found: 1, left: 0 },
+        blockers: [],
+      });
+      expect(countItems()).toEqual([1, 'collect']);
+      await expect(isSettled(request)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+
+      await addRequest('proof-only');
+      await prove();
+      for (let i = 0; i < 6; i++) {
+        await mineAt(EXPENSIVE);
+      }
+      expect(countItems()).toHaveLength(2);
+      expect(getCollection().collectible).toMatchObject({ settlements: { count: 1 } });
+    });
+
+    it('sends as many batches as it takes, one after the other, and collects all of it once', async () => {
+      await restart({ maxBatchItems: 4 });
+      for (let i = 0; i < 15; i++) {
+        await addRequest('proof-only', { latencyTip: AZTEC });
+      }
+      await prove();
+      await mine(5);
+      const { l1Block } = getCollection();
+      await expect(collect()).resolves.toMatchObject({ state: 'finished', requests: { found: 15, left: 0 } });
+      const items = countItems();
+      expect(items).toEqual([4, 4, 4, 3, 'collect']);
+      await expect(getTokens(l1, prover)).resolves.toEqual(15n * AZTEC);
+      // It does not wait for a batch to be final to send the next one.
+      expect(getCollection().l1Block!.number - l1Block!.number).toBeLessThan(BigInt(2 * items.length));
+    });
+
+    it('settles a request that also has a tip, and counts what it pays once at each step', async () => {
+      await addExecuted({ latencyTip: 500n * AZTEC });
+      await mine();
+      expect(getCollection()).toMatchObject({ completion: 'pending', collectible: { amount: 0n } });
+      const { estimate, ...waiting } = getWaiting()['not-proven'];
+      expect(waiting).toEqual({ count: 1, amount: 0n, unknownCount: 0 });
+
+      await prove();
+      await mine(5);
+      const { collectible, beneficiaries } = getCollection();
+      const total = collectible!.amount;
+      // The tip was not won when it waited.
+      expect(total).toEqual(estimate + 500n * AZTEC);
+      expect(beneficiaries).toEqual([
+        { address: payee, balance: 0n, settlements: total - 500n * AZTEC },
+        { address: prover, balance: 0n, settlements: 500n * AZTEC },
+      ]);
+
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      expect(getCollection()).toMatchObject({ collectible: { amount: 0n } });
+      expect(getWaiting()).toEqual({
+        'transaction-pending': { count: 1, amount: total, estimate: 0n, unknownCount: 0 },
+      });
+      await mineOnly();
+      await stack.worker.sync();
+      const { completion } = getCollection();
+      expect(completion).not.toEqual('done');
+      await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+      await expect(getTokens(l1, payee)).resolves.toEqual(total - 500n * AZTEC);
+      await expect(getTokens(l1, prover)).resolves.toEqual(500n * AZTEC);
+
+      // It is only done once no reorg can undo it.
+      expect(getCollection()).toMatchObject({ completion: 'pending', collectible: { amount: 0n } });
+      await passTime(60);
+      await passTime(60);
+      expect(getCollection()).toMatchObject({ completion: 'done', isComplete: true, waiting: [] });
+    });
+
+    it('collects a balance that someone else left, however small', async () => {
+      const request = await addRequest('proof-only', { latencyTip: 10n });
+      await prove();
+      await settleFromOthers(request);
+      await mine(5);
+      // Worth less than a wei.
+      expect(getCollection()).toMatchObject({
+        completion: 'pending',
+        collectible: { balances: { count: 1, amount: 10n }, settlements: { count: 0 }, amount: 10n, value: 0n },
+      });
+      await expect(collect()).resolves.toMatchObject({ state: 'finished', requests: { found: 0, left: 0 } });
+      expect(countItems()).toEqual(['collect']);
+      await expect(getTokens(l1, prover)).resolves.toEqual(10n);
+    });
+
+    it('notices when someone else settles what it could', async () => {
+      const [first, second] = [await addExecuted(), await addExecuted()];
+      await prove();
+      await mine(5);
+      expect(getCollection()).toMatchObject({ collectible: { settlements: { count: 2 } } });
+      await settleFromOthers(first);
+      await act();
+      expect(getCollection()).toMatchObject({ collectible: { settlements: { count: 1 } } });
+      expect(getWaiting()).toEqual({ 'not-final': { count: 1, amount: 0n, estimate: 0n, unknownCount: 0 } });
+      await collect();
+      await expect(isSettled(second)).resolves.toBe(true);
+      expect(countItems()).toEqual([1]);
+    });
+
+    it('runs once for calls at the same time, and does not run for nothing', async () => {
+      await mine();
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'nothing-to-collect' });
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      const results = await Promise.all([1, 2, 3].map(() => stack.worker.collectPending()));
+      expect(results.map(({ status }) => status)).toEqual(['accepted', 'already-running', 'already-running']);
+      await act();
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'already-running' });
+      await finishRun();
+      expect(countItems()).toEqual([1, 'collect']);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'nothing-to-collect' });
+    });
+
+    it('settles the rest if the vault refuses some, and says so', async () => {
+      const [refused, other] = [await addRequest('execution'), await addExecuted()];
+      await markExecuted(refused);
+      await prove();
+      await mine(5);
+      expect(getWaiting()).toEqual({ refused: { count: 1, amount: 0n, estimate: 0n, unknownCount: 1 } });
+      const run = await collect();
+      await expect(isSettled(other)).resolves.toBe(true);
+      expect(run).toMatchObject({ state: 'finished', requests: { found: 1, left: 0 } });
+      expect(getCollection().completion).toEqual('pending');
+    });
+
+    it('sends again what no block has, and follows each transaction', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      dropsTransactions = true;
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      await mine();
+      dropsTransactions = false;
+      await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+      const { transactions } = getCollection().run!;
+      expect(transactions.map(({ action, state }) => [action, state])).toContainEqual(['collect', 'included']);
+      expect(transactions.filter(({ state }) => state === 'included')).toHaveLength(2);
+      expect(transactions.length).toBeGreaterThan(2);
+      await passTime(60);
+      expect(getCollection().run!.transactions.filter(({ isFinal }) => isFinal)).toHaveLength(transactions.length);
+    });
+
+    it('does not pay more than the node does for any transaction, and gives up after some time', async () => {
+      await restart({ maxGwei: 50 });
+      await addRequest('proof-only');
+      await prove();
+      for (let i = 0; i < 5; i++) {
+        await mineAt(EXPENSIVE);
+      }
+      expect(getCollection()).toMatchObject({ collectible: { amount: 0n } });
+      expect(getWaiting()).toMatchObject({ 'gas-price-limit': { count: 1, amount: 1_000n * AZTEC } });
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await mineAt(EXPENSIVE);
+      expect(getCollection().run).toMatchObject({ state: 'running', blockers: [expect.any(String)] });
+      dateProvider.setTime(dateProvider.now() + HOUR_S * 1000);
+      await stack.worker.sync();
+      await l1.cheatCodes.warp((await getL1Time()) + HOUR_S, { silent: true, resetBlockInterval: true });
+      await mineAt(EXPENSIVE);
+      expect(getCollection().run).toMatchObject({ state: 'incomplete', requests: { found: 1, left: 1 } });
+      // Nothing is left of the collection once gas is cheap.
+      await mine(20);
+      expect(recorded.size).toEqual(0);
+    });
+
+    it('does not go on by itself after a restart, nor sends again what it already sent', async () => {
+      const [first, second] = [await addRequest('proof-only'), await addExecuted()];
+      await prove();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      expect(countItems()).toEqual([2]);
+      await restart();
+      expect(getCollection().run).toMatchObject({ state: 'interrupted' });
+      await act();
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await finishRun();
+      await expect(isSettled(first)).resolves.toBe(true);
+      await expect(isSettled(second)).resolves.toBe(true);
+      expect(countItems()).toEqual([2, 'collect']);
+
+      await restart();
+      expect(getCollection().run).toMatchObject({ state: 'finished' });
+    });
+
+    it('sends nothing more after a long time without L1', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      isFailing = () => true;
+      await stack.worker.sync();
+      expect(recorded.size).toEqual(0);
+      await l1.cheatCodes.warp((await getL1Time()) + HOUR_S, { silent: true, resetBlockInterval: true });
+      isFailing = () => false;
+      await mine(3);
+      expect(getCollection().run).toMatchObject({ state: 'incomplete' });
+      expect(recorded.size).toEqual(0);
+    });
+
+    it('gives up if no block takes its transactions', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      dropsTransactions = true;
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      for (let i = 0; i < 8; i++) {
+        await l1.cheatCodes.warp((await getL1Time()) + 5 * 60, { silent: true, resetBlockInterval: true });
+        await mine();
+      }
+      expect(recorded.size).toBeGreaterThan(1);
+      expect(getCollection().run).toMatchObject({ state: 'incomplete', requests: { found: 1, left: 1 } });
+    });
+
+    it('does not say that it still runs once the relayer stops', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      await stack.worker.stop();
+      expect(getCollection().run).toMatchObject({ state: 'interrupted' });
+    });
+
+    it('does not start if it cannot save that', async () => {
+      await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      jest.spyOn(stack.store, 'setCollectionRun').mockRejectedValueOnce(new Error('disk full'));
+      await expect(stack.worker.collectPending()).rejects.toThrow('disk full');
+      await mine(3);
+      expect(recorded.size).toEqual(0);
+      await expect(collect()).resolves.toMatchObject({ state: 'finished' });
+    });
+
+    it('says again what is owed if an L1 reorg undoes a collection', async () => {
+      const request = await addRequest('proof-only');
+      await prove();
+      await mine(5);
+      const before = await l1.publicClient.getBlockNumber({ cacheTime: 0 });
+      await collect();
+      expect(getCollection()).toMatchObject({ completion: 'pending', collectible: { amount: 0n } });
+      const depth = Number((await l1.publicClient.getBlockNumber({ cacheTime: 0 })) - before);
+      await l1.cheatCodes.reorg(depth);
+      await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+      for (let i = 0; i < depth + 1; i++) {
+        await mineOnly();
+      }
+      await passTime(60);
+      await expect(isSettled(request)).resolves.toBe(false);
+      expect(getCollection()).toMatchObject({ completion: 'pending', collectible: { amount: 1_000n * AZTEC } });
+      await expect(collect()).resolves.toMatchObject({ state: 'finished' });
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+    });
+
+    it('does not settle what the screening refuses', async () => {
+      const [refused, stranger] = [EthAddress.random(), EthAddress.random()];
+      await restart({ screening: { maxAddresses: 20, denylist: new Set([refused.toString()]) } });
+      const requests = [
+        await addRequest('execution', { latencyTip: 500n * AZTEC }),
+        await addRequest('execution', { latencyTip: 500n * AZTEC }),
+      ];
+      await execute(requests[0], refused);
+      await execute(requests[1], stranger);
+      await prove();
+      await mine(5);
+      expect(getWaiting()).toMatchObject({ screening: { count: 1, amount: 500n * AZTEC } });
+      await expect(collect()).resolves.toMatchObject({ state: 'incomplete', requests: { found: 2, left: 1 } });
+      await expect(isSettled(requests[0])).resolves.toBe(false);
+      await expect(isSettled(requests[1])).resolves.toBe(true);
+      await expect(getTokens(l1, refused)).resolves.toEqual(0n);
+      await expect(getTokens(l1, prover)).resolves.toEqual(500n * AZTEC);
+    });
+
+    describe('to say what is left', () => {
+      it('knows nothing before it reads L1, nor after it stops or L1 fails, and does not say zero', async () => {
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done', collectible: { amount: 0n } });
+        isFailing = ({ method }) => method === 'eth_getBlockByNumber';
+        await mineOnly();
+        await stack.worker.sync();
+        expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+        expect(getCollection().problems).not.toEqual([]);
+        isFailing = () => false;
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done', problems: [] });
+
+        dateProvider.setTime(dateProvider.now() + HOUR_S * 1000);
+        expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+        await stack.worker.stop();
+        expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+        expect(getCollection().collectible).toBeUndefined();
+        await expect(stack.worker.collectPending()).rejects.toThrow('not running');
+      });
+
+      it('counts a tip as possible from the commitment to the proof until who won it is final', async () => {
+        await addRequest('proof-only');
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done' });
+        await stack.store.commitToProof({
+          prover,
+          fromCheckpoint: CheckpointNumber(1),
+          toCheckpoint: CheckpointNumber(1),
+        });
+        await mine();
+        const possible = { count: 1, amount: 0n, estimate: 1_000n * AZTEC, unknownCount: 0 };
+        expect(getCollection()).toMatchObject({ completion: 'pending', collectible: { amount: 0n } });
+        expect(getWaiting()).toEqual({ 'tip-undecided': possible });
+
+        await prove(EthAddress.random());
+        await act();
+        expect(getWaiting()).toEqual({ 'tip-undecided': possible });
+        await mine(5);
+        expect(getCollection()).toMatchObject({ completion: 'done', waiting: [] });
+      });
+
+      it('counts the blocks of tips that it dropped, without an amount', async () => {
+        await restart({ maxRequests: 1 });
+        await addRequest('proof-only', { latencyTip: 900n * AZTEC });
+        await addRequest('proof-only');
+        await prove();
+        await act();
+        expect(getWaiting()).toEqual({
+          'tip-undecided': { count: 2, amount: 0n, estimate: 1_000n * AZTEC, unknownCount: 1 },
+        });
+        await mine(5);
+        expect(getCollection()).toMatchObject({ collectible: { settlements: { count: 2, amount: 1_900n * AZTEC } } });
+      });
+
+      it('does not say that it is done if the node does not have the blocks that its prover proved', async () => {
+        await addRequest('proof-only');
+        await prove();
+        chain.provenBlock = 0;
+        await act();
+        expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+        chain.provenBlock = chain.length;
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'pending', isComplete: true });
+      });
+
+      it('says that no account can pay for a transaction', async () => {
+        await addRequest('proof-only');
+        await prove();
+        await mine(5);
+        await l1.cheatCodes.setBalance(accounts[0], 1n);
+        await mine();
+        expect(getCollection()).toMatchObject({ collectible: { amount: 0n } });
+        expect(getWaiting()).toMatchObject({ 'no-funds': { count: 1, amount: 1_000n * AZTEC } });
+      });
     });
   });
 

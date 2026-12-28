@@ -70,6 +70,9 @@ export type SimulatedTransaction = {
   logs: Log[];
 };
 
+/** Who executed a request, and what it charges for its gas, in AZTEC base units. */
+export type ExecutionReceipt = { payee: EthAddress; gasPayment: bigint };
+
 /** What a call that only reads returned, or its revert data. */
 export type CallResult = Pick<SimulatedTransaction, 'status' | 'data'>;
 
@@ -200,6 +203,28 @@ export class CanonicalL1State {
   /** Returns the AZTEC that an executor charged for the gas of a request, or undefined if it has not executed it. */
   public getGasPayment(executor: Hex, requestId: Fr): Promise<bigint | undefined> {
     return this.readGasPayment(executor, requestId, { blockHash: this.block.hash });
+  }
+
+  /** Returns who an executor charged for the gas of a request, and how much AZTEC, or undefined if it has not executed it. */
+  public async getReceipt(executor: Hex, requestId: Fr): Promise<ExecutionReceipt | undefined> {
+    const receipt = await this.readReceipt(executor, requestId, { blockHash: this.block.hash });
+    return receipt && { payee: EthAddress.fromString(receipt.payee), gasPayment: receipt.gasPayment };
+  }
+
+  /**
+   * Returns the requests that the vault settled in the blocks from one until the one of this state. If an L1 reorg replaces
+   * those blocks meanwhile, the answer can be from the new ones.
+   */
+  public async getSettledRequests(fromBlock: bigint): Promise<Fr[]> {
+    const events = await this.client.getContractEvents({
+      address: this.contracts.vault.toString(),
+      abi: RELAY_VAULT_ABI,
+      eventName: 'RequestSettled',
+      fromBlock,
+      toBlock: this.block.number,
+      strict: true,
+    });
+    return events.map(({ args }) => Fr.fromString(args.requestId));
   }
 
   /** Returns what the vault takes from a tip with the given deadline, in hundredths of a percent. */
@@ -469,6 +494,14 @@ export class CanonicalL1State {
     requestId: Fr,
     block: { blockHash: Hex } | { blockTag: 'finalized' },
   ): Promise<bigint | undefined> {
+    return (await this.readReceipt(executor, requestId, block))?.gasPayment;
+  }
+
+  private async readReceipt(
+    executor: Hex,
+    requestId: Fr,
+    block: { blockHash: Hex } | { blockTag: 'finalized' },
+  ): Promise<{ payee: Hex; gasPayment: bigint } | undefined> {
     const [payee, gasPayment] = await this.client.readContract({
       address: executor,
       abi: RELAY_EXECUTOR_ABI,
@@ -476,7 +509,7 @@ export class CanonicalL1State {
       args: [requestId.toString()],
       ...block,
     });
-    return payee === zeroAddress ? undefined : gasPayment;
+    return payee === zeroAddress ? undefined : { payee, gasPayment };
   }
 }
 

@@ -53,6 +53,10 @@ describe('RelayerService', () => {
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
       claimRecorder: { recordProof: () => Promise.resolve() },
+      collector: {
+        getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
+        collectPending: () => Promise.reject(new Error('Not running')),
+      },
       dateProvider,
       retryBackoff: noBackoff(),
       stopTimeoutMs: 200,

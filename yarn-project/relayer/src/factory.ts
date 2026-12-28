@@ -392,6 +392,7 @@ export function createRelayer(
     verifyDeployment,
     components,
     claimRecorder: requestTracker,
+    collector: settlementWorker,
     exitPlanner: execution?.exitPlanner,
     telemetry,
     dateProvider,

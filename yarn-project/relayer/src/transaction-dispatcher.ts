@@ -34,6 +34,11 @@ export class TransactionDispatcher {
     return this.signing.has(workKey);
   }
 
+  /** Whether a signer may still sign something for any work whose key passes a check. */
+  public isSigningAny(matches: (workKey: string) => boolean): boolean {
+    return [...this.signing].some(matches);
+  }
+
   /**
    * Signs a transaction, records it and sends it.
    * @param state - The one on which it was simulated.

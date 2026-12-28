@@ -43,6 +43,8 @@ describe('SettlementTracker', () => {
   let isVaultOpen: boolean;
   /** Requests that the node or L1 had to look at. */
   let lookups: { l1: number; node: number };
+  /** Requests in the last settlements of the vault. */
+  let settledByOthers: Fr[];
   let tracker: SettlementTracker;
 
   beforeEach(() => {
@@ -53,6 +55,7 @@ describe('SettlementTracker', () => {
     l1Block = 1n;
     isL1StateOld = false;
     isVaultOpen = true;
+    settledByOthers = [];
     lookups = { l1: 0, node: 0 };
     chain = new TestL2Chain({ getRoots: () => Promise.resolve(roots) });
     const witnessFinder = new MessageWitnessFinder(chain);
@@ -63,6 +66,7 @@ describe('SettlementTracker', () => {
             yield* await Promise.resolve([...requests.values()]);
           },
           get: id => Promise.resolve(requests.get(id.toString())),
+          getL2Tips: () => Promise.reject(new Error('Not needed without provers')),
           getFinalTimestamp: () => Promise.resolve(0n),
           setTipProver: () => Promise.resolve(),
           getIncompleteBlocks: () => Promise.resolve([]),
@@ -131,6 +135,7 @@ describe('SettlementTracker', () => {
       ethPerFeeAsset: 10n ** 12n,
       getOutboxRoot: (_: unknown, count: number) => Promise.resolve((!isL1StateOld && roots[count - 1]) || Fr.ZERO),
       isConsumed: (_: OutboxWitness) => Promise.resolve(false),
+      getSettledRequests: () => Promise.resolve(settledByOthers),
       simulateCalls,
     }) as Partial<CanonicalL1State> as CanonicalL1State;
 

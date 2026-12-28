@@ -1,5 +1,6 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Hex } from 'viem';
 
 const EXECUTION_PREFIX = 'execute:';
 
@@ -35,9 +36,11 @@ export function getCollectionTask(beneficiary: EthAddress): VaultTask {
 /**
  * Returns the key with which the journal of L1 attempts records a task. The journal ties a key to an account for good if
  * that account stops working. Each one has its own key, so that another can then do the task.
+ * @param after - Hash of the last transaction of the account for the same task, if a block has it but is not final. The
+ *   journal ties the key of that one to its nonce, so the next one needs its own.
  */
-export function getVaultWorkKey(task: VaultTask, account: EthAddress): string {
-  return `${task}@${account}`;
+export function getVaultWorkKey(task: VaultTask, account: EthAddress, after?: Hex): string {
+  return after ? `${task}@${account}@${after}` : `${task}@${account}`;
 }
 
 /** Returns the task of a key, or undefined if it is for something else. */

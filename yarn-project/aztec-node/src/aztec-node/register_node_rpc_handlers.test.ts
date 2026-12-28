@@ -18,6 +18,7 @@ import {
 import {
   P2PApiSchema,
   type P2PConnectivity,
+  type PendingCollection,
   type RelayerApi,
   RelayerApiSchema,
   type RelayerStatus,
@@ -126,9 +127,14 @@ describe('registerAztecNodeRpcHandlers', () => {
     });
   });
 
-  it('serves the status of the relayer only to admins, and only if the node has one', async () => {
+  it('serves the API of the relayer only to admins, and only if the node has one', async () => {
     const status: RelayerStatus = { state: 'running', publishers: [EthAddress.random()], payee: EthAddress.random() };
-    const relayer = mock<RelayerService>({ getStatus: () => Promise.resolve(status) });
+    const collection: PendingCollection = { completion: 'unknown', isComplete: false, problems: ['L1 is down'] };
+    const relayer = mock<RelayerService>({
+      getStatus: () => Promise.resolve(status),
+      getPendingCollection: () => Promise.resolve(collection),
+      collectPending: () => Promise.resolve({ status: 'accepted' }),
+    });
     const relayerNode = mock<AztecNodeService>();
     relayerNode.getP2P.mockReturnValue(p2p);
     relayerNode.getRelayer.mockReturnValue(relayer);
@@ -143,6 +149,8 @@ describe('registerAztecNodeRpcHandlers', () => {
       namespaceMethods: 'relayer',
     });
     await expect(client.getStatus()).resolves.toMatchObject(status);
+    await expect(client.getPendingCollection()).resolves.toEqual(collection);
+    await expect(client.collectPending()).resolves.toEqual({ status: 'accepted' });
     expect(services.relayer).toBeUndefined();
 
     const otherAdminServices: NamespacedApiHandlers = {};
