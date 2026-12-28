@@ -21,10 +21,10 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { bufferToHex } from '@aztec-labs/foundation/string';
-import { Timer } from '@aztec-labs/foundation/timer';
+import { Timer, executeTimeout } from '@aztec-labs/foundation/timer';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
-import type { DiscretionaryProofRequest } from '@aztec-labs/stdlib/interfaces/server';
+import type { DiscretionaryProofRequest, ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -114,6 +114,9 @@ type SubmissionRoute = {
 /** Maximum number of times one epoch proof is sent to L1, counting resends after it ran out of gas. */
 const MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS = 3;
 
+/** Longest that a mandatory proof waits until what it can earn is saved. */
+const RECORD_CLAIMS_TIMEOUT_MS = 5000;
+
 /** Balance needed to use the relay proof forwarder, over its cost, since fees can rise before the transaction is sent. */
 export const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
 
@@ -131,6 +134,8 @@ export class ProverNodePublisher {
 
   public readonly l1TxUtils: L1TxUtils;
 
+  private readonly getClaimRecorder: () => ProofClaimRecorder | undefined;
+
   private readonly onGasLimit: ((gasLimit: bigint, recordsProof: boolean) => void) | undefined;
 
   constructor(
@@ -141,6 +146,8 @@ export class ProverNodePublisher {
       proofSubmissionTarget?: EthAddress;
       /** Says which contract also records the proof in the relay vault, if one can be used. */
       relayProofForwarder?: Pick<RelayProofForwarderChecker, 'check'>;
+      /** Returns who keeps what the proofs can earn, if anybody does. */
+      getClaimRecorder?: () => ProofClaimRecorder | undefined;
       telemetry?: TelemetryClient;
       /** Called with the gas limit of each proof sent, and whether it went through the relay proof forwarder. */
       onGasLimit?: (gasLimit: bigint, recordsProof: boolean) => void;
@@ -156,6 +163,7 @@ export class ProverNodePublisher {
     this.proofSubmissionTarget = deps.proofSubmissionTarget?.toString() ?? deps.rollupContract.address;
     this.relayProofForwarder = deps.relayProofForwarder;
     this.l1TxUtils = deps.l1TxUtils;
+    this.getClaimRecorder = deps.getClaimRecorder ?? (() => undefined);
     this.onGasLimit = deps.onGasLimit;
   }
 
@@ -178,7 +186,7 @@ export class ProverNodePublisher {
     }
 
     // Validate epoch proof range and hashes are correct before submitting
-    const provenPrefixLength = await this.validateEpochProofSubmission(args);
+    const provenPrefixLength = await this.prepareToPublish(args);
 
     const route = await this.selectRoute(this.encodeSubmitEpochProofCalldata(args, provenPrefixLength), ctx);
     const outcome = await this.sendAndFinishEpochProof(args, provenPrefixLength, route, timer);
@@ -193,7 +201,7 @@ export class ProverNodePublisher {
       return 'already-submitted';
     }
     const direct = { to: this.rollupContract.address, recordsProof: false };
-    const newPrefixLength = await this.validateEpochProofSubmission(args);
+    const newPrefixLength = await this.prepareToPublish(args);
     const directOutcome = await this.sendAndFinishEpochProof(args, newPrefixLength, direct, timer);
     return directOutcome === 'without-proof' ? 'failed' : directOutcome;
   }
@@ -248,7 +256,7 @@ export class ProverNodePublisher {
     if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
     }
-    const data = this.encodeSubmitEpochProofCalldata(args, await this.validateEpochProofSubmission(args));
+    const data = this.encodeSubmitEpochProofCalldata(args, await this.prepareToPublish(args));
     const { to, gasLimit, recordsProof } = await this.selectRoute(data, { epochNumber, fromCheckpoint, toCheckpoint });
     return {
       to,
@@ -383,6 +391,36 @@ export class ProverNodePublisher {
       });
     }
     return false;
+  }
+
+  /**
+   * Validates a proof that is going to be published, after saving what it can earn. Every way to publish one has to get
+   * from here what its calldata needs.
+   * @throws L1TxNotApprovedError if the proof is discretionary and what it can earn is not saved.
+   */
+  private async prepareToPublish(args: EpochProofSubmission): Promise<number> {
+    const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs, discretionary } = args;
+    const isDiscretionary = discretionary !== undefined;
+    const save = async () => {
+      const recorder = this.getClaimRecorder();
+      const proverId = recorder && EthAddress.fromField(publicInputs.constants.proverId);
+      await (proverId && recorder.recordProof({ proverId, fromCheckpoint, toCheckpoint, isDiscretionary }));
+    };
+    try {
+      await executeTimeout(save, RECORD_CLAIMS_TIMEOUT_MS, 'record of what a proof can earn');
+    } catch (err) {
+      const context = { epochNumber, fromCheckpoint, toCheckpoint, reason: describeErrorWithoutUrls(err) };
+      if (discretionary) {
+        this.log.warn(`Not publishing a discretionary proof, since what it can earn is not saved`, context);
+        throw new L1TxNotApprovedError(false);
+      }
+      this.log.error(
+        `Could not save the latency tips that an epoch proof can win. Publishing it anyway`,
+        undefined,
+        context,
+      );
+    }
+    return this.validateEpochProofSubmission(args);
   }
 
   private async validateEpochProofSubmission(args: {

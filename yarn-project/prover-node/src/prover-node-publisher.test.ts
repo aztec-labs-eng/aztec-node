@@ -19,7 +19,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
 import { CommitteeAttestation, CommitteeAttestationsAndSigners } from '@aztec-labs/stdlib/block';
-import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofClaimRecorder, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
@@ -606,6 +606,70 @@ describe('prover-node-publisher', () => {
       await expect(
         publisher.submitEpochProof({ ...args, discretionary: { approveCost, isAbandoned: () => false } }),
       ).rejects.toThrow(L1TxNotApprovedError);
+    });
+  });
+
+  describe('with someone who keeps what the proofs can earn', () => {
+    /** What happened, in order. */
+    let events: string[];
+    let recordProof: ProofClaimRecorder['recordProof'];
+    let proofLog: Log<bigint, number, false>;
+    const proverId = EthAddress.random();
+
+    beforeEach(() => {
+      events = [];
+      recordProof = proof => {
+        expect(proof).toMatchObject({ proverId, fromCheckpoint: 33, toCheckpoint: 64 });
+        events.push('recorded');
+        return Promise.resolve();
+      };
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        getClaimRecorder: () => ({ recordProof: proof => recordProof(proof) }),
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.estimateGas.mockImplementation(() => {
+        events.push('left the node');
+        return Promise.resolve(1n);
+      });
+      l1Utils.sendAndMonitorTransaction.mockImplementation(() => {
+        events.push('left the node');
+        return Promise.resolve({
+          state: mock<L1TxState>({ gasLimit: 1n }),
+          receipt: makeReceipt({ status: 'success', gasUsed: 1n, effectiveGasPrice: 1n }, [proofLog]),
+        });
+      });
+    });
+
+    const setup = () => {
+      const data = setupPublishData(65, 32, 33, 64);
+      data.publicInputs.constants.proverId = proverId.toField();
+      rollup.getEpochProofPublicInputs.mockResolvedValue([...data.publicInputs.toFields()]);
+      proofLog = makeProofLog(data);
+      return data;
+    };
+
+    it.each(['submitEpochProof', 'prepareEpochProof'] as const)('saves it before %s shows the proof', async method => {
+      await publisher[method](setup());
+      expect(events).toEqual(['recorded', 'left the node']);
+    });
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('disk full'))],
+      ['does not end', () => new Promise<void>(() => {})],
+    ])('sends a mandatory proof anyway if that %s, and not a discretionary one', async (_, record) => {
+      jest.useFakeTimers({ advanceTimers: 100 });
+      try {
+        recordProof = record;
+        const discretionary = { approveCost: () => Promise.resolve(true), isAbandoned: () => false };
+        await expect(publisher.submitEpochProof({ ...setup(), discretionary })).rejects.toThrow(L1TxNotApprovedError);
+        expect(events).toEqual([]);
+        await expect(publisher.submitEpochProof(setup())).resolves.toBe('published');
+        expect(events).toEqual(['left the node']);
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 

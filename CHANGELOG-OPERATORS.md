@@ -165,7 +165,7 @@ Builds from before this change could also record proofs from the accounts of the
 
 ### `RELAYER_ENABLED` adds an optional relayer role to the node, which executes L1 calls that L2 contracts pay for
 
-A node can now run a relayer, which finds the relay requests of the L2 chain and sends an L1 transaction for each one that earns enough. The role is off by default, and works on any full node, with or without a validator or prover. **It spends the ETH of its accounts, and collects the AZTEC that the vault owes it later**, when it is worth 0.1 ETH or after a week, and gas is cheap, so keep the relayer and its data directory until it has collected everything.
+A node can now run a relayer, which finds the relay requests of the L2 chain and sends an L1 transaction for each one that earns enough. The role is off by default, and works on any full node, with or without a validator or prover. **It spends the ETH of its accounts, and collects the AZTEC that the vault owes it later**, when it is worth 0.1 ETH or after a week, and gas is cheap, so keep the relayer and its data directory until it has collected everything. It keeps what it may be owed above the limits of its store, and stops taking new work meanwhile. It also remembers the payees and provers that it had, and still collects for them if you change them.
 
 | Environment variable | CLI flag | Value |
 |---|---|---|

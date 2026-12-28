@@ -21,6 +21,7 @@ import {
   type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
+  type ProofClaimRecorder,
   type ProofSubmissionCost,
   type ProverNodeApi,
   type Service,
@@ -242,6 +243,11 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
    */
   public setExitPlanner(planner: ExitPlanner): void {
     this.privateAttempts?.setExitPlanner(planner);
+  }
+
+  /** Sets who keeps what the proofs can earn, before any of them is published. */
+  public setClaimRecorder(recorder: ProofClaimRecorder): void {
+    this.publisherFactory.setClaimRecorder(recorder);
   }
 
   public getProverId() {

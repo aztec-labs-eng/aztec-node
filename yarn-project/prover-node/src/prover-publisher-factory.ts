@@ -6,7 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { computeProofForwarderAddress } from '@aztec-labs/relay-deployment/forwarder-address';
 import type { ProverPublisherConfig, ProverTxSenderConfig } from '@aztec-labs/sequencer-client';
-import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofClaimRecorder, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import type { TelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { SUBMIT_EPOCH_PROOF_GAS, SUBMIT_EPOCH_PROOF_REQUIREMENT } from './gas_constants.js';
@@ -37,6 +37,7 @@ function hasPrivateTransaction(publisher: L1TxUtils): boolean {
 
 export class ProverPublisherFactory {
   private readonly forwarderChecker: RelayProofForwarderChecker | undefined;
+  private claimRecorder: ProofClaimRecorder | undefined;
   private readonly log: Logger;
   /** Gas limit of the last proof sent through the relay proof forwarder, and of the last one sent without it. */
   private readonly lastGasLimits = new Map<boolean, bigint>();
@@ -87,6 +88,11 @@ export class ProverPublisherFactory {
     } else {
       log.info(`Sending proofs to the rollup at ${rollup}`, { rollup });
     }
+  }
+
+  /** Sets who keeps what the proofs can earn. Every publisher calls it before it publishes a proof. */
+  public setClaimRecorder(recorder: ProofClaimRecorder): void {
+    this.claimRecorder = recorder;
   }
 
   public async start() {
@@ -266,6 +272,7 @@ export class ProverPublisherFactory {
         l1TxUtils: l1Publisher,
         proofSubmissionTarget: this.deps.proofSubmissionTarget,
         relayProofForwarder: this.forwarderChecker,
+        getClaimRecorder: () => this.claimRecorder,
         telemetry: this.deps.telemetry,
         onGasLimit: (gasLimit, recordsProof) => this.lastGasLimits.set(recordsProof, gasLimit),
       },

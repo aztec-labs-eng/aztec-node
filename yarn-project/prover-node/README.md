@@ -201,6 +201,9 @@ The proof comes first, so nothing about recording can stop it:
 - After a transaction that ran out of gas, the node chooses again, since that one is mined.
 - If the vault does not record a proof that the rollup accepted, the node logs a warning, and sends nothing else: neither
   the proof again nor a transaction to record it. The tips of that proof may be lost.
+- With the relayer role in the same node, the node saves which checkpoints a proof has before it sends the proof, so that
+  the relayer keeps their tips. If that fails or takes more than 5 seconds, it logs an error and sends the proof anyway,
+  unless it is a [discretionary](#discretionary-proofs) one.
 
 A proof is only published if the receipt has the `L2ProofVerified` event of the rollup for it, wherever it was sent. A
 transaction can succeed without that, for example if an L1 reorg takes back the forwarder right after the check, or if
