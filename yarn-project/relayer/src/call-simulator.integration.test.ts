@@ -334,7 +334,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       await cheatCodes.evmMine();
     });
 
-    const assembleAfter = async (candidate: RelayCandidate, proof = makeProof(), resolvedArgs?: Buffer) => {
+    const assembleAfter = async (candidate: RelayCandidate, proof = makeProof(), args?: Buffer) => {
       const state = await getState();
       const finder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
       const expected = createExpectedProof({ ...proof, isPublishing: true });
@@ -343,7 +343,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
           candidate,
           state,
           () => finder.findForCall(candidate, expected, state),
-          () => Promise.resolve({ status: 'ok', value: resolvedArgs }),
+          () => Promise.resolve({ status: 'ok', value: args && { args, endsAtMs: Infinity } }),
         ),
       );
     };

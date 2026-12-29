@@ -153,13 +153,17 @@ export class ArgsLookups {
     inputs: LookupInputs,
     state: CanonicalL1State,
     proof: ExpectedProof,
-  ): Promise<RelayResult<Buffer | undefined>> {
+  ): Promise<RelayResult<CurrentArgs | undefined>> {
     return toRelayResult(async () => {
       const inputsHash = hashInputs(inputs);
-      const found = [this.earlyOutcomes, this.outcomes]
+      const outcome = [this.earlyOutcomes, this.outcomes]
         .map(outcomes => this.getCurrent(outcomes, id))
-        .find(outcome => outcome?.inputsHash === inputsHash)?.found;
-      return found && (!found.isValidOn || (await found.isValidOn(state, proof))) ? found.args : undefined;
+        .find(outcome => outcome?.inputsHash === inputsHash);
+      if (!outcome) {
+        return undefined;
+      }
+      const { args, isValidOn } = outcome.found;
+      return !isValidOn || (await isValidOn(state, proof)) ? { args, endsAtMs: outcome.endsAt } : undefined;
     });
   }
 

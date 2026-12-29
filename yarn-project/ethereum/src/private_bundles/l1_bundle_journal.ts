@@ -45,6 +45,8 @@ export type SignedBundleTransaction = {
    * and keeps its nonce from being used for anything else until the target block passes.
    */
   isRecorded: (expected: { hash: Hex; bundleId: string; targetBlockNumber: bigint }) => boolean | Promise<boolean>;
+  /** Until when it can be offered, in milliseconds. Unset if nothing that it was made with gets old. */
+  validUntilMs?: number;
 };
 
 /** A bundle to record. Its transactions are already signed and recorded by their accounts. */

@@ -126,22 +126,21 @@ export class TransactionDispatcher {
   }
 
   /**
-   * Signs a transaction for a bundle and records it, without sending it anywhere.
-   * @param signal - Aborted when nobody wants it any more. What is signed after that is thrown away.
+   * Signs a transaction for a bundle and records it, without sending it anywhere. Nothing stops it before its limit of
+   * time, so that whoever calls this keeps the request until the journal has the transaction.
    */
   public signForBundle(
     lease: RelayPublisherLease,
     tx: PrivateTransaction & { bundleId: string },
-    signal: AbortSignal,
   ): Promise<SignedTransaction> {
-    return this.sign(tx, () => lease.signPrivate(tx), signal);
+    return this.sign(tx, () => lease.signPrivate(tx));
   }
 
   /** @param onLate - Called with what is signed once nobody waits for it, which is not sent. Must not throw. */
   private async sign<T>(
     { work }: Pick<UnsentTransaction, 'work'>,
     sign: () => Promise<T>,
-    signal: AbortSignal,
+    signal?: AbortSignal,
     onLate?: (signed: T) => Promise<void>,
   ): Promise<T> {
     let signed: { value: T } | undefined;
@@ -161,7 +160,7 @@ export class TransactionDispatcher {
     };
     const name = 'signature of a relay transaction';
     try {
-      return await executeTimeout(() => execWithSignal(run, signal), this.signTimeoutMs, name);
+      return await executeTimeout(() => (signal ? execWithSignal(run, signal) : run()), this.signTimeoutMs, name);
     } catch (err) {
       hasEnded = true;
       if (signed) {

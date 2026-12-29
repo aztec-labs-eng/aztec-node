@@ -279,23 +279,33 @@ export class L1RelaySender implements RelaySender {
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool, claims, dateProvider } = this.deps;
-    const { call, provesRequest } = prepared.projected;
+    const { call, provesRequest, argsEndAtMs = Infinity } = prepared.projected;
     await this.confirmRequest(call, proposal !== undefined && provesRequest);
     this.checkBeforeSigning(call);
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, tracker.requests));
-    // All the exits of a bundle wait until the last one is screened, and the answers about the others can get old meanwhile.
-    if (prepared.screenedUntilMs !== undefined && prepared.screenedUntilMs <= dateProvider.now()) {
-      throw new RelayRejectedError('stale', 'new-state', 'The answers that cleared its addresses are too old');
+    // All the exits of a bundle wait until the last one is screened, and what the others need can get old meanwhile.
+    const validUntilMs = Math.min(argsEndAtMs, prepared.screenedUntilMs ?? Infinity);
+    if (validUntilMs <= dateProvider.now()) {
+      const old = validUntilMs === argsEndAtMs ? 'Its arguments' : 'The answers that cleared its addresses';
+      throw new RelayRejectedError('stale', 'new-state', `${old} are too old`);
     }
     const nonce = await this.reserveSpend(call, lease.address, prepared.maxSpend);
+    signal.throwIfAborted();
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
-    const { serializedTransaction } = await this.dispatcher.signForBundle(
-      lease,
-      { ...tx, nonce, role: 'execution', work, endpointIds, bundleId },
-      signal,
-    );
+    const { serializedTransaction } = await this.dispatcher.signForBundle(lease, {
+      ...tx,
+      nonce,
+      role: 'execution',
+      work,
+      endpointIds,
+      bundleId,
+    });
     claims.recordExecution();
-    return { serializedTransaction, isRecorded: expected => pool.attempts.hasBundledAttempt(expected) };
+    return {
+      serializedTransaction,
+      isRecorded: expected => pool.attempts.hasBundledAttempt(expected),
+      validUntilMs: validUntilMs === Infinity ? undefined : validUntilMs,
+    };
   }
 
   private async reserve(

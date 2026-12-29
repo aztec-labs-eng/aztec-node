@@ -23,6 +23,7 @@ import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
 
 import { assertArgsFit } from './args-handler.js';
+import type { CurrentArgs } from './args-lookups.js';
 import type { NodeDeployment } from './deployment.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
@@ -85,6 +86,8 @@ export type ProjectedRelayCall = Readonly<{
    * only for the target, which can ignore them.
    */
   provesRequest: boolean;
+  /** Until when the arguments that the relayer looked up can be used. Unset if it did not look up any. */
+  argsEndAtMs?: number;
 }>;
 
 /** What the call of a request needs, except for the arguments that the relayer has to look up. */
@@ -183,13 +186,13 @@ export class RelayCallAssembler {
     candidate: RelayCandidate,
     state: CanonicalL1State,
     project: () => Promise<ProjectedWitnesses>,
-    getArgs: (inputs: LookupInputs) => Promise<RelayResult<Buffer | undefined>>,
+    getArgs: (inputs: LookupInputs) => Promise<RelayResult<CurrentArgs | undefined>>,
   ): Promise<RelayResult<ProjectedRelayCall>> {
     return toRelayResult(async () => {
       const checked = await this.checkRequest(candidate, state);
       const projected = await project();
       const { proof, requestTx } = projected;
-      let resolvedArgs: Buffer | undefined;
+      let resolved: CurrentArgs | undefined;
       if (hasFlag(candidate.payload.flags, RelayFlag.RESOLVED_ARGS)) {
         const context = {
           terms: checked.terms,
@@ -197,15 +200,21 @@ export class RelayCallAssembler {
           deployment: this.deployment,
         };
         const inputs = await buildLookupInputs(candidate, context, requestTx, projected, this.blockSource);
-        resolvedArgs = unwrapRelayResult(await getArgs(inputs));
-        if (!resolvedArgs) {
+        resolved = unwrapRelayResult(await getArgs(inputs));
+        if (!resolved) {
           throw new RelayRejectedError('lookup-failed', 'after-error', 'Its arguments were not found before the proof');
         }
       }
-      const call = await this.buildCall(candidate, state, checked, projected, resolvedArgs);
+      const call = await this.buildCall(candidate, state, checked, projected, resolved?.args);
       const provesRequest =
         hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN) && projected.requestWitness !== undefined;
-      return Object.freeze({ type: 'projected' as const, proof, call: Object.freeze(call), provesRequest });
+      return Object.freeze({
+        type: 'projected' as const,
+        proof,
+        call: Object.freeze(call),
+        provesRequest,
+        argsEndAtMs: resolved?.endsAtMs,
+      });
     });
   }
 

@@ -222,7 +222,7 @@ describe('ArgsLookups', () => {
       const { request, inputs } = lookup;
       const getAfter = async (inputs: LookupInputs) => {
         const result = await lookups.getArgsAfterProof(request.id, inputs, state, proof);
-        return result.status === 'ok' ? result.value : result.rejection;
+        return result.status === 'ok' ? result.value?.args : result.rejection;
       };
       expect(lookups.hasFound(request.id)).toBe(false);
       const early = lookups.runEarly(lookup, proof);

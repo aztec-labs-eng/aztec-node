@@ -283,8 +283,11 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       const good = times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN }));
       await addAll([failing, ...good]);
       await expect(plan()).resolves.toHaveLength(accountCount - 1);
-      const { [Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT.name]: points } = await telemetry.collect();
-      expect(points.map(({ value }) => value)).toEqual([count]);
+      const collected = await telemetry.collect();
+      const getTotal = ({ name }: { name: string }) => collected[name].map(({ value }) => value);
+      expect(getTotal(Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT)).toEqual([count]);
+      const [forgone] = getTotal(Metrics.RELAYER_EXIT_PLAN_FORGONE_PROFIT);
+      expect(Number(forgone) > 0).toBe(count > 0);
     });
 
     it('leaves the accounts and the money of those that do not go to the others', async () => {
@@ -503,6 +506,36 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       }
     });
 
+    it('goes back in its place whichever is signed first, and nothing is added later', async () => {
+      await useOperator(3);
+      const requests = await addExits(...times(3, i => ({ relayTip: BigInt(3000 - i) * AZTEC })));
+      const gates = times(3, () => promiseWithResolvers<void>());
+      let signatures = 0;
+      operator.beforeSigning = () => gates[signatures++].promise;
+      const controller = new AbortController();
+      const planned = plan(makeProof(), undefined, controller.signal);
+      await retryFastUntil(() => signatures === 3, 'the three signatures');
+      gates[2].resolve();
+      await retryFastUntil(() => operator.getAttempts().length === 1, 'the last exit');
+      gates[0].resolve();
+      await retryFastUntil(() => operator.getAttempts().length === 2, 'the first exit');
+      controller.abort();
+      const exits = await planned;
+      expect(getPlanned(exits, requests)).toEqual([0, 2]);
+      await sleep(100);
+      gates[1].resolve();
+      await retryFastUntil(() => operator.getAttempts().length === 3, 'the late exit');
+      operator.beforeSigning = undefined;
+      expect(exits).toHaveLength(2);
+      // The store still knows that there is a transaction for it, which it would forget if the plan had ended before.
+      expect((await operator.requests.get(requests[1].id))?.attempted).toBe(true);
+      await mineWithProof(exits);
+      await network.mine(6);
+      for (const request of requests) {
+        await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+      }
+    });
+
     it.each<[string, (gate: Promise<void>) => void]>([
       [
         'its signer',
@@ -601,28 +634,52 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
   });
 
-  it('has its arguments if they were found while the proof was being made, and is left out if not', async () => {
+  /** Makes a request whose arguments come from the server of an app. */
+  const makeRequestWithLookup = async (terms: Partial<RelayTerms> = {}) => {
     const appHost = 'app.one.test';
-    network.servers[appHost] = await FakeAppServer.start();
-    const request = network.makeRequest(
-      'execution',
-      {},
-      {
-        payloadType: RelayPayloadType.PLAIN_HTTP,
-        flags: RelayFlag.REQUIRE_PROVEN | RelayFlag.RESOLVED_ARGS,
-        handlerData: Buffer.from(`https://${appHost}/`),
-      },
-    );
+    const server = await FakeAppServer.start();
+    network.servers[appHost] = server;
+    const request = network.makeRequest('execution', terms, {
+      payloadType: RelayPayloadType.PLAIN_HTTP,
+      flags: RelayFlag.REQUIRE_PROVEN | RelayFlag.RESOLVED_ARGS,
+      handlerData: Buffer.from(`https://${appHost}/`),
+    });
+    return { request, server };
+  };
+
+  it('has its arguments if they were found while the proof was being made, and is left out if not', async () => {
+    const { request, server } = await makeRequestWithLookup();
     const [added] = await network.addBlock([request]);
     await network.checkpoint();
     await network.act();
     await expect(plan()).resolves.toEqual([]);
-    expect(network.servers[appHost].requests).toEqual([]);
+    expect(server.requests).toEqual([]);
 
     jobs.prove(network.chain.length, { status: 'publishing-proof' });
     await network.actUntil(async () => (await plan()).length > 0, 'the arguments');
-    expect(network.servers[appHost].requests).toHaveLength(1);
+    expect(server.requests).toHaveLength(1);
     expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
+  });
+
+  it.each([
+    ['is not signed if its arguments get too old', 10_000, 0],
+    ['says until when it can be offered if its arguments are still good', 0, 1],
+  ])('%s during the simulation', async (_, elapsedMs, count) => {
+    const { request, server } = await makeRequestWithLookup();
+    await network.addBlock([request]);
+    await network.checkpoint();
+    jobs.prove(network.chain.length, { status: 'publishing-proof' });
+    await network.actUntil(() => server.requests.length > 0, 'the lookup');
+    await network.act();
+    // Answers of servers are good for a minute.
+    network.dateProvider.advanceTimeMs(55_000);
+    operator.beforeSimulation = () => network.dateProvider.advanceTimeMs(elapsedMs);
+    const exits = await plan();
+    expect(exits).toHaveLength(count);
+    for (const { validUntilMs } of exits) {
+      expect(validUntilMs! - network.dateProvider.now()).toBeGreaterThan(0);
+      expect(validUntilMs! - network.dateProvider.now()).toBeLessThanOrEqual(5000);
+    }
   });
 
   describe('with the proposal of the last checkpoint of the proof in front', () => {
