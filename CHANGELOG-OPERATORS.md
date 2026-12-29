@@ -256,7 +256,7 @@ The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expe
 
 ### A relayer in a node that also proves looks up arguments before the proof lands
 
-Relay requests whose arguments come from a server or from an Oxide enclave now have them ready when their proof is on L1, if the prover is in the same node. Nothing is executed before the proof. The servers get the same number of requests as before at most, and some of them earlier. A relayer without a prover in its node does not change.
+Relay requests whose arguments come from a server or from an Oxide enclave now have them ready when their proof is on L1, if the prover is in the same node. Nothing is executed before the proof. The servers get the same number of requests as before at most, and some of them earlier. With `RELAYER_PROOF_BUNDLES_ENABLED`, the servers of apps are asked while the prover makes the last part of the proof, so that those requests can go in the same block. A relayer without a prover in its node does not change.
 
 New metrics: `aztec.relayer.lookup.at_proof_count` says how many lookups were `ready`, `running` or `missing` when the proof landed, and the histograms `aztec.relayer.proof.wait` and `aztec.relayer.execution.proof_delay` have the L1 blocks from a checkpoint to its proof and from there to the execution. `aztec.relayer.outbound.request_count` has a new `aztec.status`, `preempted`, for early requests that gave their place to another.
 

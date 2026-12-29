@@ -316,8 +316,12 @@ A request that needs a proof can wait for it for a long time, and its lookup wou
 | Handler | Can start |
 |---|---|
 | Oxide withdrawal | Once the checkpoints of the job are on L1. An enclave signs for any archive, and the portal only takes one that is proven |
-| Plain HTTP | Once the prover has the proof and is sending it, since the result can only be used for a minute |
+| Plain HTTP | Once the prover has the proof and is sending it, since the result can only be used for a minute. With [proof bundles](#exits-in-the-block-of-the-proof), once the prover makes the last part of the proof and all its checkpoints are on L1 |
 | L1 resolver | Never. Its contract may read the roots, and they are not there before the proof |
+
+**With proof bundles, the server of an app learns of the request earlier**, by as long as the last part of the proof takes. A request that goes in the same block as its proof needs its arguments before the proof is sent, and there is no time to ask for them then. Only one of the two early lookups can be that early. The other one is for when the proof is ready, if the first one failed or its result got too old. If the operator refuses the target of a request with `RELAYER_SCREENING_LIST_FILE`, its server is never asked.
+
+The relayer looks at the requests each time that a job makes progress, and once per second. With proof bundles, it also reads the L2 blocks that the witnesses of the requests with the highest tips need, whatever their arguments are, since a checkpoint with many transactions takes the node a good part of a second. It keeps the messages of the last 8 checkpoints. That is all that it does for a request with fixed arguments, and nothing leaves the node for it.
 
 An early lookup does the same checks as any other first, and never takes something from the requests that can be executed:
 
@@ -750,7 +754,7 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 - A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so back it up. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
-The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **All proofs wait the same for them**, up to `PROVER_NODE_MAX_EXIT_PLANNING_MS` and never past `PROVER_NODE_DISPATCH_LEAD_MS` before the block, and then go with those that are signed. The relayer executes the others after the proof. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).
+The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **All proofs wait the same for them**, up to `PROVER_NODE_MAX_EXIT_PLANNING_MS` and never past `PROVER_NODE_DISPATCH_LEAD_MS` before the block, and then go with those that are signed. The relayer executes the others after the proof. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server come from a [lookup before the proof](#lookups-before-the-proof). If one is still running, the relayer only waits for it while no other execution is ready, and never longer than the prover waits.
 
 #### How many go with a proof
 
