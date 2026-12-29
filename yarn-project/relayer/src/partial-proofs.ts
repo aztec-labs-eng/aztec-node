@@ -81,6 +81,8 @@ type WantedProof = EpochPrefix & {
   offer: ProofOffer;
   /** What it paid when its last transaction was approved. Unset if that one was not sent, or the last answer was no. */
   signedOffer?: ProofOffer;
+  /** What its transaction in the public pool can cost, since that one can land without asking again. */
+  publicSubmission?: ProofSubmissionCost;
   /** First L1 block since which it does not pay. */
   unprofitableSince?: bigint;
 };
@@ -253,6 +255,7 @@ export class PartialProofs implements RelayerComponent {
       if (submission) {
         const market = getMarket(prices, submission);
         const cost = prices.getFixedCost(submission);
+        this.reviewPublic(prices, cost, state);
         this.review(market, cost, state);
         await this.startAll(market, cost, submission, state);
       }
@@ -461,6 +464,24 @@ export class PartialProofs implements RelayerComponent {
     return !!last?.archive.root.equals(endArchiveRoot) && (await checkpoints.isProvable(last, state));
   }
 
+  /** Gives up the proofs with a transaction in the public pool that does not pay any more, at the cost it was signed with. */
+  private reviewPublic(prices: ProofPrices, cost: bigint, state: PartialProofsL1State): void {
+    for (const wanted of Array.from(this.wanted.values())) {
+      const { key, publicSubmission } = wanted;
+      if (!publicSubmission) {
+        continue;
+      }
+      const schedule = this.getSchedule(cost, state);
+      const signedCost = prices.getFixedCost(publicSubmission);
+      const optional = schedule.optional.map(proof => (proof.key === key ? { ...proof, cost: signedCost } : proof));
+      const market = getMarket(prices, publicSubmission);
+      const reviews = reviewProofs({ ...schedule, optional }, market, this.deps.config.minProfitWei);
+      if (reviews.get(key)?.verdict === 'unprofitable') {
+        this.finish(wanted, 'unprofitable', state);
+      }
+    }
+  }
+
   /** Gives up the proofs that have not paid for some blocks, and those that L1 does not need any more. */
   private review(market: TipMarket, cost: bigint, state: PartialProofsL1State): void {
     const { minProfitWei } = this.deps.config;
@@ -495,12 +516,13 @@ export class PartialProofs implements RelayerComponent {
     }
     this.lastSubmission = submission;
     wanted.offer = wanted.signedOffer = terms.offer;
+    wanted.publicSubmission = submission.isPublic ? submission : wanted.publicSubmission;
     return { minimumNew: terms.minimumNew };
   }
 
   /** Lets the other proofs count the tips of one that cannot land now. */
   private forgetApproval(wanted: WantedProof): void {
-    wanted.signedOffer = undefined;
+    wanted.signedOffer = wanted.publicSubmission = undefined;
     this.seen = undefined;
   }
 

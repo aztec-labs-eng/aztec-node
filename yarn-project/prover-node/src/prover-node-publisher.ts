@@ -817,7 +817,7 @@ export class ProverNodePublisher {
   ): L1TxSpendingControl {
     return {
       approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
-        isApprovedWithMinimum(discretionary, { gasLimit, maxFeePerGas, recordsProof }, minimumNew),
+        isApprovedWithMinimum(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, minimumNew),
       isAbandoned: () => discretionary.isAbandoned(),
     };
   }

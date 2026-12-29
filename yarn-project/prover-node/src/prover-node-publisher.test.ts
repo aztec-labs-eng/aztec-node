@@ -676,7 +676,8 @@ describe('prover-node-publisher', () => {
       l1Utils.estimateGas.mockRejectedValue(new Error('RelayProofForwarder__TooFewNewCheckpoints'));
       await expect(submit()).resolves.toEqual('failed');
       expect(sent).toEqual([{ to: forwarder.toString(), minimumNew: 3n, gasLimit: cheap, maxFeePerGas: 5n }]);
-      expect(costs).toEqual(times(2, () => ({ gasLimit: cheap, maxFeePerGas: 5n, recordsProof: true })));
+      const cost = { gasLimit: cheap, maxFeePerGas: 5n, recordsProof: true };
+      expect(costs).toEqual([cost, { ...cost, isPublic: true }]);
     });
 
     it('are told apart from the ones that it has to send', async () => {

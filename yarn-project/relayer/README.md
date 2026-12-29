@@ -1204,6 +1204,7 @@ The relayer looks again at each L1 block, and **the prover asks it right before 
 
 - After 5 L1 blocks in a row in which it does not pay, whatever the reason: gas costs too much, a request went away, or a deadline is too close. It goes on if it pays again before that. Meanwhile the relayer approves no transaction for it, and other proofs can count its tips.
 - At once, if L1 already has a proof of all its checkpoints, if an L1 reorg changes them, or if the time to prove the epoch is over.
+- At once too, if its transaction is in the public pool and the proof does not pay any more at the cost that was approved for that transaction, for example because its tips went away. That transaction could land at a loss at any time. If it still pays at that cost, and only a new transaction would cost too much, the 5 blocks count. An offer to builders or to a private endpoint has to be approved again for each L1 block, so it does not need this.
 
 If a transaction is pending when the relayer gives the proof up, the prover cancels it. It also cancels one that does not land for some time and that the relayer does not approve any more.
 

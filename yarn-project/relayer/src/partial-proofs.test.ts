@@ -553,6 +553,63 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       },
     );
 
+    describe('with a transaction that it approved', () => {
+      /** The tip pays for a transaction at this price, but a quarter of the tip would not. */
+      const HIGH_PRICE = ETH / 2n / PROOF_GAS;
+      const approve = (maxFeePerGas: bigint, isPublic: boolean) =>
+        expect(
+          prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true, isPublic }),
+        ).resolves.toBeDefined();
+
+      it.each<[string, () => void]>([
+        ['its tips are gone', () => removeTip(tip)],
+        [
+          'its tips do not pay for it any more, although they would pay for a cheaper one',
+          () => {
+            removeTip(tip);
+            addTip(3, ETH / 4n);
+          },
+        ],
+        ['its tips expire before it can land', () => (l1.nextTimestamp = getTime() + 48 * 3600)],
+      ])('at once if it is in the public pool and %s', async (_, stop) => {
+        await approve(HIGH_PRICE, true);
+        await mine();
+        expect(getWanted()).toEqual([3]);
+        stop();
+        await partialProofs.sync();
+        await mine();
+        expect(prover.requests[0].isReleased).toBe(true);
+        expect(await getEnded()).toEqual({ unprofitable: 1 });
+      });
+
+      it('after five blocks if it is in the public pool, and only a new one would cost too much', async () => {
+        await approve(GWEI, true);
+        setGasPrice(ETH / PROOF_GAS);
+        await mine(5);
+        expect(getWanted()).toEqual([3]);
+        await mine();
+        expect(getWanted()).toEqual([]);
+      });
+
+      it.each([
+        ['it was only offered in private', () => approve(GWEI, false)],
+        [
+          'it was cancelled or failed',
+          async () => {
+            await approve(GWEI, true);
+            prover.requests[0].onNotSent?.();
+          },
+        ],
+      ])('after five blocks if the tips go away and %s', async (_, prepare) => {
+        await prepare();
+        removeTip(tip);
+        await mine(5);
+        expect(getWanted()).toEqual([3]);
+        await mine();
+        expect(getWanted()).toEqual([]);
+      });
+    });
+
     it('at once if someone else proves the checkpoint', async () => {
       l1.provers = [other, other, other, other];
       await mine();

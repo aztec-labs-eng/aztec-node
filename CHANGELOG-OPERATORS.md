@@ -297,7 +297,7 @@ A proof that someone else beats in the last moment still pays for a transaction 
 
 With `RELAYER_SCREENING_LIST_FILE` or `RELAYER_SCREENING_URL`, the tips of requests with a call count like the others. **If an address that you refuse executes such a request, the relayer does not settle it**, so you only get the tip that paid for the proof once somebody else does.
 
-The relayer checks each proof on every L1 block, and gives up one that has not paid for 5 blocks in a row, whatever the reason. It is never sent while it does not pay. It ends at once if L1 already has its checkpoints, if they change, or if the time to prove the epoch is over.
+The relayer checks each proof on every L1 block, and gives up one that has not paid for 5 blocks in a row, whatever the reason. It is never sent while it does not pay. It ends at once if L1 already has its checkpoints, if they change, or if the time to prove the epoch is over. With the public route, it also ends at once if its pending transaction does not pay any more at the cost it was signed with, and the prover cancels that transaction.
 
 The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go. In `ended_count`, `aztec.status` is `published`, `unprofitable`, `superseded`, `replaced` or `failed`. **If you ran an earlier build of this feature**, `unprofitable` takes the place of `tips` and `gas`, and a proof whose checkpoints L1 already has counts as `superseded`, so update the panels and alerts that use those. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
 

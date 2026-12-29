@@ -94,6 +94,8 @@ export type ProofSubmissionCost = {
   readonly maxFeePerGas: bigint;
   /** Whether the transaction also records the proof in the relay vault. */
   readonly recordsProof: boolean;
+  /** Set if the transaction goes to the public pool once it is approved. It can land from then on, until it is cancelled. */
+  readonly isPublic?: boolean;
   /**
    * What the checkpoint proposal in front of the proof changes the price of the fee asset by, in hundredths of a percent.
    * Unset if the proof does not go behind one.
