@@ -4,6 +4,8 @@ Optional role of an Aztec node that executes relay requests: L1 calls that L2 co
 
 The relayer runs inside the node, next to its other roles, and works on a node that is neither a validator nor a prover. The other roles do not depend on it.
 
+If you have an app that wants to pay for relaying, read the [guide for app developers](docs/app-developer-guide.md).
+
 ## Settings
 
 | Comes from | What |

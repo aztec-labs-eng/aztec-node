@@ -2,6 +2,8 @@
 
 Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the IDs of withdrawals from the relay ledger, and the gas that executions quote and charge. It is pure: it does not access the network or sign anything. `@aztec-labs/relay-lib/client`, a separate entry point, reads L1 and a node through the clients that it gets.
 
+The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how an app uses it, from funding to recovering what is left.
+
 | Module | What it covers |
 |---|---|
 | `core` | The five values that identify and price a request, and the terms packed in words A and B |
