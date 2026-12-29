@@ -1,4 +1,5 @@
 import type { EnvVar } from '@aztec-labs/foundation/config';
+import { isDeepStrictEqual } from 'util';
 
 import { type RelayerConfig, relayerConfigMappings } from './config.js';
 import { getRelayerWork } from './relayer-mode.js';
@@ -52,7 +53,7 @@ export function getInactiveSettings(config: RelayerConfig): EnvVar[] {
   ];
   return unused
     .filter(
-      name => config[name] !== undefined && String(config[name]) !== String(relayerConfigMappings[name].defaultValue),
+      name => config[name] !== undefined && !isDeepStrictEqual(config[name], relayerConfigMappings[name].defaultValue),
     )
     .map(name => relayerConfigMappings[name].env!);
 }

@@ -38,8 +38,7 @@ describeWithAnvil('operators with a timing for each app', () => {
     timingByApp: new Map(timings.map(([app, timing]) => [app.toString(), timing])),
   });
 
-  const getExecuted = async (requests: TestRequest[]) =>
-    Promise.all(requests.map(request => network.isExecuted(request)));
+  const getExecuted = (requests: TestRequest[]) => Promise.all(requests.map(request => network.isExecuted(request)));
 
   const countExecutions = async (operator: TestOperator) =>
     (await operator.getActions()).filter(action => action === 'execute').length;
