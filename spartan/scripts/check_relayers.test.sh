@@ -265,8 +265,14 @@ expect_failure "mainnet: limit for B, which does not execute" mainnet independen
 expect_failure "mainnet: no limit for B" mainnet combined "operator-b: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_b" "$b_relayer.env = {}"
 expect_failure "mainnet: Fast is not set" mainnet independent "RELAYER_PRIVATE_RPC_FAST must be set" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"\""
 expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVATE_RPC_URL does not come from its Secret" "$testing" '.secrets.privateRpcUrl = ""'
-expect_failure "mainnet: no endpoint for bundles" mainnet bundled "RELAYER_PROOF_BUNDLES_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
+expect_failure "mainnet: no endpoint for bundles" mainnet bundled "L1_BUILDER_BUILDERNET_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
 expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_PROOF_BUNDLES_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
+expect_failure "mainnet: another builder" mainnet bundled "L1_BUILDER_IDS must be BUILDERNET" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET,OTHER\""
+expect_failure "mainnet: builder with another use" mainnet bundled "L1_BUILDER_BUILDERNET_USES must be joint" "$b" "$b_env.L1_BUILDER_BUILDERNET_USES = \"joint,proof\""
+expect_failure "mainnet: builder that does not drop exits" mainnet bundled "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true" "$b" "$b_env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES = \"false\""
+expect_failure "mainnet: builder in another profile" mainnet combined "operator-b-node: L1_BUILDER_IDS is set, and only" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET\""
+expect_failure "mainnet: builder in A" mainnet bundled "operator-a: L1_BUILDER_IDS is set, and only" "$a" "$a_env.L1_BUILDER_IDS = \"BUILDERNET\""
+expect_failure "mainnet: endpoint of a builder in the values" mainnet bundled "operator-a: L1_BUILDER_OTHER_URL has its value in the release" "$a" "$a_env.L1_BUILDER_OTHER_URL = \"https://builder.invalid\""
 expect_failure "mainnet: no declared signer of bundles" mainnet bundled "the account of the bundleSigner must be declared" "$testing" 'del(.accounts.others.bundleSigner)'
 expect_failure "mainnet profile with the values of Sepolia" sepolia independent "this profile is not for testnet"
 expect_failure "agents while retiring" mainnet retiring "there must be no agents while the relayers retire"

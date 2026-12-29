@@ -27,6 +27,8 @@ A profile says which operator executes, and how. `PROFILE` chooses it.
 
 Private executions go through Flashbots Protect in its Fast mode. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
 
+In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
+
 `modules/relayers/profiles.json` lists the values files of each profile, where the last one wins. The ones in `environment/` are those of `environments/<name>/values`.
 
 ## Variables
@@ -55,6 +57,7 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 - The lists of apps, of apps with tips and of HTTP hosts are there, and not empty.
 - Executions wait for the L1 checkpoint, and have a limit of what is in flight. Whoever does not execute has neither.
 - On mainnet, executions are private, and only one operator executes.
+- Only the prover node of `bundled` has a builder, which is `BUILDERNET`, only for bundles with a proof and an exit.
 - B makes real proofs of parts of epochs, with two publishers or more.
 - All the accounts and payees are declared, and different.
 - Settlements happen soon enough for the run to finish.

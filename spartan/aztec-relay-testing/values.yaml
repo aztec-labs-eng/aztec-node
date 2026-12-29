@@ -19,7 +19,7 @@ secrets:
   adminApiKey: ""
   # Optional. Only for the route `private`
   privateRpcUrl: ""
-  # Optional. Only for the bundles with a proof and an exit
+  # Optional. URL and key of the builder BUILDERNET, which only gets the bundles with a proof and an exit
   proofBundles:
     url: ""
     authKey: ""

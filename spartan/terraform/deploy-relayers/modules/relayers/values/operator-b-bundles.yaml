@@ -1,6 +1,11 @@
 # On top of the private route, which executes the exit if the bundle misses its block. The list replaces the one there.
 node:
   node:
+    env:
+      # Its URL and its key come from the Secret proof-bundles.
+      L1_BUILDER_IDS: BUILDERNET
+      L1_BUILDER_BUILDERNET_USES: joint
+      L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES: "true"
     relayer:
       env:
         RELAYER_PROOF_BUNDLES_ENABLED: "true"

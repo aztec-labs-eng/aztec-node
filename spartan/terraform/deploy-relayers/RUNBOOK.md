@@ -38,6 +38,7 @@ Nothing here is live, other than creating the secrets.
    in_image 'test -f relay-testing/dest/server/start.js' 'HTTPS service'
    in_image 'node aztec/dest/bin/index.js relay-test --help | grep "aztec relay-test"' 'aztec relay-test'
    in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
+   in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
    in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
    in_image 'grep -q collectPending stdlib/dest/interfaces/relayer.js' 'relayer_collectPending'
    ```
@@ -59,7 +60,7 @@ Nothing here is live, other than creating the secrets.
    | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
    | Payee of B | B | 20 | Sending back what it holds | AZTEC of its executions | ETH, only at the end |
    | Prover ID of B | B | 0 | Sending back what it holds | **AZTEC of the tips for proofs**, and rewards of the rollup | ETH, only at the end |
-   | Signer of the bundles, only on mainnet | Its own key | | Nothing | Nothing | Never |
+   | Signer of the bundles, only on mainnet | Its own key | | Nothing | ETH of the refunds of BuilderNet, if it pays any | Never |
 
    The payees and the prover ID have to be those indices. A node does not start with others, since what is paid to an address of nobody is lost.
 
@@ -71,7 +72,7 @@ Nothing here is live, other than creating the secrets.
    | `relayers-<env>-operator-a-mnemonic`, `relayers-<env>-operator-b-mnemonic` | The mnemonics |
    | `relayers-<env>-admin-api-key` | A new random key for the admin API of both nodes |
    | `relayers-mainnet-private-rpc-url` | Endpoint with `eth_sendPrivateTransaction`, for Flashbots Protect |
-   | `relayers-mainnet-proof-bundles-url` | BuilderNet endpoint with `eth_sendBundle`, that supports `droppingTxHashes`. The relay of Flashbots does not work |
+   | `relayers-mainnet-proof-bundles-url` | BuilderNet endpoint with `eth_sendBundle`, that supports `droppingTxHashes`. The relay of Flashbots does not work. It cannot be on the same server as one of the L1 endpoints. `bundled` gives it to the builder that it calls `BUILDERNET` |
    | `relayers-mainnet-proof-bundles-auth-key` | Private key of the signer of the bundles |
 
 6. **Agree on the budget.** Fill this in for the approval:
@@ -310,7 +311,7 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 1. Before the first one, repeat 1 to 4 of Sepolia, with the smallest amounts that work.
 2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others.
 3. Change the profile only when nothing is in flight, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
-4. In `bundled`, for each request write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
+4. In `bundled`, B offers each proof with its exit once, to a single builder, `BUILDERNET`, which gets nothing else. For each request, write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
 
 ### Stop at once if
 
@@ -345,7 +346,7 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
    1. If the prover ID has rewards in the rollup, claim them. Any account can pay for that, such as a prover publisher.
    2. From a relayer publisher of each operator, send ETH for one token transfer and one ETH transfer to its payee. From a prover publisher of B, to the prover ID.
    3. From both payees, the prover ID and the requester, send all the AZTEC.
-   4. From every account, the ETH that is left: the deployer, the requester, the six publishers, both payees and the prover ID.
+   4. From every account, the ETH that is left: the deployer, the requester, the six publishers, both payees and the prover ID. On mainnet, also the signer of the bundles, if it got refunds.
 
    The Fee Juice that is left on L2 cannot come back, so bridge little.
 9. **Stop the nodes. LIVE:** `kubectl -n $NS scale statefulset/operator-a statefulset/operator-b-node statefulset/operator-b-broker --replicas=0`. The volumes stay. To start them again, scale them to 1.

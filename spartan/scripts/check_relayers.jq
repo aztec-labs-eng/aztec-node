@@ -119,6 +119,8 @@ def check_nodes:
   need($env.PROVER_REAL_PROOFS.value == "true"; "\($name): PROVER_REAL_PROOFS is not true"),
   need($container.command | join("\n") | contains("\"start\" \({ "operator-a": "--node", "operator-b-node": "--prover-node", "operator-b-broker": "--prover-broker", "operator-b-agent": "--prover-agent" }[$name]))\n");
     "\($name): runs something other than its role, or has options that win over its settings"),
+  ($env | keys[] | select(startswith("L1_BUILDER_") and ($name != "operator-b-node" or $profile.bundles != true)) |
+    "\($name): \(.) is set, and only the prover node of a profile with bundles can have builders"),
   need(($container.envFrom // [] | map(.secretRef.name // empty)) | all(find("ExternalSecret"; .) != null);
     "\($name): takes its environment from a Secret that this deployment does not make"),
   need(($container.envFrom // [] | map(.configMapRef.name // empty)) | all(find("ConfigMap"; .) != null);
@@ -144,9 +146,12 @@ def check_prover:
     "\(.) is set, and the proofs must go through the forwarder of the vault"),
   need($env.MNEMONIC.secret == "operator-b-keys"; "the keys of the prover do not come from operator-b-keys"),
   need(($env.RELAYER_PROOF_BUNDLES_ENABLED.value // "false") == ($profile.bundles | tostring); "RELAYER_PROOF_BUNDLES_ENABLED is not \($profile.bundles), as the profile says"),
-  (["RELAYER_PROOF_BUNDLES_URL", "RELAYER_PROOF_BUNDLES_AUTH_KEY"][] |
-    if $profile.bundles then need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")
-    else select($env[.]) | "\(.) is set, but the profile has no bundles" end),
+  (if $profile.bundles then
+    (["L1_BUILDER_BUILDERNET_URL", "L1_BUILDER_BUILDERNET_AUTH_KEY"][] | need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")),
+    need($env.L1_BUILDER_IDS.value == "BUILDERNET"; "L1_BUILDER_IDS must be BUILDERNET, the only builder of the profile"),
+    need($env.L1_BUILDER_BUILDERNET_USES.value == "joint"; "L1_BUILDER_BUILDERNET_USES must be joint, for proofs with exits and nothing else"),
+    need($env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES.value == "true"; "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true, so that an exit that fails does not take the proof with it")
+  else empty end),
   need($env.PROVER_AGENT_COUNT.value == "0"; "PROVER_AGENT_COUNT must be 0, since nothing stops an agent inside of the prover node"),
   need($agent.spec.replicas == $proverInline[0].agent.replicaCount; "the number of agents is not the one that was asked for"),
   need($objects | all(.kind != "ScaledObject" and .kind != "HorizontalPodAutoscaler"); "the agents have an autoscaler, which would undo the stop");
@@ -222,7 +227,7 @@ def check_secrets:
   ($declared.secrets | del(.store) | .. | strings | select(. != "" and (test("^[a-z][a-z0-9-]{0,99}$") | not)) |
     "secrets has something that is not the name of a GCP secret"),
   ($nodeA, $nodeB, $broker, $agent | .metadata.name as $name | pod | (.containers + (.initContainers // []))[] | full_env | to_entries[] |
-    select((.key != "AZTEC_DISABLE_ADMIN_API_KEY") and (.key | test("PRIVATE_KEYS?$|MNEMONIC$|SECRET$|PASSWORD$|TOKEN$|AUTH_KEY$|API_KEYS?$|API_KEY_HEADERS$|^ETHEREUM_.*HOSTS$|_HOST_URLS$|PRIVATE_RPC_URL$|BUNDLES_URL$|SCREENING_URL$")) and (.value.value // "") != "") |
+    select((.key != "AZTEC_DISABLE_ADMIN_API_KEY") and (.key | test("PRIVATE_KEYS?$|MNEMONIC$|SECRET$|PASSWORD$|TOKEN$|AUTH_KEY$|API_KEYS?$|API_KEY_HEADERS$|^ETHEREUM_.*HOSTS$|_HOST_URLS$|PRIVATE_RPC_URL$|^L1_BUILDER_.*_URL$|SCREENING_URL$")) and (.value.value // "") != "") |
     "\($name): \(.key) has its value in the release, and it can be a secret");
 
 def check_images:
