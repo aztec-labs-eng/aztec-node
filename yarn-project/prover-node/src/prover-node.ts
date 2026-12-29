@@ -21,6 +21,7 @@ import {
   type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
+  type NonceSpend,
   type ProofSubmissionCost,
   type ProverNodeApi,
   type PublishedProofCounter,
@@ -333,6 +334,11 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
       return undefined;
     }
     return await this.publisherFactory.estimateSpareCost(this.privateAttempts?.getReplaceableAccounts());
+  }
+
+  /** Returns what the proofs that need exits can still cost. See {@link DiscretionaryProofSource}. */
+  public getGuardedSpend(): NonceSpend[] | undefined {
+    return this.privateAttempts ? this.privateAttempts.getGuardedSpend() : [];
   }
 
   // ---------------- Service lifecycle ----------------

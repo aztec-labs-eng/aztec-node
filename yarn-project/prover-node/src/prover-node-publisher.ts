@@ -144,6 +144,11 @@ export type PreparedEpochProof = {
   recordsProof: boolean;
   /** Fails if the proof adds fewer checkpoints than this. Set for discretionary proofs, and only for them. */
   minimumNew?: number;
+  /**
+   * Whether it does not pay without exits. It must not be signed as it is, but only as part of a plan that has them. Only
+   * for discretionary proofs in private bundles.
+   */
+  needsExits?: boolean;
 };
 
 /** Where one proof goes, and how. */
@@ -182,16 +187,20 @@ const MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS = 3;
 export const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
 
 /**
- * Returns whether a transaction with a discretionary proof can be signed at a cost. It has to be asked for each
- * signature, since the minimum that makes the proof pay can be higher by then than the one in the transaction.
+ * Returns whether a transaction with a discretionary proof can be signed at a cost, on the terms that it was prepared for.
+ * It has to be asked for each signature, since the minimum that makes the proof pay can be higher by then than the one in
+ * the transaction, and it can stop paying without exits.
  */
-export async function isApprovedWithMinimum(
+export async function isApprovedOnTerms(
   { approveCost }: DiscretionarySubmission,
   cost: ProofSubmissionCost,
-  minimumNew: number | undefined,
+  { minimumNew, needsExits = false }: Pick<PreparedEpochProof, 'minimumNew' | 'needsExits'>,
 ): Promise<boolean> {
   const approval = await approveCost(cost);
-  return approval !== undefined && minimumNew !== undefined && approval.minimumNew <= minimumNew;
+  if (!approval || 'needsExits' in approval) {
+    return approval !== undefined && needsExits;
+  }
+  return !needsExits && minimumNew !== undefined && approval.minimumNew <= minimumNew;
 }
 
 export class ProverNodePublisher {
@@ -353,6 +362,7 @@ export class ProverNodePublisher {
    * Prepares the transaction that {@link submitEpochProof} would send now, for a private channel. The gas limit is
    * estimated in the same way. Throws if the proof cannot be sent.
    * @param target - The block that it is for. Only used, and needed, if the proof goes after a pending proposal.
+   * @returns The transaction, which cannot be signed as it is if it needs exits.
    * @throws L1TxNotApprovedError if it is a discretionary one that does not pay now, or that cannot have its minimum.
    */
   public async prepareEpochProof(
@@ -373,6 +383,10 @@ export class ProverNodePublisher {
     const provenPrefixLength = await this.validateEpochProofSubmission(args, state);
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
     const route = await this.selectRoute(args, provenPrefixLength, ctx, state);
+    if (route.needsExits && pendingProposal) {
+      this.log.info(`Not sending a discretionary epoch proof that needs exits after a pending proposal`, ctx);
+      throw new L1TxNotApprovedError(false);
+    }
     return { ...route, gasLimit: route.gasLimit ?? (await state.estimateGas(route)) };
   }
 
@@ -717,6 +731,9 @@ export class ProverNodePublisher {
     if (!approval) {
       throw refuse('its cost was not approved');
     }
+    if ('needsExits' in approval) {
+      return { ...route, minimumNew: added, needsExits: true };
+    }
     const { minimumNew } = approval;
     if (!(minimumNew >= 1 && minimumNew <= added)) {
       throw refuse(`it adds ${added} checkpoints and has to add ${minimumNew}`);
@@ -765,8 +782,14 @@ export class ProverNodePublisher {
 
   private async sendSubmitEpochProofTx(
     args: SubmissionInputs,
-    { to, data, recordsProof, gasLimit, minimumNew }: SubmissionRoute,
+    { to, data, recordsProof, gasLimit, minimumNew, needsExits }: SubmissionRoute,
   ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint; nonce: number } | 'failed' | 'unknown'> {
+    if (needsExits) {
+      this.log.info(`Not sending an epoch proof that needs exits, since it would go alone`, {
+        toCheckpoint: args.toCheckpoint,
+      });
+      throw new L1TxNotApprovedError(false);
+    }
     this.log.info(`Submitting epoch proof to L1 rollup contract`, {
       proofSize: args.proof.withoutPublicInputs().length,
       fromCheckpoint: args.fromCheckpoint,
@@ -817,7 +840,7 @@ export class ProverNodePublisher {
   ): L1TxSpendingControl {
     return {
       approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
-        isApprovedWithMinimum(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, minimumNew),
+        isApprovedOnTerms(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, { minimumNew }),
       isAbandoned: () => discretionary.isAbandoned(),
     };
   }

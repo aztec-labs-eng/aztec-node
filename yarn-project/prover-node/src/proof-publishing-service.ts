@@ -118,6 +118,7 @@ export type PrivateAttemptsLike = Pick<
   | 'getPending'
   | 'isOpen'
   | 'getReplaceableAccounts'
+  | 'getStrandedAccounts'
   | 'wasOffered'
   | 'wasPublished'
   | 'markPublic'
@@ -542,7 +543,8 @@ export class ProofPublishingService {
       }
     }
     if (bucket.candidates.has(winner.id)) {
-      const preferredAccounts = replaceable.map(({ sender }) => sender);
+      const stranded = this.deps.privateAttempts?.getStrandedAccounts() ?? [];
+      const preferredAccounts = [...replaceable.map(({ sender }) => sender), ...stranded];
       await this.publishWinner(winner.epoch, winner, bucket, preferredAccounts);
     }
   }
@@ -721,7 +723,8 @@ export class ProofPublishingService {
       return [own.sender];
     }
     const free = replaceable.filter(attempt => !privateAttempts.isOpen(attempt));
-    return [...free.map(({ sender }) => sender), 'any', ...privateAttempts.getReplaceableAccounts()];
+    const first = [...free.map(({ sender }) => sender), ...privateAttempts.getStrandedAccounts()];
+    return [...first, 'any', ...privateAttempts.getReplaceableAccounts()];
   }
 
   /**
@@ -922,7 +925,10 @@ export class ProofPublishingService {
     const pending = this.getPendingAttempts(candidate.epoch);
     let spare: Awaited<ReturnType<PublisherFactoryLike['tryCreateSpare']>>;
     try {
-      spare = await publisherFactory.tryCreateSpare(pending.at(0)?.sender);
+      const stranded = pending.length > 0 ? undefined : privateAttempts?.getStrandedAccounts().at(0);
+      spare =
+        (stranded && (await publisherFactory.tryCreateSpare(stranded))) ??
+        (await publisherFactory.tryCreateSpare(pending.at(0)?.sender));
       if (!spare) {
         this.log.verbose(`No account is free for the discretionary proof ${candidate.id}`, context);
         run.lacksAccount = true;

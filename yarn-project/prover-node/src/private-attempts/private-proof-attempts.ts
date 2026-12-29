@@ -1,29 +1,34 @@
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { FeesPerGas, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
   type BundleTarget,
+  type BundledTransaction,
   type BundledTransactionState,
   type ExitPlanner,
+  type GuardedProofPlan,
   type IL1BundleStore,
   L1BundleJournal,
   type OfferShape,
   type PlannedBundle,
+  type PlannedCall,
   type PlannedProof,
   type PlannedProposal,
   type PrivateTransport,
   type RecordedOffer,
   type SignedBundleTransaction,
+  isGuardedBundle,
   isSettledBundle,
 } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
-import { compactArray, maxBy, unique } from '@aztec-labs/foundation/collection';
+import { compactArray, maxBy, partition, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
+import type { NonceSpend, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type Block, type Hex, size } from 'viem';
 
@@ -36,15 +41,17 @@ import {
   type RevertLimit,
   getProofPurpose,
   hasProofEvent,
-  isApprovedWithMinimum,
+  isApprovedOnTerms,
 } from '../prover-node-publisher.js';
 import {
+  type GuardedProofSplit,
   type IPrivateProofAttemptStore,
   type PrivateProofAttempt,
   type PrivateProofProgress,
   getObligation,
   getProofId,
 } from './attempt.js';
+import { getGuardedOutcome } from './guarded-outcome.js';
 
 /**
  * How long the block of a slot can take to be seen. Until then, the last known block may not be the parent of the next.
@@ -96,8 +103,11 @@ export type PrivateProofOfferResult =
   /** Nobody can have it. Another account may do better if this one lacks funds. */
   | { type: 'not-sent'; reason: string; lacksFunds?: boolean };
 
-/** What became of an offer once L1 had its block. */
-export type PrivateProofOutcome = 'published' | 'refused' | 'not-included' | 'reverted' | 'without-proof';
+/**
+ * What became of an offer once L1 had its block. With `split`, L1 has some of a proof that needed its exits and not all, and
+ * the same offer also counts as one of the others.
+ */
+export type PrivateProofOutcome = 'published' | 'refused' | 'not-included' | 'reverted' | 'without-proof' | 'split';
 
 /** The proof to offer. */
 export type PrivateProofRequest = {
@@ -138,6 +148,11 @@ export type PrivateProofAttemptsDeps = {
   offers?: ProofOffers;
   /** Returns an account of the prover, or undefined if the node does not have it any more. */
   findAccount: (address: EthAddress) => L1TxUtils | undefined;
+  /**
+   * Whether the operator chose to run without proofs that need their exits. That lets them go again in a later run, after
+   * L1 had one without its exits.
+   */
+  clearsSplits?: boolean;
   /** Returns the time that L1 takes proofs of an epoch after it ends. */
   getSubmissionWindowMs: () => Promise<number>;
   config: { ethereumSlotDuration: number };
@@ -160,7 +175,14 @@ type ExitPlanning = {
 type L1Head = Pick<Block<bigint, false, 'latest'>, 'number' | 'hash' | 'timestamp'>;
 
 /** Why a bundle that is ready cannot be sent. */
-type OfferProblem = 'unwanted' | 'not-approved' | 'proposal-changed' | 'l1-moved' | 'l1-unknown' | 'too-late';
+type OfferProblem =
+  | 'unwanted'
+  | 'not-approved'
+  | 'proposal-changed'
+  | 'guarded-stopped'
+  | 'l1-moved'
+  | 'l1-unknown'
+  | 'too-late';
 
 const PROPOSAL_CHANGED = 'the proposal that it needs is not pending any more';
 
@@ -171,6 +193,39 @@ const PROBLEM_REASONS: Record<OfferProblem, string> = {
   'l1-moved': 'there is a new L1 block',
   'l1-unknown': 'L1 cannot be read',
   'too-late': 'there was no time left before the next L1 block',
+  'guarded-stopped': 'the outcome of another proof that needed its exits is not known, or L1 had it without them',
+};
+
+function notSent(problem: OfferProblem): PrivateProofOfferResult {
+  return { type: 'not-sent', reason: PROBLEM_REASONS[problem] };
+}
+
+/** An offer before anything of it is signed. */
+type OfferDraft = {
+  /** Of the bundle, and of the attempt. */
+  id: string;
+  request: PrivateProofRequest;
+  prepared: PreparedEpochProof;
+  target: BundleTarget;
+  nonce: number;
+  fees: FeesPerGas;
+  /** Of the proof alone. */
+  cost: ProofSubmissionCost;
+};
+
+/** Where an offer goes. */
+type OfferDestination = { transport: PrivateTransport; endpointIds: string[] };
+
+/** A plan for a proof that needs its exits. */
+type GuardedOfferPlan = OfferDestination & { plan: GuardedProofPlan };
+
+type SignedProverTransaction = { hash: Hex; serializedTransaction: Hex };
+
+/** What an offer has, all signed. */
+type SignedOffer = OfferDestination & {
+  proof: SignedProverTransaction;
+  exits: SignedBundleTransaction[];
+  check?: SignedProverTransaction;
 };
 
 /** An offer whose outcome was not counted yet. */
@@ -213,6 +268,10 @@ export class PrivateProofAttempts {
   private states = new Map<string, BundledTransactionState>();
   private readonly progress = new Map<string, PrivateProofProgress>();
   private readonly offers = new Map<string, OpenOffer>();
+  /** Proofs that L1 had without all of the exits that they needed, by the ID of their bundle. */
+  private readonly splits = new Map<string, GuardedProofSplit>();
+  /** Whether it is not known yet what became of a proof that needs its exits. */
+  private hasUnknownOutcome = false;
   /** Requests to the endpoints that are not over, which only {@link stop} waits for. */
   private readonly deliveries = new Set<Promise<void>>();
   private readonly stopping = new AbortController();
@@ -260,6 +319,7 @@ export class PrivateProofAttempts {
       });
     }
     await this.refresh();
+    await this.reviewSplits();
     this.poller.start();
   }
 
@@ -392,9 +452,39 @@ export class PrivateProofAttempts {
 
   /** Returns the accounts of discretionary proofs that missed their blocks, which another proof can use. */
   public getReplaceableAccounts(): EthAddress[] {
-    return this.getPending()
-      .filter(attempt => this.isReplaceable(attempt))
-      .map(({ sender }) => sender);
+    const missed = this.getPending().filter(attempt => this.isReplaceable(attempt));
+    return uniqueBy([...this.getStrandedAccounts(), ...missed.map(({ sender }) => sender)], String);
+  }
+
+  /**
+   * Returns the accounts whose next nonce has the check of a proof that something else replaced. The check can only fail, so
+   * the next proof should use that nonce. Nothing is sent only for that.
+   */
+  public getStrandedAccounts(): EthAddress[] {
+    const [proofs, checks] = partition(this.getOpenTransactions(), ({ role }) => role === 'proof');
+    const stranded = checks.filter(({ sender }) => !proofs.some(proof => proof.sender.equals(sender)));
+    return uniqueBy(
+      stranded.map(({ sender }) => sender).filter(sender => this.deps.findAccount(sender)),
+      String,
+    );
+  }
+
+  /** Returns what the proofs that need their exits can still cost. See {@link DiscretionaryProofSource}. */
+  public getGuardedSpend(): NonceSpend[] | undefined {
+    return this.journals?.bundles
+      .getBundles()
+      .filter(isGuardedBundle)
+      .flatMap(({ transactions }) => transactions)
+      .filter(({ role, state }) => role !== 'exit' && (state.type === 'pending' || !state.irreversible))
+      .map(({ sender, nonce, maxSpend }) => ({ sender, nonce, maxSpend }));
+  }
+
+  /** Returns the transactions of the prover in bundles, proofs and checks, that can still be mined. */
+  private getOpenTransactions(): BundledTransaction[] {
+    const bundles = this.journals?.bundles.getBundles() ?? [];
+    return bundles
+      .flatMap(({ transactions }) => transactions)
+      .filter(({ role, state }) => role !== 'exit' && state.type === 'pending');
   }
 
   private isReplaceable(attempt: PrivateProofAttempt): boolean {
@@ -600,17 +690,9 @@ export class PrivateProofAttempts {
   }
 
   private async tryOffer(request: PrivateProofRequest, context: object): Promise<PrivateProofOfferResult> {
-    const { rollup, l1ChainId, dateProvider, offers } = this.deps;
+    const { rollup, l1ChainId, offers } = this.deps;
     const { submission, endBlock, publisher } = request;
-    const {
-      epochNumber: epoch,
-      kind,
-      fromCheckpoint,
-      toCheckpoint,
-      discretionary,
-      publicInputs,
-      pendingProposal,
-    } = submission;
+    const { epochNumber: epoch, kind, toCheckpoint, discretionary, pendingProposal } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
     const target = this.chooseTarget(await this.sync());
@@ -619,15 +701,13 @@ export class PrivateProofAttempts {
     }
     this.preparedFor.set(toPreparationKey(submission), toTargetKey(target));
     const targetTimeMs = toMs(target.timestamp);
-    const getTimeLeft = () => targetTimeMs - dateProvider.now();
     const timer = new Timer();
-    const notSent = (problem: OfferProblem) => ({ type: 'not-sent' as const, reason: PROBLEM_REASONS[problem] });
 
     const prepared = await publisher.prepareEpochProof(submission, target);
     if (prepared === 'already-submitted') {
       return { type: prepared };
     }
-    const { to, data, gasLimit, recordsProof, minimumNew } = prepared;
+    const { to, gasLimit, recordsProof, minimumNew } = prepared;
     const nonce = await l1TxUtils.getIdleNonce();
     if (nonce === undefined) {
       return { type: 'not-sent', reason: 'the account has a pending transaction' };
@@ -646,8 +726,8 @@ export class PrivateProofAttempts {
     let required = gasLimit * feesPerGas.maxFeePerGas;
     if (kind === 'full') {
       // Throws if the fee cap leaves no room for the ordinary transaction to replace this one, and the ones before.
-      const signed = this.getPending().filter(attempt => attempt.nonce === nonce && attempt.sender.equals(sender));
-      const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, getHighestFees([feesPerGas, ...signed]));
+      const replaced = this.getOpenTransactions().filter(tx => tx.nonce === nonce && tx.sender.equals(sender));
+      const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, getHighestFees([feesPerGas, ...replaced]));
       required = (gasLimit * replacement.maxFeePerGas * REPLACEMENT_FEE_MARGIN) / 100n;
     }
     if ((await l1TxUtils.getSenderBalance()) < required) {
@@ -657,66 +737,24 @@ export class PrivateProofAttempts {
     const { maxFeePerGas, maxPriorityFeePerGas } = feesPerGas;
     const { feeAssetPriceModifier } = pendingProposal?.proposal ?? {};
     const cost = { gasLimit, maxFeePerGas, recordsProof, feeAssetPriceModifier };
-    if (discretionary && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
+    if (discretionary && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
       return { type: 'not-sent', reason: 'its cost was not approved' };
     }
 
-    // Before anyone signs, so that nothing is signed that no endpoint can have.
-    const alone = this.getAloneTransport(submission);
-    const joint = this.getJointTransport();
-    const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
-    const aloneIds = alone?.getEndpointsFor(shape) ?? [];
-    const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
-    if (aloneIds.length === 0 && jointIds.length === 0) {
-      return alone ? { type: 'not-sent', reason: 'no endpoint can take it' } : { type: 'ordinary' };
-    }
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
-    const endArchiveRoot = publicInputs.endArchiveRoot;
-    if (isAbandoned(request) || getTimeLeft() <= 0) {
-      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
+    const draft: OfferDraft = { id, request, prepared, target, nonce, fees, cost };
+    const guarded = prepared.needsExits ? await this.planGuarded(draft) : undefined;
+    if (guarded && 'type' in guarded) {
+      return guarded;
     }
-    const planUntilMs = await this.getPlanningDeadlineMs(submission, targetTimeMs, offers);
-    const planning =
-      jointIds.length > 0
-        ? this.startPlanning(
-            { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
-            { id, endpointIds: jointIds, target, proposal: pendingProposal && toPlannedProposal(pendingProposal) },
-            request,
-          )
-        : undefined;
-    const sign = () => l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
-    let exits: SignedBundleTransaction[] = [];
-    let signed: { hash: Hex; serializedTransaction: Hex };
-    try {
-      // Nothing that happens during the wait changes what a mandatory proof costs, so its signer does not add to it.
-      const signing = discretionary ? undefined : sign();
-      await Promise.all([signing, planning?.wait(planUntilMs - dateProvider.now())]);
-      if (discretionary && planning && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
-        return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
-      }
-      if (isAbandoned(request)) {
-        return notSent('unwanted');
-      }
-      if (pendingProposal && !(await pendingProposal.isPending())) {
-        return notSent('proposal-changed');
-      }
-      signed = await (signing ?? sign());
-      const { hash: headHash } = await this.sync();
-      const isMoved = headHash !== target.parent.hash;
-      if (isAbandoned(request) || isMoved || getTimeLeft() <= 0) {
-        return notSent(isMoved ? 'l1-moved' : isAbandoned(request) ? 'unwanted' : 'too-late');
-      }
-      exits = (await planning?.finish()) ?? [];
-    } finally {
-      planning?.stop();
+    using plan = guarded?.plan;
+    const signed = guarded ? await this.signGuarded(draft, guarded) : await this.signProof(draft);
+    if ('type' in signed) {
+      return signed;
     }
-    const { hash, serializedTransaction } = signed;
-    const transport = exits.length > 0 ? joint : alone;
-    const endpointIds = exits.length > 0 ? jointIds : aloneIds;
-    if (!transport || endpointIds.length === 0) {
-      return alone ? { type: 'not-sent', reason: 'there is no exit for it' } : { type: 'ordinary' };
-    }
+    const { exits, check, transport, endpointIds } = signed;
+    const { hash, serializedTransaction } = signed.proof;
 
     const attempt: PrivateProofAttempt = {
       id,
@@ -728,6 +766,7 @@ export class PrivateProofAttempts {
       isDiscretionary: discretionary !== undefined,
       hasProposal: pendingProposal && true,
       minimumNew,
+      needsExits: prepared.needsExits,
       toCheckpoint,
       endBlock,
       sender,
@@ -749,6 +788,11 @@ export class PrivateProofAttempts {
         parent: target.parent,
         proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
         exits,
+        check: check && {
+          serializedTransaction: check.serializedTransaction,
+          // It has no journal but this one, and goes with the proof or not at all.
+          isRecorded: ({ hash: _, ...expected }) => this.isRecorded({ ...expected, hash }),
+        },
         proposal: pendingProposal?.proposal.serializedTransaction,
       });
     } catch (err) {
@@ -759,15 +803,17 @@ export class PrivateProofAttempts {
     this.updateStates();
 
     // Signing and saving took time. Nobody has the transactions until this passes.
-    const problem = await this.findProblem(target, request, () =>
-      discretionary ? isApprovedWithMinimum(discretionary, cost, minimumNew) : Promise.resolve(true),
-    );
+    const problem = await this.findProblem(draft, plan);
     if (problem) {
       return (await this.tryDiscard(id, recorded)) ? notSent(problem) : { type: 'offered' };
     }
     this.tieAccounts();
     const channel = exits.length > 0 || pendingProposal ? 'bundle' : 'private';
-    l1TxUtils.reportPrivate({ hash, nonce, channel, purpose: getProofPurpose(submission) });
+    const purpose = getProofPurpose(submission);
+    l1TxUtils.reportPrivate({ hash, nonce, channel, purpose });
+    if (check) {
+      l1TxUtils.reportPrivate({ hash: check.hash, nonce: nonce + 1, channel, purpose });
+    }
     this.offers.set(id, {
       attempt,
       submission,
@@ -785,12 +831,139 @@ export class PrivateProofAttempts {
     return { type: 'offered' };
   }
 
+  /** Signs a proof, and waits for the exits that there are for it. */
+  private async signProof(draft: OfferDraft): Promise<SignedOffer | PrivateProofOfferResult> {
+    const { id, request, prepared, target, nonce, fees, cost } = draft;
+    const { submission, publisher } = request;
+    const { discretionary, pendingProposal } = submission;
+    const { l1TxUtils } = publisher;
+    const { to, data, gasLimit } = prepared;
+    // Before anyone signs, so that nothing is signed that no endpoint can have.
+    const alone = this.getAloneTransport(submission);
+    const joint = this.getJointTransport();
+    const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
+    const aloneIds = alone?.getEndpointsFor(shape) ?? [];
+    const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
+    if (aloneIds.length === 0 && jointIds.length === 0) {
+      return alone ? { type: 'not-sent', reason: 'no endpoint can take it' } : { type: 'ordinary' };
+    }
+    if (isAbandoned(request) || this.isTooLate(target)) {
+      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
+    }
+    const planUntilMs = await this.getPlanningDeadlineMs(submission, target);
+    const planning =
+      jointIds.length > 0
+        ? this.startPlanning(
+            toPlannedProof(draft),
+            { id, endpointIds: jointIds, target, proposal: pendingProposal && toPlannedProposal(pendingProposal) },
+            request,
+          )
+        : undefined;
+    const sign = () => l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
+    try {
+      // Nothing that happens during the wait changes what a mandatory proof costs, so its signer does not add to it.
+      const signing = discretionary ? undefined : sign();
+      await Promise.all([signing, planning?.wait(planUntilMs - this.deps.dateProvider.now())]);
+      if (discretionary && planning && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
+        return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
+      }
+      if (isAbandoned(request)) {
+        return notSent('unwanted');
+      }
+      if (pendingProposal && !(await pendingProposal.isPending())) {
+        return notSent('proposal-changed');
+      }
+      const proof = await (signing ?? sign());
+      const { hash: headHash } = await this.sync();
+      const isMoved = headHash !== target.parent.hash;
+      if (isAbandoned(request) || isMoved || this.isTooLate(target)) {
+        return notSent(isMoved ? 'l1-moved' : isAbandoned(request) ? 'unwanted' : 'too-late');
+      }
+      const exits = (await planning?.finish()) ?? [];
+      const transport = exits.length > 0 ? joint : alone;
+      const endpointIds = exits.length > 0 ? jointIds : aloneIds;
+      if (!transport || endpointIds.length === 0) {
+        return alone ? { type: 'not-sent', reason: 'there is no exit for it' } : { type: 'ordinary' };
+      }
+      return { proof, exits, transport, endpointIds };
+    } finally {
+      planning?.stop();
+    }
+  }
+
+  /** Asks for exits that pay for a proof that needs them. Nobody has to dispose of the answer unless it is a plan. */
+  private async planGuarded(draft: OfferDraft): Promise<GuardedOfferPlan | PrivateProofOfferResult> {
+    const { id, request, prepared, target } = draft;
+    const joint = this.getJointTransport();
+    const shape: OfferShape = { type: 'proof', dataBytes: size(prepared.data), hasExits: true, isGuarded: true };
+    const endpointIds = joint?.getEndpointsFor(shape) ?? [];
+    if (!this.planner || !joint || endpointIds.length === 0) {
+      return { type: 'not-sent', reason: 'no builder can have a proof that needs its exits' };
+    }
+    if (this.isGuardedStopped(id)) {
+      return notSent('guarded-stopped');
+    }
+    const timeoutMs = (await this.getPlanningDeadlineMs(request.submission, target)) - this.deps.dateProvider.now();
+    if (isAbandoned(request) || timeoutMs <= 0) {
+      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([request.signal, controller.signal]);
+    const planning = this.planner.planGuardedProof(toPlannedProof(draft), { id, endpointIds, target }, signal);
+    try {
+      const wait = (timeout: AbortSignal) => execWithSignal(() => planning, AbortSignal.any([request.signal, timeout]));
+      const plan = await executeTimeout(wait, timeoutMs, 'planning the exits that a proof needs');
+      return plan ? { plan, transport: joint, endpointIds } : { type: 'not-sent', reason: 'no exits pay for it now' };
+    } catch (err) {
+      controller.abort();
+      void planning.then(
+        plan => plan?.[Symbol.dispose](),
+        () => {},
+      );
+      return { type: 'not-sent', reason: `there is no plan for its exits: ${describeErrorWithoutUrls(err)}` };
+    }
+  }
+
+  /**
+   * Signs a proof that only pays with the exits after it, and the check that goes last. They are for the builders that
+   * keep such bundles whole, and for nobody else.
+   */
+  private async signGuarded(
+    draft: OfferDraft,
+    { plan, transport, endpointIds }: GuardedOfferPlan,
+  ): Promise<SignedOffer | PrivateProofOfferResult> {
+    const { request, target, nonce, fees } = draft;
+    const { l1TxUtils } = request.publisher;
+    const { proof, check, exits } = plan;
+    if ((await l1TxUtils.getSenderBalance()) < (proof.gasLimit + check.gasLimit) * fees.maxFeePerGas) {
+      return { type: 'not-sent', reason: 'the account cannot pay for it and for its check', lacksFunds: true };
+    }
+    const problem = await this.findProblem(draft, plan);
+    if (problem) {
+      return notSent(problem);
+    }
+    const sign = ({ to, data, gasLimit }: PlannedCall, txNonce: number) =>
+      l1TxUtils.signWithoutSending({ to, data }, { nonce: txNonce, gasLimit, ...fees });
+    const signedProof = await sign(proof, nonce);
+    const signedCheck = await sign(check, nonce + 1);
+    const now = this.deps.dateProvider.now();
+    if (this.isTooLate(target) || exits.some(({ validUntilMs = Infinity }) => validUntilMs <= now)) {
+      return notSent('too-late');
+    }
+    return { proof: signedProof, exits, check: signedCheck, transport, endpointIds };
+  }
+
+  private isTooLate({ timestamp }: BundleTarget): boolean {
+    return toMs(timestamp) <= this.deps.dateProvider.now();
+  }
+
   /** Returns until when an offer waits for its exits. */
   private async getPlanningDeadlineMs(
     { kind, deadline }: EpochProofSubmission,
-    targetTimeMs: number,
-    { maxExitPlanningMs, dispatchLeadMs }: ProofOffers,
+    { timestamp }: BundleTarget,
   ): Promise<number> {
+    const { maxExitPlanningMs, dispatchLeadMs } = this.deps.offers!;
+    const targetTimeMs = toMs(timestamp);
     // The time in which the proof of a full epoch goes to the public pool is not for exits.
     const reserveStartMs = kind === 'full' && deadline ? await this.getReserveStartMs(deadline) : Infinity;
     const nowMs = this.deps.dateProvider.now();
@@ -829,15 +1002,20 @@ export class PrivateProofAttempts {
     }
   }
 
-  /** Returns why a bundle that is ready cannot be sent, or undefined if it can. Never throws. */
+  /**
+   * Returns why a bundle that is ready cannot be sent, or undefined if it can. Never throws.
+   * @param plan - The one of a proof that needs its exits.
+   */
   private async findProblem(
-    { parent, timestamp }: BundleTarget,
-    request: PrivateProofRequest,
-    isApproved: () => Promise<boolean>,
+    { id, request, prepared, target, cost }: OfferDraft,
+    plan: GuardedProofPlan | undefined,
   ): Promise<OfferProblem | undefined> {
-    const { pendingProposal } = request.submission;
+    const { discretionary, pendingProposal } = request.submission;
     try {
-      if (!(await isApproved())) {
+      if (discretionary && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
+        return 'not-approved';
+      }
+      if (plan && !(await plan.confirm())) {
         return 'not-approved';
       }
       if (pendingProposal && !(await pendingProposal.isPending())) {
@@ -845,8 +1023,11 @@ export class PrivateProofAttempts {
       }
       // Last, since it is what changes most often.
       const { hash } = await this.sync();
-      if (hash !== parent.hash) {
+      if (hash !== target.parent.hash) {
         return 'l1-moved';
+      }
+      if (plan && this.isGuardedStopped(id)) {
+        return 'guarded-stopped';
       }
     } catch (err) {
       this.log.warn(`Cannot check a private proof before sending it: ${describeErrorWithoutUrls(err)}`);
@@ -855,7 +1036,7 @@ export class PrivateProofAttempts {
     if (isAbandoned(request)) {
       return 'unwanted';
     }
-    return toMs(timestamp) - this.deps.dateProvider.now() <= 0 ? 'too-late' : undefined;
+    return this.isTooLate(target) ? 'too-late' : undefined;
   }
 
   /**
@@ -956,6 +1137,7 @@ export class PrivateProofAttempts {
     try {
       const stored = await attemptStore.load();
       const progress = await attemptStore.loadProgress();
+      const splits = await attemptStore.loadSplits();
       bundleStore = await openBundleStore();
       const bundles = await L1BundleJournal.open({ client, store: bundleStore, l1ChainId });
       stored
@@ -964,6 +1146,7 @@ export class PrivateProofAttempts {
       progress
         .filter(proof => proof.l1ChainId === l1ChainId && this.isOfRollup(proof))
         .forEach(proof => this.progress.set(proof.proofId, proof));
+      splits.filter(split => split.l1ChainId === l1ChainId).forEach(split => this.splits.set(split.id, split));
       return { attemptStore, bundleStore, bundles };
     } catch (err) {
       await bundleStore?.close();
@@ -1018,6 +1201,7 @@ export class PrivateProofAttempts {
         this.preparedFor.clear();
         this.updateStates();
         this.tieAccounts();
+        await this.findSplits();
         await this.countOutcomes();
         await this.forgetSettled();
         // Whoever asked for the sync can be working on what it knew of the block before.
@@ -1026,6 +1210,84 @@ export class PrivateProofAttempts {
       this.lastSyncError = undefined;
       return { number, hash, timestamp };
     });
+  }
+
+  /**
+   * Whether no proof that needs its exits can go now: L1 had one without them, or it is not known yet what became of one.
+   * @param id - The one that is about to go, which does not count.
+   */
+  private isGuardedStopped(id: string): boolean {
+    const isOpen = [...this.attempts.values()].some(
+      attempt => attempt.id !== id && attempt.needsExits && this.isOpen(attempt),
+    );
+    return isOpen || this.hasUnknownOutcome || [...this.splits.values()].some(({ isCleared }) => !isCleared);
+  }
+
+  /**
+   * Looks for proofs that needed their exits and that L1 has without all of the bundle. Those are remembered even if an L1
+   * reorg takes them back, since they say what a builder does with such bundles.
+   */
+  private async findSplits(): Promise<void> {
+    const bundles = this.journals!.bundles.getBundles();
+    const mined = new Set(
+      bundles.flatMap(({ transactions }) => transactions.filter(({ state }) => state.type === 'mined').map(toNonceKey)),
+    );
+    const outcomes = bundles
+      .filter(bundle => isGuardedBundle(bundle) && !this.splits.has(bundle.id))
+      .map(bundle => ({ bundle, outcome: getGuardedOutcome(bundle, tx => mined.has(toNonceKey(tx))) }));
+    this.hasUnknownOutcome = outcomes.some(({ outcome }) => outcome.type === 'unknown');
+    for (const { bundle, outcome } of outcomes) {
+      if (outcome.type === 'split') {
+        const { id, l1ChainId, endpointIds, targetBlockNumber } = bundle;
+        const { problem, hash } = outcome;
+        const { rollup } = this.deps;
+        this.log.error(
+          `L1 does not have the whole bundle ${id} of a proof that needed its exits: ${problem}. No other such proof goes ` +
+            `out until the node starts once with another value of RELAYER_PARTIAL_PROOFS_EXITS`,
+          undefined,
+          { bundleId: id, hash, endpointIds, targetBlockNumber },
+        );
+        this.metrics.recordOutcome('split');
+        await this.saveSplits([{ id, l1ChainId, rollup, problem, hash, endpointIds }]);
+      }
+    }
+  }
+
+  /** Saves some splits. If they cannot be written, they are only known until the node stops. */
+  private async saveSplits(splits: GuardedProofSplit[]): Promise<void> {
+    splits.forEach(split => this.splits.set(split.id, split));
+    try {
+      await this.journals!.attemptStore.saveSplits(splits);
+    } catch (err) {
+      const ids = splits.map(({ id }) => id);
+      this.log.error(`Cannot save that proofs went without their exits: ${describeErrorWithoutUrls(err)}`, undefined, {
+        ids,
+      });
+    }
+  }
+
+  /** Lets proofs that need their exits go again if the operator said so, or else says why they cannot. */
+  private async reviewSplits(): Promise<void> {
+    const open = [...this.splits.values()].filter(({ isCleared }) => !isCleared);
+    if (open.length === 0) {
+      return;
+    }
+    const context = { splits: open.map(({ id, problem, hash, endpointIds }) => ({ id, problem, hash, endpointIds })) };
+    if (!this.deps.clearsSplits) {
+      this.log.error(
+        `Not offering any proof that needs its exits, since L1 did not have the whole bundle of ${open.length} of them. ` +
+          `Check the builders, and start the node once with another value of RELAYER_PARTIAL_PROOFS_EXITS to go on`,
+        undefined,
+        context,
+      );
+      return;
+    }
+    this.log.warn(
+      `Forgetting that L1 did not have the whole bundle of ${open.length} proofs that needed their exits, since this start ` +
+        `is without RELAYER_PARTIAL_PROOFS_EXITS=guarded. The next start with it can offer such proofs again`,
+      context,
+    );
+    await this.saveSplits(open.map(split => ({ ...split, isCleared: true })));
   }
 
   /** Counts what became of the offers of this run, and does what is left to do after a proof is on L1. */
@@ -1079,11 +1341,11 @@ export class PrivateProofAttempts {
 
   /** Makes each account replace the transactions with its next nonce that can still be mined, if it has any. */
   private tieAccounts(): void {
-    const unused = this.getUnusedAttempts();
+    const open = this.getOpenTransactions();
     for (const { sender } of this.attempts.values()) {
-      const pending = unused.filter(attempt => attempt.sender.equals(sender));
-      const nonce = Math.min(...pending.map(attempt => attempt.nonce));
-      const next = pending.filter(attempt => attempt.nonce === nonce);
+      const pending = open.filter(tx => tx.sender.equals(sender));
+      const nonce = Math.min(...pending.map(tx => tx.nonce));
+      const next = pending.filter(tx => tx.nonce === nonce);
       this.deps
         .findAccount(sender)
         ?.setPrivateTransaction(next.length > 0 ? { nonce, feesPerGas: getHighestFees(next) } : undefined);
@@ -1117,6 +1379,12 @@ export class PrivateProofAttempts {
     const orphans = settled.filter(({ id }) => !this.attempts.has(id)).map(({ id }) => id);
     if (orphans.length > 0) {
       await bundles.forget(orphans);
+    }
+    const known = new Set(bundles.getBundles().map(({ id }) => id));
+    const done = [...this.splits.values()].filter(({ id, isCleared }) => isCleared && !known.has(id));
+    if (done.length > 0) {
+      await attemptStore.deleteSplits(done.map(({ id }) => id));
+      done.forEach(({ id }) => this.splits.delete(id));
     }
   }
 
@@ -1163,6 +1431,15 @@ function getHighestFees(
 /** Returns whether an attempt has to end if its proof was not offered yet. */
 function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 'isWanted'>): boolean {
   return signal.aborted || isWanted?.() === false;
+}
+
+/** Returns the transaction that a proof would have alone, for the planner of its exits. */
+function toPlannedProof({ request, prepared: { to, data, gasLimit }, fees }: OfferDraft): PlannedProof {
+  const { submission, publisher } = request;
+  const { epochNumber: epoch, fromCheckpoint, toCheckpoint, publicInputs } = submission;
+  const sender = publisher.l1TxUtils.getSenderAddress();
+  const { endArchiveRoot } = publicInputs;
+  return { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees };
 }
 
 /** Leaves out the signed bytes, since a planner only simulates. */

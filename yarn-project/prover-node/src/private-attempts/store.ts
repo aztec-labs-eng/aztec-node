@@ -5,6 +5,8 @@ import { JsonRecords } from '@aztec-labs/node-lib/stores';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 
 import {
+  type GuardedProofSplit,
+  GuardedProofSplitSchema,
   type IPrivateProofAttemptStore,
   type PrivateProofAttempt,
   PrivateProofAttemptSchema,
@@ -20,6 +22,7 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
 
   private readonly attempts: JsonRecords<PrivateProofAttempt>;
   private readonly progress: JsonRecords<PrivateProofProgress>;
+  private readonly splits: JsonRecords<GuardedProofSplit>;
 
   constructor(private readonly store: AztecAsyncKVStore) {
     this.attempts = new JsonRecords(
@@ -35,6 +38,13 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
       PrivateProofProgressSchema,
       getProgressKey,
       'progress of a private proof',
+    );
+    this.splits = new JsonRecords(
+      store,
+      'guarded_proof_splits',
+      GuardedProofSplitSchema,
+      ({ id }) => id,
+      'proof without its exits',
     );
   }
 
@@ -62,6 +72,18 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
     return this.progress.delete(progress.map(getProgressKey));
   }
 
+  public saveSplits(splits: GuardedProofSplit[]): Promise<void> {
+    return this.splits.save(splits);
+  }
+
+  public loadSplits(): Promise<GuardedProofSplit[]> {
+    return this.splits.load();
+  }
+
+  public deleteSplits(ids: string[]): Promise<void> {
+    return this.splits.delete(ids);
+  }
+
   public async close(): Promise<void> {
     await this.store.close();
   }
@@ -86,6 +108,7 @@ export function createPrivateProofAttemptStore(
       const store = new PrivateProofAttemptStore(kvStore);
       await store.load();
       await store.loadProgress();
+      await store.loadSplits();
       return store;
     },
     bindings,

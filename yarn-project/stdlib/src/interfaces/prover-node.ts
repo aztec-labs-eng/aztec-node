@@ -1,5 +1,6 @@
 import { type CheckpointNumber, CheckpointNumberSchema, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createSafeJsonRpcClient, defaultFetch } from '@aztec-labs/foundation/json-rpc/client';
 import { z } from 'zod';
 
@@ -104,13 +105,24 @@ export type ProofSubmissionCost = {
 };
 
 /** On what terms a transaction with a discretionary proof can be signed. */
-export type ProofCostApproval = {
-  /**
-   * How many checkpoints, at least one, the proof has to add to the proven ones for it to pay. Others can prove some of
-   * them first, so the transaction has to fail if it is mined when the proof adds fewer.
-   */
-  readonly minimumNew: number;
-};
+export type ProofCostApproval =
+  | {
+      /**
+       * How many checkpoints, at least one, the proof has to add to the proven ones for it to pay. Others can prove some
+       * of them first, so the transaction has to fail if it is mined when the proof adds fewer.
+       */
+      readonly minimumNew: number;
+    }
+  | {
+      /**
+       * The proof does not pay by itself, and may do so with exits after it. It can only go in a private bundle with them
+       * and with a check that they paid, and never in any other way.
+       */
+      readonly needsExits: true;
+    };
+
+/** The most that a nonce of the prover can still cost. */
+export type NonceSpend = { readonly sender: EthAddress; readonly nonce: number; readonly maxSpend: bigint };
 
 /** A proof from the start of an epoch to one of its checkpoints, wanted only while it pays. */
 export type DiscretionaryProofRequest = {
@@ -158,6 +170,12 @@ export interface DiscretionaryProofSource {
    * publisher account is left for the proofs that it has to send.
    */
   estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined>;
+
+  /**
+   * Returns what the signed transactions of the proofs that need exits can cost, until a final L1 block has their nonces.
+   * There can be several for a nonce, and L1 mines one of them. Returns undefined if the prover did not read its records.
+   */
+  getGuardedSpend(): NonceSpend[] | undefined;
 }
 
 /**

@@ -372,7 +372,7 @@ export class L1BundleJournal {
     if (calls(CHECK_GUARDED_PLAN_SELECTOR) !== (role === 'check')) {
       throw new L1BundleRejectedError('check-misplaced', `its ${role} has the wrong call for that`);
     }
-    const isProof = SUBMIT_PROOF_SELECTORS.some(calls);
+    const isProof = [...SUBMIT_PROOF_SELECTORS, SUBMIT_GUARDED_PLAN_SELECTOR].some(calls);
     if (isProof !== (role === 'proof')) {
       throw new L1BundleRejectedError(
         'proof-misplaced',

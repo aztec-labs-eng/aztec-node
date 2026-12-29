@@ -347,6 +347,7 @@ export class PrivateProofAttemptMetrics {
         'not-included',
         'reverted',
         'without-proof',
+        'split',
       ],
     });
   }

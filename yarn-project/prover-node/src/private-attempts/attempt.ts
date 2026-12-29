@@ -33,6 +33,8 @@ export type PrivateProofAttempt = {
   hasProposal?: boolean;
   /** Fewest checkpoints that a discretionary proof has to add. The transaction fails with fewer. */
   minimumNew?: number;
+  /** Whether it does not pay without its exits, so that its bundle has a check of them at the end. */
+  needsExits?: boolean;
   toCheckpoint: CheckpointNumber;
   /** Last L2 block of the proof. */
   endBlock: BlockNumber;
@@ -56,6 +58,7 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
   isDiscretionary: z.boolean(),
   hasProposal: optional(z.boolean()),
   minimumNew: optional(z.number().int().positive()),
+  needsExits: optional(z.boolean()),
   toCheckpoint: CheckpointNumberSchema,
   endBlock: BlockNumberSchema,
   sender: schemas.EthAddress,
@@ -102,6 +105,34 @@ export const PrivateProofProgressSchema: ZodFor<PrivateProofProgress> = z.object
 });
 
 /**
+ * A proof that needed its exits, and of which L1 has something else than the whole bundle or nothing. It says that a
+ * builder does not keep such bundles whole, so no other one goes out until the operator clears it.
+ */
+export type GuardedProofSplit = {
+  /** ID of the bundle. */
+  id: string;
+  l1ChainId: number;
+  rollup: EthAddress;
+  /** What L1 did with it. */
+  problem: string;
+  /** The transaction that shows it. */
+  hash: Hex;
+  endpointIds: string[];
+  /** Whether the operator said to go on. Kept while the bundle is, so that it does not count again. */
+  isCleared?: boolean;
+};
+
+export const GuardedProofSplitSchema: ZodFor<GuardedProofSplit> = z.object({
+  id: z.string().min(1),
+  l1ChainId: z.number().int(),
+  rollup: schemas.EthAddress,
+  problem: z.string().min(1),
+  hash: L1HashSchema,
+  endpointIds: z.array(z.string().min(1)),
+  isCleared: optional(z.boolean()),
+});
+
+/**
  * Returns what a proof is for. All the mandatory proofs of an epoch are for the same, whatever their length, so that
  * they use the same nonce. Nobody has to make a discretionary proof, so each one is on its own, also behind a proposal.
  */
@@ -136,7 +167,7 @@ export function getProofId(proof: {
 }
 
 /**
- * Durable storage for the attempts, and for the progress of mandatory proofs. It must never lose or skip one silently.
+ * Durable storage for the attempts, for the progress of mandatory proofs, and for the proofs without their exits. It must never lose or skip one silently.
  */
 export interface IPrivateProofAttemptStore {
   /** Writes an attempt. Resolves once it is on disk. */
@@ -151,6 +182,12 @@ export interface IPrivateProofAttemptStore {
   loadProgress(): Promise<PrivateProofProgress[]>;
   /** Deletes what is known of some mandatory proofs, all or none. */
   deleteProgress(progress: PrivateProofProgress[]): Promise<void>;
+  /** Writes proofs that went without their exits, or what changed of them, all or none. Resolves once on disk. */
+  saveSplits(splits: GuardedProofSplit[]): Promise<void>;
+  /** Returns all of those proofs. Throws if any of them cannot be read. */
+  loadSplits(): Promise<GuardedProofSplit[]>;
+  /** Deletes those of the bundles with the given IDs, all or none. */
+  deleteSplits(ids: string[]): Promise<void>;
   /** Closes the store. */
   close(): Promise<void>;
 }

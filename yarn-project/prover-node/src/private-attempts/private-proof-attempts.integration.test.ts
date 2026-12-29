@@ -1,9 +1,11 @@
 import { recoverSignedTransactionAddress } from '@aztec-labs/ethereum/blob-tx';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { GUARDED_PROOF_ABI, SUBMISSION_GUARD_ABI } from '@aztec-labs/ethereum/contracts';
 import type { L1SignedTransaction, SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
 import type {
   ExitPlanner,
+  GuardedProofPlan,
   IL1BundleStore,
   L1Builder,
   PlannedBundle,
@@ -26,10 +28,10 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
-import { deployProofForwarder } from '@aztec-labs/relay-deployment';
+import { deployProofForwarder, deploySubmissionGuard } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofCostApproval, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -39,7 +41,10 @@ import {
   TransactionReceiptNotFoundError,
   type TransactionSerializable,
   TimeoutError as ViemTimeoutError,
+  decodeFunctionData,
+  encodeFunctionData,
   keccak256,
+  pad,
   parseEther,
   parseGwei,
   parseTransaction,
@@ -65,6 +70,12 @@ import { createPrivateProofAttemptStore } from './store.js';
 const RETURN_FALSE = '0x60206000f3';
 /** Code that returns one after a loop that takes about 2,600,000 gas. */
 const RETURN_TRUE_SLOWLY = '0x620186a05b6001900380600457600160005260206000f3';
+/**
+ * Code of an executor with only one request. A call with an address executes it for that payee, and any longer one reads
+ * its receipt, with a payment of 1 ETH.
+ */
+const SINGLE_REQUEST_EXECUTOR =
+  '0x36602010601a57600035600055670de0b6b3a7640000600155005b60005460005260015460205260406000f3';
 const CHECKPOINTS = 3;
 const SLOT_SECONDS = 12;
 
@@ -87,6 +98,57 @@ class TestPlanner implements ExitPlanner {
   public account: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
   /** Until when its exits can be offered. */
   public validUntilMs: number | undefined;
+  /** The contracts that make a proof depend on its exits, if a test has them. */
+  public guarded: { guard: EthAddress; executor: EthAddress } | undefined;
+  /** Whether the plans still hold when they are about to be sent. */
+  public isConfirmed = true;
+  /** The plans that were made, and how many of them are over. */
+  public guardedCount = 0;
+  public disposedCount = 0;
+
+  public async planGuardedProof(
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    signal: AbortSignal,
+  ): Promise<GuardedProofPlan | undefined> {
+    const { guard, executor } = this.guarded!;
+    const payee = EthAddress.random();
+    this.overrides = { ...this.overrides, to: executor.toString(), data: pad(payee.toString()) };
+    const exits = await this.planExits(proof, bundle, signal);
+    if (exits.length === 0) {
+      return undefined;
+    }
+    const [args, minimumNew] = decodeFunctionData({ abi: GUARDED_PROOF_ABI, data: proof.data }).args;
+    const plan = {
+      targetBlock: bundle.target.number,
+      parentHash: bundle.target.parent.hash,
+      publisher: proof.sender.toString(),
+      payee: payee.toString(),
+      proofCallHash: keccak256(proof.data),
+      provenBefore: args.end - minimumNew,
+      tipDeadline: 0,
+      minEthPerFeeAsset: 1n,
+      needed: 1n,
+      exits: [{ requestId: pad('0x01'), minGasPayment: 1n, weight: 1n }],
+    };
+    const to = guard.toString();
+    this.guardedCount++;
+    return {
+      proof: {
+        to,
+        data: encodeFunctionData({ abi: SUBMISSION_GUARD_ABI, functionName: 'submitProof', args: [plan, args] }),
+        gasLimit: proof.gasLimit + 200_000n,
+      },
+      exits,
+      check: {
+        to,
+        data: encodeFunctionData({ abi: SUBMISSION_GUARD_ABI, functionName: 'assertTips', args: [plan] }),
+        gasLimit: 200_000n,
+      },
+      confirm: () => Promise.resolve(this.isConfirmed),
+      [Symbol.dispose]: () => void this.disposedCount++,
+    };
+  }
 
   public async planExits(proof: PlannedProof, bundle: PlannedBundle, signal: AbortSignal) {
     this.planned.push({ proof, bundle });
@@ -333,8 +395,10 @@ describe('private attempts of proofs', () => {
   /** Deploys the contracts that record proofs, which the nodes that start after it use. */
   const deployForwarder = async (): Promise<EthAddress> => {
     await chain.cheatCodes.setAutomine(true, { silent: true });
-    const manifest = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
-    const { proofForwarder } = await deployProofForwarder(chain.client, manifest, TEST_RELEASE);
+    const relay = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
+    const manifest = await deployProofForwarder(chain.client, relay, TEST_RELEASE);
+    const { proofForwarder, submissionGuard } = await deploySubmissionGuard(chain.client, manifest, TEST_RELEASE);
+    planner.guarded = { guard: submissionGuard!, executor: manifest.executors[0].address };
     await chain.cheatCodes.setAutomine(false, { silent: true });
     chain.dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
     deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
@@ -2140,6 +2204,234 @@ describe('private attempts of proofs', () => {
         await expectNothingSent();
         expect(getSignedTargets()).toEqual([forwarder]);
       });
+    });
+  });
+
+  describe('of proofs that need their exits', () => {
+    let approval: ProofCostApproval | undefined;
+
+    beforeEach(async () => {
+      approval = { needsExits: true };
+      builders = [builder.getSettings({ uses: ['proof', 'joint', 'guarded'] })];
+      await deployForwarder();
+      await chain.cheatCodes.etch(planner.guarded!.executor, SINGLE_REQUEST_EXECUTOR);
+      keys.push(generatePrivateKey());
+      await fund();
+      await startNode();
+    });
+
+    const submitGuarded = (length = 1) =>
+      submit(length, {
+        id: `guarded-${length}`,
+        discretionary: { approveCost: async cost => ((await approveAll(cost)) ? approval : undefined) },
+      });
+
+    const toHashes = ({ txs }: ReceivedBundle) => txs.map(tx => keccak256(tx));
+    const isPlanOver = () =>
+      retryFastUntil(() => planner.disposedCount === planner.guardedCount, 'the end of the plan');
+
+    /** Checks that a proof that needs its exits is prepared for some blocks, and that no builder gets it. */
+    const expectNoOffer = async (length = 2) => {
+      const { bundles } = builder;
+      const count = bundles.length;
+      costs = [];
+      const { candidate } = await submitGuarded(length);
+      for (let i = 0; i < 2; i++) {
+        const seen = costs.length;
+        await retryFastUntil(() => costs.length > seen, 'the cost to be checked');
+        await sleep(300);
+        await mine();
+      }
+      expect(bundles).toHaveLength(count);
+      const pools = await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())));
+      expect(pools.flat()).toEqual([]);
+      node!.service.withdraw(candidate.id);
+    };
+
+    it('publishes one with its exit and the check after them, in one block', async () => {
+      const { outcome } = await submitGuarded();
+      const bundle = await waitForBundle();
+      const [proof, exit, check] = bundle.txs.map(tx => parseTransaction(tx));
+      expect(bundle.txs).toHaveLength(3);
+      expect(bundle.droppingTxHashes).toEqual([toHashes(bundle)[1]]);
+      expect([proof.nonce, exit.nonce, check.nonce]).toEqual([0, 0, 1]);
+      await isPlanOver();
+      expect(node!.attempts.getGuardedSpend()).toEqual(
+        [proof, check].map(({ nonce, gas, maxFeePerGas }) => ({
+          sender: planner.planned[0].proof.sender,
+          nonce,
+          maxSpend: gas! * maxFeePerGas!,
+        })),
+      );
+      await expect(builder.mineHonestly(bundle)).resolves.toEqual(toHashes(bundle));
+      await expect(outcome).resolves.toEqual('published');
+      await expect(getProven()).resolves.toEqual(1);
+      await expectNothingSent();
+      expect(observed.map(({ hash, channel }) => ({ hash, channel }))).toEqual(
+        [0, 2].map(i => ({ hash: toHashes(bundle)[i], channel: 'bundle' })),
+      );
+    });
+
+    it('costs nothing if its exit does not work, and is offered again for the next block', async () => {
+      planner.overrides = { nonce: 5 };
+      await submitGuarded();
+      const bundle = await waitForBundle();
+      await expect(builder.mineHonestly(bundle)).resolves.toEqual([]);
+      await waitForBundles(2);
+      expect(getNonces()).toEqual([0, 0]);
+      await expect(getProven()).resolves.toEqual(0);
+    });
+
+    it.each<[string, () => Promise<unknown> | void]>([
+      ['there is no plan for it', () => void (planner.hasExit = false)],
+      ['the plan does not hold any more', () => void (planner.isConfirmed = false)],
+      ['its exit cannot wait until the block', () => void (planner.validUntilMs = 1)],
+      [
+        'nobody in the node prepares exits, and the others go the ordinary way',
+        async () => {
+          hasPlanner = false;
+          await restartNode();
+        },
+      ],
+      [
+        'the builder is not for them',
+        async () => {
+          builders = [builder.getSettings({ uses: ['proof', 'joint', 'proposal'] })];
+          await restartNode();
+        },
+      ],
+    ])('sends it nowhere if %s, not even alone', async (_, change) => {
+      await change();
+      await expectNoOffer(1);
+      await isPlanOver();
+    });
+
+    it('sends it nowhere if it starts to pay alone meanwhile, and then goes without a plan', async () => {
+      planner.before = () => void (approval = { minimumNew: 1 });
+      await submitGuarded();
+      await waitForBundle();
+      planner.before = () => {};
+      expect(planner.guardedCount).toBe(1);
+      expect(planner.disposedCount).toBe(1);
+      expect(builder.bundles[0].txs).toHaveLength(2);
+    });
+
+    it('sends it nowhere if the account cannot pay for the check too', async () => {
+      const makePlan = planner.planGuardedProof.bind(planner);
+      planner.planGuardedProof = async (...args) => {
+        const plan = await makePlan(...args);
+        return plan && { ...plan, check: { ...plan.check, gasLimit: 10n ** 12n } };
+      };
+      await expectNoOffer(1);
+      await isPlanOver();
+      expect(planner.guardedCount).toBeGreaterThan(0);
+    });
+
+    describe('if L1 has something else than the whole bundle', () => {
+      type Case = [string, (bundle: ReceivedBundle) => Promise<unknown>];
+      const cases: Case[] = [
+        ['the proof alone', ({ txs: [proof] }) => builder.mine(proof)],
+        ['the proof and the exit without the check', ({ txs: [proof, exit] }) => builder.mine(proof, exit)],
+        ['the proof and a check that fails', ({ txs: [proof, , check] }) => builder.mine(proof, check)],
+        [
+          'the proof in a later block, where it fails',
+          async ({ txs: [proof] }) => {
+            await mine();
+            await builder.mine(proof);
+          },
+        ],
+        ['only the exit', ({ txs: [, exit] }) => builder.mine(exit)],
+      ];
+
+      it.each(cases)(
+        'offers no other after %s, also after a restart and a reorg, until it is cleared',
+        async (_, mineSome) => {
+          await submitGuarded();
+          const bundle = await waitForBundle();
+          const before = await chain.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+          node!.service.withdraw('guarded-1');
+          await mineSome(bundle);
+          await retryFastUntil(() => Reflect.get(node!.attempts, 'splits').size > 0, 'the split to be seen');
+          await changeExitAccount();
+          await expectNoOffer();
+
+          await chain.cheatCodes.rpcCall('evm_revert', [before]);
+          await chain.cheatCodes.setAutomine(false, { silent: true });
+          for (let i = 0; i < 8; i++) {
+            await mine();
+          }
+          await restartNode();
+          await changeExitAccount();
+          await expectNoOffer();
+
+          await restartNode({ clearsSplits: true });
+          await restartNode();
+          const count = builder.bundles.length;
+          await submitGuarded(2);
+          await waitForBundles(count + 1);
+          await expect(builder.mineHonestly(builder.bundles[count])).resolves.toHaveLength(3);
+        },
+      );
+
+      it('goes on with the proofs that have to be sent, and with those that pay alone', async () => {
+        await submitGuarded();
+        await builder.mine((await waitForBundle()).txs[0]);
+        await retryFastUntil(() => Reflect.get(node!.attempts, 'splits').size > 0, 'the split to be seen');
+        await changeExitAccount();
+        approval = { minimumNew: 1 };
+        planner.overrides = {};
+        const { outcome } = await submitGuarded(2);
+        await waitForBundles(2);
+        await builder.mineHonestly(builder.bundles[1]);
+        await expect(outcome).resolves.toEqual('published');
+        await changeExitAccount();
+        const mandatory = await submit();
+        await waitForBundles(3);
+        await builder.mineHonestly(builder.bundles[2]);
+        await expect(mandatory.outcome).resolves.toEqual('published');
+      });
+    });
+
+    it('does not count the exits that the builder left out, nor a miss of the whole bundle', async () => {
+      await submitGuarded();
+      await waitForBundle();
+      await mine();
+      await waitForBundles(2);
+      await mine();
+      await waitForBundles(3);
+      await builder.mineHonestly(builder.bundles[2]);
+      await waitForNoPending();
+      await expect(getProven()).resolves.toEqual(1);
+      await sleep(300);
+      expect(Reflect.get(node!.attempts, 'splits').size).toBe(0);
+    });
+
+    it('leaves the nonce of a check that a mandatory proof left behind to the next proof', async () => {
+      await submitGuarded();
+      await waitForBundle();
+      const account = getPlannedAccount();
+      planner.hasExit = false;
+      await mine();
+      const { outcome } = await submit();
+      const ordinary = await waitForOrdinary(account);
+      expect(Number(ordinary.nonce)).toBe(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      await waitForNoPending();
+      expect(node!.attempts.getStrandedAccounts()).toEqual([account.getSenderAddress()]);
+      expect(account.getPrivateTransaction()).toMatchObject({ nonce: 1 });
+      expect(node!.attempts.getGuardedSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
+      await expectNothingSent();
+
+      await restartNode();
+      expect(node!.attempts.getStrandedAccounts()).toEqual([account.getSenderAddress()]);
+      prover = EthAddress.random();
+      await submit();
+      const next = await waitForOrdinary(
+        node!.accounts.find(a => a.getSenderAddress().equals(account.getSenderAddress())),
+      );
+      expect(Number(next.nonce)).toBe(1);
+      expect(BigInt(next.maxFeePerGas!)).toBeGreaterThan(planner.planned[0].proof.maxFeePerGas);
     });
   });
 

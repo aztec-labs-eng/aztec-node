@@ -16,6 +16,9 @@ export const GUARDED_PROOF_ABI = [
   },
 ] as const;
 
+/** Selectors of the calls that submit an epoch proof, to the rollup or to the forwarder, which has both. */
+export const SUBMIT_PROOF_SELECTORS = [toFunctionSelector(SUBMIT_PROOF), toFunctionSelector(GUARDED_PROOF_ABI[0])];
+
 /** The plan of a proof that only pays with some executions, as the submission guard takes it. */
 const SUBMISSION_PLAN = {
   name: '_plan',
@@ -58,10 +61,3 @@ export const SUBMIT_GUARDED_PLAN_SELECTOR = toFunctionSelector(SUBMISSION_GUARD_
 
 /** Selector of the call that checks those executions. */
 export const CHECK_GUARDED_PLAN_SELECTOR = toFunctionSelector(SUBMISSION_GUARD_ABI[1]);
-
-/** Selectors of the calls that submit an epoch proof, to the rollup or to a contract that passes it on. */
-export const SUBMIT_PROOF_SELECTORS = [
-  toFunctionSelector(SUBMIT_PROOF),
-  toFunctionSelector(GUARDED_PROOF_ABI[0]),
-  SUBMIT_GUARDED_PLAN_SELECTOR,
-];
