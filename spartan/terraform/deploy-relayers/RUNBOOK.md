@@ -59,12 +59,12 @@ Nothing here is live, other than creating the secrets.
    | Requester on L2 | Its own key | | Its own account, the claims of Fee Juice, the apps, the requests | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Payer of the ledger, on L2 | Its own key | | The ledger | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with the mode `collect` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
-   | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions. On mainnet, also ETH of the refunds of Flashbots, if it pays any | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
+   | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions. On mainnet, also ETH of the refunds of Flashbots and BuilderNet, if they pay any | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
    | Prover publishers of B, in all the profiles | B | 1, 2, 3 | Proofs | Nothing | ETH, after step 5 |
    | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
    | Payee of B | B | 20 | Sending back what it holds | The same | ETH, only at the end |
    | Prover ID of B | B | 0 | Sending back what it holds | **AZTEC of the tips for proofs**, and rewards of the rollup | ETH, only at the end |
-   | Signer of the bundles, only on mainnet | Its own key | | Nothing | ETH of the refunds of BuilderNet, if it pays any | Never |
+   | Signer of the bundles, only on mainnet | Its own key | | Nothing | Nothing. The refunds of BuilderNet go to the payee of B | Never |
 
    The payees and the prover ID have to be those indices. A node does not start with others, since what is paid to an address of nobody is lost.
 
@@ -391,13 +391,13 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
    The first one says what can be collected now, in `collectible`, and what has to wait and why, in `waiting`. The second one settles and collects all that it can, paid by the relayer publishers of that operator. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: compare `value` with `gasCost` in `collectible` first. It answers at once and goes on by itself. Follow it in `run` of the first one, until its `state` is not `running`. If it is `incomplete`, `blockers` says why, and if it is `interrupted`, the node restarted. Call it again in both cases.
 5. **Wait until `completion` is `done`** in `relayer_getPendingCollection` of both. What waits for a proof or for a final L1 block needs time, and then another `relayer_collectPending`. **`unknown` is not `done`.** It only covers what that node has in its data, so a new volume can say that there is nothing left while there is.
 6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw "${TEST[@]}" "${LIMITS[@]}"`, with the same image that did the setup, and wait until the withdrawals are on L1, which takes a proof of the network. The requester pays, in Fee Juice on L2 and in ETH on L1. It also gets back what a request that nobody executed still holds, and names the requests that hold something. Run it again until there are none. Do not ask a relayer to finish the withdrawals, since none executes any more.
-7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds of the requests, Fee Juice. The refunds of Flashbots are ETH that the payees got, and no report has them. Explain what does not match before you go on.
+7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds of the requests, Fee Juice. The refunds of Flashbots and BuilderNet are ETH that the payees got, and no report has them. Explain what does not match before you go on.
 8. **Return the funds. LIVE**, to the account that the approval names, and in this order, since a token transfer needs ETH in the account that sends it:
 
    1. If the prover ID has rewards in the rollup, claim them. Any account can pay for that, such as a prover publisher.
    2. From a relayer publisher of each operator, send ETH for one token transfer and one ETH transfer to its payee. From a prover publisher of B, to the prover ID.
    3. From both payees, the prover ID and the requester, send all the AZTEC.
-   4. From every account, the ETH that is left: the deployer, the requester, the seven publishers, both payees and the prover ID. On mainnet, also the signer of the bundles, if it got refunds.
+   4. From every account, the ETH that is left: the deployer, the requester, the seven publishers, both payees and the prover ID.
 
    Wait until all of these are final. Until then, a transaction that a node signed before and that was not mined can still take the place of one of them.
 

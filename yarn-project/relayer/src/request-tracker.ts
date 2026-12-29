@@ -283,7 +283,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
           `${current.vault}. The relayer had ${requests} requests to settle or with latency tips there, ` +
           `${blocks} L2 blocks with more tips, and ${hasBalance ? 'a balance' : 'no balance'} to collect. It keeps ` +
           `them on disk, but does nothing with them. To settle and collect them, set RELAYER_VAULT_ADDRESS to ` +
-          `${vault}${where}.`,
+          `${vault} and RELAYER_MODE to collect${where}.`,
         { vault: current.vault, leftVault: vault, l1ChainId, rollupVersion, requests, blocks, hasBalance },
       );
     }

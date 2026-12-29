@@ -118,9 +118,9 @@ The documentation of each one said in December 2026 that a transaction in `dropp
 - **No other chain has defaults.** The node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
 - **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`, with the ID in lowercase. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
 - **Separate keys do not hide the node.** All the builders see the same signed transactions, with the same accounts. The keys only avoid one more name that is the same for all.
-- **The key for BuilderNet can receive funds**: its refunds go to the address of the key, not to the payee. Back up `relayer-builder-key-buildernet`. The documentation of the others does not say that they pay anything to that address.
+- **The refunds of BuilderNet go to the [payee of the relayer](#refunds), not to the address of the key.** Keep the keys anyway, since the builders know the node by them.
 
-Set the key by hand to get the refunds at an address of yours, or if `DATA_DIRECTORY` does not last, since each start would then create other keys and leave the refunds behind. Use a key that no account of the node has. There are two ways:
+Set the key by hand if `DATA_DIRECTORY` does not last, since each start would then create other keys. Use a key that no account of the node has. There are two ways:
 
 - Write it in the file, with `0x` and 64 hexadecimal digits, before the node starts. The node never replaces the file.
 - List the builders. The list replaces all the defaults, so it needs every builder that you want, each with all its settings. **Nothing is filled in from the defaults**, so a known ID without its URL is an error too:
@@ -141,7 +141,16 @@ BuilderNet documents that a transaction in `droppingTxHashes` can be removed but
 
 An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer. The `RELAYER_PRIVATE_RPC_URL` of the relayer takes single transactions, and may not take bundles.
 
-Each builder sees the address of the key that signs the requests. BuilderNet pays its refunds to that address, so back up the key, also the one that the node creates.
+Each builder sees the address of the key that signs the requests, so use the same key for as long as you can.
+
+### Refunds
+
+BuilderNet [gives back](https://buildernet.org/docs/refunds) a part of what a bundle adds to its block, to the address in the [`refundIdentity`](https://buildernet.org/docs/api) of the bundle, or to the one of the key that signed the request if there is none. **In a node with a relayer, each bundle names the payee of the relayer**, also those with only a proof or a proposal. A prover without a relayer has no payee, so its refunds go to the address of the key: back it up, also the one that the node creates, or set one of yours.
+
+- **Only the builders on `buildernet.org` get that field**, whatever their ID is. No other builder in [the defaults](#default-builders) documents it, and one that does not know it could refuse the bundle. If you reach BuilderNet through another host, such as a proxy, its refunds go to the address of the key.
+- If the payee [delegated its refunds](https://buildernet.org/docs/refunds-api) with `buildernet_setFeeRefundRecipient`, they go to whoever it named.
+- BuilderNet says that it [pays every week](https://buildernet.org/docs/faq-orderflow), once it owes the address 0.001 ETH or more, and that it gives nothing back for a transaction that was in the public mempool. Its [API](https://buildernet.org/docs/refunds-api) tells how much it owes to an address.
+- The bundles do not ask for a part of the priority fee with `refundPercent`, which other builders have too.
 
 The metric `aztec.l1_builder.offer_count` counts the bundles sent to each builder, by its ID in `aztec.l1.builder_id` and by its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none in time or it was not clear. If the answer was an error, `aztec.reason` is `replacement-fee`, if the fees were too low to replace another transaction with the same nonce, `nonce` or `other`. It also counts the answers of `PROVER_NODE_PRIVATE_RPC_URL`, as `private-rpc`. A builder that accepts a bundle can still not include it.
 

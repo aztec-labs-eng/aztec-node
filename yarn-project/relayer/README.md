@@ -123,11 +123,31 @@ A rollup can have several vaults, as each release of the relay contracts has its
 
 **An update of the node can bring another default.** The relayer then works with the new vault, and leaves what the old one owes it:
 
-- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire.
+- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire, but [some tips can be lost](#what-you-miss-meanwhile).
 - Each time that it starts, the relayer logs a warning with both addresses if it had something to settle or collect in the old vault. It says what it knew when it last worked with that one, without asking L1.
-- To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. To go back for what is left, set it to the old address, with `RELAYER_MODE` set to `collect` to start nothing more there, until `aztec.relayer.settlement.is_done` has been 1 for an hour. Apps can go on using the old vault, so this can be worth more than moving.
+- To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. Apps can go on using the old vault, so this can be worth more than moving. To go back only for what is left, [collect from the old vault](#collecting-from-an-old-vault).
 
 The same happens if the operator changes the setting.
+
+### Collecting from an old vault
+
+After an update to a release with another default, or after a change of `RELAYER_VAULT_ADDRESS`, do this if the relayer warns that the old vault may still owe it something:
+
+1. **Keep `DATA_DIRECTORY` as it is, with `relayer-requests`.** The records of what the old vault owes are only there. An update does not delete them, nor does the work with the new vault, however long it lasts. A release that cannot read them does not start the node, and leaves them as they are.
+2. Take the address of the old vault from the warning. Set `RELAYER_VAULT_ADDRESS` to it and `RELAYER_MODE` to `collect`. Leave the other settings as they are, with the same accounts, payee and `RELAYER_PROVER_IDS`. If you set `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, it has to be the one of the same vault.
+3. Restart the node. The log says that it works with the old vault. It now warns about the new one, if that already owes something. The relayer executes nothing, and settles and collects by itself [when gas is cheap](#when-it-settles).
+4. To not wait for that, call [`relayer_collectPending`](#collecting-on-request), and again once what was `waiting` can be collected. It also gets what is worth less than its gas, at a loss.
+5. **It is finished when `aztec.relayer.settlement.is_done` has been 1 for an hour**, or `completion` is `done` in `relayer_getPendingCollection` for as long. [That](#when-nothing-is-left) needs final L1 blocks, and the proof of each execution.
+6. Go back to the new vault: remove `RELAYER_VAULT_ADDRESS` to use the default, or set it to the new address. Set `RELAYER_MODE` to what it was, and restart. **The relayer no longer warns about the old vault.** If it does, something is left there.
+
+#### What you miss meanwhile
+
+A relayer works with one vault at a time, and so does the prover in its node:
+
+- **While it works with the old vault, it executes nothing in the new one**, nor settles or collects there. The requests of the new vault stay in the same directory. When it goes back, it also finds those of the L2 blocks that it missed, but it can only execute the ones whose deadline has not passed and whose transaction the node still has.
+- **A proof is only recorded in the vault that the node works with.** The other one pays the prover a latency tip only if someone settles the request before the next epoch is proven, so the rest of its tips are lost. This is also so for the old vault, while the node works with the new one.
+- The [accounting](#what-it-earns-and-pays) does not know what the transactions for the other vault were for. It logs a warning for each one that it finds, and its windows of 7 and 30 days are not complete until they have none of them.
+- The [name of the relayer in the metrics](#its-name-in-the-metrics) changes with the vault, unless `RELAYER_ID` is set.
 
 ## Failures
 
@@ -699,7 +719,7 @@ The private endpoint gets each transaction with `eth_sendPrivateTransaction`, ne
 - **Each transaction is only for the next L1 block.** If none of those builders makes it, the relayer simulates the call again and signs another transaction for the block after it, with the same account and nonce. `RELAYER_PRIVATE_RPC_MAX_BLOCKS` and the other settings of the private endpoint are errors with this route.
 - The bundle does not let its transaction revert, so a builder that follows it leaves out an execution that fails, which then costs nothing.
 - An execution goes to nobody else, whatever the builders answer. If one accepts it, the relayer waits for the block. If none does, or the answer is not clear, it waits longer before each new try, as with the private endpoint.
-- The refunds of BuilderNet go to the key that signs its requests, not to the payee.
+- The refunds of BuilderNet go to [the payee](../ethereum/src/private_bundles/README.md#refunds).
 
 #### Fast mode
 
@@ -808,7 +828,7 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 
 - **A prover node in the same node** that publishes its proofs, and a relayer with the mode `execute` or `both`.
 - **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time. **On Ethereum mainnet, without `L1_BUILDER_IDS`, they are all the [default builders](../ethereum/src/private_bundles/README.md#default-builders)**: Titan, BuilderNet, Quasar, Bombora and Eureka. Each of them then sees every proof and execution of a bundle before L1 has it, also if another one builds the block. Set `L1_BUILDER_IDS` to trust fewer.
-- A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so back it up. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
+- A new key to sign the requests to each builder. It cannot be the one of an account of the node, and needs no ETH. The [refunds of BuilderNet](../ethereum/src/private_bundles/README.md#refunds) go to the payee, not to the key. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
 The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **All proofs wait the same for them**, up to `PROVER_NODE_MAX_EXIT_PLANNING_MS` and never past `PROVER_NODE_DISPATCH_LEAD_MS` before the block, and then go with those that are signed. The relayer executes the others after the proof. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server come from a [lookup before the proof](#lookups-before-the-proof). If one is still running, the relayer only waits for it while no other execution is ready, and never longer than the prover waits.
@@ -1304,7 +1324,7 @@ and on (aztec_relayer_id) (aztec_relayer_window_complete{aztec_window="7d"} == 1
 
 With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs and 0.3 for mandatory ones, that is 0.015 ETH. With the mode `execute`, a node only has the first two components and no fees of proofs, with `prove` only `latency_tip` and no fees of executions, and with `both` all of them. What a node does not do is 0, and not missing.
 
-**If Flashbots pays [refunds](#identity-and-refunds), of MEV or gas, the real margin is higher than this one.** They go to the payee as ETH and not through the vault, so `earned` does not have them, and `fees` is what L1 charged, without taking them away. To count them, look at the ETH that the payee receives.
+**If Flashbots pays [refunds](#identity-and-refunds), of MEV or gas, or [BuilderNet](../ethereum/src/private_bundles/README.md#refunds) does, the real margin is higher than this one.** They go to the payee as ETH and not through the vault, so `earned` does not have them, and `fees` is what L1 charged, without taking them away. To count them, look at the ETH that the payee receives.
 
 ### When it is complete
 
