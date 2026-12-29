@@ -137,7 +137,8 @@ describe('operator guide of the relayer', () => {
     const relayer = resolveRelayerSettings(config, manager, { builders })!;
     const joint = relayer.execution?.proofBundles?.transport;
     const getAccounts = () => manager.getAllAddresses();
-    const offers = routes && resolveProofOffers(config, routes, { getAccounts, builders, joint });
+    const offers =
+      routes && resolveProofOffers(config, routes, { getAccounts, builders, joint, refundRecipient: relayer.payee });
     const inactive = [...relayer.inactive, ...(routes ? getInactiveProofSettings(config, routes, offers) : [])];
     return { config, relayer, routes, offers, inactive };
   }

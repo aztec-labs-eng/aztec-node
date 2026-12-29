@@ -345,7 +345,7 @@ Joint delivery       Block N   [ proof, exit A, exit B ]
 
 The node simulates the proof followed by candidate exits. It drops calls that revert, fail screening or no longer pay. Each exit needs a free relay publisher. A bundle takes up to eight exits within the gas, calldata and in-flight limits. The node asks builders to drop any exit that would revert. You pay no gas for a dropped exit. Omitting an earlier exit can change what the next one does. If a builder includes a reverting transaction, you still pay gas.
 
-Both kinds of proof can carry exits. A regular proof takes exits ready when the prover finishes signing and checking the L1 head. A fast proof can wait briefly for planning. If no bundle is ready, the proof goes through its own route. Eligible outstanding exits go through their execution route after the proof lands.
+Both kinds of proof can carry exits, and both wait for planning. The wait ends when planning is done, after four seconds, or two seconds before the next L1 block, whichever comes first. The proof then goes with the exits that are signed. If there are none, it goes through its own route. **With bundles on, a regular proof can therefore go out up to four seconds later, even on the public route.** A proof of a full epoch does not wait during its last two minutes or so before the proving deadline. Eligible outstanding exits go through their execution route after the proof lands.
 
 **Experimental proposal bundles.** With `PROVER_NODE_SAME_BLOCK_PUBLISH=on`, a builder can include a pending checkpoint proposal before a fast proof and its exits. This needs early proving, a source of pending signed blob transactions and a capable builder. For an app using checkpoint timing, an exit from that pending checkpoint needs `REQUIRE_PROVEN` so the executor enforces the proof in that block. Leave this feature off to wait until you observe the checkpoint on L1.
 
@@ -553,9 +553,9 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 
 | Environment variable | Default | When to set it |
 |---|---|---|
-| `RELAYER_PROOF_BUNDLES_ENABLED` | Automatic | Omit for joint delivery when publishing proofs and executing with compatible builders and screening. True requires support. False sends separately. |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | Automatic | Omit for joint delivery when publishing proofs and executing with compatible builders and screening. True requires support. False sends separately. With bundles, all proofs can wait for exits. |
 | `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | 50000000 | Total gas budget for a simulated bundle. Lower to match your provider. |
-| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | How long a fast proof may wait for exits. Range 0–4000. |
+| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | How long any proof may wait for exits. Range 0–4000. With 0, a proof takes only the exits signed by the time it is. |
 | `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Stop waiting this many milliseconds before the block. Above 0 and less than one L1 slot. |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | off | Experimental. Set on for pending proposal bundles. Requires early proving, the fast builders route and a builder supporting proof, proposal and blobs. |
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block proving before checkpoint inclusion. Needed for pending proposal bundles. |
