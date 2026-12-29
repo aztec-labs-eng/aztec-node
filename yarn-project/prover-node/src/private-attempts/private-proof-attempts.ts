@@ -757,6 +757,8 @@ export class PrivateProofAttempts {
       }
       await sleep(ATTEMPT_POLL_INTERVAL_MS);
     }
+    // What ends the wait can be a block that has the proof, and that was not read yet.
+    await this.sync().catch(err => this.logSyncError(err));
     return this.getState(id);
   }
 

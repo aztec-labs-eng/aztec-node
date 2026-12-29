@@ -2356,6 +2356,21 @@ describe('private attempts of proofs', () => {
         expect(planner.planned).toEqual([]);
       });
 
+      it('counts as published if it is withdrawn right after its block', async () => {
+        const last = await client.getBlock();
+        let isBehind = true;
+        const slow = new Proxy(client, {
+          get: (target, property) =>
+            property === 'getBlock' && isBehind ? () => Promise.resolve(last) : Reflect.get(target, property),
+        });
+        await restartNode({ client: slow, pollIntervalMs: 60_000 });
+        const { outcome, candidate } = await submitWithProposal();
+        await builder.mineHonestly(await waitForBundle());
+        isBehind = false;
+        node!.service.withdraw(candidate.id);
+        await expect(outcome).resolves.toEqual('published');
+      });
+
       it.each<DiscretionaryFallback>(['hold', 'ordinary'])(
         'is offered only once, and never sent to the pool, with the %s fallback',
         async fallback => {
