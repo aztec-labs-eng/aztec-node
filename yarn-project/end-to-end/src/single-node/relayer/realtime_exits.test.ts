@@ -38,15 +38,15 @@ const MAX_EXITS = 8;
 /** Index of an account that no node uses. */
 const SECOND_PROVER_ACCOUNT_INDEX = 9;
 
-// Exits, and the proof that they need, in the same L1 block as the proposal of their checkpoint. The sequencer sends its
-// own blob transaction to the mempool, and the node of the relayer finds it there and puts its transactions behind it in a
-// bundle for two builders. Both accept the bundle, and one of them mines.
+// Exits, and the proof that they need, in the same L1 block as the proposal of their checkpoint. The sequencer sends
+// its own blob transaction to the mempool. The node of the relayer finds it there, and puts its transactions behind it
+// in a bundle for two builders. Both accept the bundle, and one of them mines.
 //
 // While a proposal waits, the test does not let L1 mine, and holds the clock of the nodes, so the bundle is always for
 // the next block however slow they are. The sequencer is paused after each proposal, so that there is only one.
 //
-// RelayerTest: a sequencer without a relayer, and a node with a relayer that has eight accounts and a fake prover that has
-// two. Mock gossip, interval mining, ethSlot=12s, aztecSlot=24s, epoch=32.
+// RelayerTest: a sequencer without a relayer, and a node with a relayer that has eight L1 accounts and a fake prover
+// that has two. Mock gossip, interval mining, ethSlot=12s, aztecSlot=24s, epoch=32.
 describe('single-node/relayer/realtime_exits', () => {
   jest.setTimeout(20 * 60 * 1000);
 
@@ -64,8 +64,7 @@ describe('single-node/relayer/realtime_exits', () => {
       aztecSlotDuration: 24,
       blockDurationMs: 4000,
       aztecEpochDuration: 32,
-      // Anvil sorts a block by priority fee, so the proposal has to offer the most. The exits always offer less than the
-      // proof.
+      // Anvil sorts a block by priority fee, so the proposal has to offer the most. Exits offer less than their proof.
       minimumPriorityFeePerGas: 2,
     });
     const { config, cheatCodes } = t.context;
