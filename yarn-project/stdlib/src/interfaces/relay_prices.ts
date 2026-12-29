@@ -20,7 +20,7 @@ export type SuggestedRelayPrices = {
   /**
    * The 10th percentile of the base fees of the last 7,168 L1 blocks, or of all of them if the chain is shorter, in wei per
    * gas. Relayers wait for a base fee like this one to settle. It can be five minutes older than the rest. Null if the node
-   * cannot tell now, such as when its L1 RPC has no history.
+   * cannot tell now, such as when its L1 RPC has no history or did not send it yet.
    */
   historicalBaseFee: bigint | null;
   /** Price of AZTEC in ETH, with 12 decimals, as the rollup has it: 1e12 is one ETH per AZTEC. */

@@ -1,6 +1,7 @@
 import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 
 import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_prices.js';
@@ -88,6 +89,21 @@ describe('RelayPricesProvider', () => {
   it('returns the rest if the history is not available', async () => {
     getLowBaseFee = () => Promise.reject(new Error('the method does not exist'));
     await expect(provider.getPrices()).resolves.toMatchObject({ baseFee: 5n * GWEI, historicalBaseFee: null });
+  });
+
+  it('returns the rest if the history takes long, and has it once it is there', async () => {
+    jest.useFakeTimers();
+    try {
+      const { promise, resolve } = promiseWithResolvers<bigint>();
+      getLowBaseFee = () => promise;
+      const prices = provider.getPrices();
+      await jest.advanceTimersByTimeAsync(SLOT_MS);
+      await expect(prices).resolves.toMatchObject({ baseFee: 5n * GWEI, historicalBaseFee: null });
+      resolve(3n * GWEI);
+      await expect(provider.getPrices()).resolves.toMatchObject({ historicalBaseFee: 3n * GWEI });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('shares a failure too, without the URL of the RPC, and reads again in the next slot', async () => {

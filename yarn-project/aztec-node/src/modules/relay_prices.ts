@@ -3,8 +3,14 @@ import type { RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import type { Logger } from '@aztec-labs/foundation/log';
-import type { DateProvider } from '@aztec-labs/foundation/timer';
+import { type DateProvider, withTimeout } from '@aztec-labs/foundation/timer';
 import type { SuggestedRelayPrices } from '@aztec-labs/stdlib/interfaces/client';
+
+/**
+ * How long a caller waits for the history of the base fee, in milliseconds. The first read of it takes several requests
+ * with a lot of data, and goes on for the next caller.
+ */
+const HISTORY_WAIT_MS = 3_000;
 
 export type RelayPricesProviderDeps = {
   client: Pick<ViemPublicClient, 'getBlock' | 'estimateMaxPriorityFeePerGas'>;
@@ -27,11 +33,11 @@ export class RelayPricesProvider {
 
   constructor(private readonly deps: RelayPricesProviderDeps) {}
 
-  /** @throws If the L1 RPC does not answer. Without only the history, the rest is still returned. */
+  /** @throws If the L1 RPC does not answer. If only the history is missing or takes long, the rest is still returned. */
   public async getPrices(): Promise<SuggestedRelayPrices> {
     const [prices, historicalBaseFee] = await Promise.all([
       this.getCurrent(),
-      this.deps.baseFees.getLowBaseFee().catch(() => null),
+      withTimeout(this.deps.baseFees.getLowBaseFee(), HISTORY_WAIT_MS).catch(() => null),
     ]);
     return { ...prices, historicalBaseFee };
   }
