@@ -425,6 +425,15 @@ describe('relayer configuration', () => {
       expect(accounting!.hasOtherProvers).toBe(hasOtherProvers);
     });
 
+    it('follows once an account that the prover has twice', () => {
+      const { accounting } = resolveFromFiles(proving, {
+        schemaVersion: 1,
+        prover: { id, publisher: [proverKey, proverKey] },
+        relayer: { payee, publisher },
+      })!;
+      expect(accounting!.accounts.map(String)).toEqual([relayerAccount, proverAccount].map(String));
+    });
+
     it('is off if the operator says so', () => {
       const relayer = { payee, publisher };
       const settings = resolveFromFiles({ relayerAccountingEnabled: false }, { schemaVersion: 1, relayer })!;

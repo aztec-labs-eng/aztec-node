@@ -28,7 +28,7 @@ import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import type { RelayerService } from '@aztec-labs/relayer';
+import type { RelayerService, SentTransactions } from '@aztec-labs/relayer';
 import { SequencerClient } from '@aztec-labs/sequencer-client';
 import { AutomineSequencer } from '@aztec-labs/sequencer-client/automine';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
@@ -148,6 +148,8 @@ export interface AztecNodeServiceDeps {
   sequencer: SequencerClient | undefined;
   proverNode: ProverNode | undefined;
   relayer?: RelayerService;
+  /** What the roles of the node send to L1, for the relayer. Stopped after them. */
+  sentTransactions?: SentTransactions;
   slasherClient: SlasherClientInterface | undefined;
   validatorsSentinel: Sentinel | undefined;
   stopStartedWatchers: () => Promise<void>;
@@ -205,6 +207,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly sequencer: SequencerClient | undefined;
   protected readonly proverNode: ProverNode | undefined;
   private readonly relayer: RelayerService | undefined;
+  private readonly sentTransactions: SentTransactions | undefined;
   protected readonly slasherClient: SlasherClientInterface | undefined;
   protected readonly validatorsSentinel: Sentinel | undefined;
   private readonly stopStartedWatchers: () => Promise<void>;
@@ -240,6 +243,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.sequencer = deps.sequencer;
     this.proverNode = deps.proverNode;
     this.relayer = deps.relayer;
+    this.sentTransactions = deps.sentTransactions;
     this.slasherClient = deps.slasherClient;
     this.validatorsSentinel = deps.validatorsSentinel;
     this.stopStartedWatchers = deps.stopStartedWatchers;
@@ -665,6 +669,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     await tryStop(this.automineSequencer);
     await tryStop(this.relayer);
     await tryStop(this.proverNode);
+    await tryStop(this.sentTransactions);
     await tryStop(this.p2pClient);
     await tryStop(this.nextBlockPredictor);
     await tryStop(this.feeProvider);

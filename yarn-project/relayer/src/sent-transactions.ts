@@ -3,6 +3,7 @@ import type { IL1TxObserver, L1SignedTransaction } from '@aztec-labs/ethereum/l1
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
+import { withTimeout } from '@aztec-labs/foundation/timer';
 import type { Hex } from 'viem';
 
 import { type AccountNonce, type AccountingLedger, FEE_TYPES, type SentTransaction } from './accounting-ledger.js';
@@ -11,24 +12,27 @@ import { getVaultAction } from './work-keys.js';
 
 /** Most transactions to keep until there is a ledger. An account sends one or two in each L1 block at most. */
 const MAX_WAITING = 10_000;
+/** How long to wait for the last transactions before the node stops without them. */
+const STOP_TIMEOUT_MS = 5_000;
 
 /** A transaction whose labels are known, or that has those of the one that it replaces. */
 type Signed = SentTransaction | (AccountNonce & { hash: Hex; replaces: Hex });
 
 /**
- * Tells the accounting what the L1 transactions of the node are for, before they are sent. The roles of the node start
- * before the ledger is open, and can go on after it closes, so it keeps what they sign in the meantime.
+ * Tells the accounting what the L1 transactions of the node are for. The roles of the node start before the ledger is
+ * open, and go on after the relayer stops, so it keeps what they sign until there is a ledger, and closes it at the end.
  *
- * It never fails, nor delays the transactions for long. The accounting finds those that it does not have by their nonces.
+ * It never fails, nor makes a transaction wait until it is saved. The accounting finds those that are missing by their
+ * nonces.
  */
 export class SentTransactions implements IL1TxObserver {
   private readonly accounts: Set<string>;
-  private ledger: Pick<AccountingLedger, 'saveSent' | 'getSent'> | undefined;
+  private ledger: AccountingLedger | undefined;
   private waiting: Signed[] = [];
-  /** Ends once everything until now is saved. Never rejects. */
-  private saving: Promise<void> = Promise.resolve();
+  /** Says, once it tries to save everything until now, whether it could. Never rejects. */
+  private saving: Promise<boolean> = Promise.resolve(true);
 
-  /** @param accounts - The ones of the relayer and of the prover. It ignores the transactions of others. */
+  /** @param accounts - The ones of the relayer and of the prover. It ignores what other roles send from others. */
   constructor(
     accounts: EthAddress[],
     private readonly log: Logger,
@@ -36,45 +40,73 @@ export class SentTransactions implements IL1TxObserver {
     this.accounts = new Set(accounts.map(String));
   }
 
-  /** Saves in a ledger what it has, and what is signed from then on. */
-  public attach(ledger: Pick<AccountingLedger, 'saveSent' | 'getSent'>): Promise<void> {
+  /** Saves in a ledger what it has, and what is signed from then on. Closes the ledger when it stops. */
+  public attach(ledger: AccountingLedger): void {
     this.ledger = ledger;
-    return this.flush();
+    this.save([]);
   }
 
-  /** Tries again to save what it could not. */
-  public flush(): Promise<void> {
-    return this.save([]);
+  /** Returns the ledger where it saves the transactions, until it stops. */
+  public getLedger(): AccountingLedger | undefined {
+    return this.ledger;
   }
 
-  /** Stops using the ledger, once it is done with it. */
-  public async detach(): Promise<void> {
-    this.ledger = undefined;
-    await this.saving;
-  }
-
-  /** Remembers a transaction of any role other than the relayer. */
-  public async onSigned(tx: L1SignedTransaction): Promise<void> {
-    const { sender, nonce, hash } = tx;
-    const key = { sender, nonce, hash };
-    if ('replaces' in tx) {
-      await this.save([{ ...key, replaces: tx.replaces }]);
-    } else {
-      const type = FEE_TYPES.find(type => type === tx.purpose);
-      await this.save([{ ...key, type, route: tx.isPrivate ? 'bundle' : 'ordinary' }]);
+  /**
+   * Waits until everything that was signed until now is saved.
+   * @throws If it cannot be saved. It then tries again later.
+   */
+  public async flush(): Promise<void> {
+    this.save([]);
+    if (!(await this.saving)) {
+      throw new Error('Could not save what the L1 transactions of the node are for');
     }
   }
 
-  /** Makes the journal of the relayer tell it of what the relayer signs, which is there before it is sent. */
+  /** Saves what it still has and closes the ledger. Has to be called once no role of the node signs any more. */
+  public async stop(): Promise<void> {
+    const { ledger, log } = this;
+    if (!ledger) {
+      return;
+    }
+    this.save([]);
+    const saving = this.saving;
+    this.ledger = undefined;
+    try {
+      await withTimeout(saving, STOP_TIMEOUT_MS, 'It takes too long to save the last L1 transactions', { unref: true });
+      await ledger.close();
+    } catch (err) {
+      log.warn(`Could not close the accounting of the relayer: ${describeError(err)}`);
+    }
+  }
+
+  /** Remembers a transaction of any role other than the relayer. */
+  public onSigned(tx: L1SignedTransaction): void {
+    const { sender, nonce, hash } = tx;
+    if (!this.accounts.has(sender.toString())) {
+      return;
+    }
+    const key = { sender, nonce, hash };
+    if ('replaces' in tx) {
+      this.save([{ ...key, replaces: tx.replaces }]);
+    } else {
+      const type = FEE_TYPES.find(type => type === tx.purpose);
+      this.save([{ ...key, type, route: tx.isPrivate ? 'bundle' : 'ordinary' }]);
+    }
+  }
+
+  /**
+   * Makes the journal of the relayer tell it of what the relayer signs. It gets what the journal has from before too, so
+   * nothing is missing if the node ended before it could save something.
+   */
   public observe(store: IL1AttemptStore): IL1AttemptStore {
     return {
       saveAttempts: async attempts => {
         await store.saveAttempts(attempts);
-        await this.save(attempts.map(toSentTransaction));
+        this.save(attempts.map(toSentTransaction));
       },
       loadAttempts: async () => {
         const attempts = await store.loadAttempts();
-        await this.save(attempts.map(toSentTransaction));
+        this.save(attempts.map(toSentTransaction));
         return attempts;
       },
       deleteAttempts: hashes => store.deleteAttempts(hashes),
@@ -82,18 +114,17 @@ export class SentTransactions implements IL1TxObserver {
     };
   }
 
-  private save(transactions: Signed[]): Promise<void> {
-    this.waiting.push(...transactions.filter(({ sender }) => this.accounts.has(sender.toString())));
+  /** Saves transactions in the background, after those that wait already. */
+  private save(transactions: Signed[]): void {
+    this.waiting.push(...transactions);
     this.waiting.splice(0, this.waiting.length - MAX_WAITING);
-    this.saving = this.saving.then(() => this.saveWaiting());
-    return this.saving;
+    const { ledger } = this;
+    if (ledger) {
+      this.saving = this.saving.then(() => this.saveWaiting(ledger));
+    }
   }
 
-  private async saveWaiting(): Promise<void> {
-    const { ledger } = this;
-    if (!ledger) {
-      return;
-    }
+  private async saveWaiting(ledger: AccountingLedger): Promise<boolean> {
     const waiting = this.waiting.splice(0);
     for (const [i, signed] of waiting.entries()) {
       try {
@@ -106,16 +137,17 @@ export class SentTransactions implements IL1TxObserver {
         this.log.warn(`Could not save what an L1 transaction is for, will try again: ${describeError(err)}`, {
           hash: signed.hash,
         });
-        return;
+        return false;
       }
     }
+    return true;
   }
 }
 
 /** Returns a replacement with what the other transaction is for, or undefined if nobody knows that. */
 async function resolveReplacement(
   { replaces, ...replacement }: Extract<Signed, { replaces: Hex }>,
-  ledger: Pick<AccountingLedger, 'getSent'>,
+  ledger: AccountingLedger,
 ): Promise<SentTransaction | undefined> {
   const replaced = (await ledger.getSent(replacement)).find(({ hash }) => hash === replaces);
   // Only the first transaction with a nonce can be private, and L1TxUtils sends the others to everyone.

@@ -1133,10 +1133,11 @@ With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs an
 If the relayer cannot find something out, it leaves it out, logs a warning that says what it is, and the window is not complete until that time leaves it. It never estimates an amount. That happens if:
 
 - **Something else uses an account of the relayer or of the prover**, so there is a nonce that the node did not sign for. What a validator of the same node sends from the account of the prover is fine: the node knows that it is not for a proof, and leaves it out.
-- The node could not save what a transaction is for before it was sent. It never holds back a proof for that for more than a second.
+- The node ended before it could save what a transaction is for. Transactions do not wait for that, so that the accounting never delays a proof. If the relayer signed it, the node still finds it in its own journal.
+- The relayer still gets tips of a prover that it was set to collect for before, and that can be in another node now.
 - The L1 RPC says for 10 minutes that it does not have a receipt or a price. For the price and the nonces, the RPC needs the state of the last final blocks, up to about 100 blocks ago. Full nodes keep it. If the relayer was stopped for longer, it needs an archive node to get what it missed.
 
-If the RPC does not answer, the relayer tries again for as long as it takes. The windows are not complete in the meantime.
+If the RPC does not answer, or what it says is not all of the same chain, the relayer tries again for as long as it takes. The windows are not complete in the meantime.
 
 ### With more than one node
 

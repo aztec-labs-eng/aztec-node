@@ -1,4 +1,4 @@
-import { compactArray, times } from '@aztec-labs/foundation/collection';
+import { compactArray, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 
@@ -48,6 +48,8 @@ export type RelayLookupConfig = {
 export type RelayAccountingConfig = {
   /** L1 accounts of the relayer and, if the node proves, of its prover. */
   accounts: EthAddress[];
+  /** The prover whose proofs those accounts send, if the node proves. */
+  ownProverId?: EthAddress;
   /** Whether the relayer earns the tips of a prover that is not in the node, so it cannot know what its proofs cost. */
   hasOtherProvers: boolean;
 };
@@ -156,7 +158,8 @@ function resolveAccounting(
     : undefined;
   const ownProverId = isProving ? getNodeProverId(proverId, keyStoreManager) : undefined;
   return {
-    accounts: [...publishers, ...(signers ?? []).map(({ address }) => address)],
+    accounts: uniqueBy([...publishers, ...(signers ?? []).map(({ address }) => address)], String),
+    ownProverId,
     hasOtherProvers: proverIds.some(id => !ownProverId?.equals(id)),
   };
 }

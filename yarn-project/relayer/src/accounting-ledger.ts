@@ -82,7 +82,7 @@ export type AccountingUpdate = AccountingState & {
   blocks: AccountedBlock[];
   /** First nonce that no final block has of each account that it follows. The others are forgotten. */
   nonces: AccountNonce[];
-  /** The candidates that were looked at, whether or not the blocks have them. */
+  /** The candidates that were looked at, whether or not the blocks have them. They are not candidates any more. */
   reviewedUnpaid: AccountNonce[];
 };
 
@@ -163,7 +163,7 @@ export class AccountingLedger {
   private readonly blocks: AztecAsyncMap<number, string>; // key: number of the L1 block
   private readonly sent: AztecAsyncMap<string, string>; // key: account, nonce and hash
   private readonly nonces: AztecAsyncMap<string, number>; // key: account
-  /** Executions that nobody can pay for any more. The value says if a block has it already. */
+  /** Executions that nobody can pay for any more. The value says if it was looked at already. */
   private readonly unpaid: AztecAsyncMap<string, boolean>; // key: account and nonce
   private readonly savedState: AztecAsyncSingleton<string>;
 
@@ -222,27 +222,21 @@ export class AccountingLedger {
     return saved.map(value => jsonParseWithSchema(value, SentTransactionSchema));
   }
 
-  /** Whether the node signed a transaction of an account with a nonce or a later one. */
-  public async hasSentFrom({ sender, nonce }: AccountNonce): Promise<boolean> {
-    const range = { ...getSentRange({ sender, nonce }), end: getAccountEnd(sender), limit: 1 };
-    return (await toArray(this.sent.keysAsync(range))).length > 0;
+  /** Returns the last nonce with which the node signed a transaction of an account, or undefined if there is none. */
+  public async getLastSentNonce(sender: EthAddress): Promise<number | undefined> {
+    const range = { start: `${sender}:`, end: getAccountEnd(sender), reverse: true, limit: 1 };
+    const [last] = await toArray(this.sent.keysAsync(range));
+    return last === undefined ? undefined : parseNonceKey(last).nonce;
   }
 
   /** Adds executions that may turn out to be unpaid, without those that are there already. */
   public async addUnpaid(executions: AccountNonce[]): Promise<void> {
-    if (executions.length === 0) {
-      return;
+    for (const key of executions.map(getNonceKey)) {
+      await this.unpaid.setIfNotExists(key, false);
     }
-    await this.store.transactionAsync(async () => {
-      for (const key of executions.map(getNonceKey)) {
-        if (!(await this.unpaid.hasAsync(key))) {
-          await this.unpaid.set(key, false);
-        }
-      }
-    });
   }
 
-  /** Returns the executions that were added and that no block has. */
+  /** Returns the executions that were added and that nobody has looked at. */
   public async getUnpaidCandidates(): Promise<AccountNonce[]> {
     const saved = await toArray(this.unpaid.entriesAsync());
     return saved.filter(([, isReviewed]) => !isReviewed).map(([key]) => parseNonceKey(key));
@@ -262,7 +256,7 @@ export class AccountingLedger {
     }
     await this.store.transactionAsync(async () => {
       for (const key of reviewedUnpaid) {
-        await this.unpaid.delete(getNonceKey(key));
+        await this.unpaid.set(getNonceKey(key), true);
       }
       for (const block of blocks) {
         await this.blocks.set(block.number, jsonStringify(block));
@@ -310,6 +304,9 @@ export class AccountingLedger {
           await this.unpaid.set(getNonceKey(execution), false);
         }
         for (const { sender, nonce } of block.transactions) {
+          if (await this.unpaid.hasAsync(getNonceKey({ sender, nonce }))) {
+            await this.unpaid.set(getNonceKey({ sender, nonce }), false);
+          }
           const key = sender.toString();
           nonces.set(key, Math.min(nonces.get(key) ?? nonce, nonce));
         }
@@ -335,6 +332,11 @@ export class AccountingLedger {
     });
     this.state = undefined;
     await this.sumBlocks();
+  }
+
+  /** Closes its database. Nothing else can be called after this. */
+  public async close(): Promise<void> {
+    await this.store.close();
   }
 
   private async replaceNonces(nonces: AccountNonce[]): Promise<void> {
@@ -389,6 +391,10 @@ export class AccountingLedger {
       const { end } = getSentRange({ sender, nonce });
       for (const key of await toArray(this.sent.keysAsync({ start, end }))) {
         await this.sent.delete(key);
+      }
+      const unpaidRange = { start: getNonceKey({ sender, nonce: 0 }), end: `${getNonceKey({ sender, nonce })};` };
+      for (const key of await toArray(this.unpaid.keysAsync(unpaidRange))) {
+        await this.unpaid.delete(key);
       }
     }
     for (const execution of unpaid) {

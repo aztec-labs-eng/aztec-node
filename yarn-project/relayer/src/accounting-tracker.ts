@@ -1,8 +1,8 @@
 import { isTransientL1RpcError } from '@aztec-labs/ethereum/client';
-import { RollupContract } from '@aztec-labs/ethereum/contracts';
+import { RollupContract, fetchLogsBisectingRange } from '@aztec-labs/ethereum/contracts';
 import { toL1AttemptOutcome } from '@aztec-labs/ethereum/l1-attempts';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
-import { getKeys, unique } from '@aztec-labs/foundation/collection';
+import { compactArray, getKeys, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger, LoggerBindings } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -58,11 +58,14 @@ export type AccountingTrackerDeps = {
   accounts: EthAddress[];
   payee: EthAddress;
   proverIds: EthAddress[];
+  /** The prover whose proofs the accounts send, if the node proves. */
+  ownProverId?: EthAddress;
   /** Whether the operator has a prover in another node, since then nobody here knows what its proofs cost. */
   hasOtherProvers: boolean;
   /** Has the addresses that the operator had before. */
   tracker: { readonly requests: Pick<RelayRequestStore, 'getPayees' | 'getProvers'> };
-  sent: Pick<SentTransactions, 'attach' | 'flush' | 'detach'>;
+  /** Keeps the ledger open until every role of the node has stopped, which is later than the tracker. */
+  sent: Pick<SentTransactions, 'attach' | 'getLedger' | 'flush'>;
   openDatabase: () => Promise<AztecAsyncKVStore>;
   dateProvider: DateProvider;
   log: Logger;
@@ -91,7 +94,6 @@ export class AccountingTracker implements RelayerComponent {
 
   private running: RunningPromise | undefined;
   private deployment: RelayDeployment | undefined;
-  private database: AztecAsyncKVStore | undefined;
   private ledger: AccountingLedger | undefined;
   private stopping = new AbortController();
   /** Whether the last pass read all that it had to. */
@@ -99,6 +101,8 @@ export class AccountingTracker implements RelayerComponent {
   private isFailing = false;
   /** When each read that L1 does not answer started to fail, in milliseconds. */
   private readonly missingSince = new Map<string, number>();
+  /** Executions that turned out to be unpaid and that are not saved, by account and nonce. */
+  private readonly unsavedUnpaid = new Map<string, AccountNonce>();
 
   constructor(private readonly deps: AccountingTrackerDeps) {}
 
@@ -114,12 +118,9 @@ export class AccountingTracker implements RelayerComponent {
   public async stop(): Promise<void> {
     this.stopping.abort();
     await this.running?.stop();
-    await this.deps.sent.detach();
-    const { database } = this;
+    await this.trySaveUnpaid();
     this.isCurrent = false;
     this.ledger = undefined;
-    this.database = undefined;
-    await database?.close();
   }
 
   /** Reads the new final blocks now, without waiting for the next poll. */
@@ -129,25 +130,41 @@ export class AccountingTracker implements RelayerComponent {
 
   /** Returns undefined until it knows the first final block. */
   public getSnapshot(): AccountingSnapshot | undefined {
-    const { ledger, isCurrent } = this;
+    const { ledger, isCurrent, deps } = this;
     const state = ledger?.getState();
     if (!ledger || !state) {
       return undefined;
     }
     const windows = getKeys(ACCOUNTING_WINDOWS).map((window): AccountingSnapshot['windows'][number] => ({
       window,
-      isComplete: isCurrent && ledger.isComplete(window),
+      isComplete: isCurrent && !deps.hasOtherProvers && ledger.isComplete(window),
       totals: ledger.getTotals(window),
     }));
     return { asOf: state.cursor.timestamp, windows };
   }
 
-  /** Remembers executions that nothing can pay for any more. Never throws. */
-  public async addUnpaid(executions: AccountNonce[]): Promise<void> {
+  /** Remembers executions that nothing can pay for any more, and saves them in the background. Never throws. */
+  public addUnpaid(executions: AccountNonce[]): void {
+    executions.forEach(({ sender, nonce }) => this.unsavedUnpaid.set(`${sender}:${nonce}`, { sender, nonce }));
+    if (executions.length > 0) {
+      void this.trySaveUnpaid();
+    }
+  }
+
+  private async trySaveUnpaid(): Promise<void> {
     try {
-      await this.ledger?.addUnpaid(executions);
+      await this.saveUnpaid();
     } catch (err) {
-      this.deps.log.warn(`Could not save the executions that are not paid: ${describeError(err)}`);
+      this.deps.log.warn(`Could not save the executions that are not paid, will try again: ${describeError(err)}`);
+    }
+  }
+
+  private async saveUnpaid(): Promise<void> {
+    const { ledger, unsavedUnpaid } = this;
+    const unsaved = [...unsavedUnpaid];
+    if (ledger && unsaved.length > 0) {
+      await ledger.addUnpaid(unsaved.map(([, execution]) => execution));
+      unsaved.forEach(([key]) => unsavedUnpaid.delete(key));
     }
   }
 
@@ -155,8 +172,9 @@ export class AccountingTracker implements RelayerComponent {
   private async poll(): Promise<void> {
     const { log } = this.deps;
     try {
-      const ledger = this.ledger ?? (await this.open());
+      const ledger = (this.ledger ??= this.deps.sent.getLedger() ?? (await this.open()));
       await this.deps.sent.flush();
+      await this.saveUnpaid();
       await this.readFinalBlocks(ledger);
       this.isCurrent = true;
       this.isFailing = false;
@@ -172,11 +190,14 @@ export class AccountingTracker implements RelayerComponent {
 
   private async open(): Promise<AccountingLedger> {
     const { sent, openDatabase } = this.deps;
-    this.database ??= await openDatabase();
-    const ledger = new AccountingLedger(this.database, computeRelayDomain(this.deployment!).toString());
-    await ledger.load();
-    await sent.attach(ledger);
-    this.ledger = ledger;
+    const ledger = new AccountingLedger(await openDatabase(), computeRelayDomain(this.deployment!).toString());
+    try {
+      await ledger.load();
+    } catch (err) {
+      await ledger.close();
+      throw err;
+    }
+    sent.attach(ledger);
     return ledger;
   }
 
@@ -193,13 +214,19 @@ export class AccountingTracker implements RelayerComponent {
       await ledger.advance({ cursor: last, completeSince: timestamp, blocks: [], nonces, reviewedUnpaid: [] });
       return;
     }
-    if (last.number <= previous.cursor.number) {
+    if (last.number < previous.cursor.number) {
+      throw new Error(`The last final L1 block is ${last.number}, before block ${previous.cursor.number}`);
+    }
+    if (last.number === previous.cursor.number) {
       return;
     }
 
     const { missingSince, stopping } = this;
     const pass = new AccountingPass(this.deps, ledger, previous.cursor, last, missingSince, stopping.signal);
     const { gaps, ...update } = await pass.read();
+    if (!(await this.isInL1(last))) {
+      throw new Error(`L1 does not have block ${last.hash} any more`);
+    }
     const isMissing = gaps.length > 0 || hasOtherProvers;
     await ledger.advance({
       ...update,
@@ -240,6 +267,7 @@ export class AccountingTracker implements RelayerComponent {
 /** Reads what the final blocks after one, until another, have of the operator. */
 class AccountingPass {
   private readonly blocks = new Map<number, AccountedBlock>();
+  private readonly blockIds = new Map<bigint, AccountedBlockId>();
   private readonly prices = new Map<Hex, Promise<bigint | undefined>>();
   private readonly gaps: Gap[] = [];
   /** Something that L1 did not have, and that it could still have later. */
@@ -282,30 +310,54 @@ class AccountingPass {
   }
 
   private async readEventsBetween(fromBlock: bigint, toBlock: bigint, payees: Hex[], provers: Hex[]): Promise<void> {
-    const { client, vault } = this.deps;
-    const filter = { address: vault.toString(), abi: RELAY_VAULT_ABI, fromBlock, toBlock, strict: true } as const;
+    const { client, vault, proverIds, ownProverId } = this.deps;
+    const filter = { address: vault.toString(), abi: RELAY_VAULT_ABI, strict: true } as const;
+    const beneficiary = unique([...payees, ...provers]);
+    const getEvents = async <T extends { blockHash: Hex; transactionHash: Hex; logIndex: number }>(
+      fetch: (range: { fromBlock: bigint; toBlock: bigint }) => Promise<T[]>,
+    ) => {
+      const events = await fetchLogsBisectingRange(fromBlock, toBlock, (fromBlock, toBlock) =>
+        fetch({ fromBlock, toBlock }),
+      );
+      return uniqueBy(events, event => `${event.blockHash}:${event.transactionHash}:${event.logIndex}`);
+    };
     const [settled, tips, collected] = await Promise.all([
-      client.getContractEvents({ ...filter, eventName: 'RequestSettled', args: { payee: payees } }),
+      getEvents(range =>
+        client.getContractEvents({ ...filter, ...range, eventName: 'RequestSettled', args: { payee: payees } }),
+      ),
       // An empty list would match all of them.
       provers.length > 0
-        ? client.getContractEvents({ ...filter, eventName: 'LatencyTipAccrued', args: { prover: provers } })
+        ? getEvents(range =>
+            client.getContractEvents({
+              ...filter,
+              ...range,
+              eventName: 'LatencyTipAccrued',
+              args: { prover: provers },
+            }),
+          )
         : [],
-      client.getContractEvents({
-        ...filter,
-        eventName: 'Collected',
-        args: { beneficiary: uniqueAddresses([...payees, ...provers].map(EthAddress.fromString)) },
-      }),
+      getEvents(range =>
+        client.getContractEvents({ ...filter, ...range, eventName: 'Collected', args: { beneficiary } }),
+      ),
     ]);
     for (const { args, blockNumber, blockHash } of settled) {
-      const block = await this.getBlock(blockNumber);
+      const block = await this.getBlockOfEvent(blockNumber, blockHash);
       await this.addEarned(block, blockHash, 'gas_reimbursement', args.gasPayment);
       await this.addEarned(block, blockHash, 'execution_tip', args.netRelayTip);
     }
     for (const { args, blockNumber, blockHash } of tips) {
-      await this.addEarned(await this.getBlock(blockNumber), blockHash, 'latency_tip', args.netTip);
+      await this.addEarned(await this.getBlockOfEvent(blockNumber, blockHash), blockHash, 'latency_tip', args.netTip);
+    }
+    const formerProvers = tips
+      .map(({ args }) => EthAddress.fromString(args.prover))
+      .filter(prover => ![...proverIds, ...compactArray([ownProverId])].some(id => id.equals(prover)));
+    for (const prover of uniqueAddresses(formerProvers)) {
+      this.addGap(`it does not know what the proofs of ${prover} cost, which it was set to collect for before`, {
+        prover,
+      });
     }
     for (const { args, blockNumber, blockHash } of collected) {
-      const block = await this.getBlock(blockNumber);
+      const block = await this.getBlockOfEvent(blockNumber, blockHash);
       const { aztec, wei } = block.collected;
       block.collected = { aztec: aztec + args.amount, wei: wei + (await this.toWei(args.amount, block, blockHash)) };
     }
@@ -344,16 +396,7 @@ class AccountingPass {
     for (const sender of accounts) {
       const count = await getTransactionCount(client, sender, this.to);
       const start = known.get(sender.toString()) ?? (await this.getFirstNonce(sender, count));
-      for (let nonce = start; nonce < count; nonce++) {
-        this.signal.throwIfAborted();
-        if (!(await this.readTransaction({ sender, nonce }))) {
-          this.addGap(
-            `it does not know what the transaction of ${sender} with nonce ${nonce} was for, or what it cost. ` +
-              'Something else may use the account',
-            { account: sender, nonce },
-          );
-        }
-      }
+      await this.readNonces(sender, start, count);
       next.push({ sender, nonce: count });
       known.delete(sender.toString());
     }
@@ -366,15 +409,27 @@ class AccountingPass {
 
   /** Follows an account that the node does not use any more while something that it signed can still be mined. */
   private async readFormerAccount({ sender, nonce }: AccountNonce): Promise<AccountNonce | undefined> {
-    const count = await getTransactionCount(this.deps.client, sender, this.to);
-    let next = nonce;
-    // What comes after the transactions of this node is of whoever has the account now.
-    while (next < count && (await this.readTransaction({ sender, nonce: next }))) {
-      next++;
+    const lastSent = await this.ledger.getLastSentNonce(sender);
+    if (lastSent === undefined || lastSent < nonce) {
+      return undefined;
     }
-    return next === count && (await this.ledger.hasSentFrom({ sender, nonce: next }))
-      ? { sender, nonce: next }
-      : undefined;
+    const count = await getTransactionCount(this.deps.client, sender, this.to);
+    // What comes after the transactions of this node is of whoever has the account now.
+    await this.readNonces(sender, nonce, Math.min(count, lastSent + 1));
+    return count <= lastSent ? { sender, nonce: count } : undefined;
+  }
+
+  private async readNonces(sender: EthAddress, start: number, end: number): Promise<void> {
+    for (let nonce = start; nonce < end; nonce++) {
+      this.signal.throwIfAborted();
+      if (!(await this.readTransaction({ sender, nonce }))) {
+        this.addGap(
+          `it does not know what the transaction of ${sender} with nonce ${nonce} was for, or what it cost. ` +
+            'Something else may use the account',
+          { account: sender, nonce },
+        );
+      }
+    }
   }
 
   /** Returns from which nonce to follow an account that the accounting does not have yet. */
@@ -396,7 +451,10 @@ class AccountingPass {
     const found = await this.tryRead(`transaction:${key.sender}:${key.nonce}`, async () => {
       for (const transaction of sent) {
         try {
-          return { transaction, receipt: await client.getTransactionReceipt({ hash: transaction.hash }) };
+          const receipt = await client.getTransactionReceipt({ hash: transaction.hash });
+          if (await this.isInRange(receipt)) {
+            return { transaction, receipt };
+          }
         } catch (err) {
           if (!getErrorCause(err, TransactionReceiptNotFoundError)) {
             throw err;
@@ -421,16 +479,25 @@ class AccountingPass {
     const used = candidates.filter(isUsed);
     if (used.length > 0) {
       const unpaid: UnpaidExecution[] = [];
-      const review = ({ transactions }: AccountedBlock) =>
-        unpaid.push(
-          ...transactions
-            .filter(transaction => used.some(candidate => isSameNonce(candidate, transaction)))
-            .filter(({ type, status }) => type === 'execution' && status === 'success')
-            .map(({ sender, nonce, cost }) => ({ sender, nonce, cost })),
-        );
+      let left = used;
+      const review = ({ transactions }: AccountedBlock) => {
+        const found = transactions.filter(transaction => left.some(candidate => isSameNonce(candidate, transaction)));
+        left = left.filter(candidate => !found.some(transaction => isSameNonce(candidate, transaction)));
+        for (const { sender, nonce, type, status, cost } of found) {
+          if (type === 'execution' && status === 'success') {
+            unpaid.push({ sender, nonce, cost });
+          }
+        }
+      };
       [...this.blocks.values()].forEach(review);
-      for await (const block of this.ledger.getBlocksInReverse()) {
-        review(block);
+      if (left.length > 0) {
+        for await (const block of this.ledger.getBlocksInReverse()) {
+          this.signal.throwIfAborted();
+          review(block);
+          if (left.length === 0) {
+            break;
+          }
+        }
       }
       if (unpaid.length > 0) {
         (await this.getBlock(BigInt(this.to.number))).unpaid = unpaid;
@@ -439,18 +506,47 @@ class AccountingPass {
     return used;
   }
 
-  private async getBlock(number: bigint): Promise<AccountedBlock> {
-    const known = this.blocks.get(Number(number));
-    if (known) {
-      return known;
+  /** @throws If the event is of a block that L1 does not have, as if the RPC mixed two chains. */
+  private async getBlockOfEvent(blockNumber: bigint, blockHash: Hex): Promise<AccountedBlock> {
+    if (!(await this.isInRange({ blockNumber, blockHash }))) {
+      throw new Error(
+        `The L1 RPC returned an event of block ${blockHash}, which is not the final block ${blockNumber}`,
+      );
     }
-    const id =
-      Number(number) === this.to.number
-        ? this.to
-        : toBlockId(await this.deps.client.getBlock({ blockNumber: number, includeTransactions: false }));
-    const block = { ...id, earned: {}, collected: { aztec: 0n, wei: 0n }, transactions: [], unpaid: [] };
+    return this.getBlock(blockNumber);
+  }
+
+  /** Whether a block is one of the final ones that the pass reads. */
+  private async isInRange({ blockNumber, blockHash }: { blockNumber: bigint; blockHash: Hex }): Promise<boolean> {
+    return (
+      blockNumber > this.from.number &&
+      blockNumber <= this.to.number &&
+      (await this.getBlockId(blockNumber)).hash === blockHash
+    );
+  }
+
+  private async getBlock(number: bigint): Promise<AccountedBlock> {
+    const id = await this.getBlockId(number);
+    const block = this.blocks.get(id.number) ?? {
+      ...id,
+      earned: {},
+      collected: { aztec: 0n, wei: 0n },
+      transactions: [],
+      unpaid: [],
+    };
     this.blocks.set(id.number, block);
     return block;
+  }
+
+  private async getBlockId(number: bigint): Promise<AccountedBlockId> {
+    if (number === BigInt(this.to.number)) {
+      return this.to;
+    }
+    const id =
+      this.blockIds.get(number) ??
+      toBlockId(await this.deps.client.getBlock({ blockNumber: number, includeTransactions: false }));
+    this.blockIds.set(number, id);
+    return id;
   }
 
   /**

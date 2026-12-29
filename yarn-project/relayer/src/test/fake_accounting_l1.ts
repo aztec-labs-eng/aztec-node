@@ -1,4 +1,5 @@
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { times } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import {
@@ -34,8 +35,16 @@ export class FakeAccountingL1 {
   public isDown = false;
   /** Transactions whose receipts the RPC does not have. */
   public readonly forgottenReceipts = new Set<Hex>();
+  /** Transactions whose receipts, and blocks whose events, the RPC takes from another chain. */
+  public readonly orphans = new Set<Hex>();
   /** First block with state in the RPC. */
   public firstBlockWithState = 0;
+  /** How many of the last final blocks the RPC does not know to be final. */
+  public finalityLag = 0;
+  /** Most blocks whose events the RPC returns at once. */
+  public maxBlocksPerQuery = Infinity;
+  /** How many times the RPC returns each event. */
+  public copiesOfEvents = 1;
 
   private readonly blocks: FakeBlock[] = [];
   private hashCount = 0;
@@ -120,7 +129,9 @@ export class FakeAccountingL1 {
   private handle(method: string, params: any[]): unknown {
     switch (method) {
       case 'eth_getBlockByNumber':
-        return this.formatBlock(params[0] === 'finalized' ? this.last : this.blocks[Number(params[0])]);
+        return this.formatBlock(
+          params[0] === 'finalized' ? this.blocks.at(-1 - this.finalityLag)! : this.blocks[Number(params[0])],
+        );
       case 'eth_getTransactionCount':
         return numberToHex(this.countTransactions(params[0], this.getBlockWithState(Number(params[1])).number));
       case 'eth_getTransactionReceipt':
@@ -166,7 +177,7 @@ export class FakeAccountingL1 {
     return {
       transactionHash: hash,
       transactionIndex: '0x0',
-      blockHash: block.hash,
+      blockHash: this.orphans.has(hash) ? numberToHex(0xdead, { size: 32 }) : block.hash,
       blockNumber: numberToHex(block.number),
       from: sender.toString(),
       to: zeroAddress,
@@ -184,20 +195,24 @@ export class FakeAccountingL1 {
   private getLogs({ address, topics, fromBlock, toBlock }: Record<string, any>) {
     const matches = (topic: Hex, wanted: Hex | Hex[] | null | undefined) =>
       !wanted || [wanted].flat().some(value => value.toLowerCase() === topic.toLowerCase());
-    return this.blocks.slice(Number(fromBlock), Number(toBlock) + 1).flatMap(({ number, hash, logs }) =>
+    if (Number(toBlock) - Number(fromBlock) >= this.maxBlocksPerQuery) {
+      throw new Error('query exceeds max block range');
+    }
+    const found = this.blocks.slice(Number(fromBlock), Number(toBlock) + 1).flatMap(({ number, hash, logs }) =>
       logs
-        .filter(
-          log => log.address === address.toLowerCase() && log.topics.every((topic, i) => matches(topic, topics[i])),
-        )
         .map((log, i) => ({
           ...log,
           blockNumber: numberToHex(number),
-          blockHash: hash,
+          blockHash: this.orphans.has(hash) ? numberToHex(0xdead, { size: 32 }) : hash,
           transactionHash: zeroHash,
           transactionIndex: '0x0',
           logIndex: numberToHex(i),
           removed: false,
-        })),
+        }))
+        .filter(
+          log => log.address === address.toLowerCase() && log.topics.every((topic, i) => matches(topic, topics[i])),
+        ),
     );
+    return times(this.copiesOfEvents, () => found).flat();
   }
 }

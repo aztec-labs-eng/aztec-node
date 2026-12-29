@@ -223,9 +223,9 @@ describe('AccountingLedger', () => {
     const sent = await (await open()).getSent(first);
     expect(sent).toHaveLength(3);
     expect(sent).toEqual(expect.arrayContaining([first, replacement, cancellation]));
-    expect(await ledger.hasSentFrom({ sender: account, nonce: 10 })).toBe(true);
-    expect(await ledger.hasSentFrom({ sender: account, nonce: 11 })).toBe(false);
-    expect(await ledger.hasSentFrom({ sender: otherAccount, nonce: 2 })).toBe(false);
+    expect(await ledger.getLastSentNonce(account)).toBe(10);
+    expect(await ledger.getLastSentNonce(otherAccount)).toBe(1);
+    expect(await ledger.getLastSentNonce(EthAddress.fromNumber(0xcc))).toBeUndefined();
   });
 
   it('forgets the transactions with a nonce when its block leaves the longest window', async () => {
@@ -253,7 +253,8 @@ describe('AccountingLedger', () => {
     expect(await ledger.getUnpaidCandidates()).toEqual(expect.arrayContaining([execution, paid]));
 
     await advance(1, { blocks: [makeBlock(1, { unpaid: [unpaid] })], reviewedUnpaid: [execution, paid] });
-    await ledger.addUnpaid([execution]);
+    // Neither the one that a block has nor the one that turned out to be something else is looked at again.
+    await ledger.addUnpaid([execution, paid]);
     expect(await ledger.getUnpaidCandidates()).toEqual([]);
     expect(ledger.getTotals('7d').unpaid).toEqual({ count: 1, cost: 8n });
     await expectSameAfterRestart();

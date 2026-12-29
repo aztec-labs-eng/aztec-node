@@ -204,6 +204,10 @@ export async function createAztecNodeService(
   // Track started resources so we can clean up on partial failure during node creation. Each L1 RPC grader goes in as
   // soon as its transport starts it, so a failure building the next one does not leave it running.
   const started: { stop?(): Promise<void> | void }[] = [];
+  if (sentTransactions) {
+    // The first one is the last to stop, after everything that sends transactions.
+    started.push(sentTransactions);
+  }
   const l1RpcGraders: { stop(): Promise<void> }[] = [];
   const makeL1Client = (urls: string[], graderName: string): ViemPublicClient => {
     const transport = makeL1HttpTransport(urls, {
@@ -840,6 +844,7 @@ export async function createAztecNodeService(
       sequencer,
       proverNode,
       relayer,
+      sentTransactions,
       slasherClient,
       validatorsSentinel,
       stopStartedWatchers,

@@ -113,7 +113,8 @@ export type RelayerDeps = {
   openTxStore?: () => Promise<IL1TxStore>;
   /**
    * What the other roles of the node send, for the accounting. If they send from its accounts and it is not told, the
-   * accounting is not complete. Not used if the settings turn the accounting off.
+   * accounting is not complete. Whoever gives it has to stop it, after those roles. Not used if the settings turn the
+   * accounting off.
    */
   sentTransactions?: SentTransactions;
 };
@@ -236,7 +237,7 @@ export function createRelayer(
     getL1View: block => new L1BlockView(l1Client, contracts.outbox, block),
     getFinalL1View: () => L1BlockView.finalized(l1Client, contracts.outbox),
     isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
-    onUnpayable: executions => accounting?.addUnpaid(executions) ?? Promise.resolve(),
+    onUnpayable: executions => accounting?.addUnpaid(executions),
     metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
     dateProvider,
     log: log.createChild('in-flight-tracker'),
@@ -443,10 +444,12 @@ export function createRelayer(
 
   // Stopped in reverse, so that each one stops before what it uses.
   const components: RelayerComponent[] = [
+    ...(sentTransactions && !deps.sentTransactions ? [toComponent(sentTransactions)] : []),
     requestTracker,
-    ...compactArray([accounting]),
     publisherPool,
     ...compactArray([identity]),
+    // After the journal has said which transactions there are.
+    ...compactArray([accounting]),
     inFlight,
     follower,
     ...compactArray([execution?.pending, execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
@@ -483,6 +486,11 @@ export function createRelayer(
     dateProvider,
     log,
   });
+}
+
+/** Returns the transactions as a part of the relayer that starts with nothing to do, for one without other roles. */
+function toComponent(sentTransactions: SentTransactions): RelayerComponent {
+  return { name: 'sent-transactions', start: () => Promise.resolve(), stop: () => sentTransactions.stop() };
 }
 
 /** Creates what screens the executions and the settlements, with the list and the service that the operator chose. */

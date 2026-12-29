@@ -607,7 +607,8 @@ export class TestOperator {
         : undefined;
     const execute = [pending, worker, earlyLookups, exitPlanner];
     const settle = [settlementWorker, partialProofs];
-    const components = compactArray([tracker, accounting, pool, inFlight, follower, ...execute, ...settle]);
+    const sent = { name: 'sent', start: () => Promise.resolve(), stop: () => sentTransactions.stop() };
+    const components = compactArray([sent, tracker, pool, accounting, inFlight, follower, ...execute, ...settle]);
     return {
       tracker,
       pool,

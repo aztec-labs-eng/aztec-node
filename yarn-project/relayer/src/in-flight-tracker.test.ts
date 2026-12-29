@@ -169,7 +169,6 @@ describe('InFlightTracker', () => {
       isSigning: id => signing.has(id.toString()),
       onUnpayable: executions => {
         executions.forEach(({ nonce }) => unpayable.add(nonce));
-        return Promise.resolve();
       },
       metrics: {
         recordBlocked: () => inFlightMetrics.recordBlocked(),
