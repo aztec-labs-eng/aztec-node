@@ -65,7 +65,10 @@ export async function createProverNode(
     ProverClientUserConfig &
     ProverPublisherConfig &
     ProverTxSenderConfig & {
-      /** Relay vault that the node is configured with, if any. Proofs are recorded there, also without a relayer. */
+      /**
+       * Relay vault of the node, if any: that of its relayer, or the one that the operator set. Proofs are recorded
+       * there, also without a relayer. The zero address is none.
+       */
       relayerVaultAddress?: EthAddress;
     },
   deps: ProverNodeDeps,
@@ -132,7 +135,7 @@ export async function createProverNode(
       rollupContract,
       proofSubmissionTarget: config.proofSubmissionTargetAddress,
       relayProofForwarder: config.relayProofForwarderAddress,
-      relayVault: config.relayerVaultAddress,
+      relayVault: config.relayerVaultAddress?.isZero() ? undefined : config.relayerVaultAddress,
       publisherManager: new PublisherManager(l1TxUtils, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
         funder: funderL1TxUtils,

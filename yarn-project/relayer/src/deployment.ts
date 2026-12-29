@@ -10,6 +10,7 @@ import {
   readVaultBindings,
 } from '@aztec-labs/relay-deployment';
 import { RELAY_DEPLOYMENTS, type RelayDeployment, type RelayManifest } from '@aztec-labs/relay-lib';
+import type { RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
 
 /** The deployment that a node works with, which the vault of its relayer has to belong to. */
 export type NodeDeployment = { l1ChainId: number; rollupVersion: number } & Pick<
@@ -17,15 +18,21 @@ export type NodeDeployment = { l1ChainId: number; rollupVersion: number } & Pick
   'rollupAddress' | 'inboxAddress' | 'outboxAddress' | 'feeJuiceAddress' | 'governanceAddress'
 >;
 
-/** The configured vault cannot be used with this node, and the operator has to act. */
+/** The vault cannot be used with this node, and the operator has to act. */
 export class RelayVaultMismatchError extends Error {
   constructor(
     message: string,
+    { source }: RelayerVault,
     /** Whether the same address may pass a later check, such as when the vault is not deployed yet. */
     public readonly canRecover: boolean,
     options?: ErrorOptions,
   ) {
-    super(`${message} Check RELAYER_VAULT_ADDRESS.`, options);
+    super(
+      source === 'default'
+        ? `${message} It is the default of this release. Set RELAYER_VAULT_ADDRESS to use another one.`
+        : `${message} Check RELAYER_VAULT_ADDRESS.`,
+      options,
+    );
     this.name = 'RelayVaultMismatchError';
   }
 }
@@ -33,23 +40,23 @@ export class RelayVaultMismatchError extends Error {
 /**
  * Checks that the vault belongs to the deployment of the node, and reads its ledger. Only warns if the vault has another
  * governance, or if other vaults are known for the same rollup.
- * @param knownDeployments - Where to look for other vaults. They are never used instead of the configured one.
+ * @param knownDeployments - Where to look for other vaults. They are never used instead of the given one.
  * @throws RelayVaultMismatchError if it does not. Any other error means that L1 could not be read.
  */
 export async function verifyRelayVault(
   client: ViemPublicClient,
-  vaultAddress: EthAddress,
+  vault: RelayerVault,
   node: NodeDeployment,
   log: Logger,
   knownDeployments: readonly RelayManifest[] = RELAY_DEPLOYMENTS,
 ): Promise<RelayDeployment> {
-  const address = vaultAddress.toString();
+  const address = vault.address.toString();
   const code = await client.getCode({ address });
   if (!code || code === '0x') {
-    throw new RelayVaultMismatchError(`There is no contract at ${address} on L1 chain ${node.l1ChainId}.`, true);
+    throw new RelayVaultMismatchError(`There is no contract at ${address} on L1 chain ${node.l1ChainId}.`, vault, true);
   }
 
-  const bindings = await readBindings(client, vaultAddress);
+  const bindings = await readBindings(client, vault);
   const mismatches = findBindingMismatches(bindings, {
     rollup: node.rollupAddress.toString(),
     version: BigInt(node.rollupVersion),
@@ -61,6 +68,7 @@ export async function verifyRelayVault(
     const details = mismatches.map(({ name, actual, expected }) => `its ${name} is ${actual} and not ${expected}`);
     throw new RelayVaultMismatchError(
       `The vault at ${address} is for another deployment than this node's: ${details.join(', ')}.`,
+      vault,
       false,
     );
   }
@@ -69,6 +77,7 @@ export async function verifyRelayVault(
   if (!ledger) {
     throw new RelayVaultMismatchError(
       `The vault at ${address} has ${bindings.ledger} as its ledger, which is not an L2 address.`,
+      vault,
       false,
     );
   }
@@ -83,11 +92,11 @@ export async function verifyRelayVault(
   }
 
   const others = knownDeployments.filter(
-    ({ l1ChainId, rollup, rollupVersion, vault }) =>
+    ({ l1ChainId, rollup, rollupVersion, vault: other }) =>
       l1ChainId === node.l1ChainId &&
       rollup.equals(node.rollupAddress) &&
       rollupVersion === node.rollupVersion &&
-      !vault.equals(vaultAddress),
+      !other.equals(vault.address),
   );
   if (others.length > 0) {
     const vaults = others.map(({ vault, release }) => `${vault} of release ${release}`).join(', ');
@@ -97,17 +106,16 @@ export async function verifyRelayVault(
     );
   }
 
-  return { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault: vaultAddress };
+  return { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault: vault.address };
 }
 
-async function readBindings(client: ViemPublicClient, vaultAddress: EthAddress): Promise<VaultBindings> {
+async function readBindings(client: ViemPublicClient, vault: RelayerVault): Promise<VaultBindings> {
   try {
-    return await readVaultBindings(client, vaultAddress);
+    return await readVaultBindings(client, vault.address);
   } catch (err) {
     if (isWrongContractError(err)) {
-      throw new RelayVaultMismatchError(`The contract at ${vaultAddress} does not answer like a relay vault.`, true, {
-        cause: err,
-      });
+      const message = `The contract at ${vault.address} does not answer like a relay vault.`;
+      throw new RelayVaultMismatchError(message, vault, true, { cause: err });
     }
     throw err;
   }

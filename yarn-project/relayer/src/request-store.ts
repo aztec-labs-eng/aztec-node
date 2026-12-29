@@ -5,6 +5,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { type ZodFor, schemas } from '@aztec-labs/foundation/schemas';
 import { serializeToBuffer } from '@aztec-labs/foundation/serialize';
 import type { AztecAsyncKVStore, AztecAsyncMap, AztecAsyncSingleton, StoreSize } from '@aztec-labs/kv-store';
 import { L2TipsKVStore } from '@aztec-labs/kv-store/stores';
@@ -15,6 +16,7 @@ import {
   decodeRequestPayload,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type {
   BlockHash,
   L2Block,
@@ -25,6 +27,7 @@ import type {
 import type { CollectionRun } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { Buffer } from 'buffer';
+import { z } from 'zod';
 
 import {
   type IncludedRelayRequest,
@@ -59,6 +62,24 @@ export type RelayRequestLimits = {
   maxRequests: number;
   maxPayloadBytes: number;
 };
+
+/** What the store has for another deployment, which the relayer worked with before. */
+export type LeftDeployment = {
+  deployment: RelayDeployment;
+  /** Requests that the relayer had to settle, or whose latency tips it had won or could win. */
+  requests: number;
+  /** L2 blocks with latency tips that it had won or could win, and that the store had no room for. */
+  blocks: number;
+  /** Whether the vault had something for one of its addresses. */
+  hasBalance: boolean;
+};
+
+const RelayDeploymentSchema: ZodFor<RelayDeployment> = z.object({
+  l1ChainId: z.number(),
+  rollupVersion: z.number(),
+  ledger: AztecAddress.schema,
+  vault: schemas.EthAddress,
+});
 
 /** What a transaction says about the execution of a request. */
 export type CapturedPayload = MissingPayload | { status: 'available'; /** As in the debit call. */ fields: Fr[] };
@@ -199,10 +220,13 @@ export function getRelayRequestLimits({
  * - If what it cannot drop is enough to fill it, `isFull` says so, and there is no room for other optional work.
  */
 export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
+  private readonly domain: string;
   private readonly limits: RelayRequestLimits;
   private readonly onChange: (changes: RelayRequestChanges) => void;
   private readonly log: Logger;
 
+  /** All the deployments that the database has something for. */
+  private readonly deployments: AztecAsyncMap<string, string>; // key: domain, value: RelayDeployment as JSON
   private readonly tips: L2TipsKVStore;
   private readonly requests: AztecAsyncMap<string, string>; // key: request ID, value: StoredRelayRequest as JSON
   private readonly payloads: AztecAsyncMap<string, Uint8Array>; // key: request ID, value: fields of the payload
@@ -232,7 +256,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   constructor(
     private readonly store: AztecAsyncKVStore,
-    options: RelayRequestStoreOptions,
+    private readonly options: RelayRequestStoreOptions,
   ) {
     this.limits = options.limits;
     this.onChange = options.onChange ?? (() => {});
@@ -240,11 +264,13 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
     // Each deployment has its own requests and its own position in the chain.
     const domain = computeRelayDomain(options.deployment).toString();
+    this.domain = domain;
     const openIndex = (name: string, getRank: RequestIndex['getRank']): RequestIndex => ({
       map: store.openMap(`${domain}_${name}`),
       getRank,
     });
 
+    this.deployments = store.openMap('deployments');
     this.tips = new L2TipsKVStore(store, domain, options.initialBlockHash);
     this.requests = store.openMap(`${domain}_requests`);
     this.payloads = store.openMap(`${domain}_payloads`);
@@ -278,12 +304,40 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   /** Has to be called before anything else, for `isFull` to know what is there. */
   public async load(): Promise<void> {
+    await this.deployments.set(this.domain, jsonStringify(this.options.deployment));
     this.lastTotals = await this.getTotals();
     // Nothing says which ones were marked before a restart.
     for (const proof of await this.getCommittedProofs()) {
       this.unmarkedProofs.set(getProofKey(proof), proof);
     }
     await this.markTips();
+  }
+
+  /**
+   * Returns the other deployments whose vaults may still owe something to the relayer, as of when it last worked with
+   * each. Nothing here changes what the database has for them.
+   */
+  public async findLeftDeployments(): Promise<LeftDeployment[]> {
+    const left: LeftDeployment[] = [];
+    for (const [domain, value] of await toArray(this.deployments.entriesAsync())) {
+      if (domain === this.domain) {
+        continue;
+      }
+      const deployment = jsonParseWithSchema(value, RelayDeploymentSchema);
+      const owed = await new RelayRequestStore(this.store, { ...this.options, deployment }).getOwed();
+      if (owed.requests > 0 || owed.blocks > 0 || owed.hasBalance) {
+        left.push({ deployment, ...owed });
+      }
+    }
+    return left;
+  }
+
+  private async getOwed(): Promise<Omit<LeftDeployment, 'deployment'>> {
+    const { retainedRequests: requests } = await this.getTotals();
+    const { available, missing } = await this.countDeferredBlocks();
+    const undecided = (await this.getIncompleteBlocks()).filter(({ committedProver }) => committedProver !== undefined);
+    const balances = await toArray(this.collectibleSince.keysAsync({ limit: 1 }));
+    return { requests, blocks: available + missing + undecided.length, hasBalance: balances.length > 0 };
   }
 
   /** Whether the requests that cannot be dropped leave no room for other optional work, as of the last change. */

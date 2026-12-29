@@ -1224,6 +1224,99 @@ describe('RelayRequestStore', () => {
     await expect(store.getCollectibleSince(payee)).resolves.toBeUndefined();
   });
 
+  describe('with another deployment', () => {
+    const next = { ...deployment, vault: EthAddress.fromNumber(4) };
+    const prover = EthAddress.random();
+    const proof = { prover, fromCheckpoint: CheckpointNumber(1), toCheckpoint: CheckpointNumber(3) };
+
+    /** Opens the database as a relayer that starts with a deployment. */
+    const start = async (deployment: RelayDeployment) => {
+      await open();
+      await makeStore({ deployment }).load();
+    };
+
+    beforeEach(() => start(deployment));
+
+    it('says how many requests the other vault still has to settle', async () => {
+      const requests = times(3, () => makeRequest());
+      await addBlock(1, requests);
+      await store.retain(requests[0].id);
+      await store.retain(requests[1].id);
+      await expect(store.findLeftDeployments()).resolves.toEqual([]);
+
+      await start(next);
+      const left = [{ deployment, requests: 2, blocks: 0, hasBalance: false }];
+      await expect(store.findLeftDeployments()).resolves.toEqual(left);
+      // It says so until somebody goes back for them, and nothing is lost meanwhile.
+      await start(next);
+      await expect(store.findLeftDeployments()).resolves.toEqual(left);
+
+      await start(deployment);
+      await expect(store.findLeftDeployments()).resolves.toEqual([]);
+      await store.forget([requests[0].id, requests[1].id]);
+      await start(next);
+      await expect(store.findLeftDeployments()).resolves.toEqual([]);
+    });
+
+    it('says whether the other vault still has a balance to collect', async () => {
+      await store.setCollectibleSince(EthAddress.random(), 5n);
+      await start(next);
+      const left = [{ deployment, requests: 0, blocks: 0, hasBalance: true }];
+      await expect(store.findLeftDeployments()).resolves.toEqual(left);
+    });
+
+    it('says how many latency tips the operator won or can win there, also without any execution', async () => {
+      await addBlock(1, [makeProofOnly({ latencyTip: 1n }), makeProofOnly({ latencyTip: 0n })]);
+      await store.commitToProof(proof);
+      await store.markTips();
+      await start(next);
+      const left = [{ deployment, requests: 1, blocks: 0, hasBalance: false }];
+      await expect(store.findLeftDeployments()).resolves.toEqual(left);
+    });
+
+    it('says how many blocks have tips that it had no room for, whether they are decided or not', async () => {
+      const limits = { maxRequests: 2, maxPayloadBytes: 1_000_000 };
+      makeStore({ limits });
+      await store.commitToProof(proof);
+      const tips = times(3, () => times(3, () => makeProofOnly({ latencyTip: 1n })));
+      const [block] = await timesAsync(3, i => addBlock(i + 1, tips[i]));
+      const getLeft = async () => {
+        await start(next);
+        const left = await store.findLeftDeployments();
+        await start(deployment);
+        makeStore({ limits });
+        return left;
+      };
+      const forgetAll = async () => store.forget(await getIds('all'));
+      await forgetAll();
+      const left = [{ deployment, requests: 0, blocks: 3, hasBalance: false }];
+      await expect(getLeft()).resolves.toEqual(left);
+
+      await store.completeBlock(block, tips[0], prover);
+      await store.setMissingBlock({ blockNumber: BlockNumber(2), checkpoint: CheckpointNumber(2) }, prover);
+      await forgetAll();
+      await expect(store.countDeferredBlocks()).resolves.toEqual({ available: 1, missing: 1 });
+      await expect(getLeft()).resolves.toEqual(left);
+    });
+
+    it('says nothing of a block with tips that no proof of the operator has', async () => {
+      makeStore({ limits: { maxRequests: 1, maxPayloadBytes: 1_000_000 } });
+      await addBlock(
+        1,
+        times(3, () => makeProofOnly({ latencyTip: 1n })),
+      );
+      await expect(store.getIncompleteBlocks()).resolves.toHaveLength(1);
+      await start(next);
+      await expect(store.findLeftDeployments()).resolves.toEqual([]);
+    });
+
+    it('says nothing of requests that nobody executed', async () => {
+      await addBlock(1, [makeRequest()]);
+      await start(next);
+      await expect(store.findLeftDeployments()).resolves.toEqual([]);
+    });
+  });
+
   it('keeps the requests of each deployment apart', async () => {
     const request = makeRequest();
     await addBlock(1, [request]);

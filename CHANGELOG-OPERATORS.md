@@ -47,6 +47,18 @@ The cause can be the permissions, the disk, a bad record, or a directory that an
 
 **Migration**: none, if the user of the node can read and write `DATA_DIRECTORY`.
 
+### A relayer uses the default relay vault of its release if `RELAYER_VAULT_ADDRESS` is not set
+
+A release can now name the relay vault that relayers use on a rollup. If it has one for the exact L1 chain, rollup address and rollup version of the node, a relayer works with it without `RELAYER_VAULT_ADDRESS`, and a prover in the same node records its proofs there. **This release does not have any default yet**, so a relayer still needs the setting, and the node says so when it starts without it. `RELAYER_VAULT_ADDRESS` always wins, also with a vault that the release does not know.
+
+- **Only a relayer has a default.** It does not turn on the relayer, and a prover node without one only records its proofs in the vault that you set.
+- **An empty `RELAYER_VAULT_ADDRESS` is now an error with a relayer**, and never the default. Without a relayer it still counts as unset.
+- **Another release can have another default.** After the update, a relayer without the setting then works with the new vault, and no longer settles or collects what the old one owes it. Its records stay on disk, and it logs a warning with both addresses each time that it starts, if the old vault may still owe it something. To not change vaults with an update, set `RELAYER_VAULT_ADDRESS` to the one that you use. To go back for what is left, set it to the old one until `aztec.relayer.settlement.is_done` has been 1 for an hour.
+- The log says which vault the relayer works with and where it comes from. So does the new `vault` field of `relayer_getStatus`, with its `address` and its `source`, which is `setting` or `default`. The other fields do not change.
+- In the `aztec-prover-stack` chart, `relayer.vaultAddress` is optional with the relayer on, and so is `vault_address` in `PROVER_RELAYER`. The chart rejects an empty string.
+
+**Migration**: none if `RELAYER_VAULT_ADDRESS` has an address. If it is an empty string in a node with a relayer, set it or remove it.
+
 ### `RELAYER_ALLOWED_HTTP_HOSTS` limits the servers of apps that a relayer sends requests to
 
 With `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, a relayer sends HTTPS requests to URLs that apps and L1 contracts choose. An operator can now list the hosts that those requests can go to. Another host does not even get a DNS query. Without the list, all the hosts on the public Internet are allowed, as before.
@@ -225,7 +237,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | Environment variable | CLI flag | Value |
 |---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | Whether to run the relayer. Defaults to `false`. |
-| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required: the node never picks one, and warns if it knows others for its rollup. Check it first with `aztec relay-contracts verify`. |
+| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required, unless the release has [a default](#a-relayer-uses-the-default-relay-vault-of-its-release-if-relayer_vault_address-is-not-set) for the rollup. The node warns if it knows others. Check it first with `aztec relay-contracts verify`. |
 | `RELAYER_ID` | `--relayer.relayerId` | Name of the relayer in its metrics, with up to 64 letters, digits, dots, hyphens and underscores. By default, one that depends on the rollup, the vault, the payee and the prover IDs. |
 | `RELAYER_ACCOUNTING_ENABLED` | `--relayer.relayerAccountingEnabled` | Whether to add up what the operator earned and paid in the last 7 and 30 days, for the metrics. Turn it off in all but one of the nodes that have the same payee or prover ID, since each one would count the same earnings. Defaults to `true`. |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |

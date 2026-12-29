@@ -53,7 +53,7 @@ export class ProverPublisherFactory {
        * one that this release deploys for the relay vault.
        */
       relayProofForwarder?: EthAddress;
-      /** Relay vault that the node is configured with, if any. The forwarder has to be for the same one. */
+      /** Relay vault of the node, if any. The forwarder has to be for the same one. */
       relayVault?: EthAddress;
       telemetry?: TelemetryClient;
     },

@@ -8,14 +8,14 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 
 | Comes from | What |
 |---|---|
-| Operator | Whether it is enabled, the vault address, the payee, the publisher accounts, how to send transactions, and which requests to execute |
+| Operator | Whether it is enabled, the vault address if it is not the default, the payee, the publisher accounts, how to send transactions, and which requests to execute |
 | Vault contract | The L2 ledger |
 | Node | L1 chain and RPC, L1 fee and monitoring settings (`L1_*`), data directory, rollup address and version, Inbox, Outbox, fee asset, governance, telemetry |
 
 | Environment variable | CLI flag | Keystore field | Notes |
 |---|---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | | `false` by default |
-| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | | Required. See [Which vault](#which-vault) |
+| `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | | The default of the release for the rollup, if there is one, and required otherwise. An empty value is an error. See [Which vault](#which-vault) |
 | `RELAYER_ID` | `--relayer.relayerId` | | Name of the relayer in its metrics. By default, one that depends on the rollup, the vault, the payee and the provers. See [Its name in the metrics](#its-name-in-the-metrics) |
 | `RELAYER_ACCOUNTING_ENABLED` | `--relayer.relayerAccountingEnabled` | | Whether to add up what the operator earned and paid in the last 7 and 30 days, for the metrics. `true` by default. See [What it earns and pays](#what-it-earns-and-pays) |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
@@ -64,9 +64,24 @@ The relayer never borrows an account from another role. The node does not start 
 
 ## Which vault
 
-**The operator always names the vault**, also if `@aztec-labs/relay-lib` knows only one for the rollup of the node, since the relayer spends ETH that only that vault pays back. Check it first with [`aztec relay-contracts verify`](../../l1-contracts/README.md#deploying-the-relay-contracts), which compares its code with the release. The relayer only checks that it belongs to the deployment of the node.
+The relayer spends ETH that only its vault pays back, so somebody always chooses that vault:
+
+1. The operator, with `RELAYER_VAULT_ADDRESS`. It can be any vault of the rollup, such as an older one or one that the release does not know.
+2. If that is not set, the release, with the default that `@aztec-labs/relay-lib` [names](../relay-lib/README.md#the-default-deployment-of-a-rollup) for the exact L1 chain, rollup address and rollup version of the node. It is never a vault just because it is the newest or the only one that the release knows. **No rollup has a default yet.**
+
+The node does not start if there is neither, or if the setting is empty. It resolves the vault once, before the relayer and the prover start, so a prover in the same node [records its proofs](../prover-node/README.md#recording-proofs-in-a-relay-vault) in the same one. A default does not turn on the relayer, and a prover without a relayer does not get it.
+
+Check the vault first with [`aztec relay-contracts verify`](../../l1-contracts/README.md#deploying-the-relay-contracts), which compares its code with the release. The relayer only checks that it belongs to the deployment of the node, whether it is the default or not. The log and `relayer_getStatus` say which vault it is, and if it comes from the `setting` or is the `default`.
 
 A rollup can have several vaults, as each release of the relay contracts has its own, and apps keep their balances in the one that they started with. A relayer works with one of them. When it starts, it logs a warning with the others that `@aztec-labs/relay-lib` knows for its rollup.
+
+**An update of the node can bring another default.** The relayer then works with the new vault, and leaves what the old one owes it:
+
+- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. What a vault owes does not expire.
+- Each time that it starts, the relayer logs a warning with both addresses if it had something to settle or collect in the old vault. It says what it knew when it last worked with that one, without asking L1.
+- To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. To go back for what is left, set it to the old address, with `RELAYER_EXECUTION_ROUTE` set to `none` to not execute more there, until `aztec.relayer.settlement.is_done` has been 1 for an hour. Apps can go on using the old vault, so this can be worth more than moving.
+
+The same happens if the operator changes the setting.
 
 ## Failures
 
@@ -81,7 +96,7 @@ A mistake that can be found by looking at the configuration alone stops the node
 | `failed` | A component failed to start and then did not stop. Needs a restart of the node |
 | `stopped` | The node is stopping |
 
-The `relayer_getStatus` method of the admin API returns the state, the last error, the verified deployment, the publishers and the payee. [Two others](#collecting-on-request) say what the vault owes, and collect it. The `aztec.relayer.state` metric is 1 for the current state in its `aztec.status` attribute, and 0 for the others. The health endpoint of the node does not include the relayer.
+The `relayer_getStatus` method of the admin API returns the state, the last error, the vault and where it comes from, the verified deployment, the publishers and the payee. [Two others](#collecting-on-request) say what the vault owes, and collect it. The `aztec.relayer.state` metric is 1 for the current state in its `aztec.status` attribute, and 0 for the others. The health endpoint of the node does not include the relayer.
 
 ### Stores that the node needs
 
@@ -899,7 +914,7 @@ Each request is in an epoch of its own there, without a latency tip or a protoco
 
 A request can have a tip for the prover that first proves its block. The vault gives it to that prover if it saw the proof before the deadline of the tip, and it only sees a proof when someone settles a request of the epoch or calls `recordProvenCheckpoint`. **That has to happen before the rollup has a proof of a later epoch.** Otherwise nobody can earn the tip any more, unless the vault already saw another proof of the same epoch. Such a tip goes back to the app as soon as someone settles the request, so it does not delay the payment of the execution.
 
-**The relayer does not make that call, however much the tips are worth.** A prover node records each proof in the transaction that submits it, if it has the vault in `RELAYER_VAULT_ADDRESS` and the proof forwarder of that vault is deployed: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). That also works for a prover in another node, whose tips a relayer collects with `RELAYER_PROVER_IDS`. Set the vault in that node too.
+**The relayer does not make that call, however much the tips are worth.** A prover node records each proof in the transaction that submits it, if it has the vault in `RELAYER_VAULT_ADDRESS`, or from the relayer in the same node, and the proof forwarder of that vault is deployed: see [its README](../prover-node/README.md#recording-proofs-in-a-relay-vault). That also works for a prover in another node, whose tips a relayer collects with `RELAYER_PROVER_IDS`. Set the vault in that node too, since a prover without a relayer has no default.
 
 A tip can be lost when a proof goes straight to the rollup, or when the vault fails to record it. It is still paid if someone else records the proof or settles a request of the epoch in time, but do not count on that: the next epoch can be proven a few minutes later, and the relayer settles after a week.
 

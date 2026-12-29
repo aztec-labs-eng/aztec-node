@@ -13,6 +13,7 @@ import type {
   RelayerApi,
   RelayerState,
   RelayerStatus,
+  RelayerVault,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -51,6 +52,7 @@ export type RelayerComponentHealth = {
 
 export type RelayerServiceDeps = {
   settings: RelayerAccounts;
+  vault: RelayerVault;
   /** Throws if the node could not start with this relayer and the given accounts. */
   checkKeyStore: (keyStoreManager: KeystoreManager) => void;
   /** Checks that the relayer can work with its vault and accounts. Runs until it succeeds. */
@@ -85,6 +87,7 @@ export class RelayerService implements RelayerApi {
   public readonly exitPlanner: ExitPlanner | undefined;
   private readonly collector: RelayerServiceDeps['collector'];
   private readonly settings: RelayerAccounts;
+  private readonly vault: RelayerVault;
   private readonly components: RelayerComponent[];
   private readonly stores: AsyncDisposable;
   private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
@@ -108,6 +111,7 @@ export class RelayerService implements RelayerApi {
 
   constructor(deps: RelayerServiceDeps) {
     this.settings = deps.settings;
+    this.vault = deps.vault;
     this.components = deps.components;
     this.stores = deps.stores;
     this.claimRecorder = deps.claimRecorder;
@@ -158,6 +162,7 @@ export class RelayerService implements RelayerApi {
       state: this.getState(),
       lastError: maxBy(errors, ({ timestamp }) => timestamp),
       deployment: this.deployment,
+      vault: this.vault,
       publishers: this.settings.publishers,
       payee: this.settings.payee,
     });
@@ -188,7 +193,11 @@ export class RelayerService implements RelayerApi {
         this.deployment = await execWithSignal(() => this.verifyDeployment(), signal);
         await this.startComponents(this.deployment);
         this.state = 'running';
-        this.log.info('Relayer running', { ...this.deployment, publishers: this.settings.publishers });
+        this.log.info('Relayer running', {
+          ...this.deployment,
+          vaultSource: this.vault.source,
+          publishers: this.settings.publishers,
+        });
         return;
       } catch (err) {
         if (signal.aborted || !(await this.handleStartError(err)) || signal.aborted) {

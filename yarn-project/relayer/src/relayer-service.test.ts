@@ -5,7 +5,7 @@ import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
+import type { RelayerState, RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
@@ -17,12 +17,13 @@ import {
 } from './relayer-service.js';
 
 describe('RelayerService', () => {
-  const settings = { vault: EthAddress.random(), payee: EthAddress.random(), publishers: [EthAddress.random()] };
+  const settings = { payee: EthAddress.random(), publishers: [EthAddress.random()] };
+  const vault: RelayerVault = { address: EthAddress.random(), source: 'default' };
   const deployment: RelayDeployment = {
     l1ChainId: 1,
     rollupVersion: 2,
     ledger: AztecAddress.fromNumberUnsafe(3),
-    vault: settings.vault,
+    vault: vault.address,
   };
 
   /** What the components did, in order. */
@@ -49,6 +50,7 @@ describe('RelayerService', () => {
   const makeService = (overrides: Partial<RelayerServiceDeps> = {}) =>
     (service = new RelayerService({
       settings,
+      vault,
       checkKeyStore: () => {},
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],

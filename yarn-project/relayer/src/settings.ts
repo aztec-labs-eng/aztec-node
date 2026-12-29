@@ -1,6 +1,14 @@
 import { compactArray, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
+import {
+  RELAY_DEFAULT_DEPLOYMENTS,
+  type RelayManifest,
+  type RelayRollup,
+  describeRollup,
+  getDefaultRelayDeployment,
+} from '@aztec-labs/relay-lib';
+import type { RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
 
 import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
@@ -24,9 +32,8 @@ import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-confi
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
-/** Contract and accounts of an enabled relayer, once checked. */
+/** Accounts of an enabled relayer, once checked. */
 export type RelayerAccounts = {
-  vault: EthAddress;
   /** L1 address that receives what the relayer earns. */
   payee: EthAddress;
   /** L1 accounts that send the transactions of the relayer. No other role of the node uses them. */
@@ -54,7 +61,7 @@ export type RelayAccountingConfig = {
   hasOtherProvers: boolean;
 };
 
-/** Settings of an enabled relayer, once checked. */
+/** Settings of an enabled relayer, once checked. Its vault is apart, since the node has to know its rollup first. */
 export type RelayerSettings = RelayerAccounts & {
   /** Name of the relayer in its metrics. Unset if the operator did not choose one. */
   id?: string;
@@ -177,18 +184,68 @@ function getNodeProverId(
 }
 
 /**
- * Checks the contract and the accounts of an enabled relayer.
+ * Returns the vault that an enabled relayer works with: the one that the operator set, or else the default of this release
+ * for the rollup of the node. The prover next to the relayer has to use the same one.
+ * @param payee - The payee of the relayer, which cannot be the vault.
+ * @param rollup - The rollup of the node.
+ * @param defaults - Where to look for the default.
+ * @throws RelayerConfigError with the setting to fix, also if there is no default.
+ */
+export function resolveRelayerVault(
+  config: RelayerAccountsConfig & RelayerAccountSourceConfig,
+  payee: EthAddress,
+  rollup: RelayRollup,
+  defaults: readonly RelayManifest[] = RELAY_DEFAULT_DEPLOYMENTS,
+): RelayerVault {
+  const configured = getConfiguredVault(config);
+  const address = configured ?? getDefaultRelayDeployment(rollup, defaults)?.vault;
+  if (!address) {
+    throw new RelayerConfigError(
+      `set RELAYER_VAULT_ADDRESS to the L1 address of the relay vault. This release has no default for ` +
+        `${describeRollup(rollup)}.`,
+    );
+  }
+  checkPayeeIsNotVault(config, payee, address);
+  return { address, source: configured ? 'setting' : 'default' };
+}
+
+/** Returns the vault that the operator set, if any. */
+function getConfiguredVault({ relayerVaultAddress }: RelayerAccountsConfig): EthAddress | undefined {
+  if (relayerVaultAddress?.isZero()) {
+    throw new RelayerConfigError(
+      'RELAYER_VAULT_ADDRESS is empty or zero. Set it to the L1 address of the relay vault, or remove it to use the ' +
+        'default of this release for the rollup, if there is one.',
+    );
+  }
+  return relayerVaultAddress;
+}
+
+/**
+ * Checks that the payee of the relayer is not its vault.
+ * @throws RelayerConfigError with the setting to fix.
+ */
+export function checkPayeeIsNotVault(config: RelayerAccountSourceConfig, payee: EthAddress, vault: EthAddress): void {
+  if (payee.equals(vault)) {
+    throw new RelayerConfigError(
+      `${getPayeeSetting(config)} is the relay vault, from RELAYER_VAULT_ADDRESS or the default of this release. The ` +
+        'vault cannot be paid, so set another payee.',
+    );
+  }
+}
+
+function getPayeeSetting({ keyStoreDirectory }: RelayerAccountSourceConfig): string {
+  return keyStoreDirectory ? "'relayer.payee' in the keystore" : 'RELAYER_PAYEE_ADDRESS';
+}
+
+/**
+ * Checks the accounts of an enabled relayer, and its vault if the operator set one.
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerAccounts(
   config: RelayerAccountsConfig & RelayerAccountSourceConfig,
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerAccounts {
-  const vault = config.relayerVaultAddress;
-  if (!vault || vault.isZero()) {
-    throw new RelayerConfigError('set RELAYER_VAULT_ADDRESS to the L1 address of the relay vault.');
-  }
-
+  const vault = getConfiguredVault(config);
   const accounts = createSigners('relayer.publisher', () => keyStoreManager?.createRelayerSigners());
   checkAccountSource(config, accounts !== undefined);
   if (!accounts || accounts.signers.length === 0) {
@@ -201,14 +258,11 @@ export function resolveRelayerAccounts(
   }
 
   const { payee } = accounts;
-  const payeeSetting = config.keyStoreDirectory ? "'relayer.payee' in the keystore" : 'RELAYER_PAYEE_ADDRESS';
   if (payee.isZero()) {
-    throw new RelayerConfigError(`${payeeSetting} is the zero address.`);
+    throw new RelayerConfigError(`${getPayeeSetting(config)} is the zero address.`);
   }
-  if (payee.equals(vault)) {
-    throw new RelayerConfigError(
-      `${payeeSetting} is the same address as RELAYER_VAULT_ADDRESS. The vault cannot be paid, so set another payee.`,
-    );
+  if (vault) {
+    checkPayeeIsNotVault(config, payee, vault);
   }
   if (config.relayerPayeeAddress && !config.relayerPayeeAddress.equals(payee)) {
     throw new RelayerConfigError(
@@ -219,7 +273,7 @@ export function resolveRelayerAccounts(
 
   const publishers = accounts.signers.map(signer => signer.address);
   checkPublishersAreDedicated(config, publishers, keyStoreManager!);
-  return { vault, payee, publishers };
+  return { payee, publishers };
 }
 
 /** Rejects accounts set in the environment that the node does not read because it has a keystore directory. */

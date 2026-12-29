@@ -20,12 +20,14 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
+import type { RelayManifest } from '@aztec-labs/relay-lib';
 import {
   type PendingTxSource,
   type RelayerService,
   SentTransactions,
   createRelayer,
   resolveRelayerSettings,
+  resolveRelayerVault,
 } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
 import {
@@ -100,6 +102,8 @@ export interface CreateAztecNodeDeps {
    * verdict.
    */
   blockProposalObservers?: BlockProposalObservers;
+  /** Deployments whose vault is the default of a relayer. Defaults to those of this release. */
+  defaultRelayDeployments?: readonly RelayManifest[];
 }
 
 /** Options controlling which subsystems are started when creating a node. */
@@ -261,6 +265,17 @@ export async function createAztecNodeService(
         `Registry looked up and returned a rollup with version (${config.rollupVersion}), but this does not match with version detected from the rollup directly: (${rollupVersionFromRollup}).`,
       );
     }
+
+    // The relayer and the prover next to it have to use the same vault. Without a relayer, the prover only has one if the
+    // operator set it.
+    const relayerVault =
+      relayerSettings &&
+      resolveRelayerVault(
+        config,
+        relayerSettings.payee,
+        { l1ChainId: config.l1ChainId, rollup: config.rollupAddress, rollupVersion: config.rollupVersion },
+        deps.defaultRelayDeployments,
+      );
 
     const proofSubmissionEpochs = config.enableProverNode ? await rollupContract.getProofSubmissionEpochs() : undefined;
     // Snapshot sync and world-state creation below read the resolved policy, so this must run before either.
@@ -750,21 +765,25 @@ export async function createAztecNodeService(
     // Create prover node subsystem if enabled
     let proverNode: ProverNode | undefined;
     if (config.enableProverNode) {
-      proverNode = await createProverNode(config, {
-        ...deps.proverNodeDeps,
-        l1Client: publicClient,
-        telemetry,
-        dateProvider,
-        archiver,
-        worldStateSynchronizer,
-        p2pClient,
-        epochCache,
-        blobClient,
-        keyStoreManager,
-        avmSimulator,
-        proofOffers,
-        l1TxObserver: sentTransactions,
-      });
+      const relayerVaultAddress = relayerVault?.address ?? config.relayerVaultAddress;
+      proverNode = await createProverNode(
+        { ...config, relayerVaultAddress },
+        {
+          ...deps.proverNodeDeps,
+          l1Client: publicClient,
+          telemetry,
+          dateProvider,
+          archiver,
+          worldStateSynchronizer,
+          p2pClient,
+          epochCache,
+          blobClient,
+          keyStoreManager,
+          avmSimulator,
+          proofOffers,
+          l1TxObserver: sentTransactions,
+        },
+      );
 
       if (!options.dontStartProverNode) {
         started.push(proverNode);
@@ -776,7 +795,7 @@ export async function createAztecNodeService(
     }
 
     let relayer: RelayerService | undefined;
-    if (relayerSettings) {
+    if (relayerSettings && relayerVault) {
       const createPendingTxSource = (): PendingTxSource => {
         const simulator = new NodePublicCallsSimulator({
           worldStateSynchronizer,
@@ -801,6 +820,7 @@ export async function createAztecNodeService(
       relayer = await createRelayer(
         config,
         relayerSettings,
+        relayerVault,
         { ...config, rollupVersion: config.rollupVersion },
         {
           l1Client: publicClient,

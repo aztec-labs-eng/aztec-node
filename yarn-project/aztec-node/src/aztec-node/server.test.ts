@@ -1517,7 +1517,8 @@ describe('aztec node', () => {
         return Promise.resolve();
       };
       const relayer = new RelayerService({
-        settings: { vault: EthAddress.random(), payee: EthAddress.random(), publishers: [] },
+        settings: { payee: EthAddress.random(), publishers: [] },
+        vault: { address: EthAddress.random(), source: 'setting' },
         checkKeyStore: () => {},
         verifyDeployment: () =>
           Promise.resolve({ l1ChainId: 1, rollupVersion: 1, ledger: AztecAddress.ZERO, vault: EthAddress.ZERO }),
@@ -1659,7 +1660,6 @@ describe('aztec node', () => {
           const service = await createRelayer(
             config,
             {
-              vault,
               payee: relayer.payee,
               publishers: [],
               worker: resolveRelayWorkerConfig(),
@@ -1667,6 +1667,7 @@ describe('aztec node', () => {
               lookups: { l1Resolvers: true, appServers: false, allowedHosts: AllowedHosts.ALL },
               settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
             },
+            { address: vault, source: 'setting' },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
             {
               l1Client: mock<ViemPublicClient>(),

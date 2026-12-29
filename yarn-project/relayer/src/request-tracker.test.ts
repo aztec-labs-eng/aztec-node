@@ -4,6 +4,7 @@ import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
@@ -223,6 +224,34 @@ describe('RelayRequestTracker', () => {
     await tracker.recordProof({ ...proof, proverId: prover });
     await tracker.requests.markTips();
     await expect(getRequest(tip.core)).resolves.toMatchObject({ tipProver: prover });
+  });
+
+  it('warns with both vaults when it starts, if another one may still owe something', async () => {
+    const [executed, ignored] = [makeCall(), makeCall()];
+    const tx = await makeTx([executed, ignored]);
+    addToPool(tx);
+    await addBlock(tx);
+    const log = createLogger('relayer:test');
+    const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
+    const getWarnings = () =>
+      warn.mock.calls.map(([message]) => message).filter(message => message.includes(deployment.vault.toString()));
+    const next = { ...deployment, vault: EthAddress.random() };
+    const restart = async (current: RelayDeployment) => {
+      await tracker?.stop();
+      tracker = makeTracker({ log });
+      await tracker.start(current);
+      await tracker.sync();
+    };
+
+    await restart(deployment);
+    await restart(next);
+    expect(getWarnings()).toEqual([]);
+
+    await restart(deployment);
+    await tracker.requests.retain(getId(executed.core));
+    await restart(next);
+    expect(getWarnings()).toEqual([expect.stringContaining(`RELAYER_VAULT_ADDRESS to ${deployment.vault}`)]);
+    expect(getWarnings()[0]).toContain(next.vault.toString());
   });
 
   describe('with a debit call that', () => {

@@ -1,6 +1,7 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
-import { type RelayerSettings, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
+import { type RelayerSettings, resolveRelayerSettings, resolveRelayerVault } from '@aztec-labs/relayer';
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -56,7 +57,7 @@ describe('options of the prover node that the prover chart renders', () => {
       const { config, settings } = await readAsNode(name);
       const { env } = rendered[name];
       expect(settings!.partialProofs!.minProfitWei).toEqual(BigInt(env.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI));
-      expect(settings!.vault.toString()).toEqual(env.RELAYER_VAULT_ADDRESS);
+      expect(config.relayerVaultAddress!.toString()).toEqual(env.RELAYER_VAULT_ADDRESS);
       expect(settings!.publishers).toHaveLength(2);
       expect(config.proofSubmissionTargetAddress).toBeUndefined();
     },
@@ -77,6 +78,14 @@ describe('options of the prover node that the prover chart renders', () => {
     expect(settings).toBeDefined();
     expect(settings!.partialProofs).toBeUndefined();
     expect(config.proofSubmissionTargetAddress).toBeDefined();
+  });
+
+  it('leaves the vault to the node if it is not set', async () => {
+    const { config, settings } = await readAsNode('relayerWithDefaultVault');
+    const rollup = { l1ChainId: 1, rollup: EthAddress.random(), rollupVersion: 6 };
+    const deployment = await makeRelayManifest(rollup);
+    const expected = { address: deployment.vault, source: 'default' };
+    expect(resolveRelayerVault(config, settings!.payee, rollup, [deployment])).toEqual(expected);
   });
 
   it('gives the prover the vault also without a relayer', async () => {

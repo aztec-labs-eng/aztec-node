@@ -45,6 +45,9 @@ describe('RelayerApiSchema', () => {
     };
     status = { ...accounts, state: 'running', deployment };
     await expect(context.client.getStatus()).resolves.toEqual(status);
+
+    status = { ...status, vault: { address: deployment.vault, source: 'default' } };
+    await expect(context.client.getStatus()).resolves.toEqual(status);
   });
 
   it('returns exact amounts of what can be collected, and how the last collection went', async () => {

@@ -12,7 +12,11 @@ import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  DiscretionaryProofSource,
+  EpochProvingJobSource,
+  RelayerVault,
+} from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import {
   Attributes,
@@ -69,7 +73,7 @@ import type { RelayScreeningConfig } from './screening-config.js';
 import { ScreeningService } from './screening-service.js';
 import { type RelaySenderConfig, describeRelayRoute } from './sender-config.js';
 import { SentTransactions } from './sent-transactions.js';
-import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
+import { type RelayerSettings, checkPayeeIsNotVault, resolveRelayerAccounts } from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
 import { VaultSender } from './vault-sender.js';
@@ -120,11 +124,13 @@ export type RelayerDeps = {
  * Creates the relayer of a node, over what it has in the data directory. Does not read L1 or contact remote signers until
  * the relayer starts, and those can fail without any effect on the node.
  * @param settings - What `resolveRelayerSettings` returned for `config`.
+ * @param vault - What `resolveRelayerVault` returned for `config` and the rollup of the node.
  * @throws If it cannot read what it signed before, what that can cost, or its requests.
  */
 export async function createRelayer(
   config: RelayerAccountsConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
   settings: RelayerSettings,
+  vault: RelayerVault,
   node: NodeDeployment,
   deps: RelayerDeps,
 ): Promise<RelayerService> {
@@ -147,7 +153,7 @@ export async function createRelayer(
   const publisherConfig = getPublisherConfig(config);
   const { maxInFlightWei } = settings;
   const { proverIds, maxGasPrice } = settings.settlement;
-  const id = settings.id ?? computeRelayerId(node, { ...settings, proverIds });
+  const id = settings.id ?? computeRelayerId(node, { vault: vault.address, payee: settings.payee, proverIds });
   const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
   const sentTransactions =
     settings.accounting &&
@@ -196,7 +202,7 @@ export async function createRelayer(
     sentTransactions &&
     new AccountingTracker({
       client: l1Client,
-      vault: settings.vault,
+      vault: vault.address,
       rollup: node.rollupAddress,
       ...settings.accounting,
       payee: settings.payee,
@@ -218,7 +224,7 @@ export async function createRelayer(
     );
   }
 
-  const contracts = { vault: settings.vault, rollup: node.rollupAddress, outbox: node.outboxAddress };
+  const contracts = { vault: vault.address, rollup: node.rollupAddress, outbox: node.outboxAddress };
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const reservations = new RequestReservations(requestTracker, publisherPool);
@@ -377,13 +383,12 @@ export async function createRelayer(
   const worker: RelayWorker | undefined = execution?.worker;
 
   const { executionAuthorityIds } = settings.worker;
-  const { vault } = settings;
   const vaultSender = new VaultSender({
     pool: publisherPool,
     claims,
     accounts: settings.publishers,
     transport: new MempoolTransport(l1Client),
-    vault,
+    vault: vault.address,
     executions: worker,
     log: log.createChild('vault-sender'),
   });
@@ -393,7 +398,7 @@ export async function createRelayer(
     witnessFinder: new MessageWitnessFinder(blockSource),
     blockSource,
     inFlight,
-    vault,
+    vault: vault.address,
     dateProvider,
     log: log.createChild('settlement-tracker'),
   });
@@ -406,7 +411,7 @@ export async function createRelayer(
     pool: publisherPool,
     getL1State,
     getFinalL1State,
-    vault,
+    vault: vault.address,
     config: settings.settlement,
     metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
     dateProvider,
@@ -460,7 +465,7 @@ export async function createRelayer(
   ];
 
   const verifyDeployment = async () => {
-    const deployment = await verifyRelayVault(l1Client, settings.vault, node, log);
+    const deployment = await verifyRelayVault(l1Client, vault, node, log);
     await keyStoreManager.validateRelayerSigners();
     // Before that, the last final block that the node knows can be much older than the one on L1.
     await waitForInitialSync();
@@ -468,8 +473,15 @@ export async function createRelayer(
   };
 
   const checkKeyStore = (reloaded: KeystoreManager) => {
-    resolveRelayerAccounts(config, reloaded);
+    const { payee } = resolveRelayerAccounts(config, reloaded);
+    checkPayeeIsNotVault(config, payee, vault.address);
   };
+
+  const vaultOrigin = vault.source === 'default' ? 'the default of this release' : 'from RELAYER_VAULT_ADDRESS';
+  log.info(`The relayer works with the vault at ${vault.address}, ${vaultOrigin}`, {
+    vault: vault.address,
+    vaultSource: vault.source,
+  });
 
   log.info(describeRelayRoute(route), {
     route: route?.type ?? 'none',
@@ -478,6 +490,7 @@ export async function createRelayer(
 
   return new RelayerService({
     settings,
+    vault,
     checkKeyStore,
     verifyDeployment,
     components,

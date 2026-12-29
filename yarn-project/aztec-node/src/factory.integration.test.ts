@@ -2,7 +2,7 @@ import { GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
-import { type Anvil, describeWithAnvil, startAnvil } from '@aztec-labs/ethereum/test';
+import { type Anvil, describeWithAnvil, startAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -12,6 +12,9 @@ import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
+import { computeProofForwarderAddress } from '@aztec-labs/relay-deployment/forwarder-address';
+import type { RelayManifest } from '@aztec-labs/relay-lib';
+import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -122,7 +125,7 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
   });
 });
 
-describeWithAnvil('createAztecNodeService on a node without validator or prover', () => {
+describeWithAnvil('createAztecNodeService on a node without validator', () => {
   let anvil: Anvil;
   let config: AztecNodeConfig;
   let node: AztecNodeService | undefined;
@@ -397,6 +400,86 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
       await repair();
       await start(roles);
       await retryFastUntil(async () => (await getBalance()) === 7n, 'funding');
+    });
+  });
+
+  describe('with a default vault for its rollup', () => {
+    let dataDirectory: string;
+    let defaultRelayDeployments: RelayManifest[];
+
+    beforeEach(async () => {
+      dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-relayer-test-'));
+      const rollup = { l1ChainId: foundry.id, rollup: config.rollupAddress, rollupVersion: config.rollupVersion };
+      defaultRelayDeployments = [await makeRelayManifest(rollup)];
+    });
+
+    afterEach(async () => {
+      await node?.stop();
+      node = undefined;
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    const relayer = () => ({
+      relayerEnabled: true,
+      relayerExecutionRoute: 'ordinary' as const,
+      relayerMinProfitWei: 0n,
+      relayerPayeeAddress: EthAddress.random(),
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+    });
+
+    /** Starts a node, and returns the addresses whose code it reads until it reads one of those given. */
+    const start = async (overrides: Partial<AztecNodeConfig>, deployments: RelayManifest[], until: EthAddress[]) => {
+      const l1 = await startRecordingRpcServer({ forwardTo: config.l1RpcUrls[0] });
+      try {
+        node = await createAztecNodeService(
+          { ...config, l1RpcUrls: [l1.url], dataDirectory, ...overrides },
+          { defaultRelayDeployments: deployments },
+          { genesis: DEFAULT_GENESIS_DATA },
+        );
+        const getRead = () =>
+          l1.requests.filter(({ method }) => method === 'eth_getCode').map(({ params }) => String(params[0]));
+        await retryFastUntil(() => until.every(address => getRead().includes(address.toString())), 'the contracts');
+        const status = await node.getRelayer()?.getStatus();
+        await node.stop();
+        node = undefined;
+        return { read: getRead(), status };
+      } finally {
+        await l1.close();
+      }
+    };
+
+    const prover = () => ({ enableProverNode: true, proverPublisherPrivateKeys: [new SecretValue(randomKey())] });
+
+    it('uses it for the relayer and for the proofs of the prover next to it', async () => {
+      const { vault } = defaultRelayDeployments[0];
+      const contracts = [vault, computeProofForwarderAddress(vault)];
+      const { status } = await start({ ...relayer(), ...prover() }, defaultRelayDeployments, contracts);
+      expect(status!.vault).toEqual({ address: vault, source: 'default' });
+    });
+
+    it('uses the vault that the operator set for both instead', async () => {
+      const vault = EthAddress.random();
+      const contracts = [vault, computeProofForwarderAddress(vault)];
+      const settings = { ...relayer(), ...prover(), relayerVaultAddress: vault };
+      const { status, read } = await start(settings, defaultRelayDeployments, contracts);
+      expect(status!.vault).toEqual({ address: vault, source: 'setting' });
+      const other = defaultRelayDeployments[0].vault;
+      expect(read).not.toContain(other.toString());
+      expect(read).not.toContain(computeProofForwarderAddress(other).toString());
+    });
+
+    it('does not turn on a relayer, nor gives a vault to a prover without one', async () => {
+      const { vault } = defaultRelayDeployments[0];
+      const { status, read } = await start(prover(), defaultRelayDeployments, []);
+      expect(status).toBeUndefined();
+      expect(read).not.toContain(computeProofForwarderAddress(vault).toString());
+    });
+
+    it('does not start with a relayer if the default is for another rollup and the operator set none', async () => {
+      const others = [await makeRelayManifest({ ...defaultRelayDeployments[0], rollup: EthAddress.random() })];
+      for (const deployments of [others, []]) {
+        await expect(start(relayer(), deployments, [])).rejects.toThrow(/set RELAYER_VAULT_ADDRESS/);
+      }
     });
   });
 });

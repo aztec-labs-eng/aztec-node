@@ -179,6 +179,7 @@ proofs go:
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | That contract, without any check before it. They are not recorded. It can be the rollup |
 | `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | That forwarder, once it passes the checks below |
 | `RELAYER_VAULT_ADDRESS` | The forwarder that this release deploys for that vault, once it passes the checks below |
+| None, but the node has a relayer | The same, for the [default vault](../relayer/README.md#which-vault) that its relayer uses |
 | None | The rollup |
 
 The address of the forwarder only depends on its bytecode and on the vault, so the node computes it as
@@ -187,11 +188,11 @@ The address of the forwarder only depends on its bytecode and on the vault, so t
 The proof comes first, so nothing about recording can stop it:
 
 - When it starts and before each proof, the node checks that the contract exists and submits proofs, that its rollup is
-  the one of the node, and that its vault is `RELAYER_VAULT_ADDRESS`. If a check fails, it logs why. It also checks
+  the one of the node, and that its vault is that of the node. If a check fails, it logs why. It also checks
   every minute, so that the scheduler of partial proofs knows whether they would be recorded. Until the forwarder
   passes, proofs go straight to the rollup, so one that is deployed later is used without a restart. If
-  `RELAYER_VAULT_ADDRESS` is not set, the node only logs which vault the forwarder is for, so compare it with the one
-  that you expect.
+  `RELAYER_VAULT_ADDRESS` is not set and the node has no relayer, it only logs which vault the forwarder is for, so
+  compare it with the one that you expect.
 - The node estimates the transaction through the forwarder before it sends anything. If that fails, it logs an error
   and sends the proof to the rollup. It never does so while the first transaction can be mined, since both could land.
 - The gas limit is higher by about 455,000 with the default `L1_GAS_LIMIT_BUFFER_PERCENTAGE`, since the forwarder sets gas
@@ -625,7 +626,7 @@ before their checkpoint lands.
 | `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` | false | Prove only the epochs requested through `startProof` |
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | unset | L1 address the proof transaction is sent to, instead of the [forwarder or the rollup](#recording-proofs-in-a-relay-vault) |
-| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | that of `RELAYER_VAULT_ADDRESS`, if set | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
+| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | that of the relay vault, if the node has one | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
 | `PROVER_NODE_PROOF_ROUTE` | `ordinary` | Where proofs without an exit go first: `ordinary`, `protect` or `builders`. See [Private attempts](#private-attempts) |
 | `PROVER_NODE_PRIVATE_RPC_URL` | unset | Endpoint of the `protect` route, which needs it. Can hold credentials |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |

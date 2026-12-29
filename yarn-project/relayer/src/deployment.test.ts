@@ -11,7 +11,7 @@ import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
 import { computeRelayDomain } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
+import type { RelayerState, RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
@@ -24,7 +24,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { AllowedHosts } from './allowed-hosts.js';
-import { relayerConfigMappings } from './config.js';
+import { RelayerConfigError, relayerConfigMappings } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
 import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
@@ -85,17 +85,19 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  const startRelayer = async (overrides: Partial<RelayerSettings> = {}) => {
+  const startRelayer = async (
+    overrides: Partial<RelayerSettings> = {},
+    relayerVault: RelayerVault = { address: vault, source: 'setting' },
+  ) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
       relayerEnabled: true,
-      relayerVaultAddress: vault,
+      relayerVaultAddress: relayerVault.source === 'setting' ? relayerVault.address : undefined,
       keyStoreDirectory: '/keystore',
       dataDirectory,
       dataStoreMapSizeKb: 1024,
     };
     const settings: RelayerSettings = {
-      vault,
       payee,
       publishers: [publisher],
       worker: resolveRelayWorkerConfig(),
@@ -104,7 +106,7 @@ describe('relayer deployment', () => {
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
       ...overrides,
     };
-    const created = await createRelayer(config, settings, node, {
+    const created = await createRelayer(config, settings, relayerVault, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
       blockSource: new MockL2BlockSource(),
@@ -139,6 +141,7 @@ describe('relayer deployment', () => {
     expect(status).toEqual({
       state: 'running',
       deployment: { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault },
+      vault: { address: vault, source: 'setting' },
       publishers: [publisher],
       payee,
     });
@@ -159,6 +162,25 @@ describe('relayer deployment', () => {
     ]);
     const sources = valid.map(({ attributes }) => attributes[Attributes.SOURCE]);
     expect(sources.sort()).toEqual(['head', 'history', 'in_flight', 'settlement']);
+  });
+
+  it('says that its vault is the default, also while it is not there, and checks it like any other', async () => {
+    const relayerVault: RelayerVault = { address: vault, source: 'default' };
+    const status = await waitForState(await startRelayer({}, relayerVault), 'misconfigured');
+    expect(status.vault).toEqual(relayerVault);
+    expect(status.lastError!.message).toMatch(/is the default of this release. Set RELAYER_VAULT_ADDRESS/);
+
+    l1.setContract(vault, bindings);
+    await expect(waitForState(relayer!, 'running')).resolves.toMatchObject({ vault: relayerVault });
+  });
+
+  it('does not take new accounts whose payee is the default vault', async () => {
+    l1.setContract(vault, bindings);
+    await waitForState(await startRelayer({}, { address: vault, source: 'default' }), 'running');
+    const makeKeyStore = (payee: EthAddress) =>
+      new KeystoreManager({ schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } });
+    expect(() => relayer!.validateReloadedKeyStore(makeKeyStore(vault))).toThrow(RelayerConfigError);
+    expect(() => relayer!.validateReloadedKeyStore(makeKeyStore(payee))).not.toThrow();
   });
 
   it('runs without executing requests', async () => {
@@ -294,9 +316,10 @@ describe('relayer deployment', () => {
     ];
     const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
 
-    const withoutOthers = await verifyRelayVault(l1Client, vault, node, log, unrelated);
+    const chosen: RelayerVault = { address: vault, source: 'setting' };
+    const withoutOthers = await verifyRelayVault(l1Client, chosen, node, log, unrelated);
     expect(warn).not.toHaveBeenCalled();
-    expect(await verifyRelayVault(l1Client, vault, node, log, [...unrelated, other])).toEqual(withoutOthers);
+    expect(await verifyRelayVault(l1Client, chosen, node, log, [...unrelated, other])).toEqual(withoutOthers);
     expect(withoutOthers.vault).toEqual(vault);
     const warnings = warn.mock.calls.map(([message]) => message);
     warn.mockRestore();

@@ -182,8 +182,12 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   },
   relayerVaultAddress: {
     env: 'RELAYER_VAULT_ADDRESS',
-    description: 'L1 address of the relay vault. Required to run a relayer.',
-    parseEnv: (val: string) => parseAddress('RELAYER_VAULT_ADDRESS', val),
+    description:
+      'L1 address of the relay vault. A relayer uses the default of this release for its rollup if it is not set, and ' +
+      'does not run if there is none. Without a relayer there is no default. An empty value is an error with a relayer.',
+    // Zero is no vault either, and a node without a relayer can have a blank one.
+    parseEnv: (val: string) => (val.trim() === '' ? EthAddress.ZERO : parseAddress('RELAYER_VAULT_ADDRESS', val)),
+    parseEmptyEnv: true,
   },
   relayerPayeeAddress: {
     env: 'RELAYER_PAYEE_ADDRESS',

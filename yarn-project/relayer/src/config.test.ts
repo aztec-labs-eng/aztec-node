@@ -10,6 +10,8 @@ import {
   RemoteSigner,
   mergeKeystores,
 } from '@aztec-labs/node-keystore';
+import type { RelayManifest } from '@aztec-labs/relay-lib';
+import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -28,7 +30,7 @@ import {
   createKeyStoreForRelayer,
   relayerConfigMappings,
 } from './config.js';
-import { resolveRelayerSettings } from './settings.js';
+import { resolveRelayerSettings, resolveRelayerVault } from './settings.js';
 
 const vault = EthAddress.random();
 const payee = EthAddress.random();
@@ -206,23 +208,101 @@ describe('relayer configuration', () => {
     expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
   });
 
+  describe('vault', () => {
+    const rollup = { l1ChainId: 1, rollup: EthAddress.random(), rollupVersion: 6 };
+    const { parseEnv } = relayerConfigMappings.relayerVaultAddress;
+    let defaults: RelayManifest[];
+
+    beforeAll(async () => {
+      defaults = [
+        await makeRelayManifest({ ...rollup, rollupVersion: 7 }),
+        await makeRelayManifest(rollup),
+        await makeRelayManifest({ ...rollup, rollup: EthAddress.random() }),
+      ];
+    });
+
+    const resolve = (relayerVaultAddress?: EthAddress, overrides = {}) =>
+      resolveRelayerVault(makeConfig({ relayerVaultAddress }), payee, { ...rollup, ...overrides }, defaults);
+
+    it('is the default of the rollup if the operator does not set one', () => {
+      expect(resolve()).toEqual({ address: defaults[1].vault, source: 'default' });
+    });
+
+    it('is the one that the operator sets, known or not, also if it is the default', () => {
+      for (const address of [EthAddress.random(), ...defaults.map(({ vault }) => vault)]) {
+        expect(resolve(address)).toEqual({ address, source: 'setting' });
+      }
+      expect(resolve(vault, { l1ChainId: 5 })).toEqual({ address: vault, source: 'setting' });
+    });
+
+    it.each([
+      ['L1 chain', { l1ChainId: 5 }],
+      ['rollup', { rollup: EthAddress.random() }],
+      ['rollup version', { rollupVersion: 8 }],
+    ])('has to be set if there is no default for the %s', (_, overrides) => {
+      expect(() => resolve(undefined, overrides)).toThrow(RelayerConfigError);
+      expect(() => resolve(undefined, overrides)).toThrow(/set RELAYER_VAULT_ADDRESS/);
+    });
+
+    it('has to be set if this release has no defaults', () => {
+      expect(() => resolveRelayerVault(makeConfig({ relayerVaultAddress: undefined }), payee, rollup, [])).toThrow(
+        /set RELAYER_VAULT_ADDRESS/,
+      );
+    });
+
+    it.each(['', ' ', EthAddress.ZERO.toString()])('is not the default if the setting has no address: "%s"', value => {
+      const config = makeConfig({
+        relayerVaultAddress: parseEnv!(value),
+        relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+      });
+      expect(() => resolveFromEnv(config)).toThrow(/RELAYER_VAULT_ADDRESS is empty or zero/);
+      expect(() => resolveRelayerVault(config, payee, rollup, defaults)).toThrow(RelayerConfigError);
+      expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
+    });
+
+    it('is read from the environment also if it is empty', () => {
+      const { RELAYER_VAULT_ADDRESS: previous } = process.env;
+      const read = (value: string | undefined) => {
+        if (value === undefined) {
+          delete process.env.RELAYER_VAULT_ADDRESS;
+        } else {
+          process.env.RELAYER_VAULT_ADDRESS = value;
+        }
+        return getConfigFromMappings(relayerConfigMappings).relayerVaultAddress;
+      };
+      try {
+        expect(read(undefined)).toBeUndefined();
+        expect(read('')).toEqual(EthAddress.ZERO);
+        expect(read(vault.toString())).toEqual(vault);
+      } finally {
+        read(previous);
+      }
+    });
+
+    it('cannot be the payee, also if it is the default', () => {
+      const config = makeConfig({ relayerVaultAddress: undefined });
+      expect(() => resolveRelayerVault(config, defaults[1].vault, rollup, defaults)).toThrow(RelayerConfigError);
+      expect(() => resolveRelayerVault(config, defaults[1].vault, rollup, defaults)).toThrow(/RELAYER_PAYEE_ADDRESS/);
+    });
+  });
+
   describe('accounts from the environment', () => {
     it('uses private keys on a node without other roles', () => {
       const keys = [randomKey(), randomKey()];
       const config = makeConfig({ relayerPublisherPrivateKeys: keys.map(key => new SecretValue(key)) });
-      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: keys.map(addressOf) });
+      expect(resolveFromEnv(config)).toMatchObject({ payee, publishers: keys.map(addressOf) });
     });
 
     it('uses private keys when the node has a remote signer for other roles', () => {
       const key = randomKey();
       const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], web3SignerUrl });
-      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: [addressOf(key)] });
+      expect(resolveFromEnv(config)).toMatchObject({ payee, publishers: [addressOf(key)] });
     });
 
     it('signs with the remote signer of the node for addresses, without changing the one of other roles', () => {
       const publisher = EthAddress.random();
       const config = makeConfig({ relayerPublisherAddresses: [publisher], web3SignerUrl });
-      expect(resolveFromEnv(config)).toMatchObject({ vault, payee, publishers: [publisher] });
+      expect(resolveFromEnv(config)).toMatchObject({ payee, publishers: [publisher] });
 
       const proverPublisher = EthAddress.random();
       const proverKeyStore: KeyStore = {
@@ -237,7 +317,6 @@ describe('relayer configuration', () => {
     });
 
     it.each([
-      ['no vault', { relayerVaultAddress: undefined }, /RELAYER_VAULT_ADDRESS/],
       ['a zero vault', { relayerVaultAddress: EthAddress.ZERO }, /RELAYER_VAULT_ADDRESS/],
       ['no payee', { relayerPayeeAddress: undefined }, /RELAYER_PAYEE_ADDRESS/],
       ['a zero payee', { relayerPayeeAddress: EthAddress.ZERO }, /RELAYER_PAYEE_ADDRESS/],
@@ -260,7 +339,6 @@ describe('relayer configuration', () => {
     it.each([1, 2] as const)('uses the relayer of a v%i keystore that has no other role', schemaVersion => {
       const key = randomKey();
       expect(resolveFromFiles({}, { schemaVersion, relayer: { payee, publisher: key } })).toMatchObject({
-        vault,
         payee,
         publishers: [addressOf(key)],
       });
@@ -359,7 +437,7 @@ describe('relayer configuration', () => {
           relayer: { payee: addressOf(proverKey), publisher: relayerKey },
         },
       );
-      expect(settings).toMatchObject({ vault, payee: addressOf(proverKey), publishers: [addressOf(relayerKey)] });
+      expect(settings).toMatchObject({ payee: addressOf(proverKey), publishers: [addressOf(relayerKey)] });
     });
   });
 

@@ -110,7 +110,7 @@ export class RelayProofForwarderChecker {
       if (!expectedVault) {
         this.log.info(
           `The node cannot check that ${this.vault} is the right vault to record proofs in, since ` +
-            `RELAYER_VAULT_ADDRESS is not set`,
+            `it has no vault of its own. RELAYER_VAULT_ADDRESS sets one`,
           context,
         );
       }
@@ -124,7 +124,7 @@ export class RelayProofForwarderChecker {
       this.log.error(`${message}. Check PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, undefined, context);
     } else {
       this.log.warn(
-        `${message}. It is the one that this release deploys for the vault in RELAYER_VAULT_ADDRESS, with ` +
+        `${message}. It is the one that this release deploys for the relay vault at ${expectedVault}, with ` +
           `"aztec relay-contracts deploy-forwarder"`,
         context,
       );

@@ -226,6 +226,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
     await store.load();
     this.checkRoom(store);
+    await this.warnAboutLeftDeployments(store, deployment);
 
     const [saved, { finalized }] = await Promise.all([store.getL2Tips(), blockSource.getL2Tips()]);
     let startingBlock: BlockNumber | undefined;
@@ -270,6 +271,25 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
     this.open = { store, stream, deployment };
     stream.start();
+  }
+
+  /** What another vault owes stays there, and nothing else would tell the operator to go back for it. */
+  private async warnAboutLeftDeployments(store: RelayRequestStore, current: RelayDeployment): Promise<void> {
+    for (const { deployment, requests, blocks, hasBalance } of await store.findLeftDeployments()) {
+      const { l1ChainId, rollupVersion, vault } = deployment;
+      const isSameRollup = l1ChainId === current.l1ChainId && rollupVersion === current.rollupVersion;
+      const where = isSameRollup
+        ? ''
+        : `, on a node for version ${rollupVersion} of the rollup on L1 chain ${l1ChainId}`;
+      this.log.warn(
+        `The relay vault at ${vault} may still owe something to this relayer, which now works with the one at ` +
+          `${current.vault}. The relayer had ${requests} requests to settle or with latency tips there, ` +
+          `${blocks} L2 blocks with more tips, and ${hasBalance ? 'a balance' : 'no balance'} to collect. It keeps ` +
+          `them on disk, but does nothing with them. To settle and collect them, set RELAYER_VAULT_ADDRESS to ` +
+          `${vault}${where}.`,
+        { vault: current.vault, leftVault: vault, l1ChainId, rollupVersion, requests, blocks, hasBalance },
+      );
+    }
   }
 
   private getOpen(): OpenTracker {

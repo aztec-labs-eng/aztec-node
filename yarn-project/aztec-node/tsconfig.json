@@ -52,6 +52,9 @@
       "path": "../prover-node"
     },
     {
+      "path": "../relay-lib"
+    },
+    {
       "path": "../relayer"
     },
     {
@@ -83,6 +86,9 @@
     },
     {
       "path": "../noir-protocol-circuits-types"
+    },
+    {
+      "path": "../relay-deployment"
     }
   ],
   "include": ["src"]

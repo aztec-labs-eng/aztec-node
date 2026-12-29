@@ -181,7 +181,6 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
           ethereumSlotDuration: 12,
         },
         {
-          vault: contracts.vault,
           payee,
           publishers: [EthAddress.fromString(privateKeyToAddress(publisher))],
           worker: resolveRelayWorkerConfig(),
@@ -190,6 +189,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
           screening,
           partialProofs: { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL },
         },
+        { address: contracts.vault, source: 'setting' },
         {
           l1ChainId: deployment.l1ChainId,
           rollupVersion: deployment.rollupVersion,

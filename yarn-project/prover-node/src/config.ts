@@ -156,7 +156,7 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     description:
       'Optional L1 address of the proof forwarder of a relay vault, which records each proof in the vault in the ' +
       'transaction that submits it. Defaults to the one that this release deploys for the vault in ' +
-      'RELAYER_VAULT_ADDRESS, if that is set. Proofs go straight to the rollup while the forwarder cannot be used. ' +
+      'RELAYER_VAULT_ADDRESS, or for the default vault of the relayer in the same node. Proofs go straight to the rollup while the forwarder cannot be used. ' +
       'Ignored if PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS is set. Not related to SEQ_PUBLISHER_FORWARDER_ADDRESS, ' +
       'which wraps the transactions of a sequencer in tests.',
     parseEnv: (val: string) => EthAddress.fromString(val),

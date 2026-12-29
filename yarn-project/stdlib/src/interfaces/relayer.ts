@@ -23,6 +23,12 @@ export const RelayerStates = [
 /** What a relayer is doing. Only `running` means that it works. */
 export type RelayerState = (typeof RelayerStates)[number];
 
+/** Where a relayer has its vault from: the setting of its operator, or the default of the release of the node. */
+export const RelayerVaultSources = ['setting', 'default'] as const;
+
+/** The vault that a relayer works with. */
+export type RelayerVault = { address: EthAddress; source: (typeof RelayerVaultSources)[number] };
+
 /** Status of the relayer of a node. Has no keys and no RPC URLs. */
 export type RelayerStatus = {
   state: RelayerState;
@@ -39,6 +45,8 @@ export type RelayerStatus = {
     ledger: AztecAddress;
     vault: EthAddress;
   };
+  /** The vault that the relayer chose, also if it does not fit this node. Earlier versions do not say it. */
+  vault?: RelayerVault;
   /** L1 accounts that send the transactions of the relayer. */
   publishers: EthAddress[];
   /** L1 address that receives what the relayer earns. */
@@ -57,6 +65,7 @@ const RelayerStatusSchema = zodFor<RelayerStatus>()(
         vault: schemas.EthAddress,
       }),
     ),
+    vault: optional(z.object({ address: schemas.EthAddress, source: z.enum(RelayerVaultSources) })),
     publishers: z.array(schemas.EthAddress),
     payee: schemas.EthAddress,
   }),
