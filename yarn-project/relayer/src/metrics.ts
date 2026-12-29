@@ -281,11 +281,21 @@ const EXIT_PLAN_RESULTS = ['signed', 'none', 'failed'] as const;
 /** Telemetry of the exits that the relayer prepares to go in the same block as a proof. */
 export class ExitPlannerMetrics {
   private readonly plans: UpDownCounter;
+  private readonly freePlaces: UpDownCounter;
 
   constructor(client: TelemetryClient) {
     this.plans = createUpDownCounterWithDefault(client.getMeter('Relayer'), Metrics.RELAYER_EXIT_PLAN_COUNT, {
       [Attributes.STATUS]: [...EXIT_PLAN_RESULTS],
     });
+    this.freePlaces = createUpDownCounterWithDefault(
+      client.getMeter('Relayer'),
+      Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT,
+    );
+  }
+
+  /** Counts a plan whose simulation left an exit out, while another one had no room or no account. */
+  public recordFreePlace(): void {
+    this.freePlaces.add(1);
   }
 
   /** @param result - Whether there was an exit for a proof, or an error that is not of any request. */

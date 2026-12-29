@@ -15,6 +15,8 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { RelayFlag, RelayPayloadType, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { Metrics } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type Hex, keccak256, numberToHex, parseEther, parseGwei, parseTransaction, size } from 'viem';
@@ -267,6 +269,24 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       expect(receipts.map(({ status }) => status)).toEqual(['success', 'success']);
     });
 
+    it.each([
+      ['had no account', 2, 1],
+      ['had one', 3, 0],
+    ])('counts a failure in the simulation as a lost place if another one %s', async (_, accountCount, count) => {
+      const telemetry = new InMemoryMetrics();
+      await useOperator(accountCount, { telemetry });
+      const failing = network.makeRequest(
+        'execution',
+        { relayTip: 5000n * AZTEC },
+        { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+      );
+      const good = times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN }));
+      await addAll([failing, ...good]);
+      await expect(plan()).resolves.toHaveLength(accountCount - 1);
+      const { [Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT.name]: points } = await telemetry.collect();
+      expect(points.map(({ value }) => value)).toEqual([count]);
+    });
+
     it('leaves the accounts and the money of those that do not go to the others', async () => {
       await useOperator(2, { maxInFlightWei: 10n ** 18n });
       const failing = times(2, () =>
@@ -473,6 +493,42 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       let signatures = 0;
       operator.beforeSigning = () => (++signatures === 1 ? gate.promise : Promise.resolve());
       const exits = await plan();
+      expect(exits).toHaveLength(1);
+      gate.resolve();
+      const receipts = await mineWithProof(exits);
+      expect(receipts.map(({ status }) => status)).toEqual(['success']);
+      await network.mine(6);
+      for (const request of requests) {
+        await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+      }
+    });
+
+    it.each<[string, (gate: Promise<void>) => void]>([
+      [
+        'its signer',
+        gate => {
+          let signatures = 0;
+          operator.beforeSigning = () => (++signatures === 1 ? gate : Promise.resolve());
+        },
+      ],
+      [
+        'the store',
+        gate => {
+          const { requests } = operator;
+          const retain = requests.retain.bind(requests);
+          jest.spyOn(requests, 'retain').mockImplementationOnce((...args) => gate.then(() => retain(...args)));
+        },
+      ],
+    ])('is there as soon as nobody waits any longer, even if %s holds up another one', async (_, hold) => {
+      await useOperator(2);
+      const requests = await addExits({}, {});
+      const gate = promiseWithResolvers<void>();
+      hold(gate.promise);
+      const controller = new AbortController();
+      const planned = plan(makeProof(), undefined, controller.signal);
+      await retryFastUntil(() => operator.getAttempts().length === 1, 'the first signed exit');
+      controller.abort();
+      const exits = await planned;
       expect(exits).toHaveLength(1);
       gate.resolve();
       const receipts = await mineWithProof(exits);

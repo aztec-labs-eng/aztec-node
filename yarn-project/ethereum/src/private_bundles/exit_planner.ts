@@ -59,7 +59,8 @@ export interface ExitPlanner {
   /**
    * Returns exits that work right after the proof, signed and recorded for the bundle, or none if there is none ready.
    * They pay for their own costs. Whoever calls this may still not send them, and does not say so.
-   * @param signal - Aborted when the answer is of no use any more. Nothing must be signed after that.
+   * @param signal - Aborted when nobody waits any longer. The answer then has the exits that are signed by that time, and
+   *   comes at once. Nothing must be signed after that.
    */
   planExits(proof: PlannedProof, bundle: PlannedBundle, signal: AbortSignal): Promise<SignedBundleTransaction[]>;
 }

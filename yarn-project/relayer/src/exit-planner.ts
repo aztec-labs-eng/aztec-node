@@ -6,10 +6,12 @@ import {
   type PlannedProof,
   type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
+import { SharedPublisherReads } from '@aztec-labs/ethereum/publisher-manager';
 import { minBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { execWithSignal } from '@aztec-labs/foundation/timer';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -72,7 +74,12 @@ type Plan = {
   bundle: PlannedBundle;
   /** The one of the parent of the bundle, for the block of the bundle. */
   state: CanonicalL1State;
+  /** Aborted when nobody waits any longer, or when the time to sign is over. */
   signal: AbortSignal;
+  /** Ends the time to sign. */
+  stopSigning: () => void;
+  /** The exits that are signed so far, each one at its place in the bundle. */
+  signed: SignedBundleTransaction[];
 };
 
 /** A request that can be executed after the proof, as far as it is known without running it. */
@@ -129,7 +136,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     await Promise.all(this.plans);
   }
 
-  /** Never throws. Returns nothing while the relayer does not run. */
+  /**
+   * Never throws. Returns nothing while the relayer does not run. What still goes on once this returns, such as a slow
+   * signer, keeps its request and its account until it ends.
+   */
   public planExits(
     proof: PlannedProof,
     bundle: PlannedBundle,
@@ -139,19 +149,24 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return Promise.resolve([]);
     }
     const expected = createExpectedProof({ ...proof, isPublishing: true });
-    const either = AbortSignal.any([signal, this.stopping.signal]);
-    const plan = this.findExits({ proof, expected, bundle, signal: either })
+    const signing = new AbortController();
+    const end = AbortSignal.any([signal, this.stopping.signal, signing.signal]);
+    const signed: SignedBundleTransaction[] = [];
+    let hasFailed = false;
+    const plan = this.findExits({ proof, expected, bundle, signal: end, stopSigning: () => signing.abort(), signed })
       .catch(err => {
+        hasFailed = true;
         this.log.warn(`Cannot prepare exits for the proof of epoch ${proof.epoch}: ${describeError(err)}`);
-        return 'failed' as const;
-      })
-      .then(exits => {
-        this.metrics.recordPlan(exits === 'failed' ? exits : exits.length > 0 ? 'signed' : 'none');
-        return exits === 'failed' ? [] : exits;
       })
       .finally(() => this.plans.delete(plan));
     this.plans.add(plan);
-    return plan;
+    return execWithSignal(() => plan, end)
+      .catch(() => {})
+      .then(() => {
+        const exits = Object.values(signed);
+        this.metrics.recordPlan(exits.length > 0 ? 'signed' : hasFailed ? 'failed' : 'none');
+        return exits;
+      });
   }
 
   private canTake(id: Fr): boolean {
@@ -159,23 +174,28 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return !reservations.isReserved(id) && !inFlight.wasFromMempool(id);
   }
 
-  private async findExits(base: Omit<Plan, 'state'>): Promise<SignedBundleTransaction[]> {
+  private async findExits(base: Omit<Plan, 'state'>): Promise<void> {
     const { proof, bundle, signal } = base;
     const items = await this.findItems(base);
     const state = items.length > 0 ? await this.getStateForBundle(bundle) : undefined;
     const maxGas = state && this.getGasForExits(proof, bundle, state);
     if (!state || !maxGas) {
-      return [];
+      return;
     }
     const plan = { ...base, state };
     const ready = compactArray(await Promise.all(items.map(item => this.accept(item, () => this.prepare(item, plan)))));
-    const reserved = await this.reserve(
+    const { reserved, hasOthers } = await this.reserve(
       ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
       maxGas,
       plan,
     );
     try {
-      return reserved.length > 0 && !signal.aborted ? await this.simulateAndSign(reserved, plan) : [];
+      if (reserved.length > 0 && !signal.aborted) {
+        const { hasLeftOut } = await this.simulateAndSign(reserved, plan);
+        if (hasLeftOut && hasOthers) {
+          this.metrics.recordFreePlace();
+        }
+      }
     } finally {
       reserved.forEach(({ slot }) => slot[Symbol.dispose]());
       await Promise.all(reserved.map(({ reservation }) => reservation.end()));
@@ -280,9 +300,13 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
     const terms = unpackRelayTerms(candidate.request.core);
     const account = reservations.getHistories().get(item.id.toString())?.account;
-    // First without reading the fee of the protocol from L1.
-    unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip: terms.relayTip }, account));
-    const netRelayTip = await computeNetRelayTip(terms, state);
+    // The three things to read from L1 before the witnesses, which are shared with the other requests. The first estimate
+    // is without the fee of the protocol, and the call needs the executor.
+    const [, netRelayTip] = await Promise.all([
+      sender.estimateProfit({ terms, state, netRelayTip: terms.relayTip }, account).then(unwrapRelayResult),
+      computeNetRelayTip(terms, state),
+      state.getExecutor(terms.executionAuthorityId),
+    ]);
     const profit = unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip }, account));
     signal.throwIfAborted();
     const projected = unwrapRelayResult(
@@ -299,23 +323,34 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   /**
    * Reserves the requests and an account for each one, in order, as long as they fit in the bundle and in its simulation.
    * One that does not fit does not stop a smaller one. Never throws. Whoever calls this has to end the reservations.
+   * @returns Those with an account, and whether there are others that could go if there were more room or accounts.
    */
-  private async reserve(ready: ReadyExit[], maxGas: bigint, plan: Plan): Promise<ReservedExit[]> {
+  private async reserve(
+    ready: ReadyExit[],
+    maxGas: bigint,
+    plan: Plan,
+  ): Promise<{ reserved: ReservedExit[]; hasOthers: boolean }> {
     const reserved: ReservedExit[] = [];
+    const reads = new SharedPublisherReads();
+    let hasOthers = false;
+    const rejectForRoom = (message: string): never => {
+      hasOthers = true;
+      throw new RelayRejectedError('unavailable', 'new-state', message);
+    };
     let gasLeft = maxGas;
     let bytesLeft = MAX_EXIT_DATA_BYTES;
     let spend = 0n;
     for (const exit of ready) {
       if (reserved.length >= MAX_BUNDLE_EXITS || plan.signal.aborted) {
+        hasOthers = true;
         break;
       }
       const { gasLimit, data } = exit.projected.call;
-      const slotted = await this.accept(exit.item, () => {
+      const slotted = await this.accept(exit.item, async () => {
         if (gasLimit > gasLeft || size(data) > bytesLeft) {
-          const needed = `${gasLimit} more gas and ${size(data)} more bytes`;
-          throw new RelayRejectedError('unavailable', 'new-state', `The bundle has no room for ${needed}`);
+          return rejectForRoom(`The bundle has no room for ${gasLimit} more gas and ${size(data)} more bytes`);
         }
-        return this.reserveOne(exit, spend, plan);
+        return (await this.reserveOne(exit, spend, reads, plan)) ?? rejectForRoom('There is no free account');
       });
       if (slotted) {
         reserved.push(slotted);
@@ -324,11 +359,20 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         spend += gasLimit * slotted.slot.fees.maxFeePerGas;
       }
     }
-    return reserved;
+    return { reserved, hasOthers };
   }
 
-  /** @param plannedSpend - The most that the exits before it can cost, in wei. */
-  private async reserveOne(exit: ReadyExit, plannedSpend: bigint, { proof, bundle }: Plan): Promise<ReservedExit> {
+  /**
+   * Returns undefined if there is no free account.
+   * @param plannedSpend - The most that the exits before it can cost, in wei.
+   * @param reads - What was read to reserve them.
+   */
+  private async reserveOne(
+    exit: ReadyExit,
+    plannedSpend: bigint,
+    reads: SharedPublisherReads,
+    { proof, bundle }: Plan,
+  ): Promise<ReservedExit | undefined> {
     const { id } = exit.item;
     const reservation = this.deps.reservations.tryReserve(id);
     if (!reservation) {
@@ -347,9 +391,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       const result = await this.deps.sender.tryReserveForBundle(call, proof, bundle, {
         account: history?.account,
         plannedSpend,
+        reads,
       });
       if (result.status === 'busy') {
-        throw new RelayRejectedError('unavailable', 'new-state', 'There is no free account');
+        return undefined;
       }
       slot = unwrapRelayResult(result);
       return { ...exit, reservation, slot };
@@ -360,9 +405,12 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
   }
 
-  /** Runs the exits after the proof, and signs those that can go. They keep their order. */
-  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<SignedBundleTransaction[]> {
-    const { proof, bundle, signal, state } = plan;
+  /**
+   * Runs the exits after the proof, and signs those that can go. They keep their order.
+   * @returns Whether the simulation left any out.
+   */
+  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<{ hasLeftOut: boolean }> {
+    const { proof, bundle, signal, state, stopSigning, signed } = plan;
     const calls = exits.map(({ projected, slot: { account: sender, fees, assertWorthIt } }) => ({
       projected,
       sender,
@@ -378,19 +426,22 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (simulated.status === 'rejected' && simulated.rejection.code === 'stale') {
       // Whoever asked for the exits needs others for the new block.
       this.log.verbose(`There are no exits for a proof: ${simulated.rejection.message}`, { block: state.block.number });
-      return [];
+      return { hasLeftOut: false };
     }
     const results = unwrapRelayResult(simulated);
-    const timeout = AbortSignal.timeout(this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
-    const signing = { ...plan, signal: AbortSignal.any([signal, timeout]) };
-    const signed = await Promise.all(
-      exits.map((exit, i) =>
-        this.accept(exit.item, () => {
-          return this.confirmAndSign(exit, unwrapRelayResult(results[i]), signing);
-        }),
-      ),
-    );
-    return compactArray(signed);
+    const timer = setTimeout(stopSigning, this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
+    try {
+      await Promise.all(
+        exits.map((exit, i) =>
+          this.accept(exit.item, async () => {
+            signed[i] = await this.confirmAndSign(exit, unwrapRelayResult(results[i]), plan);
+          }),
+        ),
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+    return { hasLeftOut: results.some(({ status }) => status === 'rejected') };
   }
 
   private async confirmAndSign(

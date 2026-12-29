@@ -14,7 +14,7 @@ import { RelayPayloadType } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx } from '@aztec-labs/stdlib/tx';
-import { getTelemetryClient } from '@aztec-labs/telemetry-client';
+import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -139,6 +139,8 @@ export type TestOperatorOptions = {
   screener?: RelayCallScreener;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
   isExecuting?: boolean;
+  /** Gets its metrics. */
+  telemetry?: TelemetryClient;
 };
 
 /** A transaction that an operator sent. */
@@ -417,7 +419,7 @@ export class TestOperator {
     const publishers = signers.map(({ address }) => address);
     const sentTransactions = new SentTransactions(publishers, log);
 
-    const telemetry = getTelemetryClient();
+    const telemetry = this.options.telemetry ?? getTelemetryClient();
     const senderMetrics: RelaySenderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(pool));
     const pool: RelayPublisherPool = new RelayPublisherPool({
       client,
@@ -603,6 +605,7 @@ export class TestOperator {
         getL1State,
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
         signTimeoutMs,
+        telemetry,
         log,
       });
       return { sender, pending, worker, earlyLookups, exitPlanner };
