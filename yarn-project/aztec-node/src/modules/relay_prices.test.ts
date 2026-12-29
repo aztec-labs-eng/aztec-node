@@ -1,9 +1,9 @@
+import { inspect } from '@aztec-labs/foundation/inspect';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
-import { inspect } from 'util';
 import { HttpRequestError } from 'viem';
 
 import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_prices.js';
@@ -114,7 +114,7 @@ describe('RelayPricesProvider', () => {
     for (let i = 0; i < 3; i++) {
       const error = await provider.getPrices().catch(err => err);
       expect(error).toBeInstanceOf(Error);
-      expect(inspect(error, { depth: null })).not.toContain('secret-key');
+      expect(inspect(error)).not.toContain('secret-key');
     }
     expect(blockReads).toBe(1);
 
