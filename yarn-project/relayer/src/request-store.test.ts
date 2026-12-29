@@ -1301,6 +1301,7 @@ describe('RelayRequestStore', () => {
 
     it('says nothing of a block with tips that no proof of the operator has', async () => {
       makeStore({ limits: { maxRequests: 1, maxPayloadBytes: 1_000_000 } });
+      await store.addProver(prover);
       await addBlock(
         1,
         times(3, () => makeProofOnly({ latencyTip: 1n })),
