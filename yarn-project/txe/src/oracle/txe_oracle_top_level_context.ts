@@ -602,7 +602,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       senderTaggingIndexService,
       anchoredContractData,
       aztecNode: this.stateMachine.node,
-      ...this.buildServices(blockHeader, scopes, changeSetId),
+      buildServices: address => this.buildServices(address, blockHeader, scopes, changeSetId),
       contractSyncService: this.stateMachine.contractSyncService,
       changeSetId,
       totalPublicCalldataCount: 0,
@@ -1051,7 +1051,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         anchorBlockHeader,
         anchoredContractData,
         aztecNode: this.stateMachine.node,
-        ...this.buildServices(anchorBlockHeader, scopes, changeSetId),
+        buildServices: address => this.buildServices(address, anchorBlockHeader, scopes, changeSetId),
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
         changeSetId,
@@ -1124,7 +1124,12 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     return block ? block.header.globalVariables.blockNumber : BlockNumber.ZERO;
   }
 
-  private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
+  private buildServices(
+    contractAddress: AztecAddress,
+    anchorBlockHeader: BlockHeader,
+    scopes: AztecAddress[],
+    changeSetId: ChangeSetId,
+  ) {
     return buildServices({
       noteStore: this.noteStore,
       capsuleStore: this.capsuleStore,
@@ -1137,6 +1142,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       l2TipsStore: this.stateMachine.l2TipsProvider,
       caches: this.caches,
       aztecNode: this.stateMachine.node,
+      contractAddress,
       anchorBlockHeader,
       scopes,
       changeSetId,

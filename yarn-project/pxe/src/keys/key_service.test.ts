@@ -54,8 +54,14 @@ describe('KeyService', () => {
     accountInScope = await registerAccount();
     accountOutOfScope = await registerAccount();
     unregisteredInScope = await AztecAddress.random();
-    keyService = new KeyService(keyStore, addressStore, [unregisteredInScope, accountInScope.address]);
+    keyService = makeKeyService();
   });
+
+  const makeKeyService = ({
+    contractAddress = contract,
+    scopes = [unregisteredInScope, accountInScope.address],
+  }: { contractAddress?: AztecAddress; scopes?: AztecAddress[] } = {}) =>
+    new KeyService(keyStore, addressStore, contractAddress, scopes);
 
   describe('hasAccountKeys', () => {
     it('is true for an account in scope whose keys are held', async () => {
@@ -73,7 +79,7 @@ describe('KeyService', () => {
     it('is false for an account in scope with only a complete address', async () => {
       const completeAddress = await CompleteAddress.random();
       await addressStore.addCompleteAddress(completeAddress);
-      keyService = new KeyService(keyStore, addressStore, [completeAddress.address]);
+      keyService = makeKeyService({ scopes: [completeAddress.address] });
 
       expect(await keyService.hasAccountKeys(completeAddress.address)).toBe(false);
     });
@@ -94,10 +100,10 @@ describe('KeyService', () => {
   });
 
   describe('getKeyValidationRequest', () => {
-    it('returns the request for a key of an account in scope', async () => {
+    it('returns the request, siloed to the contract, for a key of an account in scope', async () => {
       const { npkMHash } = accountInScope.completeAddress.publicKeys;
 
-      expect(await keyService.getKeyValidationRequest(npkMHash, contract)).toEqual(
+      expect(await keyService.getKeyValidationRequest(npkMHash)).toEqual(
         await keyStore.getKeyValidationRequest(npkMHash, contract),
       );
     });
@@ -105,18 +111,18 @@ describe('KeyService', () => {
     it('returns undefined for a key of an account that is not in scope', async () => {
       const { npkMHash } = accountOutOfScope.completeAddress.publicKeys;
 
-      expect(await keyService.getKeyValidationRequest(npkMHash, contract)).toBeUndefined();
+      expect(await keyService.getKeyValidationRequest(npkMHash)).toBeUndefined();
     });
 
     it('returns undefined for an unknown key', async () => {
-      expect(await keyService.getKeyValidationRequest(Fr.random(), contract)).toBeUndefined();
+      expect(await keyService.getKeyValidationRequest(Fr.random())).toBeUndefined();
     });
 
     it('returns undefined if there are no scopes', async () => {
       const { npkMHash } = accountInScope.completeAddress.publicKeys;
-      keyService = new KeyService(keyStore, addressStore, []);
+      keyService = makeKeyService({ scopes: [] });
 
-      expect(await keyService.getKeyValidationRequest(npkMHash, contract)).toBeUndefined();
+      expect(await keyService.getKeyValidationRequest(npkMHash)).toBeUndefined();
     });
   });
 
@@ -141,50 +147,39 @@ describe('KeyService', () => {
       hybridKeyShare = createHybridKeyShare();
     });
 
-    describe.each<[string, (account: AztecAddress, contractAddress: AztecAddress) => Promise<unknown>]>([
-      [
-        'getSharedSecrets',
-        (account, contractAddress) => keyService.getSharedSecrets(account, [ephPk], contractAddress),
-      ],
+    describe.each<[string, (service: KeyService, account: AztecAddress) => Promise<unknown>]>([
+      ['getSharedSecrets', (service, account) => service.getSharedSecrets(account, [ephPk])],
       [
         'getHybridSharedSecret',
-        (account, contractAddress) =>
-          keyService.getHybridSharedSecret(
+        (service, account) =>
+          service.getHybridSharedSecret(
             account,
             hybridKeyShare.exchange.ephPk,
             hybridKeyShare.encapsulation.ciphertext,
-            contractAddress,
           ),
       ],
       [
         'getAddressDerivedPreMessagingSecrets',
-        (account, contractAddress) =>
-          keyService.getAddressDerivedPreMessagingSecrets(
-            account,
-            [accountOutOfScope.address],
-            account,
-            contractAddress,
-          ),
+        (service, account) =>
+          service.getAddressDerivedPreMessagingSecrets(account, [accountOutOfScope.address], account),
       ],
-      [
-        'getRecipientTskPreMessagingSecret',
-        (account, contractAddress) => keyService.getRecipientTskPreMessagingSecret(account, contractAddress),
-      ],
+      ['getRecipientTskPreMessagingSecret', (service, account) => service.getRecipientTskPreMessagingSecret(account)],
     ])('%s', (_name, getSecret) => {
       it('returns different secrets for different contracts', async () => {
         const { address } = accountInScope;
+        const otherContractService = makeKeyService({ contractAddress: await AztecAddress.random() });
 
-        expect(await getSecret(address, contract)).not.toEqual(await getSecret(address, await AztecAddress.random()));
+        expect(await getSecret(keyService, address)).not.toEqual(await getSecret(otherContractService, address));
       });
 
       it('rejects a disallowed scope', async () => {
-        await expect(getSecret(accountOutOfScope.address, contract)).rejects.toThrow(
+        await expect(getSecret(keyService, accountOutOfScope.address)).rejects.toThrow(
           'is not in the allowed scopes list',
         );
       });
 
       it('rejects an account in scope whose keys are not held', async () => {
-        await expect(getSecret(unregisteredInScope, contract)).rejects.toThrow(
+        await expect(getSecret(keyService, unregisteredInScope)).rejects.toThrow(
           `keys of account ${unregisteredInScope}, which are not held`,
         );
       });
@@ -195,7 +190,7 @@ describe('KeyService', () => {
       const otherEphPk = await Grumpkin.mul(Grumpkin.generator, otherEphSk);
       const addressPoint = await accountInScope.address.toAddressPoint();
 
-      expect(await keyService.getSharedSecrets(accountInScope.address, [ephPk, otherEphPk], contract)).toEqual([
+      expect(await keyService.getSharedSecrets(accountInScope.address, [ephPk, otherEphPk])).toEqual([
         await appSiloEcdhSharedSecret(ephSk, addressPoint, contract),
         await appSiloEcdhSharedSecret(otherEphSk, addressPoint, contract),
       ]);
@@ -211,12 +206,7 @@ describe('KeyService', () => {
       );
 
       expect(
-        await keyService.getHybridSharedSecret(
-          accountInScope.address,
-          exchange.ephPk,
-          encapsulation.ciphertext,
-          contract,
-        ),
+        await keyService.getHybridSharedSecret(accountInScope.address, exchange.ephPk, encapsulation.ciphertext),
       ).toEqual(await computeAppSiloedHybridSharedSecret(senderSecret, contract));
     });
 
@@ -228,7 +218,6 @@ describe('KeyService', () => {
           accountInScope.address,
           invalidEphPk,
           hybridKeyShare.encapsulation.ciphertext,
-          contract,
         ),
       ).toBeUndefined();
     });
@@ -243,7 +232,6 @@ describe('KeyService', () => {
           accountInScope.address,
           [other.address],
           recipient,
-          contract,
         );
 
         const otherPartySecret = await computeAddressDerivedPreMessagingSecret({
@@ -265,7 +253,6 @@ describe('KeyService', () => {
         address,
         [accountOutOfScope.address, makeInvalidAztecAddress()],
         address,
-        contract,
       );
 
       expect(secret).toBeDefined();
@@ -275,7 +262,7 @@ describe('KeyService', () => {
     it("getRecipientTskPreMessagingSecret derives the secret from the recipient's tagging key", async () => {
       const { address, keys } = accountInScope;
 
-      expect(await keyService.getRecipientTskPreMessagingSecret(address, contract)).toEqual(
+      expect(await keyService.getRecipientTskPreMessagingSecret(address)).toEqual(
         await computeRecipientTskPreMessagingSecret(keys.masterTaggingSecretKey, contract, address),
       );
     });

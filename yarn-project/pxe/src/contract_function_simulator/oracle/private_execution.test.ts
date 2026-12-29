@@ -737,6 +737,33 @@ describe('Private Execution test suite', () => {
       );
     });
 
+    it("child should read its own notes, and not the parent's", async () => {
+      const parentAddress = await mockContractInstance(ParentContractArtifact);
+      const childAddress = await mockContractInstance(ChildContractArtifact);
+      const { name, parameters } = getFunctionArtifactByName(ChildContractArtifact, 'private_get_value');
+      const childSelector = await FunctionSelector.fromNameAndParameters(name, parameters);
+      const value = 5n;
+      const childNote = await NoteDao.random({
+        note: new Note([new Fr(value)]),
+        contractAddress: childAddress,
+        owner,
+        storageSlot: ChildContractArtifact.storageLayout['private_values'].slot,
+      });
+      noteStore.getNotes.mockImplementation(filter =>
+        Promise.resolve(filter.contractAddress.equals(childAddress) ? [childNote] : []),
+      );
+
+      const { entrypoint: result } = await runSimulator({
+        args: [childAddress, childSelector, [value, owner]],
+        artifact: ParentContractArtifact,
+        anchorBlockHeader,
+        functionName: 'private_call',
+        contractAddress: parentAddress,
+      });
+
+      expect(result.returnValues).toEqual([new Fr(value)]);
+    });
+
     it('syncs private state for child in nested calls', async () => {
       const childArtifact = getFunctionArtifactByName(ChildContractArtifact, 'value');
       const parentAddress = await mockContractInstance(ParentContractArtifact);

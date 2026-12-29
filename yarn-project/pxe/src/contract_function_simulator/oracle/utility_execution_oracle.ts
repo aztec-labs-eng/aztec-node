@@ -38,7 +38,7 @@ import {
   mlKemEncapsulate,
   p521Ecdh,
 } from '@aztec-labs/stdlib/keys';
-import { FlatPublicLogs, MessagingSecret, type MessagingSecretKind } from '@aztec-labs/stdlib/logs';
+import { FlatPublicLogs, type MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 import {
   type UnsiloedMessageNullifier,
   getL1ToL2MessageWitness,
@@ -68,11 +68,12 @@ import { type TxOnchainContext, TxResolverService } from '../../messages/tx_reso
 import type { NoteService, NoteValidationTxData } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
 import { isAllowedScope } from '../../storage/allowed_scopes.js';
+import { assertOwnContract } from '../../storage/assert_own_contract.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
-import { FactCollectionKey, FactCollectionTypeKey } from '../../storage/fact_store/index.js';
 import type { BlockReference, FactScope, FactService } from '../../storage/fact_store/index.js';
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
+import type { buildServices } from '../build_services.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import {
   copyEphemeralArrays,
@@ -122,13 +123,9 @@ export type UtilityExecutionOracleArgs = {
   capsules: Capsule[]; // TODO(#12425): Rename to transientCapsules
   anchorBlockHeader: BlockHeader;
   anchoredContractData: AnchoredContractData;
-  keyService: KeyService;
+  /** Builds the services through which a call frame of this run accesses the data of the contract it executes. */
+  buildServices: (contractAddress: AztecAddress) => ReturnType<typeof buildServices>;
   aztecNode: AztecNode;
-  noteService: NoteService;
-  capsuleService: CapsuleService;
-  factService: FactService;
-  logService: LogService;
-  eventService: EventService;
   txResolver: TxResolverService;
   contractSyncService: ContractSyncService;
   changeSetId: ChangeSetId;
@@ -178,6 +175,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly capsules: Capsule[];
   protected readonly anchorBlockHeader: BlockHeader;
   protected readonly anchoredContractData: AnchoredContractData;
+  protected readonly buildServices: UtilityExecutionOracleArgs['buildServices'];
   protected readonly keyService: KeyService;
   protected readonly aztecNode: AztecNode;
   protected readonly noteService: NoteService;
@@ -201,13 +199,15 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.capsules = args.capsules;
     this.anchorBlockHeader = args.anchorBlockHeader;
     this.anchoredContractData = args.anchoredContractData;
-    this.keyService = args.keyService;
     this.aztecNode = args.aztecNode;
-    this.noteService = args.noteService;
-    this.capsuleService = args.capsuleService;
-    this.factService = args.factService;
-    this.logService = args.logService;
-    this.eventService = args.eventService;
+    this.buildServices = args.buildServices;
+    const services = args.buildServices(this.contractAddress);
+    this.keyService = services.keyService;
+    this.noteService = services.noteService;
+    this.capsuleService = services.capsuleService;
+    this.factService = services.factService;
+    this.logService = services.logService;
+    this.eventService = services.eventService;
     this.txResolver = args.txResolver;
     this.contractSyncService = args.contractSyncService;
     this.changeSetId = args.changeSetId;
@@ -267,7 +267,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
    * @returns The key validation request, or none if no account in scope has a key with this hash.
    */
   public async getKeyValidationRequestV2(pkMHash: Fr, _keyIndex: Fr): Promise<Option<KeyValidationRequest>> {
-    const request = await this.keyService.getKeyValidationRequest(pkMHash, this.contractAddress);
+    const request = await this.keyService.getKeyValidationRequest(pkMHash);
     return request ? Option.some(request) : Option.none();
   }
 
@@ -595,7 +595,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const pendingNotes = this.noteCache?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
     const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
 
-    const dbNotes = await this.noteService.getNotes(this.contractAddress, owner.value, storageSlot, status);
+    const dbNotes = await this.noteService.getNotes(owner.value, storageSlot, status);
     const dbNotesFiltered = dbNotes.filter(n => !pendingNullifiers.has((n.siloedNullifier as Fr).value));
 
     const picked = pickNotes<NoteData>([...dbNotesFiltered, ...pendingNotes], {
@@ -630,9 +630,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     contractAddress: AztecAddress,
     noteNonce: Fr,
   ): Promise<Option<NoteOrigin>> {
-    this.#assertOwnContract(contractAddress);
+    assertOwnContract(contractAddress, this.contractAddress);
 
-    const origin = await this.noteService.getSettledNoteOrigin(contractAddress, noteHash, noteNonce);
+    const origin = await this.noteService.getSettledNoteOrigin(noteHash, noteNonce);
     return origin ? Option.some(origin) : Option.none();
   }
 
@@ -819,16 +819,11 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     legacySecretKinds: MessagingSecretKind[],
     providedSecrets: EphemeralArray<ProvidedSecret>,
   ): Promise<EphemeralArray<PendingTaggedLog>> {
-    const secrets = providedSecrets
-      .readAll(this.ephemeralArrayService)
-      .map(ps => new MessagingSecret(ps.secret, this.contractAddress, ps.mode));
-
     const retrievedLogs = await this.logService.fetchTaggedLogs(
-      this.contractAddress,
       scope,
       secretKinds,
       legacySecretKinds,
-      secrets,
+      providedSecrets.readAll(this.ephemeralArrayService),
     );
 
     this.#cacheValidationTxData(retrievedLogs);
@@ -853,17 +848,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     eventValidationRequests: EventValidationRequest[],
     scope: AztecAddress,
   ) {
-    // The PXE cannot check a note's owner, content and nullifier against its note hash, since only the note's contract
-    // knows how these derive from one another. It trusts each contract to describe its own notes instead, so a
-    // contract must not be able to describe those of another.
-    //
-    // This is not technically needed for the safety of events, as an event's commitment binds its whole content in a
-    // format the PXE knows, so any contract could submit it. We don't currently have a use case for submitting the
-    // events of another contract though, so we forbid it for consistency: no contract can store data for another one.
-    for (const { contractAddress } of [...noteValidationRequests, ...eventValidationRequests]) {
-      this.#assertOwnContract(contractAddress);
-    }
-
     const validationTxData = await this.#getValidationTxData([
       ...noteValidationRequests.map(r => r.txHash),
       ...eventValidationRequests.map(r => r.txHash),
@@ -880,7 +864,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   ): Promise<EphemeralArray<EphemeralArray<LogRetrievalResponse>>> {
     const logRetrievalRequests = requests.readAll(this.ephemeralArrayService);
 
-    const retrievedLogsPerRequest = await this.logService.fetchLogsByTag(this.contractAddress, logRetrievalRequests);
+    const retrievedLogsPerRequest = await this.logService.fetchLogsByTag(logRetrievalRequests);
 
     this.#cacheValidationTxData(retrievedLogsPerRequest.flat());
 
@@ -931,8 +915,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   public setCapsule(contractAddress: AztecAddress, slot: Fr, capsule: Fr[], scope: AztecAddress): Promise<void> {
-    this.#assertOwnContract(contractAddress);
-    return this.capsuleService.setCapsule(contractAddress, slot, capsule, scope);
+    assertOwnContract(contractAddress, this.contractAddress);
+    return this.capsuleService.setCapsule(slot, capsule, scope);
   }
 
   public async getCapsule(
@@ -941,14 +925,14 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     tSize: number,
     scope: AztecAddress,
   ): Promise<Option<Fr[]>> {
-    this.#assertOwnContract(contractAddress);
-    const values = await this.capsuleService.getCapsule(contractAddress, slot, scope, this.capsules);
+    assertOwnContract(contractAddress, this.contractAddress);
+    const values = await this.capsuleService.getCapsule(slot, scope, this.capsules);
     return values ? Option.some(values) : Option.none({ length: tSize });
   }
 
   public deleteCapsule(contractAddress: AztecAddress, slot: Fr, scope: AztecAddress): Promise<void> {
-    this.#assertOwnContract(contractAddress);
-    return this.capsuleService.deleteCapsule(contractAddress, slot, scope);
+    assertOwnContract(contractAddress, this.contractAddress);
+    return this.capsuleService.deleteCapsule(slot, scope);
   }
 
   public copyCapsule(
@@ -958,17 +942,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     numEntries: number,
     scope: AztecAddress,
   ): Promise<void> {
-    this.#assertOwnContract(contractAddress);
-    return this.capsuleService.copyCapsule(contractAddress, srcSlot, dstSlot, numEntries, scope);
-  }
-
-  /**
-   * Asserts that `contractAddress` is the executing contract, as a contract can only act as itself.
-   */
-  #assertOwnContract(contractAddress: AztecAddress): void {
-    if (!contractAddress.equals(this.contractAddress)) {
-      throw new Error(`Contract ${this.contractAddress} is not allowed to act as ${contractAddress}`);
-    }
+    assertOwnContract(contractAddress, this.contractAddress);
+    return this.capsuleService.copyCapsule(srcSlot, dstSlot, numEntries, scope);
   }
 
   /**
@@ -984,9 +959,11 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     payload: EphemeralArray<Fr>,
     originBlock: Option<BlockReference>,
   ): Promise<void> {
-    this.#assertOwnContract(contractAddress);
+    assertOwnContract(contractAddress, this.contractAddress);
     return this.factService.recordFact(
-      new FactCollectionKey(contractAddress, scope, factCollectionTypeId, factCollectionId),
+      scope,
+      factCollectionTypeId,
+      factCollectionId,
       factTypeId,
       payload.readAll(this.ephemeralArrayService),
       originBlock.isSome() ? originBlock.value : undefined,
@@ -1002,10 +979,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     factCollectionTypeId: Fr,
     factCollectionId: Fr,
   ): Promise<void> {
-    this.#assertOwnContract(contractAddress);
-    return this.factService.deleteFactCollection(
-      new FactCollectionKey(contractAddress, scope, factCollectionTypeId, factCollectionId),
-    );
+    assertOwnContract(contractAddress, this.contractAddress);
+    return this.factService.deleteFactCollection(scope, factCollectionTypeId, factCollectionId);
   }
 
   /**
@@ -1017,10 +992,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     factCollectionTypeId: Fr,
     factCollectionId: Fr,
   ): Promise<Option<FactCollection>> {
-    this.#assertOwnContract(contractAddress);
-    const collection = await this.factService.getFactCollection(
-      new FactCollectionKey(contractAddress, scope, factCollectionTypeId, factCollectionId),
-    );
+    assertOwnContract(contractAddress, this.contractAddress);
+    const collection = await this.factService.getFactCollection(scope, factCollectionTypeId, factCollectionId);
     return collection
       ? Option.some(
           toNoirFactCollection(
@@ -1041,10 +1014,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     scope: FactScope,
     factCollectionTypeId: Fr,
   ): Promise<EphemeralArray<FactCollection>> {
-    this.#assertOwnContract(contractAddress);
-    const collections = await this.factService.getFactCollectionsByType(
-      new FactCollectionTypeKey(contractAddress, scope, factCollectionTypeId),
-    );
+    assertOwnContract(contractAddress, this.contractAddress);
+    const collections = await this.factService.getFactCollectionsByType(scope, factCollectionTypeId);
     return EphemeralArray.fromValues(
       this.ephemeralArrayService,
       collections.map(collection =>
@@ -1131,7 +1102,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     ephPks: EphemeralArray<EmbeddedCurvePoint>,
     contractAddress: AztecAddress,
   ): Promise<EphemeralArray<Fr>> {
-    this.#assertOwnContract(contractAddress);
+    assertOwnContract(contractAddress, this.contractAddress);
 
     if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
@@ -1147,7 +1118,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const secrets = await this.keyService.getSharedSecrets(
       address,
       ephPks.readAll(this.ephemeralArrayService).map(({ x, y }) => new Point(x, y)),
-      this.contractAddress,
     );
 
     return EphemeralArray.fromValues(this.ephemeralArrayService, secrets);
@@ -1212,7 +1182,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     kemCiphertext: FieldChunks,
     contractAddress: AztecAddress,
   ): Promise<Option<Fr>> {
-    this.#assertOwnContract(contractAddress);
+    assertOwnContract(contractAddress, this.contractAddress);
 
     if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
@@ -1234,7 +1204,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       return Option.none();
     }
 
-    const secret = await this.keyService.getHybridSharedSecret(address, ephPublicKey, ciphertext, this.contractAddress);
+    const secret = await this.keyService.getHybridSharedSecret(address, ephPublicKey, ciphertext);
     return secret ? Option.some(secret) : Option.none();
   }
 
@@ -1385,13 +1355,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       capsules: this.capsules,
       anchorBlockHeader: this.anchorBlockHeader,
       anchoredContractData: this.anchoredContractData,
-      keyService: this.keyService,
+      buildServices: this.buildServices,
       aztecNode: this.aztecNode,
-      noteService: this.noteService,
-      capsuleService: this.capsuleService,
-      factService: this.factService,
-      logService: this.logService,
-      eventService: this.eventService,
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId: this.changeSetId,

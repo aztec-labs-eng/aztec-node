@@ -808,8 +808,7 @@ export class TXESession implements TXESessionStateHandler {
     const anchorBlock = await this.stateMachine.node.getBlock(anchorBlockNumber ?? 'latest').then(b => b?.header);
 
     const scopes = await this.keyStore.getAccounts();
-    const services = this.buildServices(anchorBlock!, scopes);
-    await services.noteService.syncNoteNullifiers(contractAddress);
+    await this.buildServices(contractAddress, anchorBlock!, scopes).noteService.syncNoteNullifiers();
     const latestBlock = await this.stateMachine.node.getBlock('latest').then(b => b?.header);
 
     const nextBlockGlobalVariables = makeGlobalVariables(undefined, {
@@ -853,7 +852,7 @@ export class TXESession implements TXESessionStateHandler {
       senderTaggingIndexService,
       anchoredContractData,
       aztecNode: this.stateMachine.node,
-      ...services,
+      buildServices: address => this.buildServices(address, anchorBlock!, scopes),
       contractSyncService: this.stateMachine.contractSyncService,
       changeSetId: this.currentChangeSetId,
       scopes,
@@ -922,8 +921,7 @@ export class TXESession implements TXESessionStateHandler {
     // be removed from the database.
     // TODO(#12553): make the synchronizer sync here instead and remove this
     const scopes = await this.keyStore.getAccounts();
-    const services = this.buildServices(anchorBlockHeader, scopes);
-    await services.noteService.syncNoteNullifiers(contractAddress);
+    await this.buildServices(contractAddress, anchorBlockHeader, scopes).noteService.syncNoteNullifiers();
 
     this.oracleHandler = new UtilityExecutionOracle({
       callContext: CallContext.from({
@@ -942,7 +940,7 @@ export class TXESession implements TXESessionStateHandler {
         anchorBlockHeader,
       ),
       aztecNode: this.stateMachine.node,
-      ...services,
+      buildServices: address => this.buildServices(address, anchorBlockHeader, scopes),
       txResolver: this.stateMachine.txResolver,
       contractSyncService: this.stateMachine.contractSyncService,
       changeSetId: this.currentChangeSetId,
@@ -1075,7 +1073,7 @@ export class TXESession implements TXESessionStateHandler {
         anchorBlockHeader: anchorBlock!,
         anchoredContractData,
         aztecNode: this.stateMachine.node,
-        ...this.buildServices(anchorBlock!, scopes),
+        buildServices: address => this.buildServices(address, anchorBlock!, scopes),
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
         changeSetId: this.currentChangeSetId,
@@ -1110,7 +1108,7 @@ export class TXESession implements TXESessionStateHandler {
     }
   }
 
-  private buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[]) {
+  private buildServices(contractAddress: AztecAddress, anchorBlockHeader: BlockHeader, scopes: AztecAddress[]) {
     return buildServices({
       noteStore: this.noteStore,
       capsuleStore: this.capsuleStore,
@@ -1123,6 +1121,7 @@ export class TXESession implements TXESessionStateHandler {
       l2TipsStore: this.stateMachine.l2TipsProvider,
       caches: this.caches,
       aztecNode: this.stateMachine.node,
+      contractAddress,
       anchorBlockHeader,
       scopes,
       changeSetId: this.currentChangeSetId,

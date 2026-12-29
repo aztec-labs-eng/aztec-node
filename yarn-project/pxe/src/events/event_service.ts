@@ -8,13 +8,16 @@ import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { EventValidationRequest } from '../contract_function_simulator/noir-structs/event_validation_request.js';
 import { assertAllowedScope } from '../storage/allowed_scopes.js';
+import { assertOwnContract } from '../storage/assert_own_contract.js';
 import { PrivateEventStore } from '../storage/private_event_store/private_event_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 
+/** Wraps a PrivateEventStore, only storing events of `contractAddress`, each under one of `scopes`. */
 export class EventService {
   constructor(
     private readonly anchorBlockHeader: BlockHeader,
     private readonly privateEventStore: PrivateEventStore,
+    private readonly contractAddress: AztecAddress,
     private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
     private readonly log = createLogger('pxe:event_service'),
@@ -23,7 +26,7 @@ export class EventService {
   /**
    * Validates and stores a batch of private events against the pre-fetched onchain context of their txs.
    *
-   * @param requests - The events to validate and store.
+   * @param requests - The events to validate and store. Must all be events of the contract.
    * @param scope - The scope under which the events are being stored. Must be one of the service's scopes.
    * @param validationTxData - The onchain context of each request's tx, keyed by `TxHash.toString()`. Must contain
    * entries for every request's txHash; missing entries are treated as a node bug and cause an error.
@@ -37,6 +40,13 @@ export class EventService {
     // validated. We currently have no use case for it however, and so we forbid this to err on the side of safety: only
     // the stores of accounts in scope can be accessed during a run.
     assertAllowedScope(scope, this.scopes);
+
+    // This is not technically needed for safety, as an event's commitment binds its whole content in a format the PXE
+    // knows, so any contract could submit it. We don't currently have a use case for submitting the events of another
+    // contract though, so we forbid it for consistency: no contract can store data for another one.
+    for (const { contractAddress } of requests) {
+      assertOwnContract(contractAddress, this.contractAddress);
+    }
 
     if (requests.length === 0) {
       return;
