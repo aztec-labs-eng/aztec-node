@@ -32,7 +32,7 @@ import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { setImmediate } from 'timers/promises';
-import { type Hex, bytesToHex, keccak256 } from 'viem';
+import { type Hex, bytesToHex, keccak256, numberToHex } from 'viem';
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
@@ -652,6 +652,79 @@ describeWithAnvil('RelayPublisherPool', () => {
     isRpcDown = false;
     await waitForState(attempt.hash, 'mined');
     await waitForLease();
+  });
+
+  describe('between two polls', () => {
+    const { signal } = new AbortController();
+
+    const getHead = async () => {
+      const { number, hash } = await privateClient.getBlock();
+      return { number, hash };
+    };
+
+    beforeEach(async () => {
+      await pool.stop();
+      pool = makePool({
+        client: getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: foundry.id, viemPollingIntervalMS: 3_600_000 }),
+      });
+      await pool.start(deployment);
+      await pool.catchUp(await getHead(), signal);
+    });
+
+    it.each(['a private', 'an ordinary'])('frees the account of %s transaction that is done', async kind => {
+      const lease = await waitForLease();
+      if (kind === 'a private') {
+        await signPrivate(lease, 'r1');
+        await cheatCodes.mine();
+      } else {
+        const sending = sendOrdinary(lease, 'batch');
+        await waitForSends(1);
+        await cheatCodes.mine();
+        await sending;
+      }
+      await expect(tryLease()).resolves.toBeUndefined();
+      await pool.catchUp(await getHead(), signal);
+      await expect(tryLease()).resolves.toBeDefined();
+    });
+
+    it('frees the account also if something else already moved the journal to the block', async () => {
+      const sending = sendOrdinary(await waitForLease(), 'batch');
+      await waitForSends(1);
+      await cheatCodes.mine();
+      await sending;
+      await pool.syncHead();
+      await expect(tryLease()).resolves.toBeUndefined();
+      await pool.catchUp(await getHead(), signal);
+      await expect(tryLease()).resolves.toBeDefined();
+    });
+
+    it('does not read L1 if it is not behind', async () => {
+      const head = await getHead();
+      isRpcDown = true;
+      const { length } = rpc.requests;
+      await pool.catchUp(head, signal);
+      await pool.catchUp({ number: head.number - 1n, hash: numberToHex(1, { size: 32 }) }, signal);
+      expect(rpc.requests).toHaveLength(length);
+    });
+
+    it('knows as much as before if L1 cannot be read, and later catches up', async () => {
+      const { attempt, serializedTransaction } = await signPrivate(await waitForLease(), 'r1');
+      await landPrivately(serializedTransaction);
+      isRpcDown = true;
+      await pool.catchUp(await getHead(), signal);
+      expect(getAttempt(attempt.hash)).toMatchObject({ state: { type: 'live' } });
+      isRpcDown = false;
+      await pool.catchUp(await getHead(), signal);
+      expect(getAttempt(attempt.hash)).toMatchObject({ state: { type: 'mined' } });
+    });
+
+    it('stops waiting when it is told to', async () => {
+      await cheatCodes.mine();
+      const controller = new AbortController();
+      const caughtUp = pool.catchUp(await getHead(), controller.signal);
+      controller.abort(new Error('too late'));
+      await expect(caughtUp).rejects.toThrow('too late');
+    });
   });
 
   it('leases nothing while its RPC lags, and does again at the head that it had seen', async () => {

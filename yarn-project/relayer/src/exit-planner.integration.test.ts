@@ -183,6 +183,21 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     },
   );
 
+  it('is offered again right after a miss, before the relayer looks at L1 by itself', async () => {
+    await operator.stop();
+    operator = await network.addOperator('bob', { provingJobs: jobs, l1PollIntervalMs: 3_600_000 });
+    await addExits({});
+    const [first] = await plan();
+    await network.mineOnly();
+    const bundle = await getBundle();
+    const [second] = await plan(makeProof(), bundle);
+    const getNonce = ({ serializedTransaction }: SignedBundleTransaction) =>
+      parseTransaction(serializedTransaction).nonce;
+    expect(getNonce(second)).toEqual(getNonce(first));
+    const [{ status, blockNumber }] = await mineWithProof([second]);
+    expect([status, blockNumber]).toEqual(['success', bundle.target.number]);
+  });
+
   describe('with several requests', () => {
     /** Starts an operator with some accounts, which is the one that plans. */
     const useOperator = async (accountCount: number, options: Partial<TestOperatorOptions> = {}) => {

@@ -148,6 +148,8 @@ export type TestOperatorOptions = {
   hasProofBundles?: boolean;
   /** Decides which calls are safe to send, in place of `screening`. */
   screener?: RelayCallScreener;
+  /** How often its pool looks at L1, which is all the time by default. */
+  l1PollIntervalMs?: number;
   /** Tops up its accounts when it starts. The test starts and stops it. */
   funder?: PublisherFunder;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
@@ -347,7 +349,10 @@ export class TestOperator {
   public async act(): Promise<void> {
     const { tracker, pool, follower, inFlight, pending, worker, earlyLookups, settlementWorker } = this.getRelayer();
     const { partialProofs, exitMeasurement } = this.getRelayer();
-    const { number } = await this.network.l1.publicClient.getBlock();
+    const { number, hash } = await this.network.l1.publicClient.getBlock();
+    if (this.options.l1PollIntervalMs !== undefined) {
+      await pool.catchUp({ number, hash }, AbortSignal.timeout(30_000));
+    }
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
     await follower.sync();
@@ -414,7 +419,12 @@ export class TestOperator {
     const { log = createLogger(`relayer:test:${name}`) } = this.options;
     const pollIntervalMs = POLL_INTERVAL_MS;
     const { l1ChainId } = deployment;
-    const client = getPublicClient({ l1RpcUrls: [this.getRpc().url], l1ChainId, viemPollingIntervalMS: 20 });
+    const { l1PollIntervalMs = 20 } = this.options;
+    const client = getPublicClient({
+      l1RpcUrls: [this.getRpc().url],
+      l1ChainId,
+      viemPollingIntervalMS: l1PollIntervalMs,
+    });
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: accounts } });
     const signers = keyStore.createRelayerSigners()!.signers.map(
       (signer): EthSigner => ({
@@ -626,6 +636,7 @@ export class TestOperator {
         tracker,
         reservations,
         worker,
+        pool,
         assembler,
         witnessFinder,
         lookups,

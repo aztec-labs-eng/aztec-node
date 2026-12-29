@@ -20,7 +20,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
-import type { DateProvider } from '@aztec-labs/foundation/timer';
+import { type DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 
 import { AttemptTracker } from './attempt-tracker.js';
@@ -68,7 +68,12 @@ export type RelayAttempts = Pick<
 >;
 
 /** What exists while the pool runs. */
-type OpenPool = { manager: PublisherManager; publishers: RelayPublisher[]; tracker: AttemptTracker };
+type OpenPool = {
+  manager: PublisherManager;
+  publishers: RelayPublisher[];
+  tracker: AttemptTracker;
+  polling: RunningPromise;
+};
 
 /**
  * The L1 accounts of the relayer. Records every transaction signed with them before it is sent, and finds out what became
@@ -89,6 +94,8 @@ export class RelayPublisherPool implements RelayerComponent {
   private isStopping = false;
   /** Accounts with a low balance that will not get top-ups, to log each of them only once. */
   private readonly lostAccounts = new Set<string>();
+  /** Last L1 block after which the accounts that were done are free. */
+  private syncedHead: L1BlockRef | undefined;
   /** Whether the last head could not be applied, to log it only once. */
   private isFailing = false;
 
@@ -97,6 +104,7 @@ export class RelayPublisherPool implements RelayerComponent {
   /** Finds out what became of the recorded transactions, and only then allows to send others. */
   public async start(deployment: RelayDeployment): Promise<void> {
     this.isStopping = false;
+    this.syncedHead = undefined;
     this.resources = new AsyncDisposableStack();
     this.starting = this.open(deployment);
     await this.starting;
@@ -140,6 +148,18 @@ export class RelayPublisherPool implements RelayerComponent {
    */
   public async syncHead(): Promise<void> {
     await this.getOpen().tracker.sync();
+  }
+
+  /**
+   * Does the next poll now if the last one was before an L1 block, which moves the journal and frees the accounts that are
+   * done. If L1 cannot be read, everything stays as it was.
+   * @throws If the signal aborts or the pool stops before that.
+   */
+  public async catchUp({ number, hash }: L1BlockRef, signal: AbortSignal): Promise<void> {
+    const { pool, syncedHead } = this;
+    if (pool && !(syncedHead && (syncedHead.number > number || syncedHead.hash === hash))) {
+      await execWithSignal(() => pool.polling.trigger(), signal);
+    }
   }
 
   /**
@@ -257,9 +277,8 @@ export class RelayPublisherPool implements RelayerComponent {
     resources.defer(() => manager.stop());
     await manager.start();
 
-    const pool = { manager, publishers, tracker };
     const polling = new RunningPromise(
-      () => this.sync(pool),
+      () => this.sync(publishers, tracker),
       log,
       client.pollingInterval,
       err => this.onSyncError(err),
@@ -267,7 +286,7 @@ export class RelayPublisherPool implements RelayerComponent {
     resources.defer(() => polling.stop());
     polling.start();
     if (!this.isStopping) {
-      this.pool = pool;
+      this.pool = { manager, publishers, tracker, polling };
     }
   }
 
@@ -299,10 +318,12 @@ export class RelayPublisherPool implements RelayerComponent {
   }
 
   /** Moves the journal to the L1 head, and frees the accounts that are done. */
-  private async sync({ publishers, tracker }: OpenPool): Promise<void> {
+  private async sync(publishers: RelayPublisher[], tracker: AttemptTracker): Promise<void> {
     const settlements = compactArray(publishers.map(publisher => publisher.prepareToSettle()));
     if (await tracker.sync()) {
+      const head = tracker.getHead();
       await Promise.all(settlements.map(settle => settle()));
+      this.syncedHead = head;
     }
     this.isFailing = false;
   }

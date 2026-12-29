@@ -416,6 +416,7 @@ export async function createRelayer(
         tracker: requestTracker,
         reservations,
         worker,
+        pool: publisherPool,
         assembler,
         witnessFinder,
         lookups,

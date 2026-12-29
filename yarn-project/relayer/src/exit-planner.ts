@@ -48,6 +48,7 @@ import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { ExitPlannerMetrics } from './metrics.js';
 import type { PreparedBundledCall } from './prepared-call.js';
 import type { ProjectedWitnessFinder } from './projected-witnesses.js';
+import type { RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError, type RelayRejection, toRelayResult, unwrapRelayResult } from './rejection.js';
 import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
@@ -82,6 +83,8 @@ export type RelayExitPlannerDeps = {
   reservations: RequestReservations;
   /** Knows which requests wait for a proof. */
   worker: Pick<RelayWorker, 'getWaitingForProof'>;
+  /** Has the accounts, and knows what became of the exits of earlier bundles. */
+  pool: Pick<RelayPublisherPool, 'catchUp'>;
   assembler: Pick<RelayCallAssembler, 'assembleAfterProof'>;
   witnessFinder: Pick<ProjectedWitnessFinder, 'findForCall'>;
   /** The ones of the worker, which have what was looked up while the proof was being made. */
@@ -256,7 +259,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const signing = new AbortController();
     const end = AbortSignal.any([signal, this.stopping.signal, signing.signal]);
     let hasFailed = false;
-    const plan = prepare({ proof, expected, bundle, signal: end, stopSigning: () => signing.abort(), signed })
+    const base = { proof, expected, bundle, signal: end, stopSigning: () => signing.abort(), signed };
+    const plan = this.catchUp(bundle, end)
+      .then(() => (end.aborted ? undefined : prepare(base)))
       .catch(err => {
         hasFailed = true;
         this.log.warn(`Cannot prepare exits for the proof of epoch ${proof.epoch}: ${describeError(err)}`);
@@ -269,6 +274,18 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         this.metrics.recordPlan(Object.values(signed).length > 0 ? 'signed' : hasFailed ? 'failed' : 'none');
         return !end.aborted;
       });
+  }
+
+  /**
+   * Waits until the journal knows what became of the last bundle. The prover can offer a proof again as soon as it misses a
+   * block, and until the relayer sees that block too, the exits of that bundle look as if they were on their way.
+   */
+  private async catchUp({ id, target }: PlannedBundle, signal: AbortSignal): Promise<void> {
+    try {
+      await this.deps.pool.catchUp(target.parent, signal);
+    } catch (err) {
+      this.log.verbose(`The accounts of the relayer may not be up to date: ${describeError(err)}`, { bundleId: id });
+    }
   }
 
   private canTake(id: Fr): boolean {
