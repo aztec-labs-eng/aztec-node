@@ -288,7 +288,8 @@ export async function createRelayer(
       lookups: { appServers, oxide },
       policy,
     } = settings;
-    const earlySource = appServers || oxide ? provingJobs : undefined;
+    const hasProofBundles = settings.proofBundles !== undefined;
+    const earlySource = appServers || oxide || hasProofBundles ? provingJobs : undefined;
     // Has the only client for the servers of apps, since its limits are for all the requests to them together.
     const lookups = createArgsLookups(settings.lookups, {
       policy,
@@ -371,6 +372,9 @@ export async function createRelayer(
         witnessFinder,
         lookups,
         sender,
+        blockSource,
+        hasProofBundles,
+        isRefused: target => screening?.calls.isRefused(target) ?? false,
         getL1State,
         dateProvider,
         log: log.createChild('early-lookups'),
@@ -384,6 +388,7 @@ export async function createRelayer(
         assembler,
         witnessFinder,
         lookups,
+        startLookups: earlyLookups && (() => earlyLookups.sync()),
         simulator,
         inFlight,
         sender,

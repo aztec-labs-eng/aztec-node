@@ -167,7 +167,7 @@ describe('ArgsLookups', () => {
       fromCheckpoint: CheckpointNumber(1),
       toCheckpoint: CheckpointNumber(2),
       endArchiveRoot: Fr.random(),
-      isPublishing: true,
+      status: 'publishing-proof',
     };
     let answers: PromiseWithResolvers<FoundArgs>[];
     let received: ArgsLookup[];

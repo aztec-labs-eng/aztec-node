@@ -244,6 +244,22 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       }
     });
 
+    it('has the same calls in the same order if nothing was prepared while the proof was being made', async () => {
+      const payee = EthAddress.random();
+      const getCalls = async (provingJobs?: TestProverJobs) => {
+        await useOperator(3, { provingJobs, payee });
+        await network.act();
+        const exits = await plan();
+        await operator.stop();
+        return exits.map(({ serializedTransaction }) => parseTransaction(serializedTransaction).data);
+      };
+      await addExits(...times(3, i => ({ relayTip: BigInt(3000 + i) * AZTEC })));
+      jobs.prove(network.chain.length);
+      const calls = await getCalls(jobs);
+      expect(calls).toHaveLength(3);
+      expect(await getCalls()).toEqual(calls);
+    });
+
     it('earns more with a request that pays for its gas than with a higher tip that does not', async () => {
       await useOperator(1);
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
@@ -683,6 +699,94 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     await network.actUntil(async () => (await plan()).length > 0, 'the arguments');
     expect(server.requests).toHaveLength(1);
     expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
+  });
+
+  it('has the arguments that a server gives while the last part of the proof is made', async () => {
+    const { request, server } = await makeRequestWithLookup();
+    await network.addBlock([request]);
+    await network.checkpoint();
+    const job = jobs.prove(network.chain.length, { status: 'awaiting-checkpoints' });
+    await network.act();
+    expect(server.requests).toEqual([]);
+    jobs.update(job, 'awaiting-root');
+    await network.act();
+    await retryFastUntil(() => server.requests.length === 1, 'the lookup');
+    jobs.update(job, 'publishing-proof');
+    await expect(plan()).resolves.toHaveLength(1);
+    expect(server.requests).toHaveLength(1);
+  });
+
+  describe('while a server has not answered', () => {
+    let server: FakeAppServer;
+    let withLookup: TestRequest;
+    let answer: () => void;
+
+    beforeEach(async () => {
+      const made = await makeRequestWithLookup();
+      server = made.server;
+      const gate = promiseWithResolvers<void>();
+      answer = gate.resolve;
+      const { respond } = server;
+      server.respond = (req, res) => void gate.promise.then(() => respond(req, res));
+      [withLookup] = await network.addBlock([made.request]);
+      await network.checkpoint();
+    });
+
+    const startPublishing = async () => {
+      jobs.prove(network.chain.length, { status: 'publishing-proof' });
+      await network.act();
+      await retryFastUntil(() => server.requests.length === 1, 'the lookup');
+    };
+
+    it('waits for the answer if there is nothing else', async () => {
+      await startPublishing();
+      const planned = plan();
+      await expect(Promise.race([planned, sleep(300)])).resolves.toBeUndefined();
+      answer();
+      await expect(planned).resolves.toHaveLength(1);
+      expect(operator.getAttempts().filter(isFor(withLookup))).toHaveLength(1);
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it('goes without it if another one is ready', async () => {
+      const [other] = await addExits({});
+      await startPublishing();
+      await expect(plan()).resolves.toHaveLength(1);
+      expect(operator.getAttempts().filter(isFor(other))).toHaveLength(1);
+      answer();
+    });
+
+    it('is not there once nobody waits any longer, and holds no account', async () => {
+      await startPublishing();
+      const controller = new AbortController();
+      const planned = plan(makeProof(), undefined, controller.signal);
+      await sleep(100);
+      controller.abort();
+      await expect(planned).resolves.toEqual([]);
+      expect(operator.getFreeAccounts()).toHaveLength(operator.accounts.length);
+      answer();
+      await expect(plan()).resolves.toHaveLength(1);
+      expect(server.requests).toHaveLength(1);
+    });
+  });
+
+  it('asks no server if the operator allows none, and still goes with fixed arguments', async () => {
+    const { PLAIN_HTTP, OXIDE_WITHDRAWAL } = RelayPayloadType;
+    const rules = { payloadTypes: { [PLAIN_HTTP]: false, [OXIDE_WITHDRAWAL]: false } };
+    await operator.stop();
+    operator = await network.addOperator('bob', { provingJobs: jobs, rules });
+    await network.l1.cheatCodes.setBalance(operator.accounts[0], parseEther('100'));
+    const { request, server } = await makeRequestWithLookup({ relayTip: 5000n * AZTEC });
+    const [, fixed] = await network.addBlock([
+      request,
+      network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN }),
+    ]);
+    await network.checkpoint();
+    jobs.prove(network.chain.length);
+    await network.act();
+    await expect(plan()).resolves.toHaveLength(1);
+    expect(operator.getAttempts().filter(isFor(fixed))).toHaveLength(1);
+    expect(server.connectionCount).toBe(0);
   });
 
   it.each([

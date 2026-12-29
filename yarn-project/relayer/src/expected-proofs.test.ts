@@ -16,17 +16,17 @@ describe('ExpectedProofs', () => {
     expected = new ExpectedProofs(jobs);
   });
 
-  const getRanges = () => expected.getProofs().map(({ toCheckpoint, isPublishing }) => [toCheckpoint, isPublishing]);
+  const getRanges = () => expected.getProofs().map(({ toCheckpoint, status }) => [toCheckpoint, status]);
 
   it('has the jobs from before it started, and then follows them until they end', () => {
     const first = jobs.prove(4);
     expected.start();
-    expect(getRanges()).toEqual([[4, false]]);
+    expect(getRanges()).toEqual([[4, 'awaiting-root']]);
     const second = jobs.prove(2);
     jobs.update(first, 'publishing-proof');
     expect(getRanges()).toEqual([
-      [2, false],
-      [4, true],
+      [2, 'awaiting-root'],
+      [4, 'publishing-proof'],
     ]);
     jobs.end(second, 'failed');
     jobs.end(first);
@@ -38,7 +38,7 @@ describe('ExpectedProofs', () => {
     const old = jobs.prove(4);
     jobs.end(old, 'cancelled');
     jobs.prove(3, {}, old);
-    expect(getRanges()).toEqual([[3, false]]);
+    expect(getRanges()).toEqual([[3, 'awaiting-root']]);
   });
 
   it('ignores the jobs that are over when it starts', () => {
@@ -53,11 +53,11 @@ describe('ExpectedProofs', () => {
     expect(getRanges()).toEqual([]);
   });
 
-  it('counts two jobs for the same checkpoints as one, and others with another archive apart', () => {
+  it('counts two jobs for the same checkpoints as the one that is ahead, and others with another archive apart', () => {
     expected.start();
     jobs.update(jobs.prove(4), 'publishing-proof');
     jobs.prove(4);
-    expect(getRanges()).toEqual([[4, true]]);
+    expect(getRanges()).toEqual([[4, 'publishing-proof']]);
     jobs.prove(4, { endArchiveRoot: Fr.random() });
     expect(new Set(expected.getProofs().map(({ key }) => key)).size).toBe(2);
   });
@@ -78,6 +78,6 @@ describe('ExpectedProofs', () => {
     expect(getRanges()).toEqual([]);
     expect(jobs.listenerCount).toBe(0);
     expected.start();
-    expect(getRanges()).toEqual([[4, false]]);
+    expect(getRanges()).toEqual([[4, 'awaiting-root']]);
   });
 });

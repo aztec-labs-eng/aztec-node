@@ -337,7 +337,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
     const assembleAfter = async (candidate: RelayCandidate, proof = makeProof(), args?: Buffer) => {
       const state = await getState();
       const finder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
-      const expected = createExpectedProof({ ...proof, isPublishing: true });
+      const expected = createExpectedProof({ ...proof, status: 'publishing-proof' });
       return getValue(
         await assembler.assembleAfterProof(
           candidate,

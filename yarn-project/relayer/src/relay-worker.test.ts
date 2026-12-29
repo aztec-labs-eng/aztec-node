@@ -1263,7 +1263,7 @@ describe('RelayWorker', () => {
       fromCheckpoint: CheckpointNumber(1),
       toCheckpoint: CheckpointNumber(1),
       endArchiveRoot: Fr.random(),
-      isPublishing: true,
+      status: 'publishing-proof',
     };
 
     /** Starts the lookup that would have started before the proof, with the inputs that turned out to be right. */

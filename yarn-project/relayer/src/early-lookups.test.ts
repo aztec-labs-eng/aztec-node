@@ -44,7 +44,7 @@ describe('EarlyLookups', () => {
     ledger: AztecAddress.fromNumberUnsafe(2),
     vault: EthAddress.fromNumber(0xa0),
   };
-  /** Its lookups can start as soon as the checkpoints are on L1, once the proof is ready, or never. */
+  /** Its lookups can start as soon as the checkpoints are on L1, shortly before the proof lands, or never. */
   const [ON_L1, PUBLISHING, NEVER] = [
     RelayPayloadType.OXIDE_WITHDRAWAL,
     RelayPayloadType.PLAIN_HTTP,
@@ -63,7 +63,9 @@ describe('EarlyLookups', () => {
   let received: ArgsLookup[];
   let respond: () => Promise<FoundArgs>;
   let minTip: bigint;
+  let refused: EthAddress[];
   let early: EarlyLookups;
+  let createEarly: (hasProofBundles: boolean) => EarlyLookups;
 
   const getL1State = () => CanonicalL1State.latest(l1.client, l1.contracts, SLOT_S);
 
@@ -79,6 +81,7 @@ describe('EarlyLookups', () => {
     received = [];
     respond = () => Promise.resolve({ args: Buffer.from([1]) });
     minTip = 0n;
+    refused = [];
     const handler: ArgsHandler = {
       lookUp: lookup => {
         received.push(lookup);
@@ -100,26 +103,31 @@ describe('EarlyLookups', () => {
       rollupAddress: l1.contracts.rollup,
     });
     const rejection: RelayRejection = { code: 'unprofitable', retry: 'new-state', message: 'The tip is too low' };
-    early = new EarlyLookups({
-      tracker: { requests: { getExecutable: id => Promise.resolve(candidates.get(id.toString())) } },
-      provingJobs: jobs,
-      worker: {
-        getWaitingForProof: () => queue.getWaitingForProof({ nowMs: dateProvider.now(), provenBlock: getProven() }),
-      },
-      assembler,
-      witnessFinder: new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain)),
-      lookups,
-      sender: {
-        checkPayment: ({ netRelayTip }) =>
-          Promise.resolve(
-            netRelayTip < minTip ? { status: 'rejected', rejection } : { status: 'ok', value: undefined },
-          ),
-      },
-      getL1State,
-      dateProvider,
-      // The tests say when to look for work.
-      pollIntervalMs: 3_600_000,
-    });
+    createEarly = hasProofBundles =>
+      new EarlyLookups({
+        tracker: { requests: { getExecutable: id => Promise.resolve(candidates.get(id.toString())) } },
+        provingJobs: jobs,
+        worker: {
+          getWaitingForProof: () => queue.getWaitingForProof({ nowMs: dateProvider.now(), provenBlock: getProven() }),
+        },
+        assembler,
+        witnessFinder: new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain)),
+        lookups,
+        sender: {
+          checkPayment: ({ netRelayTip }) =>
+            Promise.resolve(
+              netRelayTip < minTip ? { status: 'rejected', rejection } : { status: 'ok', value: undefined },
+            ),
+        },
+        blockSource: chain,
+        hasProofBundles,
+        isRefused: target => refused.some(address => address.equals(target)),
+        getL1State,
+        dateProvider,
+        // The tests say when to look for work.
+        pollIntervalMs: 3_600_000,
+      });
+    early = createEarly(false);
     await early.start();
   });
 
@@ -420,6 +428,115 @@ describe('EarlyLookups', () => {
     }
     expect(seen).toContain(cheap.request.id.toString());
     expect(seen.size).toBe(expensive.length + 1);
+  });
+
+  it('looks at a job as soon as it changes, without waiting for a poll', async () => {
+    addRequest(PUBLISHING);
+    const job = jobs.prove(1);
+    await setImmediate();
+    expect(received).toEqual([]);
+    jobs.update(job, 'publishing-proof');
+    await setImmediate();
+    expect(received).toHaveLength(1);
+  });
+
+  it('does not ask for a target that the operator refuses', async () => {
+    const candidate = addRequest();
+    refused.push(candidate.payload.target);
+    jobs.update(jobs.prove(1), 'publishing-proof');
+    await act();
+    expect(received).toEqual([]);
+  });
+
+  describe('if requests can go in the same block as the proof', () => {
+    beforeEach(async () => {
+      await early.stop();
+      early = createEarly(true);
+      await early.start();
+    });
+
+    it('asks for what gets old soon while the last part of the proof is made, and once more when it is ready', async () => {
+      const candidate = addRequest(PUBLISHING);
+      const job = jobs.prove(1, { status: 'awaiting-checkpoints' });
+      await act();
+      expect(received).toEqual([]);
+      jobs.update(job, 'awaiting-root');
+      await act();
+      expect(received).toHaveLength(1);
+
+      // Answers of servers are good for a minute.
+      for (let i = 0; i < 10; i++) {
+        await passBlock();
+      }
+      expect(received).toHaveLength(1);
+      respond = () => Promise.resolve({ args: Buffer.from([2]) });
+      jobs.update(job, 'publishing-proof');
+      await act();
+      expect(received).toHaveLength(2);
+      land(1);
+      expect(await getArgs(candidate)).toEqual(Buffer.from([2]));
+
+      for (let i = 0; i < 10; i++) {
+        await passBlock();
+      }
+      expect(received).toHaveLength(2);
+    });
+
+    it('does not ask again when the proof is ready if what it found is still good', async () => {
+      const candidate = addRequest(PUBLISHING);
+      const job = jobs.prove(1);
+      await act();
+      jobs.update(job, 'publishing-proof');
+      await act();
+      expect(received).toHaveLength(1);
+      land(1);
+      expect(await getArgs(candidate)).toEqual(Buffer.from([1]));
+    });
+
+    it('waits until all the checkpoints of the proof are on L1', async () => {
+      addRequest(PUBLISHING);
+      chain.addTx([randomMessage()]);
+      chain.checkpointedBlock = 1;
+      jobs.prove(2);
+      await act();
+      expect(received).toEqual([]);
+      chain.checkpointedBlock = 2;
+      await passBlock();
+      expect(received).toHaveLength(1);
+    });
+
+    it('loads the checkpoints of requests that need no lookup, once, and asks nobody for them', async () => {
+      addRequest(NEVER, {}, { flags: RelayFlag.WITNESSES });
+      addRequest(NEVER, {}, { flags: RelayFlag.WITNESSES });
+      chain.addTx([randomMessage()]);
+      const job = jobs.prove(3);
+      await act();
+      expect(chain.loadedBlockCount).toBe(2);
+      jobs.update(job, 'publishing-proof');
+      jobs.prove(2);
+      await act();
+      expect(chain.loadedBlockCount).toBe(2);
+      expect(received).toEqual([]);
+    });
+
+    it('starts the lookup of a late request while it loads checkpoints', async () => {
+      const gate = promiseWithResolvers<void>();
+      const getBlocks = chain.getBlocks.bind(chain);
+      addRequest(NEVER, { relayTip: 1000n }, { flags: RelayFlag.WITNESSES });
+      chain.getBlocks = async query => {
+        if (Number(query.from) === 1) {
+          await gate.promise;
+        }
+        return getBlocks(query);
+      };
+      jobs.prove(1);
+      await act();
+      addRequest(PUBLISHING);
+      jobs.prove(2);
+      await act();
+      expect(received).toHaveLength(1);
+      gate.resolve();
+    });
   });
 
   it('goes on after L1 fails', async () => {

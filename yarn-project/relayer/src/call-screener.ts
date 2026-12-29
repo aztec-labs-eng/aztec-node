@@ -1,3 +1,4 @@
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
 import { type Hex, encodeEventTopics, isAddressEqual } from 'viem';
 
@@ -39,6 +40,11 @@ export class CallScreener implements RelayCallScreener {
     this.maxSimulatedAddresses = deps.tracer ? undefined : deps.maxAddresses;
   }
 
+  /** Returns whether the list has the target of a call, so that nothing has to be done for it. */
+  public isRefused(target: EthAddress): boolean {
+    return this.deps.denylist?.has(target.toString()) ?? false;
+  }
+
   /** Does not ask the service, which can only say something about an address. */
   public async check(state: CanonicalL1State, signal?: AbortSignal): Promise<void> {
     await this.deps.tracer?.check(state, signal);
@@ -52,7 +58,7 @@ export class CallScreener implements RelayCallScreener {
   ): Promise<ScreeningVerdict> {
     const { denylist, service, maxAddresses } = this.deps;
     const target: Hex = call.payload.target.toString();
-    if (denylist?.has(target)) {
+    if (this.isRefused(call.payload.target)) {
       return refuseAddress(target, target, 'the list');
     }
 

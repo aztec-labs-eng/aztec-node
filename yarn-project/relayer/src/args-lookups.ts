@@ -1,4 +1,4 @@
-import { LruMap } from '@aztec-labs/foundation/collection';
+import { LruMap, compactArray } from '@aztec-labs/foundation/collection';
 import { sha256 } from '@aztec-labs/foundation/crypto/sha256';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
@@ -142,6 +142,12 @@ export class ArgsLookups {
   /** Returns whether there are arguments for a request, whatever the inputs that they were found with. */
   public hasFound(id: Fr): boolean {
     return (this.getCurrent(this.earlyOutcomes, id) ?? this.getCurrent(this.outcomes, id)) !== undefined;
+  }
+
+  /** Returns when the first of the early lookups that run for some requests ends, or undefined if there is none. */
+  public getEarlyEnd(ids: Fr[]): Promise<void> | undefined {
+    const ends = compactArray(ids.map(id => this.earlyRunning.get(id.toString())?.ended));
+    return ends.length > 0 ? Promise.race(ends) : undefined;
   }
 
   /**

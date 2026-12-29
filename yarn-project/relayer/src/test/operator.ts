@@ -135,6 +135,8 @@ export type TestOperatorOptions = {
   maxSimulationGas?: bigint;
   /** Longest wait for the signatures of executions. By default, longer than any of them takes. */
   signTimeoutMs?: number;
+  /** Whether its prover can send exits with a proof, which is the default. */
+  hasProofBundles?: boolean;
   /** Decides which calls are safe to send, in place of `screening`. */
   screener?: RelayCallScreener;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
@@ -585,6 +587,9 @@ export class TestOperator {
           witnessFinder,
           lookups,
           sender,
+          blockSource: chain,
+          hasProofBundles: this.options.hasProofBundles ?? true,
+          isRefused: target => screening?.calls.isRefused(target) ?? false,
           getL1State,
           dateProvider,
           log,
@@ -597,6 +602,7 @@ export class TestOperator {
         assembler,
         witnessFinder,
         lookups,
+        startLookups: earlyLookups && (() => earlyLookups.sync()),
         simulator,
         inFlight,
         sender,

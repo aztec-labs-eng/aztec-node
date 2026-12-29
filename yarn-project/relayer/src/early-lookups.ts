@@ -1,4 +1,5 @@
-import { LruMap } from '@aztec-labs/foundation/collection';
+import { LruMap, compactArray } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
@@ -12,6 +13,7 @@ import { describeError } from './errors.js';
 import { type ExpectedProof, ExpectedProofs } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { ProjectedWitnessFinder } from './projected-witnesses.js';
+import type { CheckpointSource } from './provable-checkpoints.js';
 import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelaySender } from './relay-sender.js';
 import type { RelayWorker } from './relay-worker.js';
@@ -62,10 +64,15 @@ export type EarlyLookupsDeps = {
   /** Knows which requests wait for a proof. */
   worker: Pick<RelayWorker, 'getWaitingForProof'>;
   assembler: Pick<RelayCallAssembler, 'prepareEarlyLookup'>;
-  witnessFinder: Pick<ProjectedWitnessFinder, 'find'>;
+  witnessFinder: Pick<ProjectedWitnessFinder, 'find' | 'load'>;
   /** The ones of the worker, which finds there what was looked up. */
   lookups: ArgsLookups;
   sender: Pick<RelaySender, 'checkPayment'>;
+  blockSource: Pick<CheckpointSource, 'getCheckpointNumber'>;
+  /** Whether requests can be executed in the same block as their proof, so that they have to be ready before it lands. */
+  hasProofBundles: boolean;
+  /** Returns whether the relayer never calls a target, so that nobody is asked for its arguments. */
+  isRefused?: (target: EthAddress) => boolean;
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
   dateProvider?: DateProvider;
@@ -75,7 +82,8 @@ export type EarlyLookupsDeps = {
 
 /**
  * Looks up the arguments of requests while the proof that they wait for is being made, so that they can be executed as
- * soon as it lands. Only knows the proofs of a prover in the same process.
+ * soon as it lands, or in the same block. Then it also loads the checkpoints that their witnesses need. Only knows the
+ * proofs of a prover in the same process.
  *
  * Nothing that this does decides if a request is executed, nor how. The worker prepares each one again after the proof,
  * and only finds what this looked up if it asks for the same thing. If anything goes wrong here, the worker does the
@@ -96,17 +104,24 @@ export class EarlyLookups implements RelayerComponent {
   private work = { blockNumber: -1n, done: 0 };
   private retryAt = 0;
   private turn = 0;
+  /** The proofs and blocks whose checkpoints were loaded last. */
+  private loaded = '';
+  private isLoading = false;
 
   constructor(private readonly deps: EarlyLookupsDeps) {
     this.dateProvider = deps.dateProvider ?? new DateProvider();
     this.log = deps.log ?? createLogger('relayer:early-lookups');
-    this.proofs = new ExpectedProofs(deps.provingJobs);
+    this.proofs = new ExpectedProofs(deps.provingJobs, () => {
+      // It rejects if the relayer stops before the pass.
+      this.sync().catch(() => {});
+    });
   }
 
   public start(): Promise<void> {
     this.stopping = new AbortController();
     this.retryAt = 0;
     this.records.clear();
+    this.loaded = '';
     this.proofs.start();
     this.running = new RunningPromise(
       () => this.runPass(),
@@ -121,6 +136,7 @@ export class EarlyLookups implements RelayerComponent {
     this.stopping.abort();
     this.proofs.stop();
     await this.running?.stop();
+    this.running = undefined;
     await Promise.all(this.pending);
   }
 
@@ -135,10 +151,47 @@ export class EarlyLookups implements RelayerComponent {
 
   private async runPass(): Promise<void> {
     const proofs = this.proofs.getProofs();
-    if (proofs.length === 0 || this.dateProvider.now() < this.retryAt) {
+    if (proofs.length === 0) {
       return;
     }
-    const view = proofs.map(({ key, isPublishing }) => `${key}:${isPublishing}`).join();
+    const view = proofs.map(proof => `${proof.key}:${this.getStage(proof)}`).join();
+    await this.startLookups(proofs, view);
+    if (this.deps.hasProofBundles && !this.isLoading && !this.isStopping) {
+      // In the background, since the next lookups cannot wait for it.
+      this.isLoading = true;
+      const load = this.loadCheckpoints(proofs, view).finally(() => {
+        this.isLoading = false;
+        this.pending.delete(load);
+      });
+      this.pending.add(load);
+    }
+  }
+
+  /**
+   * Loads the checkpoints of the requests with the highest tips, which takes long if they have many transactions. Asks
+   * nobody else for anything, and decides nothing about the requests. Never throws.
+   */
+  private async loadCheckpoints(proofs: ExpectedProof[], view: string): Promise<void> {
+    const waiting = this.deps.worker
+      .getWaitingForProof()
+      .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
+    const best = waiting.slice(0, MAX_REQUESTS_PER_PASS);
+    const blocks = [...new Set(compactArray(best.map(({ blockNumber }) => blockNumber)))];
+    const wanted = `${view}|${blocks.join()}`;
+    if (blocks.length === 0 || wanted === this.loaded) {
+      return;
+    }
+    this.loaded = wanted;
+    const result = await toRelayResult(() => this.deps.witnessFinder.load(proofs, blocks, this.stopping.signal));
+    if (result.status === 'rejected') {
+      this.log.verbose(`Cannot load the checkpoints of the next proofs in advance: ${result.rejection.message}`);
+    }
+  }
+
+  private async startLookups(proofs: ExpectedProof[], view: string): Promise<void> {
+    if (this.dateProvider.now() < this.retryAt) {
+      return;
+    }
     const due = this.getDue(view);
     if (due.length === 0) {
       return;
@@ -216,12 +269,16 @@ export class EarlyLookups implements RelayerComponent {
     const { request, payload } = candidate;
     const { payloadType, flags, messages } = payload;
     const timing = hasFlag(flags, RelayFlag.RESOLVED_ARGS) ? lookups.getEarlyTiming(payloadType) : undefined;
-    if (!timing) {
+    if (!timing || this.deps.isRefused?.(payload.target)) {
       record.isExcluded = true;
       return;
     }
-    const usable = timing === 'publishing' ? proofs.filter(({ isPublishing }) => isPublishing) : proofs;
+    const usable = timing === 'publishing' ? await this.getSoon(record, proofs) : proofs;
     if (usable.length === 0) {
+      if (record.lookups === 0 && proofs.some(proof => this.getStage(proof) === 'root')) {
+        // Its last checkpoint is not on L1 yet.
+        record.retryAt = this.dateProvider.now() + RETRY_MS;
+      }
       return;
     }
     if (!lookups.canRunEarly(item.id, payloadType)) {
@@ -250,6 +307,29 @@ export class EarlyLookups implements RelayerComponent {
       );
       this.pending.add(lookup);
     }
+  }
+
+  /** Returns what matters here of how far a proof is. */
+  private getStage({ status }: ExpectedProof): 'proving' | 'root' | 'publishing' {
+    if (status === 'publishing-proof') {
+      return 'publishing';
+    }
+    return this.deps.hasProofBundles && status === 'awaiting-root' ? 'root' : 'proving';
+  }
+
+  /**
+   * Returns the proofs that will land soon enough for arguments that get old. A request that can go in the same block as
+   * its proof has no time to look them up once the proof is ready. So the first lookup can be while the last part of the
+   * proof is made, if all its checkpoints are on L1, and another one is left for when it is ready.
+   */
+  private async getSoon({ lookups }: EarlyRecord, proofs: ExpectedProof[]): Promise<ExpectedProof[]> {
+    const publishing = proofs.filter(proof => this.getStage(proof) === 'publishing');
+    if (lookups >= MAX_LOOKUPS_PER_REQUEST - 1) {
+      return publishing;
+    }
+    const last = await this.deps.blockSource.getCheckpointNumber();
+    const next = proofs.filter(proof => this.getStage(proof) === 'root' && proof.toCheckpoint <= last);
+    return [...publishing, ...next];
   }
 
   /** Rejects a request that pays too little, first without reading the fee of the protocol from L1. */

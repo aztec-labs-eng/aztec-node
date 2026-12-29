@@ -509,8 +509,11 @@ export class PartialProofs implements RelayerComponent {
       };
     });
     return {
-      first: sortByEnd([...published, ...mandatory.filter(({ isPublishing }) => isPublishing).map(toMandatory)]),
-      mandatory: mandatory.filter(({ isPublishing }) => !isPublishing).map(toMandatory),
+      first: sortByEnd([
+        ...published,
+        ...mandatory.filter(({ status }) => status === 'publishing-proof').map(toMandatory),
+      ]),
+      mandatory: mandatory.filter(({ status }) => status !== 'publishing-proof').map(toMandatory),
       optional,
     };
   }

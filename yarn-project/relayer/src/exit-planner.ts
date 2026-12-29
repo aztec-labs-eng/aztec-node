@@ -49,7 +49,9 @@ export type RelayExitPlannerDeps = {
   assembler: Pick<RelayCallAssembler, 'assembleAfterProof'>;
   witnessFinder: Pick<ProjectedWitnessFinder, 'findForCall'>;
   /** The ones of the worker, which have what was looked up while the proof was being made. */
-  lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof'>;
+  lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof' | 'getEarlyEnd'>;
+  /** Starts the lookups that a proof that is ready allows. They go on after this. */
+  startLookups?: () => Promise<void>;
   simulator: Pick<RelayCallSimulator, 'simulateAfterProof' | 'overheadGas'>;
   /** Knows the requests that may have been executed from the mempool, which are not for this. */
   inFlight: { wasFromMempool(id: Fr): boolean };
@@ -149,7 +151,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (!this.stopping) {
       return Promise.resolve([]);
     }
-    const expected = createExpectedProof({ ...proof, isPublishing: true });
+    const expected = createExpectedProof({ ...proof, status: 'publishing-proof' });
     const signing = new AbortController();
     const end = AbortSignal.any([signal, this.stopping.signal, signing.signal]);
     const signed: SignedBundleTransaction[] = [];
@@ -186,7 +188,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
     this.metrics.recordTimeLeft(timeLeftMs);
     const plan = { ...base, state };
-    const ready = compactArray(await Promise.all(items.map(item => this.accept(item, () => this.prepare(item, plan)))));
+    const ready = await this.prepareAll(items, plan);
     const { reserved, others } = await this.reserve(
       ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
       maxGas,
@@ -291,14 +293,55 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return undefined;
   }
 
-  /** Builds the call of a request, and estimates what it earns. Reserves nothing. */
-  private async prepare(item: Readonly<WorkItem>, { state, expected, signal }: Plan): Promise<ReadyExit> {
+  /**
+   * Prepares some requests. If none is ready, but some only lack their arguments, waits for the first lookup that finds
+   * them. One that is ready never waits for the others.
+   */
+  private async prepareAll(items: Readonly<WorkItem>[], plan: Plan): Promise<ReadyExit[]> {
+    const { lookups, startLookups } = this.deps;
+    const { signal } = plan;
+    let left = items;
+    let hasStarted = false;
+    while (true) {
+      const withoutArgs: Readonly<WorkItem>[] = [];
+      const ready = await Promise.all(
+        left.map(item => this.accept(item, () => this.prepare(item, plan, () => withoutArgs.push(item)))),
+      );
+      left = withoutArgs;
+      if (ready.some(exit => exit !== undefined) || left.length === 0 || signal.aborted) {
+        return compactArray(ready);
+      }
+      if (!hasStarted) {
+        hasStarted = true;
+        await execWithSignal(() => startLookups?.() ?? Promise.resolve(), signal).catch(() => {});
+      }
+      if (!left.some(({ id }) => lookups.hasFound(id))) {
+        const end = lookups.getEarlyEnd(left.map(({ id }) => id));
+        if (!end) {
+          return [];
+        }
+        // Once nobody waits any longer, the next turn ends this.
+        await execWithSignal(() => end, signal).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Builds the call of a request, and estimates what it earns. Reserves nothing.
+   * @param onLookupNeeded - Called if its arguments were not found yet.
+   */
+  private async prepare(
+    item: Readonly<WorkItem>,
+    { state, expected, signal }: Plan,
+    onLookupNeeded: () => void,
+  ): Promise<ReadyExit> {
     const { tracker, reservations, assembler, witnessFinder, lookups, sender } = this.deps;
     const candidate = await tracker.requests.getExecutable(item.id);
     if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
       throw stale('The request changed');
     }
     if (hasFlag(candidate.payload.flags, RelayFlag.RESOLVED_ARGS) && !lookups.hasFound(item.id)) {
+      onLookupNeeded();
       throw new RelayRejectedError('lookup-failed', 'after-error', 'Its arguments were not found before the proof');
     }
     const terms = unpackRelayTerms(candidate.request.core);

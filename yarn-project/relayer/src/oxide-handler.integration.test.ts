@@ -418,7 +418,7 @@ describe('withdrawals from Oxide', () => {
         fromCheckpoint: CheckpointNumber(1),
         toCheckpoint: CheckpointNumber(chain.length),
         endArchiveRoot: chain.getArchiveRoot(chain.length),
-        isPublishing: false,
+        status: 'awaiting-root',
       });
 
     /** Puts the checkpoints of all the blocks on L1, and looks up a signature for when they are proven. */
