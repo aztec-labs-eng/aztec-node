@@ -18,7 +18,7 @@ import {
   computeRequiredGasLimit,
   computeTargetGas,
 } from './gas.js';
-import { EXECUTOR_GAS_COEFFICIENTS, SETTLEMENT_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { EXECUTOR_GAS_COEFFICIENTS, MARGINAL_SETTLEMENT_GAS, SETTLEMENT_GAS_COEFFICIENTS } from './gas_coefficients.js';
 import { computeCost } from './quotes.js';
 import { MAX_WITNESS_PATH_LENGTH, MIN_WITNESS_PATH_LENGTH } from './witness.js';
 
@@ -53,6 +53,7 @@ type GasFixtures = {
   sections: SectionCase[];
   charges: (Case & ChargeJson)[];
   payments: (Case & PaymentJson)[];
+  marginalSettlementGas: string;
   settlementCoefficients: Record<string, string>;
   outcomes: (Case & OutcomeJson)[];
   invalid: InvalidCase[];
@@ -144,6 +145,7 @@ describe('gas', () => {
         quotes: update(fixtures.quotes, computeQuote),
         charges: update(fixtures.charges, computeCharge),
         payments: update(fixtures.payments, computePayment),
+        marginalSettlementGas: MARGINAL_SETTLEMENT_GAS.toString(),
         settlementCoefficients: toStrings(SETTLEMENT_GAS_COEFFICIENTS),
         outcomes: update(fixtures.outcomes, computeOutcome),
       };
@@ -152,6 +154,7 @@ describe('gas', () => {
 
     it('have the coefficients of the executor and of settlements', () => {
       expect(toStrings(EXECUTOR_GAS_COEFFICIENTS)).toEqual(fixtures.coefficients);
+      expect(MARGINAL_SETTLEMENT_GAS.toString()).toEqual(fixtures.marginalSettlementGas);
       expect(toStrings(SETTLEMENT_GAS_COEFFICIENTS)).toEqual(fixtures.settlementCoefficients);
     });
 

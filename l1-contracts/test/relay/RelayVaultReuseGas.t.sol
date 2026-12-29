@@ -5,6 +5,7 @@ import {RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayVault, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {RelayTerms} from "@aztec-node/relay/libraries/RelayRequestLib.sol";
 import {OutboxWitness} from "@aztec-node/relay/RelayTypes.sol";
+import {RelayFixtures} from "./RelayFixtures.sol";
 import {SettlementFixture} from "./SettlementFixture.sol";
 import {RelayVaultTipsBase} from "./RelayVaultTips.t.sol";
 
@@ -34,7 +35,7 @@ function measureCall(address _target, bytes memory _data) returns (uint256 gasUs
  * makes each call a transaction, so each one finds the storage cold, and its gas includes the one of its calldata. All
  * balances come from settlements, and not from writes to the storage.
  */
-contract RelayVaultReuseGasTest is SettlementFixture {
+contract RelayVaultReuseGasTest is SettlementFixture, RelayFixtures {
   uint256 private constant PATH_LENGTH = 12;
   bytes32 private constant NEIGHBOR_APP = bytes32(uint256(APP) + 1);
 
@@ -105,6 +106,18 @@ contract RelayVaultReuseGasTest is SettlementFixture {
     uint256 firstUse = measure("1, credits never used", 1, Conditions(Balance.Unused, true, false, false));
     assertApproxEqAbs(pushed, inUse, 500);
     assertGt(firstUse, pushed + 10_000);
+  }
+
+  /// @dev The estimate tracks Amsterdam gas prices. Earlier forks charge much less for a fresh bitmap word.
+  /// forge-config: default.isolate = true
+  /// forge-config: amsterdam.isolate = true
+  function test_SettlementEstimateTracksExistingBalancesWithFreshOutboxWord() external {
+    uint256 used = measure("1, existing balances, fresh Outbox word", 1, Conditions(Balance.Kept, true, false, false));
+    uint256 estimate = vm.parseJsonUint(readFixture("gas"), ".marginalSettlementGas");
+    assertLt(used, estimate, "Raise the settlement gas estimate");
+    if (keccak256(bytes(vm.envOr("FOUNDRY_PROFILE", string("default")))) == keccak256("amsterdam")) {
+      assertGt(used * 10, estimate * 9, "Revisit the settlement gas estimate after gas savings");
+    }
   }
 
   function measureAll(string memory _name, Conditions memory _conditions) private {

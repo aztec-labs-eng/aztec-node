@@ -44,3 +44,6 @@ export const SETTLEMENT_GAS_COEFFICIENTS = {
   /** Finding out who earned a latency tip, which may need to record a proof, and accruing it. */
   perLatencyTipGas: 480_000,
 } as const;
+
+/** Gas allowance per request for quoting and pricing settlement. */
+export const MARGINAL_SETTLEMENT_GAS = 230_000n;

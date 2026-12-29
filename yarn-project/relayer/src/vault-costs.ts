@@ -1,5 +1,5 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import { MAX_OUTER_GAS_LIMIT } from '@aztec-labs/relay-lib';
+import { MARGINAL_SETTLEMENT_GAS, MAX_OUTER_GAS_LIMIT } from '@aztec-labs/relay-lib';
 
 import type { L1FeeMarket } from './publisher-pool.js';
 
@@ -7,13 +7,14 @@ import type { L1FeeMarket } from './publisher-pool.js';
  * Gas of the transactions to the vault, to decide what is worth it before one can be simulated.
  * - `most` is what the most expensive ones take with the gas prices of Amsterdam, so that nothing looks better than it is.
  *   With those of Prague they take less than half.
- * - `marginal` is about what one of many takes with those prices. A few take more, and the simulation of the batch then
- *   decides if they are worth it.
+ * - `marginal` is a bit more than what a request alone takes with those prices, if its app and its payee were paid before.
+ *   Each one of many takes less. A new payee or a latency tip takes more, and the simulation of the batch then decides if
+ *   it is worth it.
  * - `least` is less than what any of them takes, so whoever does not pay for it is not worth a simulation.
  */
 export const VAULT_GAS = {
   /** What a request adds to a batch. */
-  settle: { least: 40_000n, marginal: 200_000n },
+  settle: { least: 40_000n, marginal: MARGINAL_SETTLEMENT_GAS },
   /** To collect a balance, up to one for an address that has no AZTEC. */
   collect: { least: 30_000n, most: 250_000n },
 } as const;
