@@ -745,6 +745,20 @@ describe('private attempts of proofs', () => {
       expect(ordinary.input).toContain(proverId.toString().slice(2));
       return ordinary;
     };
+    /**
+     * Waits for a proof that is the only one left. If the node has already seen how the attempt before it ended, the proof
+     * has an attempt of its own, and otherwise it goes the ordinary way at once.
+     */
+    const expectNextOf = async (candidate: PublishCandidate) => {
+      const address = node!.accounts[0].getSenderAddress();
+      const isSent = async () => builder.bundles.length > 1 || (await getPool(address)).length > 0;
+      await retryFastUntil(isSent, 'the other proof', 20);
+      if (builder.bundles.length > 1) {
+        expect(planner.planned.map(({ proof }) => proof.epoch)).toContain(candidate.epoch);
+      } else {
+        await expectOrdinaryOf(candidate);
+      }
+    };
     const setTimeLeft = (ms: number) => (deadline = new Date(chain.dateProvider.now() + ms));
 
     beforeEach(async () => {
@@ -802,7 +816,8 @@ describe('private attempts of proofs', () => {
       await expectReplacement();
       await mine();
       await expect(first.outcome).resolves.toEqual('published');
-      await expectOrdinaryOf(later.candidate);
+      await expectNextOf(later.candidate);
+      node!.service.withdraw(later.candidate.id);
     });
 
     it('stops waiting once the proof that the other one needs is on L1', async () => {
@@ -818,11 +833,7 @@ describe('private attempts of proofs', () => {
       await expectOrdinaryOf(first.candidate);
       await mine();
       await expect(first.outcome).resolves.toEqual('published');
-      // It is the only one left, so it can have an attempt of its own if the node has already seen how the first ended.
-      const [account] = node!.accounts;
-      const isNextSent = async () =>
-        builder.bundles.length > 1 || (await getPool(account.getSenderAddress())).length > 0;
-      await retryFastUntil(isNextSent, 'the other proof', 20);
+      await expectNextOf(next.candidate);
       node!.service.withdraw(next.candidate.id);
     });
 
