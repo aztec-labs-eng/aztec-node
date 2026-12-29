@@ -46,16 +46,12 @@ const PROOF_ROUTES = ['ordinary', 'protect', 'builders'] as const;
 /** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
 export type ProofRoute = (typeof PROOF_ROUTES)[number];
 
-export const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
-
-/** What to do with a discretionary proof that had its private attempt and is not on L1. */
-export type DiscretionaryFallback = (typeof DISCRETIONARY_FALLBACKS)[number];
-
 const SAME_BLOCK_PUBLISH_MODES = ['off', 'on'] as const;
 
 /** Whether proofs can be offered in the same L1 block as the proposal of their last checkpoint. */
 export type SameBlockPublishMode = (typeof SAME_BLOCK_PUBLISH_MODES)[number];
 
+export const DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS = 6;
 export const DEFAULT_DISPATCH_LEAD_MS = 2_000;
 export const DEFAULT_MAX_EXIT_PLANNING_MS = 4_000;
 
@@ -78,7 +74,7 @@ export type SpecificProverNodeConfig = {
   /** Can hold credentials. */
   proverNodePrivateRpcUrl?: SecretValue<string>;
   proverNodePrivateRpcFast?: boolean;
-  proverNodeDiscretionaryFallback?: DiscretionaryFallback;
+  proverNodeFullProofPublicAfterBlocks?: number;
   proverNodeDispatchLeadMs?: number;
   proverNodeMaxExitPlanningMs?: number;
   proverNodeSameBlockPublish?: SameBlockPublishMode;
@@ -171,9 +167,12 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
   proverNodeProofRoute: {
     env: 'PROVER_NODE_PROOF_ROUTE',
     description:
-      "How to send the proofs that go without exits: 'ordinary' for through the L1 RPC of the node, 'protect' for first " +
-      "to PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for first to the L1 builders with the proof use. Does not change " +
-      'the contract that they go to. Proofs with exits are set up with RELAYER_PROOF_BUNDLES_ENABLED.',
+      "How to send the proofs that go without exits: 'ordinary' for through the L1 RPC of the node, 'protect' for " +
+      "PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for the L1 builders with the proof use. The last two are private, and " +
+      'offer the proof again for each new L1 block. Only the proof of a full epoch goes through the L1 RPC in the end, ' +
+      'after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. Any other one is lost if the private route never gets it into a ' +
+      'block. Does not change the contract that they go to. Proofs with exits are set up with ' +
+      'RELAYER_PROOF_BUNDLES_ENABLED.',
     ...enumConfigHelper<ProofRoute>([...PROOF_ROUTES], 'ordinary'),
   },
   proverNodePrivateRpcUrl: {
@@ -190,14 +189,14 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'all registered builders and with searchers in secure enclaves.',
     ...booleanConfigHelper(false),
   },
-  proverNodeDiscretionaryFallback: {
-    env: 'PROVER_NODE_DISCRETIONARY_FALLBACK',
+  proverNodeFullProofPublicAfterBlocks: {
+    env: 'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS',
     description:
-      'What to do with a proof that the prover does not have to send if its private endpoints do not get it into a ' +
-      "block: 'hold' for never sending it any other way, or 'ordinary' for sending it through the L1 RPC of the node if " +
-      "it still pays. Defaults to 'hold'. Mandatory proofs are always sent. A change only affects the proofs that are " +
-      'offered after it.',
-    ...enumConfigHelper([...DISCRETIONARY_FALLBACKS], 'hold'),
+      'How many L1 blocks can go by without the proof of a full epoch, from the first one that it could be offered for in ' +
+      'private, before it goes alone through the L1 RPC of the node. It also does when its deadline is about 2 minutes ' +
+      'away. A whole number from 1. Has no effect on a proof that is not offered in private, nor on partial proofs, which ' +
+      `never go public after a private offer. Defaults to ${DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS}.`,
+    parseEnv: numberConfigHelper(DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS).parseEnv,
   },
   proverNodeDispatchLeadMs: {
     env: 'PROVER_NODE_DISPATCH_LEAD_MS',

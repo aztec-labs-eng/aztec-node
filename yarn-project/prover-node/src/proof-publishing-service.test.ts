@@ -220,9 +220,7 @@ describe('ProofPublishingService', () => {
     expect(await shortOutcome).toEqual('superseded');
     expect(await longOutcome).toEqual('published');
     expect(publishers).toHaveLength(1);
-    expect(publishers[0].submitEpochProof).toHaveBeenCalledWith(
-      expect.objectContaining({ toCheckpoint: CheckpointNumber(2) }),
-    );
+    expect(publishers[0].submitEpochProof.mock.calls[0][0].toCheckpoint).toEqual(2);
   });
 
   // ---------------- withdraw ----------------
@@ -387,7 +385,9 @@ describe('ProofPublishingService', () => {
 
   it('waits for a transaction that can still be mined, whichever submission it is from', async () => {
     const privateAttempts = mock<PrivateAttemptsLike>();
-    privateAttempts.canAttempt.mockResolvedValue(false);
+    privateAttempts.getNextStep.mockResolvedValue('send');
+    privateAttempts.getRevertLimit.mockReturnValue({ isReached: () => false, add: () => Promise.resolve() });
+    privateAttempts.isInReserve.mockResolvedValue(false);
     privateAttempts.getPending.mockReturnValue([makeAttempt()]);
     const results: SubmitEpochProofResult[] = ['failed', 'unknown', 'published'];
     let canBeMined = true;

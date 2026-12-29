@@ -18,7 +18,7 @@ import {
 import { formatEther, formatUnits } from 'viem';
 
 import type { CheckpointStore } from './checkpoint-store.js';
-import type { PrivateProofResult } from './private-attempts/private-proof-attempts.js';
+import type { PrivateProofOutcome } from './private-attempts/private-proof-attempts.js';
 import type { SessionManager } from './session-manager.js';
 
 /** What the calldata of a transaction cost. Empty if the transaction could not be read. */
@@ -332,7 +332,7 @@ export class ProverNodePublisherMetrics {
   }
 }
 
-/** Telemetry of the proofs that are offered to a builder together with an exit. */
+/** Telemetry of the proofs that are offered to private endpoints. */
 export class PrivateProofAttemptMetrics {
   private readonly attempts: UpDownCounter;
 
@@ -347,15 +347,12 @@ export class PrivateProofAttemptMetrics {
         'not-included',
         'reverted',
         'without-proof',
-        'unconfirmed',
-        'abandoned',
-        'not-recorded',
       ],
     });
   }
 
-  /** Counts an attempt by its result, or by the reason if it missed. */
-  public recordAttempt(result: PrivateProofResult): void {
-    this.attempts.add(1, { [Attributes.STATUS]: result.type === 'missed' ? result.reason : result.type });
+  /** Counts one offer, by what became of it once its block was over, or by why nobody got it. */
+  public recordOutcome(outcome: PrivateProofOutcome | 'already-submitted' | 'not-sent'): void {
+    this.attempts.add(1, { [Attributes.STATUS]: outcome });
   }
 }

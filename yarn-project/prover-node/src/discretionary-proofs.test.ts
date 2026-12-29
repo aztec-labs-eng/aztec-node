@@ -31,7 +31,6 @@ import type { EpochProofStatus } from './epoch-proof-status.js';
 import type { CheckpointProverDeps } from './job/checkpoint-prover.js';
 import type { WatchProposal } from './job/epoch-session.js';
 import { ProverNodeJobMetrics } from './metrics.js';
-import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import { type PrivateAttemptsLike, ProofPublishingService, type PublisherLike } from './proof-publishing-service.js';
 import type { ProverNodePublisher } from './prover-node-publisher.js';
 import { ProverPublisherFactory } from './prover-publisher-factory.js';
@@ -479,16 +478,18 @@ describe('Discretionary proofs', () => {
     });
 
     it('tells who asked for one that it was approved but not sent, so that a shorter one can be approved', async () => {
-      const attempts = mock<PrivateAttemptsLike>({ offersAlone: true });
+      const attempts = mock<PrivateAttemptsLike>();
+      let isPublished = false;
       attempts.getPending.mockReturnValue([]);
-      attempts.findReplaceable.mockReturnValue([]);
-      attempts.getFallback.mockReturnValue(undefined);
-      attempts.canAttempt.mockResolvedValue(true);
-      attempts.attempt.mockImplementation(async ({ submission }) => {
+      attempts.getNextStep.mockResolvedValue('offer');
+      attempts.wasPublished.mockImplementation(({ toCheckpoint }) => isPublished && toCheckpoint === 2);
+      attempts.offer.mockImplementation(async ({ submission }) => {
         const approval = await submission.discretionary!.approveCost(node.l1.cost);
-        return approval && submission.toCheckpoint === 2
-          ? { type: 'published' }
-          : { type: 'not-sent', reason: 'there is no exit for it' };
+        if (!approval || submission.toCheckpoint !== 2) {
+          return { type: 'not-sent', reason: 'there is no exit for it' };
+        }
+        isPublished = true;
+        return { type: 'offered' };
       });
       await node.start({ accounts: 2, privateAttempts: attempts });
       await node.addCheckpoints(1, 4);
@@ -556,72 +557,8 @@ describe('Discretionary proofs', () => {
       await expect(third()).resolves.toEqual({ refusal: 'unavailable' });
       await expect(node.sessions.startProof(EPOCH)).resolves.toBeDefined();
     });
-
-    it('does not count the ones that had their only attempt, and tells which ones they are', async () => {
-      const attempts = new MissedAttempts();
-      await node.start({ accounts: 2, maxPendingJobs: 3, privateAttempts: attempts.attempts });
-      await node.addCheckpoints(1, 4);
-      const isHeld = (id: string) => node.sessions.getJobs().find(({ uuid }) => uuid === id)?.isHeld;
-      for (const length of [1, 2]) {
-        const { jobId } = await node.request(EPOCH, length);
-        await retryFastUntil(() => isHeld(jobId), 'the proof to be held');
-      }
-      await expect(node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2))).resolves.toEqual({
-        refusal: 'busy',
-      });
-      const longer = await node.request(EPOCH, 3);
-      await retryFastUntil(() => isHeld(longer.jobId), 'the longer proof to be held too');
-      expect(attempts.lengths).toContain(3);
-      expect(node.l1.sent).toEqual([]);
-    });
   });
 });
-
-/** Private attempts that nobody mines, and that can still be mined afterwards. */
-class MissedAttempts {
-  private readonly pending: PrivateProofAttempt[] = [];
-  public readonly attempts = mock<PrivateAttemptsLike>();
-
-  constructor() {
-    this.attempts.canAttempt.mockImplementation(({ toCheckpoint }) =>
-      Promise.resolve(!this.lengths.includes(toCheckpoint)),
-    );
-    this.attempts.getPending.mockImplementation(() => this.pending);
-    this.attempts.findReplaceable.mockImplementation(({ toCheckpoint }) =>
-      this.lengths.every(length => length < toCheckpoint) ? this.pending : undefined,
-    );
-    this.attempts.getFallback.mockImplementation(({ toCheckpoint }) =>
-      this.lengths.includes(toCheckpoint) ? 'hold' : undefined,
-    );
-    this.attempts.attempt.mockImplementation(({ submission, endBlock, publisher: { l1TxUtils } }) => {
-      const { epochNumber: epoch, toCheckpoint } = submission;
-      const feesPerGas = { maxFeePerGas: 7n, maxPriorityFeePerGas: 1n };
-      this.pending.push({
-        id: `attempt-${toCheckpoint}`,
-        l1ChainId: 1,
-        rollup: EthAddress.random(),
-        obligation: `epoch:${epoch}:until:${toCheckpoint}`,
-        epoch,
-        isDiscretionary: true,
-        fallback: 'hold',
-        toCheckpoint,
-        endBlock,
-        sender: l1TxUtils.getSenderAddress(),
-        nonce: 0,
-        hash: '0x01',
-        ...feesPerGas,
-        targetBlockNumber: 1n,
-        deadlineMs: Number.MAX_SAFE_INTEGER,
-      });
-      jest.mocked(l1TxUtils.getPrivateTransaction).mockReturnValue({ nonce: 0, feesPerGas });
-      return Promise.resolve({ type: 'missed', reason: 'not-included' });
-    });
-  }
-
-  public get lengths(): CheckpointNumber[] {
-    return this.pending.map(({ toCheckpoint }) => toCheckpoint);
-  }
-}
 
 /** A top tree that proves nothing, and tells how it was used. */
 type FakeTree = { prioritySlot: SlotNumber; aborted?: boolean; done: PromiseWithResolvers<void> };

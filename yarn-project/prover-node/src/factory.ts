@@ -167,7 +167,7 @@ export async function createProverNode(
     proverNodeProofRoute: config.proverNodeProofRoute,
     proverNodePrivateRpcUrl: config.proverNodePrivateRpcUrl,
     proverNodePrivateRpcFast: config.proverNodePrivateRpcFast,
-    proverNodeDiscretionaryFallback: config.proverNodeDiscretionaryFallback,
+    proverNodeFullProofPublicAfterBlocks: config.proverNodeFullProofPublicAfterBlocks,
     proverNodeDispatchLeadMs: config.proverNodeDispatchLeadMs,
     proverNodeMaxExitPlanningMs: config.proverNodeMaxExitPlanningMs,
     proverNodeSameBlockPublish: config.proverNodeSameBlockPublish,

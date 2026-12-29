@@ -20,7 +20,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
-import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS, DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE } from './proof-bundles-config.js';
+import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS } from './proof-bundles-config.js';
 import {
   DEFAULT_RELAY_SCREENING_CONFIG,
   MAX_SCREENED_ADDRESSES,
@@ -119,8 +119,6 @@ export type RelayerConfig = {
   proverLatencyTipsAllowedApps?: AztecAddress[];
   /** Whether to offer the proofs of the node to the L1 builders in bundles with an exit. */
   relayerProofBundlesEnabled: boolean;
-  /** Part of the submission window that has to be left to offer the proof of a whole epoch. */
-  relayerProofBundlesMinWindowShare: number;
   /** Most gas that the proof and the exits of a bundle can have together in a simulation. */
   relayerBundleSimulationMaxGas: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
@@ -441,19 +439,13 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerProofBundlesEnabled: {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
     description:
-      'Experimental. Whether the prover of this node first offers each proof to L1 builders in a private bundle with the ' +
-      'relay requests that wait for it, so that all land in the same L1 block. If they do not, the proof is sent as usual. ' +
+      'Experimental. Whether the prover of this node offers each proof to L1 builders in a private bundle with the relay ' +
+      'requests that wait for it, so that all land in the same L1 block. If they do not, it is offered again for the next ' +
+      'one, and only the proof of a full epoch goes through the L1 RPC in the end. A proof that no request waits for goes ' +
+      'as PROVER_NODE_PROOF_ROUTE says. ' +
       'Needs a prover node in the same node. They go to the builders in L1_BUILDER_IDS with the joint use or, without that ' +
       'setting on Ethereum mainnet, to all the default builders of this release, which then see each proof and request first.',
     ...booleanConfigHelper(false),
-  },
-  relayerProofBundlesMinWindowShare: {
-    env: 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE',
-    description:
-      'Part of the time that L1 takes proofs of an epoch that has to be left for a proof that the prover has to send to go ' +
-      'to private endpoints first, from 0 to 1. With less time left, it is sent as usual at once. Also applies to ' +
-      'PROVER_NODE_PROOF_ROUTE.',
-    ...floatConfigHelper(DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE),
   },
   relayerBundleSimulationMaxGas: {
     env: 'RELAYER_BUNDLE_SIMULATION_MAX_GAS',

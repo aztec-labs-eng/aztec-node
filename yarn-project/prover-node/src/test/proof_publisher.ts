@@ -15,7 +15,7 @@ import type { ProofSubmissionCost, PublishedProofCounter } from '@aztec-labs/std
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
-import { type DiscretionaryFallback, getProverNodeConfigFromEnv } from '../config.js';
+import { getProverNodeConfigFromEnv } from '../config.js';
 import { createPrivateProofAttempts } from '../private-attempts/factory.js';
 import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
 import { type ProofRouteConfig, resolveProofOffers } from '../private-attempts/proof-offers-config.js';
@@ -35,8 +35,6 @@ export type TestProofPublisherOptions = {
   planner?: ExitPlanner;
   /** Where the proofs without exits go. Defaults to the ordinary way. */
   route?: Partial<ProofRouteConfig>;
-  /** What to do with a discretionary proof after a private miss. */
-  discretionaryFallback?: DiscretionaryFallback;
   /** Whether the node makes private attempts. It still follows the earlier ones if not. Defaults to true. */
   makesAttempts?: boolean;
   /** Whether an account that is busy or whose transaction timed out can be used if there is no other. Defaults to true. */
@@ -76,7 +74,6 @@ export class TestProofPublisher {
     builders = [builder.getSettings()],
     planner,
     route,
-    discretionaryFallback,
     makesAttempts = true,
     allowsInvalidStates = true,
     keys,
@@ -110,7 +107,7 @@ export class TestProofPublisher {
     const l1Config = { l1ChainId: foundry.id, l1RpcUrls: [rpcUrl] };
     const getAccounts = () => factory.getAccounts();
     const offers = resolveProofOffers(
-      { ...l1Config, dataDirectory, l1Builders: builders, relayerProofBundlesMinWindowShare: 0.25, ...route },
+      { ...l1Config, dataDirectory, l1Builders: builders, ...route },
       {
         getAccounts,
         joint: createPrivateBundleTransport({ ...l1Config, builders, accounts: getAccounts(), dateProvider }),
@@ -149,7 +146,7 @@ export class TestProofPublisher {
         getBlockNumber: async () => BlockNumber.fromCheckpointNumber(await getSyncedProvenCheckpoint()),
       },
       dateProvider,
-      config: { skipSubmitProof: false, discretionaryFallback },
+      config: { skipSubmitProof: false },
       privateAttempts: attempts,
       getProvenCheckpoint: () => rollup.getProvenCheckpointNumber(),
       isAlreadySubmitted: async submission => {

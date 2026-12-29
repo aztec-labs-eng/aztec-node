@@ -297,7 +297,7 @@ expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_P
 expect_failure "mainnet: another builder" mainnet bundled "L1_BUILDER_IDS must be BUILDERNET" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET,OTHER\""
 expect_failure "mainnet: builder with another use" mainnet bundled "L1_BUILDER_BUILDERNET_USES must be joint" "$b" "$b_env.L1_BUILDER_BUILDERNET_USES = \"joint,proof\""
 expect_failure "mainnet: builder that does not drop exits" mainnet bundled "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true" "$b" "$b_env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES = \"false\""
-expect_failure "mainnet: proofs that are held after a miss" mainnet bundled "PROVER_NODE_DISCRETIONARY_FALLBACK must be ordinary" "$b" "$b_env.PROVER_NODE_DISCRETIONARY_FALLBACK = \"hold\""
+expect_failure "mainnet: setting that does not exist any more" mainnet bundled "PROVER_NODE_DISCRETIONARY_FALLBACK is set, and the node does not start" "$b" "$b_env.PROVER_NODE_DISCRETIONARY_FALLBACK = \"ordinary\""
 expect_failure "mainnet: builder in another profile" mainnet combined "operator-b-node: L1_BUILDER_IDS is set, and only" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: builder in A" mainnet bundled "operator-a: L1_BUILDER_IDS is set, and only" "$a" "$a_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: endpoint of a builder in the values" mainnet bundled "operator-a: L1_BUILDER_OTHER_URL has its value in the release" "$a" "$a_env.L1_BUILDER_OTHER_URL = \"https://builder.invalid\""

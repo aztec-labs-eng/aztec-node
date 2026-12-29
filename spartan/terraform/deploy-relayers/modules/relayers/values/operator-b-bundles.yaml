@@ -1,4 +1,4 @@
-# On top of the private route, which executes the exit if the bundle misses its block. The list replaces the one there.
+# On top of the private route, which executes the exit if the proof lands without it. The list replaces the one there.
 node:
   node:
     env:
@@ -6,9 +6,6 @@ node:
       L1_BUILDER_IDS: BUILDERNET
       L1_BUILDER_BUILDERNET_USES: joint
       L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES: "true"
-      # After a miss, send the proof through the L1 RPC. With `hold`, it would be lost with its tip, and its account could
-      # only send a longer one of the same epoch, since this node has no proofs that it has to send.
-      PROVER_NODE_DISCRETIONARY_FALLBACK: ordinary
     relayer:
       env:
         RELAYER_PROOF_BUNDLES_ENABLED: "true"

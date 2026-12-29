@@ -526,8 +526,7 @@ export class SessionManager {
     const deadline = this.computeDeadline(epochNumber);
     // One more slot than this session takes stays free, so that a mandatory session is never the one left out.
     const { maxPendingJobs } = this.deps.config;
-    // One whose proof is held has nothing left to do, and can stay until the window of its epoch closes.
-    const live = this.allSessions().filter(s => !s.isTerminal() && !s.isHeld());
+    const live = this.allSessions().filter(s => !s.isTerminal());
     if (
       (deadline && deadline.getTime() <= this.deps.dateProvider.now()) ||
       (maxPendingJobs > 0 && live.length + 1 >= maxPendingJobs)
@@ -843,7 +842,6 @@ function describeSession(session: EpochSession): EpochProvingJob {
     epochNumber: session.getEpochNumber(),
     kind: session.getKind(),
     ...(session.isDiscretionary() && { isDiscretionary: true }),
-    ...(session.isHeld() && { isHeld: true }),
   };
   const checkpoints = session.getCheckpoints().map(({ checkpoint }) => checkpoint);
   const [first] = checkpoints;

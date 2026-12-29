@@ -9,6 +9,7 @@ import {
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
 import {
+  type FeesPerGas,
   L1TxNotApprovedError,
   type L1TxSpendingControl,
   L1TxTimeoutError,
@@ -116,6 +117,14 @@ export type EpochProofSubmission = {
   pendingProposal?: PendingProposalSource;
 };
 
+/** Limits how many ordinary transactions of a proof L1 can charge for without having the proof. */
+export type RevertLimit = {
+  /** Whether no other one can be sent. */
+  isReached(): boolean;
+  /** Counts one that is mined, unless L1 has the proof thanks to it. Never throws. */
+  add(transaction: { sender: EthAddress; nonce: number; hasProof: boolean }): Promise<void>;
+};
+
 /** What a transaction with a proof is made of. */
 type SubmissionInputs = Omit<EpochProofSubmission, 'epochNumber' | 'kind'>;
 
@@ -154,6 +163,11 @@ type ForwarderProblem = {
 type L1State = {
   rollupContract: RollupContract;
   estimateGas(request: { to: Hex; data: Hex }): Promise<bigint>;
+  /**
+   * Returns the fees that the proof would be sent with now. Those of an ordinary transaction are higher after a private
+   * offer, which it has to replace. Another private offer does not, since the earlier one is over.
+   */
+  getFeesPerGas(): Promise<FeesPerGas>;
 };
 
 type SubmitProofArgs = ReturnType<ProverNodePublisher['getSubmitEpochProofArgs']>;
@@ -228,6 +242,7 @@ export class ProverNodePublisher {
     this.latestState = {
       rollupContract: this.rollupContract,
       estimateGas: request => this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), request),
+      getFeesPerGas: () => this.l1TxUtils.getInitialFeesPerGas(),
     };
     this.getPublishedProofCounter = deps.getPublishedProofCounter ?? (() => undefined);
     this.onGasLimit = deps.onGasLimit;
@@ -241,7 +256,11 @@ export class ProverNodePublisher {
     return this.l1TxUtils.getSenderAddress();
   }
 
-  public async submitEpochProof(args: EpochProofSubmission): Promise<SubmitEpochProofResult> {
+  /** @param revertLimit - Ends the resends, whatever the reason to send the proof again. */
+  public async submitEpochProof(
+    args: EpochProofSubmission,
+    revertLimit?: RevertLimit,
+  ): Promise<SubmitEpochProofResult> {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
     if (args.pendingProposal) {
@@ -258,11 +277,11 @@ export class ProverNodePublisher {
     const provenPrefixLength = await this.validateEpochProofSubmission(args);
 
     const route = await this.selectRoute(args, provenPrefixLength, ctx);
-    const outcome = await this.sendAndFinishEpochProof(args, provenPrefixLength, route, timer);
+    const outcome = await this.sendAndFinishEpochProof(args, provenPrefixLength, route, timer, revertLimit);
     if (outcome !== 'without-proof') {
       return outcome;
     }
-    if (args.discretionary) {
+    if (args.discretionary || revertLimit?.isReached()) {
       return 'failed';
     }
     // The transaction without the proof is mined, so another one cannot land together with it.
@@ -272,7 +291,7 @@ export class ProverNodePublisher {
     const newPrefixLength = await this.validateEpochProofSubmission(args);
     const data = encodeSubmission(this.getSubmitEpochProofArgs(args, newPrefixLength));
     const direct = { to: this.rollupContract.address, data, recordsProof: false };
-    const directOutcome = await this.sendAndFinishEpochProof(args, newPrefixLength, direct, timer);
+    const directOutcome = await this.sendAndFinishEpochProof(args, newPrefixLength, direct, timer, revertLimit);
     return directOutcome === 'without-proof' ? 'failed' : directOutcome;
   }
 
@@ -282,6 +301,7 @@ export class ProverNodePublisher {
     provenPrefixLength: number,
     initialRoute: SubmissionRoute,
     timer: Timer,
+    revertLimit: RevertLimit | undefined,
   ): Promise<MinedProofOutcome | 'unknown'> {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
@@ -292,6 +312,10 @@ export class ProverNodePublisher {
       typeof sent === 'object' && sent.receipt.status === 'reverted' && attempt < MAX_SUBMIT_EPOCH_PROOF_ATTEMPTS;
       attempt++
     ) {
+      await revertLimit?.add({ sender: this.getSenderAddress(), nonce: sent.nonce, hasProof: false });
+      if (revertLimit?.isReached()) {
+        break;
+      }
       const retryRoute = await this.selectOutOfGasRetryRoute(args, provenPrefixLength, route, sent.gasLimit, ctx);
       if (!retryRoute) {
         break;
@@ -313,8 +337,12 @@ export class ProverNodePublisher {
       return sent;
     }
     const { receipt } = sent;
-    if (receipt.status === 'success') {
-      return await this.finishSuccessfulTx(args, receipt, route, timer.ms(), ctx);
+    const outcome =
+      receipt.status === 'success' ? await this.finishSuccessfulTx(args, receipt, route, timer.ms(), ctx) : 'failed';
+    const hasProof = outcome === 'published';
+    await revertLimit?.add({ sender: this.getSenderAddress(), nonce: sent.nonce, hasProof });
+    if (outcome !== 'failed') {
+      return outcome;
     }
     this.metrics.recordFailedTx();
     this.log.error(`Rollup submitEpochProof tx reverted ${receipt.transactionHash}`, undefined, ctx);
@@ -335,7 +363,10 @@ export class ProverNodePublisher {
     if (pendingProposal && (!discretionary || !target)) {
       throw new Error('Only a discretionary proof can go after a pending proposal, and only in a known block');
     }
-    const state = pendingProposal && target ? this.getStateAfter(pendingProposal.proposal, target) : this.latestState;
+    const state = {
+      ...(pendingProposal && target ? this.getStateAfter(pendingProposal.proposal, target) : this.latestState),
+      getFeesPerGas: () => this.l1TxUtils.getFeesPerGas(),
+    };
     if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
     }
@@ -345,7 +376,7 @@ export class ProverNodePublisher {
     return { ...route, gasLimit: route.gasLimit ?? (await state.estimateGas(route)) };
   }
 
-  private getStateAfter(proposal: PendingProposal, target: BundleTarget): L1State {
+  private getStateAfter(proposal: PendingProposal, target: BundleTarget): Omit<L1State, 'getFeesPerGas'> {
     const client = createClientAfterProposal(this.l1TxUtils.client, proposal, target);
     const account = this.getSenderAddress().toString();
     return {
@@ -367,7 +398,7 @@ export class ProverNodePublisher {
    */
   public async finishPreparedEpochProof(
     args: EpochProofSubmission,
-    prepared: PreparedEpochProof,
+    prepared: Pick<PreparedEpochProof, 'to' | 'gasLimit' | 'recordsProof'>,
     receipt: TransactionReceipt,
     durationMs: number,
     ctx: object,
@@ -384,7 +415,7 @@ export class ProverNodePublisher {
   private async finishSuccessfulTx(
     args: EpochProofSubmission,
     receipt: TransactionReceipt,
-    route: SubmissionRoute,
+    route: Pick<SubmissionRoute, 'to' | 'recordsProof'>,
     durationMs: number,
     ctx: object,
   ): Promise<'published' | 'without-proof'> {
@@ -668,7 +699,7 @@ export class ProverNodePublisher {
     if ('problem' in route) {
       throw refuse(route.problem);
     }
-    const { maxFeePerGas } = await this.l1TxUtils.getInitialFeesPerGas();
+    const { maxFeePerGas } = await state.getFeesPerGas();
     const approval = await approveCost({ gasLimit: route.gasLimit, maxFeePerGas, recordsProof: true });
     if (!approval) {
       throw refuse('its cost was not approved');
@@ -689,10 +720,7 @@ export class ProverNodePublisher {
     const to = check.forwarder.toString();
     try {
       const gasLimit = await state.estimateGas({ to, data });
-      const [fees, balance] = await Promise.all([
-        this.l1TxUtils.getInitialFeesPerGas(),
-        this.l1TxUtils.getSenderBalance(),
-      ]);
+      const [fees, balance] = await Promise.all([state.getFeesPerGas(), this.l1TxUtils.getSenderBalance()]);
       const required = (computeSendCost(fees, { gasLimit, blobCount: 0 }) * FORWARDER_FEE_MARGIN_PERCENTAGE) / 100n;
       return balance >= required
         ? { to, data, recordsProof: true, gasLimit }
@@ -710,7 +738,10 @@ export class ProverNodePublisher {
   }
 
   /** Returns whether a transaction whose proof the rollup accepted also told the relay vault about it. */
-  private getRecordingStatus(receipt: TransactionReceipt, { to, recordsProof }: SubmissionRoute): ProofRecordingStatus {
+  private getRecordingStatus(
+    receipt: TransactionReceipt,
+    { to, recordsProof }: Pick<SubmissionRoute, 'to' | 'recordsProof'>,
+  ): ProofRecordingStatus {
     if (!recordsProof) {
       return 'bypassed';
     }
@@ -722,7 +753,7 @@ export class ProverNodePublisher {
   private async sendSubmitEpochProofTx(
     args: SubmissionInputs,
     { to, data, recordsProof, gasLimit, minimumNew }: SubmissionRoute,
-  ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint } | 'failed' | 'unknown'> {
+  ): Promise<{ receipt: TransactionReceipt; gasLimit: bigint; nonce: number } | 'failed' | 'unknown'> {
     this.log.info(`Submitting epoch proof to L1 rollup contract`, {
       proofSize: args.proof.withoutPublicInputs().length,
       fromCheckpoint: args.fromCheckpoint,
@@ -757,7 +788,7 @@ export class ProverNodePublisher {
           gasLimit: state.gasLimit,
         });
       }
-      return { receipt, gasLimit: state.gasLimit };
+      return { receipt, gasLimit: state.gasLimit, nonce: state.nonce };
     } catch (err) {
       if (err instanceof L1TxNotApprovedError) {
         throw err;

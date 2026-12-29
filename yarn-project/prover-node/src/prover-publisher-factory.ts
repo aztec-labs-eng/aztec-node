@@ -17,10 +17,10 @@ import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 const SPARE_PUBLISHER_LEASE_MS = 60_000;
 
 /**
- * Balance that an account needs for a private attempt. Twice that of a proof, since the ordinary transaction that replaces
- * a private one pays a higher fee.
+ * Balance that an account needs for a private offer of a proof that can go to the public pool afterwards. Twice that of a
+ * proof, since the ordinary transaction that replaces a private one pays a higher fee.
  */
-const PRIVATE_ATTEMPT_REQUIREMENT: SendCostRequirement = {
+const REPLACEABLE_OFFER_REQUIREMENT: SendCostRequirement = {
   ...SUBMIT_EPOCH_PROOF_REQUIREMENT,
   gasLimit: SUBMIT_EPOCH_PROOF_GAS * 2n,
 };
@@ -173,14 +173,20 @@ export class ProverPublisherFactory {
   }
 
   /**
-   * Creates a publisher for a private attempt of a mandatory proof, over an account that no other proof uses until it is
-   * released. It can pay for the transaction, and for the ordinary one that replaces it. Returns undefined if there is none.
+   * Creates a publisher for a private offer of a mandatory proof, over an account that no other proof uses until it is
+   * released, and that can pay for it. Returns undefined if there is none.
+   * @param account - The one to use, whose private transaction the new one replaces, or `any` without one.
+   * @param opts.canBeReplaced - Whether an ordinary transaction may have to replace this one, and be paid for too.
    */
-  public async tryCreateForPrivateAttempt(): Promise<SparePublisher | undefined> {
+  public async tryCreateForPrivateOffer(
+    account: EthAddress | 'any',
+    opts: { canBeReplaced: boolean },
+  ): Promise<SparePublisher | undefined> {
     const lease = await this.deps.publisherManager.tryAcquireLease({
-      requirement: PRIVATE_ATTEMPT_REQUIREMENT,
+      requirement: opts.canBeReplaced ? REPLACEABLE_OFFER_REQUIREMENT : SUBMIT_EPOCH_PROOF_REQUIREMENT,
       expiresInMs: SPARE_PUBLISHER_LEASE_MS,
-      filter: publisher => !hasPrivateTransaction(publisher),
+      filter: publisher =>
+        account === 'any' ? !hasPrivateTransaction(publisher) : publisher.getSenderAddress().equals(account),
     });
     return lease && this.startSpare(lease);
   }

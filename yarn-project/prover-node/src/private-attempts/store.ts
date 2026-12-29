@@ -4,7 +4,13 @@ import { createDurableStore, hasDurableStore } from '@aztec-labs/node-lib/factor
 import { JsonRecords } from '@aztec-labs/node-lib/stores';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 
-import { type IPrivateProofAttemptStore, type PrivateProofAttempt, PrivateProofAttemptSchema } from './attempt.js';
+import {
+  type IPrivateProofAttemptStore,
+  type PrivateProofAttempt,
+  PrivateProofAttemptSchema,
+  type PrivateProofProgress,
+  PrivateProofProgressSchema,
+} from './attempt.js';
 
 const STORE_NAME = 'private-proof-attempts';
 
@@ -13,6 +19,7 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
   public static readonly SCHEMA_VERSION = 2;
 
   private readonly attempts: JsonRecords<PrivateProofAttempt>;
+  private readonly progress: JsonRecords<PrivateProofProgress>;
 
   constructor(private readonly store: AztecAsyncKVStore) {
     this.attempts = new JsonRecords(
@@ -21,6 +28,13 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
       PrivateProofAttemptSchema,
       ({ id }) => id,
       'private proof attempt',
+    );
+    this.progress = new JsonRecords(
+      store,
+      'private_proof_progress',
+      PrivateProofProgressSchema,
+      getProgressKey,
+      'progress of a private proof',
     );
   }
 
@@ -36,9 +50,25 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
     return this.attempts.delete(ids);
   }
 
+  public saveProgress(progress: PrivateProofProgress): Promise<void> {
+    return this.progress.save([progress]);
+  }
+
+  public loadProgress(): Promise<PrivateProofProgress[]> {
+    return this.progress.load();
+  }
+
+  public deleteProgress(progress: PrivateProofProgress[]): Promise<void> {
+    return this.progress.delete(progress.map(getProgressKey));
+  }
+
   public async close(): Promise<void> {
     await this.store.close();
   }
+}
+
+function getProgressKey({ l1ChainId, rollup, proofId }: PrivateProofProgress): string {
+  return `${l1ChainId}:${rollup}:${proofId}`;
 }
 
 /** Opens the store in the data directory. Throws, and leaves the data as it is, if it cannot be read. */
@@ -55,6 +85,7 @@ export function createPrivateProofAttemptStore(
     async kvStore => {
       const store = new PrivateProofAttemptStore(kvStore);
       await store.load();
+      await store.loadProgress();
       return store;
     },
     bindings,

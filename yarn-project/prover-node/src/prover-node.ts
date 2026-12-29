@@ -348,10 +348,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
       publisherFactory: this.publisherFactory,
       l2BlockSource: this.l2BlockSource,
       dateProvider: this.dateProvider,
-      config: {
-        skipSubmitProof: !!this.config.proverNodeDisableProofPublish,
-        discretionaryFallback: this.config.proverNodeDiscretionaryFallback,
-      },
+      config: { skipSubmitProof: !!this.config.proverNodeDisableProofPublish },
       metrics: this.jobMetrics,
       privateAttempts: this.privateAttempts,
       getProvenCheckpoint: () => this.rollupContract.getProvenCheckpointNumber(),

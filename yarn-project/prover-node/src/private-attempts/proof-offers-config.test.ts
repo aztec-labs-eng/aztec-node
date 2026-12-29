@@ -28,7 +28,6 @@ describe('settings of the private offers of proofs', () => {
     l1ChainId: foundry.id,
     l1RpcUrls: ['http://l1-node:8545'],
     dataDirectory: '/data',
-    relayerProofBundlesMinWindowShare: 0.25,
   };
   const protect: Partial<ProofRouteConfig> = { proverNodeProofRoute: 'protect', proverNodePrivateRpcUrl: url };
   const builders: Partial<ProofRouteConfig> = { proverNodeProofRoute: 'builders', l1Builders: [makeBuilder()] };
@@ -94,13 +93,37 @@ describe('settings of the private offers of proofs', () => {
     ['the builders without one for proofs', { ...builders, l1Builders: [makeBuilder({ uses: ['joint'] })] }, /_USES/],
     ['a prover that does not publish', { ...protect, proverNodeDisableProofPublish: true }, /DISABLE_PROOF_PUBLISH/],
     ['a node that keeps nothing on disk', { ...protect, dataDirectory: undefined }, /DATA_DIRECTORY/],
-    ['more than the whole window', { ...protect, relayerProofBundlesMinWindowShare: 1.1 }, /MIN_WINDOW_SHARE/],
-    ['a share that is not a number', { ...protect, relayerProofBundlesMinWindowShare: NaN }, /MIN_WINDOW_SHARE/],
+    [
+      'no blocks before the public pool',
+      { ...protect, proverNodeFullProofPublicAfterBlocks: 0 },
+      /PUBLIC_AFTER_BLOCKS/,
+    ],
+    ['part of a block', { ...protect, proverNodeFullProofPublicAfterBlocks: 1.5 }, /PUBLIC_AFTER_BLOCKS/],
+    ['blocks that are not a number', { ...protect, proverNodeFullProofPublicAfterBlocks: NaN }, /PUBLIC_AFTER_BLOCKS/],
   ])('reject %s, without saying any secret', (_, config, message) => {
     expect(() => resolve(config)).toThrow(ProofRouteConfigError);
     expect(() => resolve(config)).toThrow(message);
     expect(() => resolve(config)).toThrow(/^(?!.*secret-path)/s);
   });
+
+  it.each(['PROVER_NODE_DISCRETIONARY_FALLBACK', 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE'])(
+    'are refused with %s, which does not exist any more, whatever the route is',
+    name => {
+      const before = process.env[name];
+      process.env[name] = '0.25';
+      try {
+        expect(() => resolve({})).toThrow(ProofRouteConfigError);
+        expect(() => resolve(protect)).toThrow(name);
+      } finally {
+        if (before === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = before;
+        }
+      }
+      expect(() => resolve({})).not.toThrow();
+    },
+  );
 
   describe('to publish a proof in the block of a proposal', () => {
     const withProposal = makeBuilder({ uses: ['proof', 'proposal'], blobs: true });

@@ -1,6 +1,6 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { LruMap, compactArray, unique } from '@aztec-labs/foundation/collection';
+import { LruMap, unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -130,7 +130,7 @@ export class PartialProofs implements RelayerComponent {
   private readonly tips: LatencyTips;
   private readonly proofs: ExpectedProofs;
   /** The last news of the jobs that the prover does not have to do. */
-  private readonly jobs = new LruMap<string, Pick<EpochProvingJob, 'status' | 'isHeld'>>(MAX_RECORDS);
+  private readonly jobs = new LruMap<string, Pick<EpochProvingJob, 'status'>>(MAX_RECORDS);
   /** The proofs that did not get to L1 the last time, by their key. */
   private readonly failures = new LruMap<string, Failure>(MAX_RECORDS);
   /** Proofs that were sent, until L1 shows which tips they won. */
@@ -199,10 +199,10 @@ export class PartialProofs implements RelayerComponent {
     await this.running?.trigger();
   }
 
-  private onJobChanged({ uuid, status, isHeld, isDiscretionary }: Readonly<EpochProvingJob>): void {
+  private onJobChanged({ uuid, status, isDiscretionary }: Readonly<EpochProvingJob>): void {
     this.seen = undefined;
     if (isDiscretionary) {
-      this.jobs.set(uuid, { status, isHeld });
+      this.jobs.set(uuid, { status });
     }
   }
 
@@ -298,7 +298,7 @@ export class PartialProofs implements RelayerComponent {
     // Without room to keep the tips that justify it, a proof can wait.
     while (!this.stopping.signal.aborted && !this.deps.tracker.requests.isFull) {
       const candidates = [...prefixes.values()]
-        .filter(prefix => !this.wanted.has(prefix.key) && !this.isBehindHeld(prefix))
+        .filter(prefix => !this.wanted.has(prefix.key))
         .filter(({ key }) => this.failures.get(key)?.block !== state.block.number)
         .map((prefix): PlannedProof => ({ ...prefix, landsAt, cost }));
       const chosen = chooseProof(this.getSchedule(cost, state), candidates, market, minProfitWei, margin);
@@ -310,13 +310,6 @@ export class PartialProofs implements RelayerComponent {
       // It is wanted now, or the prover refused it.
       prefixes.delete(key);
     }
-  }
-
-  /** Returns whether a longer proof of the epoch is held. The prover only sends longer ones than that. */
-  private isBehindHeld({ epoch, toCheckpoint }: EpochPrefix): boolean {
-    return Array.from(this.wanted.values()).some(
-      wanted => wanted.epoch === epoch && wanted.toCheckpoint > toCheckpoint && this.getJob(wanted)?.isHeld,
-    );
   }
 
   /** Returns the prefixes of the epochs that end where a tip does, if L1 has the ones of this node or is about to. */
@@ -502,13 +495,9 @@ export class PartialProofs implements RelayerComponent {
         cost: 0n,
       }),
     );
-    const optional = Array.from(this.wanted.values()).map((wanted): OptionalProof | undefined => {
+    const optional = Array.from(this.wanted.values()).map((wanted): OptionalProof => {
       const { key, fromCheckpoint, toCheckpoint, startedAtMs, offer } = wanted;
-      const { status, isHeld } = this.getJob(wanted) ?? {};
-      if (isHeld) {
-        return undefined;
-      }
-      const isReady = status === 'publishing-proof';
+      const isReady = this.getJob(wanted)?.status === 'publishing-proof';
       return {
         key,
         fromCheckpoint,
@@ -522,7 +511,7 @@ export class PartialProofs implements RelayerComponent {
     return {
       first: sortByEnd([...published, ...mandatory.filter(({ isPublishing }) => isPublishing).map(toMandatory)]),
       mandatory: mandatory.filter(({ isPublishing }) => !isPublishing).map(toMandatory),
-      optional: compactArray(optional),
+      optional,
     };
   }
 
@@ -532,7 +521,7 @@ export class PartialProofs implements RelayerComponent {
     return BigInt(Math.max(0, Math.ceil(this.deps.config.provingTimeS) - elapsedS));
   }
 
-  private getJob({ job }: WantedProof): Pick<EpochProvingJob, 'status' | 'isHeld'> | undefined {
+  private getJob({ job }: WantedProof): Pick<EpochProvingJob, 'status'> | undefined {
     return job && this.jobs.get(job.id);
   }
 

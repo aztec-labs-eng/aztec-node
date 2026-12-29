@@ -18,47 +18,53 @@ import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import { compactArray, maxBy, unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
-import { makeBackoff, retry } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
-import { sleep } from '@aztec-labs/foundation/sleep';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { type Block, type Hex, type TransactionReceipt, size } from 'viem';
+import { type Block, type Hex, size } from 'viem';
 
-import type { DiscretionaryFallback } from '../config.js';
 import { PrivateProofAttemptMetrics } from '../metrics.js';
 import type { PendingProposalSource } from '../pending-proposals/pending-proposal.js';
 import {
   type EpochProofSubmission,
+  type PreparedEpochProof,
   type ProverNodePublisher,
+  type RevertLimit,
   getProofPurpose,
   hasProofEvent,
   isApprovedWithMinimum,
 } from '../prover-node-publisher.js';
-import { type IPrivateProofAttemptStore, type PrivateProofAttempt, getObligation } from './attempt.js';
-
-/**
- * How many L1 slots an attempt can last: one to find a block that there is time for, another until the slot of that block,
- * and that one, since the block can take all of it to be seen. If the slot has no block, the ordinary transaction does
- * not wait for another.
- */
-const MAX_ATTEMPT_SLOTS = 3;
+import {
+  type IPrivateProofAttemptStore,
+  type PrivateProofAttempt,
+  type PrivateProofProgress,
+  getObligation,
+  getProofId,
+} from './attempt.js';
 
 /** How long the block of a slot can take to be seen. Until then, the last known block may not be the parent of the next. */
 const MAX_BLOCK_DELAY_MS = 4_000;
 
-/** Time that a mandatory proof always keeps for its ordinary transaction, with its replacements and retries. */
-export const MIN_ORDINARY_TIME_MS = 5 * 60_000;
+/**
+ * Time before its deadline at which the proof of a full epoch goes to the public pool, whatever is left to try in private.
+ * It is enough for an ordinary transaction and its three speed-ups, one for each L1 slot, for one more slot to mine the last
+ * one, and for all of it again if the first one runs out of gas.
+ */
+export const PUBLIC_RESERVE_MS = 2 * 60_000;
 
-/** How often to look for a new L1 block, and while an attempt waits for its own. */
+/** Most of the submission window that the reserve can take, since the one of some networks only lasts a few minutes. */
+const MAX_RESERVE_SHARE = 1 / 4;
+
+/** How many transactions of one proof L1 can charge for without having the proof. */
+const MAX_SPENT_NONCES = { mandatory: 3, discretionary: 1 };
+
+/** How often to look for a new L1 block, and while a proof waits for one that can come at any moment. */
 const POLL_INTERVAL_MS = 4_000;
-const ATTEMPT_POLL_INTERVAL_MS = 500;
-
-/** Backoff to read the receipt of a transaction that is mined. */
-const RECEIPT_RETRY_BACKOFF_S = [0.5, 1];
+const DUE_BLOCK_POLL_INTERVAL_MS = 500;
 
 /** Fee margin over the replacement of a private transaction, in hundredths, for the balance of its account. */
 const REPLACEMENT_FEE_MARGIN = 125n;
@@ -66,30 +72,39 @@ const REPLACEMENT_FEE_MARGIN = 125n;
 /** Any proof that goes after a pending proposal, whatever its length. */
 export const PROOF_WITH_PROPOSAL: OfferShape = { type: 'proof', dataBytes: 0, hasProposal: true };
 
-/** What an attempt did. Anything but `published` leaves the proof to be sent the ordinary way. */
-export type PrivateProofResult =
-  /** L1 has the proof, from this attempt or from before. */
-  | { type: 'published' | 'already-submitted' }
-  /** Nothing was signed. The obligation may still have its attempt. */
-  | { type: 'not-sent'; reason: string }
-  /** It was signed, and L1 does not have the proof, or it is not known. */
-  | {
-      type: 'missed';
-      reason: 'refused' | 'not-included' | 'reverted' | 'without-proof' | 'unconfirmed' | 'abandoned' | 'not-recorded';
-    };
+/**
+ * What can be done now with a proof:
+ * - `offer`: offer it to private endpoints for the next L1 block.
+ * - `send`: send it the ordinary way.
+ * - `wait`: look again once {@link PrivateProofAttempts.onChange} says so.
+ * - `give-up`: nothing more, since L1 already charged for too many transactions of it.
+ */
+export type PrivateProofStep = 'offer' | 'send' | 'wait' | 'give-up';
+
+/** What an offer did. */
+export type PrivateProofOfferResult =
+  /** L1 has the proof from before. */
+  | { type: 'already-submitted' }
+  /** An endpoint may have it, whatever it answered. What became of it is known once its block is over. */
+  | { type: 'offered' }
+  /** It has no exits, and those without them go the ordinary way. */
+  | { type: 'ordinary' }
+  /** Nobody can have it. Another account may do better if this one lacks funds. */
+  | { type: 'not-sent'; reason: string; lacksFunds?: boolean };
+
+/** What became of an offer once L1 had its block. */
+export type PrivateProofOutcome = 'published' | 'refused' | 'not-included' | 'reverted' | 'without-proof';
 
 /** The proof to offer. */
 export type PrivateProofRequest = {
   submission: EpochProofSubmission;
   /** Last L2 block of the proof. */
   endBlock: BlockNumber;
-  /** What to do with a discretionary proof after a miss, which is saved with the attempt. */
-  fallback?: DiscretionaryFallback;
-  /** Over an account that nothing else uses until the attempt ends. */
+  /** Over an account that nothing else uses until the offer ends. */
   publisher: Pick<ProverNodePublisher, 'prepareEpochProof' | 'finishPreparedEpochProof' | 'l1TxUtils'>;
-  /** Aborted when nobody waits for the attempt any more. What was sent stays sent. */
+  /** Aborted when something else goes first. What was sent stays sent. */
   signal: AbortSignal;
-  /** Returns false once the proof must not be offered. If it already was, the attempt goes on. Defaults to true. */
+  /** Returns false once the proof must not be offered. Defaults to true. */
   isWanted?: () => boolean;
 };
 
@@ -99,8 +114,8 @@ export type ProofOffers = {
   joint?: PrivateTransport;
   /** Takes proofs without exits. Unset if those go the ordinary way. */
   alone?: PrivateTransport;
-  /** Part of the submission window that has to be left for a mandatory proof to have an attempt, from 0 to 1. */
-  minWindowShare: number;
+  /** How many L1 blocks can go by without the proof of a full epoch before it goes to the public pool. At least one. */
+  fullProofPublicAfterBlocks: number;
   /** Time before the slot of the target block at which a proof stops waiting for exits. */
   dispatchLeadMs: number;
   /** Most time that a discretionary proof waits for exits. A mandatory one only takes what is ready. */
@@ -141,10 +156,28 @@ type OfferProblem = 'unwanted' | 'not-approved' | 'proposal-changed' | 'l1-moved
 
 const PROPOSAL_CHANGED = 'the proposal that it needs is not pending any more';
 
-/** Those that another try for the next block would not solve, with what to say about them. */
-const FINAL_PROBLEMS: Partial<Record<OfferProblem, string>> = {
+const PROBLEM_REASONS: Record<OfferProblem, string> = {
+  unwanted: 'something else goes first, or nobody wants it any more',
   'not-approved': 'its cost is not approved any more',
   'proposal-changed': PROPOSAL_CHANGED,
+  'l1-moved': 'there is a new L1 block',
+  'l1-unknown': 'L1 cannot be read',
+  'too-late': 'there was no time left before the next L1 block',
+};
+
+/** An offer whose outcome was not counted yet. */
+type OpenOffer = {
+  attempt: PrivateProofAttempt;
+  submission: EpochProofSubmission;
+  publisher: PrivateProofRequest['publisher'];
+  /** Without its data, since there can be many. */
+  prepared: Pick<PreparedEpochProof, 'to' | 'gasLimit' | 'recordsProof'>;
+  timer: Timer;
+  context: object;
+  /** Whether no endpoint took it. */
+  isRefused: boolean;
+  /** Whether it was already counted as a miss. It can still be mined. */
+  isMissed: boolean;
 };
 
 /** What was read from disk when it started. */
@@ -155,24 +188,40 @@ type Journals = {
 };
 
 /**
- * Offers proofs to private endpoints, alone or in bundles with an exit, at most once per obligation, and follows their
- * transactions until the nonces are used for good. The publishing service decides when, and what to do after a miss.
+ * Offers proofs to private endpoints, alone or in bundles with exits, for one L1 block at a time, and follows their
+ * transactions until the nonces are used for good. The publishing service asks what to do with each proof whenever L1
+ * changes, so this neither retries nor waits for a block by itself.
  *
- * While the nonce of an attempt is free, its account replaces the private transaction with whatever it sends next. This
- * is set up again on each start, before anything is published.
+ * All the offers of a proof have the same account and nonce while that is free, so L1 can only have one of them. The
+ * account also replaces them with whatever it sends next to the public pool. This is set up again on each start, before
+ * anything is published.
  */
 export class PrivateProofAttempts {
   private readonly log: Logger;
   private readonly attempts = new Map<string, PrivateProofAttempt>();
   /** Whether the transaction of an attempt proved its checkpoints in the last L1 block it was seen in, by its ID. */
   private readonly seenIn = new Map<string, { blockHash: Hex; hasProof: boolean }>();
+  /** What became of the transaction of each attempt that was ever offered, as of the last L1 block that was seen. */
+  private states = new Map<string, BundledTransactionState>();
+  private readonly progress = new Map<string, PrivateProofProgress>();
+  private readonly offers = new Map<string, OpenOffer>();
+  /** Requests to the endpoints that are not over, which only {@link stop} waits for. */
+  private readonly deliveries = new Set<Promise<void>>();
+  private readonly stopping = new AbortController();
+  /** The block that each proof was last prepared for, so that a failure waits for something to change. */
+  private readonly preparedFor = new Map<string, string>();
   /** Two at once could offer two proofs of the same epoch. */
-  private isAttempting = false;
+  private isOffering = false;
   /** Keeps the reads of L1 from interleaving. */
   private readonly queue = new SerialQueue();
   private readonly poller: RunningPromise;
+  private readonly pollIntervalMs: number;
   private journals: Journals | undefined;
   private head: L1Head | undefined;
+  /** Since the last time that the head was read. */
+  private readTimer = new Timer();
+  /** The block that the listener was last told about. */
+  private announcedTarget: string | undefined;
   private listener: () => void = () => {};
   private planner: ExitPlanner | undefined;
   private readonly metrics: PrivateProofAttemptMetrics;
@@ -181,7 +230,9 @@ export class PrivateProofAttempts {
   constructor(private readonly deps: PrivateProofAttemptsDeps) {
     this.log = deps.log ?? createLogger('prover-node:private-proof-attempts');
     this.metrics = new PrivateProofAttemptMetrics(deps.telemetry ?? getTelemetryClient());
-    this.poller = new RunningPromise(() => this.poll(), this.log, deps.pollIntervalMs ?? POLL_INTERVAL_MS);
+    this.pollIntervalMs = deps.pollIntervalMs ?? POLL_INTERVAL_MS;
+    const tickMs = Math.min(this.pollIntervalMs, DUE_BLOCK_POLL_INTERVAL_MS);
+    this.poller = new RunningPromise(() => this.poll(), this.log, tickMs);
     this.queue.start();
   }
 
@@ -191,6 +242,7 @@ export class PrivateProofAttempts {
    */
   public async start(): Promise<void> {
     this.journals = await this.openJournals();
+    this.updateStates();
     this.tieAccounts();
     const lost = this.getUnusedAttempts().filter(({ sender }) => !this.deps.findAccount(sender));
     for (const { id, sender, nonce } of lost) {
@@ -199,12 +251,14 @@ export class PrivateProofAttempts {
         nonce,
       });
     }
-    await this.poll();
+    await this.refresh();
     this.poller.start();
   }
 
   public async stop(): Promise<void> {
+    this.stopping.abort();
     await this.poller.stop();
+    await Promise.all(this.deliveries);
     await this.queue.end();
     await this.journals?.bundles.stop();
     await this.journals?.bundleStore.close();
@@ -217,7 +271,7 @@ export class PrivateProofAttempts {
     this.planner = planner;
   }
 
-  /** Sets what to call after something changes on L1, or while a nonce waits to be used. */
+  /** Sets what to call after each new L1 block, and when the next one is late, since what can be done with a proof changes. */
   public onChange(listener: () => void): void {
     this.listener = listener;
   }
@@ -225,6 +279,25 @@ export class PrivateProofAttempts {
   /** Returns the attempts whose transactions can still be mined, and whose accounts the node has. */
   public getPending(): PrivateProofAttempt[] {
     return this.getUnusedAttempts().filter(({ sender }) => this.deps.findAccount(sender) !== undefined);
+  }
+
+  /** Returns whether an attempt was offered for a block that L1 does not have yet, as far as it is known. */
+  public isOpen({ id, targetBlockNumber }: PrivateProofAttempt): boolean {
+    return this.getState(id)?.type === 'pending' && !(this.head && this.head.number >= targetBlockNumber);
+  }
+
+  /** Returns whether a proof was ever offered. */
+  public wasOffered(submission: EpochProofSubmission): boolean {
+    return this.getAttemptsOf(submission).length > 0;
+  }
+
+  /** Returns whether L1 has a proof thanks to an offer of this run. */
+  public wasPublished(submission: EpochProofSubmission): boolean {
+    return this.getAttemptsOf(submission).some(({ id, toCheckpoint }) => {
+      const [state, seen] = [this.getState(id), this.seenIn.get(id)];
+      const hasProof = state?.type === 'mined' && seen?.blockHash === state.blockHash && seen.hasProof;
+      return hasProof && toCheckpoint === submission.toCheckpoint;
+    });
   }
 
   /** Returns whether an L1 reorg took back the transaction of an attempt, or undefined once it cannot happen. */
@@ -276,53 +349,37 @@ export class PrivateProofAttempts {
 
   /**
    * Returns the ID of the attempt that offered a mandatory proof of the same epoch, if there is one, even if that proof
-   * was shorter. L1 can have its transaction whatever is known of it, since the L1 node can lack its receipt for a while.
+   * was shorter: the one that L1 has, or else the last one. L1 can have its transaction whatever is known of it, since the
+   * L1 node can lack its receipt for a while.
    */
   public findOffered(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
   ): string | undefined {
-    const attempt = this.findAttemptFor(toObligation(proof, false));
-    return attempt && this.getState(attempt.id) ? attempt.id : undefined;
-  }
-
-  /** Whether the operator wants private attempts of the proofs without exits. */
-  public get offersAlone(): boolean {
-    return this.deps.offers?.alone !== undefined;
-  }
-
-  /**
-   * Returns what to do with a discretionary proof that already had its attempt, in this run or in an earlier one, whatever
-   * became of it, or undefined if it had none. One that needed a pending proposal only counts for a proof that does too.
-   */
-  public getFallback(
-    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs' | 'pendingProposal'>,
-  ): DiscretionaryFallback | undefined {
-    const attempt = this.findAttemptFor(toObligation(proof, true));
-    return attempt && (attempt.fallback ?? 'hold');
+    const obligation = toObligation(proof, false);
+    const offered = [...this.attempts.values()].filter(
+      attempt => attempt.obligation === obligation && this.isOfRollup(attempt) && this.getState(attempt.id),
+    );
+    const mined = offered.find(({ id }) => this.getState(id)?.type === 'mined');
+    return (mined ?? maxBy(offered, ({ targetBlockNumber }) => Number(targetBlockNumber)))?.id;
   }
 
   /**
    * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
-   * them, and so has to wait. Once their target blocks have passed, it can replace the shorter discretionary ones that are
-   * held, and one of any length that needed a pending proposal, which L1 may never get. All have to share the account and
-   * the nonce that it uses, so that L1 mines one of them at most.
+   * them, and so has to wait. It can replace discretionary ones of any length once their blocks are over. All have to share
+   * the account and the nonce that it uses, so that L1 mines one of them at most.
    */
   public findReplaceable({
     epochNumber,
-    toCheckpoint,
-  }: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint'>): PrivateProofAttempt[] | undefined {
+  }: Pick<EpochProofSubmission, 'epochNumber'>): PrivateProofAttempt[] | undefined {
     const pending = this.getPending().filter(({ epoch }) => epoch === epochNumber);
     const canReplace = pending.every(
       attempt =>
-        this.isReplaceable(attempt) &&
-        (attempt.hasProposal || attempt.toCheckpoint < toCheckpoint) &&
-        attempt.nonce === pending[0].nonce &&
-        attempt.sender.equals(pending[0].sender),
+        this.isReplaceable(attempt) && attempt.nonce === pending[0].nonce && attempt.sender.equals(pending[0].sender),
     );
     return canReplace ? pending : undefined;
   }
 
-  /** Returns the accounts that can still send a discretionary proof, if it can replace the ones that they are tied to. */
+  /** Returns the accounts of discretionary proofs that missed their blocks, which another proof can use. */
   public getReplaceableAccounts(): EthAddress[] {
     return this.getPending()
       .filter(attempt => this.isReplaceable(attempt))
@@ -330,125 +387,203 @@ export class PrivateProofAttempts {
   }
 
   private isReplaceable(attempt: PrivateProofAttempt): boolean {
-    const { isDiscretionary, hasProposal, fallback, targetBlockNumber } = attempt;
-    return (
-      isDiscretionary &&
-      (hasProposal || fallback !== 'ordinary') &&
-      this.head !== undefined &&
-      this.head.number >= targetBlockNumber
-    );
+    return attempt.isDiscretionary && !this.isOpen(attempt);
   }
 
-  /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
-  public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
-    const { epochNumber: epoch, deadline, discretionary, pendingProposal } = submission;
-    const { offers } = this.deps;
-    const hasTransport = pendingProposal
-      ? offers?.alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
-      : offers?.alone !== undefined || this.getJointTransport() !== undefined;
-    if (!offers || !hasTransport || !this.head || !deadline || this.isAttempting) {
-      return false;
+  /** Returns what can be done now with a proof that is ready. */
+  public async getNextStep(submission: EpochProofSubmission): Promise<PrivateProofStep> {
+    const { discretionary, pendingProposal } = submission;
+    const wasPaidEnough = this.countSpentNonces(submission) >= getMaxSpentNonces(submission);
+    if (!discretionary && wasPaidEnough) {
+      return 'give-up';
     }
-    if (this.findAttemptFor(toObligation(submission, discretionary !== undefined))) {
-      return false;
+    // The transaction of an ordinary one replaces those of the epoch, so a mandatory proof does not wait for them.
+    const isBlocked = discretionary ? wasPaidEnough || !this.findReplaceable(submission) : false;
+    const isOrdinary = !this.hasTransportFor(submission) || (!discretionary && (await this.isForPublic(submission)));
+    if (isOrdinary) {
+      return isBlocked || pendingProposal ? 'wait' : 'send';
     }
-    const isBlocked = discretionary
-      ? !this.findReplaceable(submission)
-      : this.getPending().some(attempt => attempt.epoch === epoch);
-    if (isBlocked) {
-      return false;
-    }
-    return await this.hasTimeFor(submission, deadline, offers);
+    const target = this.head && this.chooseTarget(this.head);
+    const canOffer =
+      !isBlocked &&
+      !this.hasOpenAttempt(submission) &&
+      target !== undefined &&
+      toMs(target.timestamp) < getDeadlineMs(submission) &&
+      this.preparedFor.get(toPreparationKey(submission)) !== toTargetKey(target);
+    return canOffer ? 'offer' : 'wait';
   }
 
-  /** Returns whether a proof can still go the ordinary way after an attempt that starts now and misses. */
-  private async hasTimeFor(
-    { discretionary }: Pick<EpochProofSubmission, 'discretionary'>,
-    deadline: Date,
-    { maxExitPlanningMs, minWindowShare }: ProofOffers,
-  ): Promise<boolean> {
-    const attemptTimeMs = maxExitPlanningMs + MAX_ATTEMPT_SLOTS * this.deps.config.ethereumSlotDuration * 1000;
-    const shareMs = discretionary ? 0 : minWindowShare * (await this.deps.getSubmissionWindowMs());
-    return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
+  private hasOpenAttempt({ epochNumber }: EpochProofSubmission): boolean {
+    return this.getPending().some(attempt => attempt.epoch === epochNumber && this.isOpen(attempt));
+  }
+
+  /** Whether the time of a proof is so close to its deadline that it only has time to go to the public pool. */
+  public async isInReserve(deadline: Date | undefined): Promise<boolean> {
+    // The window of the network only makes the reserve shorter.
+    const windowMs = await this.deps.getSubmissionWindowMs().catch(() => Infinity);
+    const reserveMs = Math.min(PUBLIC_RESERVE_MS, windowMs * MAX_RESERVE_SHARE);
+    return deadline !== undefined && deadline.getTime() - this.deps.dateProvider.now() <= reserveMs;
+  }
+
+  /** Remembers that a mandatory proof goes to the public pool, before it does. Never throws. */
+  public async markPublic(submission: EpochProofSubmission): Promise<void> {
+    const progress = this.progress.get(toProofId(submission));
+    if (progress?.isPublic) {
+      return;
+    }
+    const { epochNumber: epoch, toCheckpoint } = submission;
+    const attempts = this.getAttemptsOf(submission).length;
+    if (attempts > 0 || progress?.firstBlockNumber !== undefined) {
+      this.log.info(`Sending the proof of epoch ${epoch} to the public pool, since no private offer got it into L1`, {
+        epoch,
+        toCheckpoint,
+        attempts,
+        firstBlockNumber: progress?.firstBlockNumber,
+      });
+    }
+    await this.updateProgress(submission, { isPublic: true });
+  }
+
+  /** Limits the ordinary transactions of a mandatory proof that L1 charges for in vain, counting those of its offers. */
+  public getRevertLimit(submission: EpochProofSubmission): RevertLimit {
+    return {
+      isReached: () => this.countSpentNonces(submission) >= getMaxSpentNonces(submission),
+      add: ({ hasProof, ...used }) => {
+        const before = this.progress.get(toProofId(submission))?.spentNonces ?? [];
+        const nonce = toNonceKey(used);
+        return this.updateProgress(
+          submission,
+          hasProof ? { provenNonce: nonce } : { spentNonces: unique([...before, nonce]) },
+        );
+      },
+    };
   }
 
   /**
-   * Offers a proof for the next L1 block, with an exit if there is one, and waits until L1 shows what happened, or until
-   * the signal of the request. Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the
-   * transaction can be mined.
+   * Returns how many nonces the transactions of a proof used without proving anything. One that was used by a transaction
+   * that is not known counts, since L1 may have charged for it, unless that transaction is of another proof.
    */
-  public async attempt(request: PrivateProofRequest): Promise<PrivateProofResult> {
+  private countSpentNonces(submission: EpochProofSubmission): number {
+    const own = this.progress.get(toProofId(submission));
+    const spent = new Set(own?.spentNonces);
+    const attempts = this.getAttemptsOf(submission).map(attempt => ({ attempt, state: this.getState(attempt.id) }));
+    if (attempts.some(({ state }) => state?.type === 'replaced')) {
+      const others = [...this.progress.values()].filter(progress => progress !== own);
+      const known = new Set(
+        others.flatMap(({ spentNonces, provenNonce }) => compactArray([...spentNonces, provenNonce])),
+      );
+      this.attempts.forEach(attempt => {
+        if (this.getState(attempt.id)?.type === 'mined') {
+          known.add(toNonceKey(attempt));
+        }
+      });
+      const replaced = attempts.filter(({ state }) => state?.type === 'replaced').map(({ attempt }) => attempt);
+      replaced.map(toNonceKey).forEach(key => known.has(key) || spent.add(key));
+    }
+    for (const { attempt, state } of attempts) {
+      if (state?.type === 'mined' && (state.status === 'reverted' || this.seenIn.get(attempt.id)?.hasProof === false)) {
+        spent.add(toNonceKey(attempt));
+      }
+    }
+    return spent.size;
+  }
+
+  private hasTransportFor({ pendingProposal }: EpochProofSubmission): boolean {
+    const { offers } = this.deps;
+    return pendingProposal
+      ? !!offers?.alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
+      : offers?.alone !== undefined || this.getJointTransport() !== undefined;
+  }
+
+  /** Returns whether a mandatory proof cannot be offered in private any more, which only the one of a full epoch gets to. */
+  private async isForPublic(submission: EpochProofSubmission): Promise<boolean> {
+    const progress = this.progress.get(toProofId(submission));
+    if (progress?.isPublic) {
+      return true;
+    }
+    if (submission.kind !== 'full') {
+      return false;
+    }
+    const obligation = toObligation(submission, false);
+    const hadOnlyOffer = [...this.attempts.values()].some(
+      attempt => attempt.obligation === obligation && !attempt.proofId && this.isOfRollup(attempt),
+    );
+    if (hadOnlyOffer || (await this.isInReserve(submission.deadline))) {
+      return true;
+    }
+    let firstBlockNumber = progress?.firstBlockNumber;
+    if (firstBlockNumber === undefined) {
+      // The last one that was seen can be some blocks behind, and none of those counts.
+      await this.refresh();
+    }
+    if (!this.head) {
+      return false;
+    }
+    if (firstBlockNumber === undefined) {
+      // One that waits for the block of another offer of its epoch can only be offered for the one after it.
+      firstBlockNumber = this.head.number + (this.hasOpenAttempt(submission) ? 2n : 1n);
+      await this.updateProgress(submission, { firstBlockNumber });
+    }
+    return this.head.number >= firstBlockNumber + BigInt(this.deps.offers!.fullProofPublicAfterBlocks) - 1n;
+  }
+
+  /** Saves what changed of a mandatory proof. If it cannot be written, it is only known until the node stops. */
+  private async updateProgress(
+    submission: EpochProofSubmission,
+    changes: Partial<Pick<PrivateProofProgress, 'firstBlockNumber' | 'isPublic' | 'spentNonces' | 'provenNonce'>>,
+  ): Promise<void> {
+    const { l1ChainId, rollup } = this.deps;
+    const proofId = toProofId(submission);
+    const deadlineMs = getDeadlineMs(submission);
+    const progress = {
+      proofId,
+      l1ChainId,
+      rollup,
+      deadlineMs,
+      spentNonces: [],
+      ...this.progress.get(proofId),
+      ...changes,
+    };
+    this.progress.set(proofId, progress);
+    try {
+      await this.journals!.attemptStore.saveProgress(progress);
+    } catch (err) {
+      this.log.error(`Cannot save the progress of a proof: ${describeErrorWithoutUrls(err)}`, undefined, { proofId });
+    }
+  }
+
+  /**
+   * Offers a proof for the next L1 block, with the exits that there are, and returns once the endpoints can have it. Never
+   * throws. The account of the publisher stays tied to the proof afterwards, for as long as the transaction can be mined.
+   */
+  public async offer(request: PrivateProofRequest): Promise<PrivateProofOfferResult> {
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint } = request.submission;
     const context = { epoch, fromCheckpoint, toCheckpoint, sender: request.publisher.l1TxUtils.getSenderAddress() };
-    if (this.isAttempting) {
-      return { type: 'not-sent', reason: 'another attempt is in progress' };
+    if (this.isOffering) {
+      return { type: 'not-sent', reason: 'another proof is being offered' };
     }
-    this.isAttempting = true;
-    let result: PrivateProofResult;
+    this.isOffering = true;
+    let result: PrivateProofOfferResult;
     try {
-      result = await this.tryAttempt(request, context);
+      result = await this.tryOffer(request, context);
     } catch (err) {
       result = { type: 'not-sent', reason: describeErrorWithoutUrls(err) };
     } finally {
-      this.isAttempting = false;
+      this.isOffering = false;
     }
-    this.metrics.recordAttempt(result);
-    this.log.info(`Private attempt of the proof of epoch ${epoch}: ${result.type}`, { ...context, ...result });
+    if (result.type === 'not-sent' || result.type === 'already-submitted') {
+      this.metrics.recordOutcome(result.type);
+    }
+    this.log.info(`Private offer of the proof of epoch ${epoch}: ${result.type}`, { ...context, ...result });
     return result;
   }
 
-  private async tryAttempt(request: PrivateProofRequest, context: object): Promise<PrivateProofResult> {
-    const { offers, config, dateProvider } = this.deps;
-    const { submission, signal } = request;
-    if (!submission.deadline || !offers) {
-      return { type: 'not-sent', reason: offers ? 'its epoch has no known deadline' : 'new attempts are off' };
-    }
-    // A mandatory proof does not wait for another block only to have a chance of an exit.
-    const canWait = submission.discretionary !== undefined || offers.alone !== undefined;
-    const replaced = submission.discretionary ? this.findReplaceable(submission) : [];
-    if (!replaced) {
-      return { type: 'not-sent', reason: 'another proof of its epoch can still be mined' };
-    }
-    const endMs = dateProvider.now() + config.ethereumSlotDuration * 1000;
-    while (!isAbandoned(request) && dateProvider.now() < endMs) {
-      const target = this.chooseTarget(await this.sync());
-      const result =
-        target && (await this.tryAttemptFor(target, submission.deadline, offers, request, replaced, context));
-      if (result) {
-        return result;
-      }
-      if (!canWait) {
-        break;
-      }
-      await sleep(ATTEMPT_POLL_INTERVAL_MS);
-      if (!(await this.hasTimeFor(submission, submission.deadline, offers))) {
-        return { type: 'not-sent', reason: 'there is not enough of the window left for another attempt' };
-      }
-    }
-    const reason = signal.aborted
-      ? 'something else has to be sent first'
-      : isAbandoned(request)
-        ? 'nobody wants it any more'
-        : 'there was no time left before the next L1 block';
-    return { type: 'not-sent', reason };
-  }
-
-  /**
-   * Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was sent.
-   * @param replaced - The pending attempts that this one is for replacing.
-   */
-  private async tryAttemptFor(
-    target: BundleTarget,
-    deadline: Date,
-    offers: ProofOffers,
-    request: PrivateProofRequest,
-    replaced: PrivateProofAttempt[],
-    context: object,
-  ): Promise<PrivateProofResult | undefined> {
-    const { client, rollup, l1ChainId, dateProvider } = this.deps;
-    const { submission, endBlock, publisher, signal, fallback } = request;
+  private async tryOffer(request: PrivateProofRequest, context: object): Promise<PrivateProofOfferResult> {
+    const { rollup, l1ChainId, dateProvider, offers } = this.deps;
+    const { submission, endBlock, publisher, signal } = request;
     const {
       epochNumber: epoch,
+      kind,
       fromCheckpoint,
       toCheckpoint,
       discretionary,
@@ -457,9 +592,15 @@ export class PrivateProofAttempts {
     } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
-    const targetTimeMs = Number(target.timestamp) * 1000;
+    const target = this.chooseTarget(await this.sync());
+    if (!offers || !target) {
+      return { type: 'not-sent', reason: offers ? 'the next L1 block can come at any moment' : 'offers are off' };
+    }
+    this.preparedFor.set(toPreparationKey(submission), toTargetKey(target));
+    const targetTimeMs = toMs(target.timestamp);
     const getTimeLeft = () => targetTimeMs - dateProvider.now();
     const timer = new Timer();
+    const notSent = (problem: OfferProblem) => ({ type: 'not-sent' as const, reason: PROBLEM_REASONS[problem] });
 
     const prepared = await publisher.prepareEpochProof(submission, target);
     if (prepared === 'already-submitted') {
@@ -471,19 +612,26 @@ export class PrivateProofAttempts {
       return { type: 'not-sent', reason: 'the account has a pending transaction' };
     }
     const sender = l1TxUtils.getSenderAddress();
-    const replaceable = discretionary ? this.findReplaceable(submission) : [];
-    // With any other nonce, L1 could mine this proof after one of those, for tips that were counted for this one.
-    const isSame = (attempt: PrivateProofAttempt) =>
-      replaced.includes(attempt) && attempt.nonce === nonce && attempt.sender.equals(sender);
-    if (replaceable?.length !== replaced.length || !replaceable.every(isSame)) {
-      return { type: 'not-sent', reason: 'the proofs that it had to replace have changed' };
+    // With any other nonce, L1 could mine this proof after one of those.
+    const replaced = this.getPending().filter(attempt => attempt.epoch === epoch);
+    const canReplace = replaced.every(attempt => {
+      const isSame = attempt.nonce === nonce && attempt.sender.equals(sender);
+      return !this.isOpen(attempt) && (attempt.isDiscretionary ? isSame || !discretionary : isSame && !discretionary);
+    });
+    if (!canReplace) {
+      return { type: 'not-sent', reason: 'another proof of its epoch can still be mined' };
     }
     const feesPerGas = await l1TxUtils.getFeesPerGas();
-    // Throws if the fee cap leaves no room for the ordinary transaction to replace this one, and the ones before.
-    const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, getHighestFees([feesPerGas, ...replaced]));
-    const required = (gasLimit * replacement.maxFeePerGas * REPLACEMENT_FEE_MARGIN) / 100n;
+    let required = gasLimit * feesPerGas.maxFeePerGas;
+    if (kind === 'full') {
+      // Throws if the fee cap leaves no room for the ordinary transaction to replace this one, and the ones before.
+      const signed = this.getPending().filter(attempt => attempt.nonce === nonce && attempt.sender.equals(sender));
+      const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, getHighestFees([feesPerGas, ...signed]));
+      required = (gasLimit * replacement.maxFeePerGas * REPLACEMENT_FEE_MARGIN) / 100n;
+    }
     if ((await l1TxUtils.getSenderBalance()) < required) {
-      return { type: 'not-sent', reason: 'the account cannot pay for the ordinary transaction too' };
+      const reason = 'the account cannot pay for it, and for what may have to replace it';
+      return { type: 'not-sent', reason, lacksFunds: true };
     }
     const { maxFeePerGas, maxPriorityFeePerGas } = feesPerGas;
     const cost = { gasLimit, maxFeePerGas, recordsProof };
@@ -498,13 +646,13 @@ export class PrivateProofAttempts {
     const aloneIds = alone?.getEndpointsFor(shape) ?? [];
     const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
     if (aloneIds.length === 0 && jointIds.length === 0) {
-      return { type: 'not-sent', reason: 'no endpoint can take it' };
+      return alone ? { type: 'not-sent', reason: 'no endpoint can take it' } : { type: 'ordinary' };
     }
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const endArchiveRoot = publicInputs.endArchiveRoot;
     if (isAbandoned(request) || getTimeLeft() <= 0) {
-      return undefined;
+      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
     }
     const planning =
       jointIds.length > 0
@@ -517,23 +665,21 @@ export class PrivateProofAttempts {
     let exits: SignedBundleTransaction[] = [];
     let signed: { hash: Hex; serializedTransaction: Hex };
     try {
-      if (discretionary) {
-        await planning?.wait(Math.min(offers.maxExitPlanningMs, getTimeLeft() - offers.dispatchLeadMs));
-        if (planning && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
-          return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
-        }
+      await planning?.wait(this.getPlanningDeadlineMs(submission, targetTimeMs, offers) - dateProvider.now());
+      if (discretionary && planning && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
+        return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
       }
-      // If the proof that this one replaces has landed by now, the nonce is used.
-      if (isAbandoned(request) || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
-        return undefined;
+      if (isAbandoned(request)) {
+        return notSent('unwanted');
       }
       if (pendingProposal && !(await pendingProposal.isPending())) {
-        return { type: 'not-sent', reason: PROPOSAL_CHANGED };
+        return notSent('proposal-changed');
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
-      const head = await this.sync();
-      if (isAbandoned(request) || head.hash !== target.parent.hash || getTimeLeft() <= 0) {
-        return undefined;
+      const { hash: headHash } = await this.sync();
+      const isMoved = headHash !== target.parent.hash;
+      if (isAbandoned(request) || isMoved || getTimeLeft() <= 0) {
+        return notSent(isMoved ? 'l1-moved' : isAbandoned(request) ? 'unwanted' : 'too-late');
       }
     } finally {
       exits = planning?.finish() ?? [];
@@ -542,7 +688,7 @@ export class PrivateProofAttempts {
     const transport = exits.length > 0 ? joint : alone;
     const endpointIds = exits.length > 0 ? jointIds : aloneIds;
     if (!transport || endpointIds.length === 0) {
-      return { type: 'not-sent', reason: 'there is no exit for it' };
+      return alone ? { type: 'not-sent', reason: 'there is no exit for it' } : { type: 'ordinary' };
     }
 
     const attempt: PrivateProofAttempt = {
@@ -550,10 +696,10 @@ export class PrivateProofAttempts {
       l1ChainId,
       rollup,
       obligation: toObligation(submission, discretionary !== undefined),
+      proofId: toProofId(submission),
       epoch,
       isDiscretionary: discretionary !== undefined,
       hasProposal: pendingProposal && true,
-      fallback: discretionary && fallback,
       minimumNew,
       toCheckpoint,
       endBlock,
@@ -562,7 +708,7 @@ export class PrivateProofAttempts {
       hash,
       ...fees,
       targetBlockNumber: target.number,
-      deadlineMs: deadline.getTime(),
+      deadlineMs: getDeadlineMs(submission),
     };
     await attemptStore.save(attempt);
     this.attempts.set(id, attempt);
@@ -579,81 +725,79 @@ export class PrivateProofAttempts {
         proposal: pendingProposal?.proposal.serializedTransaction,
       });
     } catch (err) {
-      this.log.warn(
-        `Not sending a private proof, since its bundle was not recorded: ${describeErrorWithoutUrls(err)}`,
-        {
-          ...context,
-          id,
-        },
-      );
-      return { type: 'missed', reason: 'not-recorded' };
+      const reason = `its bundle was not recorded: ${describeErrorWithoutUrls(err)}`;
+      this.log.warn(`Not offering a private proof, since ${reason}`, { ...context, id });
+      return { type: 'not-sent', reason };
     }
+    this.updateStates();
 
     // Signing and saving took time. Nobody has the transactions until this passes.
     const problem = await this.findProblem(target, request, () =>
       discretionary ? isApprovedWithMinimum(discretionary, cost, minimumNew) : Promise.resolve(true),
     );
     if (problem) {
-      this.log.info(`Not sending the private proof of epoch ${epoch}: ${problem}`, { ...context, id });
-      if (!(await this.tryDiscard(id, recorded))) {
-        return { type: 'missed', reason: 'abandoned' };
-      }
-      const reason = FINAL_PROBLEMS[problem];
-      return reason ? { type: 'not-sent', reason } : undefined;
+      return (await this.tryDiscard(id, recorded)) ? notSent(problem) : { type: 'offered' };
     }
     this.tieAccounts();
     const channel = exits.length > 0 || pendingProposal ? 'bundle' : 'private';
     l1TxUtils.reportPrivate({ hash, nonce, channel, purpose: getProofPurpose(submission) });
+    this.offers.set(id, {
+      attempt,
+      submission,
+      publisher,
+      prepared: { to, gasLimit, recordsProof },
+      timer,
+      context,
+      isRefused: false,
+      isMissed: false,
+    });
     // An endpoint that does not answer must not hide that its block has the proof, or that it was mined without it.
-    const refused = new AbortController();
-    const offer = async () => {
-      const delivery = await transport.submit(recorded, { targetTimeMs, signal });
-      this.log.info(`Offered the proof of epoch ${epoch} to ${endpointIds.join(', ')}: ${delivery.status}`, {
-        ...context,
-        ...delivery,
-        id,
-        hash,
-        nonce,
-        targetBlockNumber: target.number,
-      });
-      if (delivery.status === 'refused') {
-        refused.abort();
-      }
-    };
-    void offer();
-    const state = await this.waitForTarget(attempt, targetTimeMs, AbortSignal.any([signal, refused.signal]));
-    if (state?.type !== 'mined') {
-      // The transport makes its own checks, and nobody has the transactions if those fail.
-      if (refused.signal.aborted && !recorded.wasOffered && (await this.tryDiscard(id, recorded))) {
-        return isAbandoned(request) || getTimeLeft() <= 0
-          ? undefined
-          : { type: 'not-sent', reason: 'its transport did not send it' };
-      }
-      const reason = signal.aborted ? 'abandoned' : refused.signal.aborted ? 'refused' : 'not-included';
-      return { type: 'missed', reason };
+    const delivery = this.deliver(attempt, recorded, transport, targetTimeMs, context);
+    this.deliveries.add(delivery);
+    void delivery.finally(() => this.deliveries.delete(delivery));
+    return { type: 'offered' };
+  }
+
+  /** Returns until when an offer waits for its exits. A mandatory proof only takes those that are ready. */
+  private getPlanningDeadlineMs(
+    { discretionary }: EpochProofSubmission,
+    targetTimeMs: number,
+    { maxExitPlanningMs, dispatchLeadMs }: ProofOffers,
+  ): number {
+    const nowMs = this.deps.dateProvider.now();
+    return discretionary ? Math.min(nowMs + maxExitPlanningMs, targetTimeMs - dispatchLeadMs) : nowMs;
+  }
+
+  /** Gives an offer to its endpoints, and forgets it if none of them can have it. Never throws. */
+  private async deliver(
+    { id, epoch, hash, nonce, targetBlockNumber }: PrivateProofAttempt,
+    recorded: RecordedOffer,
+    transport: PrivateTransport,
+    targetTimeMs: number,
+    context: object,
+  ): Promise<void> {
+    const delivery = await transport.submit(recorded, { targetTimeMs, signal: this.stopping.signal });
+    const { endpointIds } = recorded.offer;
+    this.log.info(`Offered the proof of epoch ${epoch} to ${endpointIds.join(', ')}: ${delivery.status}`, {
+      ...context,
+      ...delivery,
+      id,
+      hash,
+      nonce,
+      targetBlockNumber,
+    });
+    if (delivery.status !== 'refused') {
+      return;
     }
-    let receipt: TransactionReceipt;
-    try {
-      receipt = await retry(
-        () => client.getTransactionReceipt({ hash }),
-        'Reading the receipt of a private proof',
-        makeBackoff(RECEIPT_RETRY_BACKOFF_S),
-        this.log,
-        true,
-      );
-    } catch (err) {
-      this.log.warn(`Cannot read the receipt of a private proof: ${describeErrorWithoutUrls(err)}`, {
-        ...context,
-        hash,
-      });
-      return { type: 'missed', reason: state.status === 'success' ? 'unconfirmed' : 'reverted' };
+    const offer = this.offers.get(id);
+    if (offer) {
+      offer.isRefused = true;
     }
-    const outcome = await publisher.finishPreparedEpochProof(submission, prepared, receipt, timer.ms(), context);
-    if (outcome === 'published') {
-      this.seenIn.set(id, { blockHash: receipt.blockHash, hasProof: true });
-      return { type: 'published' };
+    // The transport makes its own checks, and nobody has the transactions if those fail.
+    if (!recorded.wasOffered && (await this.tryDiscard(id, recorded))) {
+      this.offers.delete(id);
+      this.listener();
     }
-    return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
   }
 
   /** Returns why a bundle that is ready cannot be sent, or undefined if it can. Never throws. */
@@ -682,11 +826,11 @@ export class PrivateProofAttempts {
     if (isAbandoned(request)) {
       return 'unwanted';
     }
-    return Number(timestamp) * 1000 - this.deps.dateProvider.now() <= 0 ? 'too-late' : undefined;
+    return toMs(timestamp) - this.deps.dateProvider.now() <= 0 ? 'too-late' : undefined;
   }
 
   /**
-   * Forgets an attempt that was recorded and not sent, so that its obligation can have another one. Returns false if that
+   * Forgets an attempt that was recorded and not sent, so that its proof does not wait for it. Returns false if that
    * is not certain or cannot be saved, and then it goes on counting as one that was sent. Never throws.
    */
   private async tryDiscard(id: string, recorded: RecordedOffer): Promise<boolean> {
@@ -697,6 +841,7 @@ export class PrivateProofAttempts {
       // A sync can have tied the account already.
       const { sender } = this.attempts.get(id)!;
       this.attempts.delete(id);
+      this.updateStates();
       this.deps.findAccount(sender)?.setPrivateTransaction(undefined);
       return true;
     } catch (err) {
@@ -760,40 +905,21 @@ export class PrivateProofAttempts {
     return { number: number + 1n, timestamp: next, parent: { number, hash } };
   }
 
-  /**
-   * Follows an attempt until its transaction is mined, or until the target block passes, or its slot without a block.
-   */
-  private async waitForTarget(
-    { id, targetBlockNumber }: PrivateProofAttempt,
-    targetTimeMs: number,
-    signal: AbortSignal,
-  ): Promise<BundledTransactionState | undefined> {
-    const { config, dateProvider } = this.deps;
-    const endMs = targetTimeMs + config.ethereumSlotDuration * 1000;
-    while (!signal.aborted && dateProvider.now() < endMs) {
-      const head = await this.sync().catch(err => this.logSyncError(err));
-      const state = this.getState(id);
-      if (head && (state?.type !== 'pending' || head.number >= targetBlockNumber)) {
-        return state;
-      }
-      await sleep(ATTEMPT_POLL_INTERVAL_MS);
-    }
-    // What ends the wait can be a block that has the proof, and that was not read yet.
-    await this.sync().catch(err => this.logSyncError(err));
-    return this.getState(id);
-  }
-
   private async openJournals(): Promise<Journals> {
     const { client, l1ChainId, openAttemptStore, openBundleStore } = this.deps;
     const attemptStore = await openAttemptStore();
     let bundleStore: IL1BundleStore | undefined;
     try {
       const stored = await attemptStore.load();
+      const progress = await attemptStore.loadProgress();
       bundleStore = await openBundleStore();
       const bundles = await L1BundleJournal.open({ client, store: bundleStore, l1ChainId });
       stored
         .filter(attempt => attempt.l1ChainId === l1ChainId)
         .forEach(attempt => this.attempts.set(attempt.id, attempt));
+      progress
+        .filter(proof => proof.l1ChainId === l1ChainId && this.isOfRollup(proof))
+        .forEach(proof => this.progress.set(proof.proofId, proof));
       return { attemptStore, bundleStore, bundles };
     } catch (err) {
       await bundleStore?.close();
@@ -802,12 +928,31 @@ export class PrivateProofAttempts {
     }
   }
 
-  private async poll(): Promise<void> {
+  /** Reads the last L1 block now, so that what this says is as of that one. Never throws, but L1 may not be readable. */
+  public async refresh(): Promise<void> {
     try {
       await this.sync();
     } catch (err) {
       this.logSyncError(err);
     }
+  }
+
+  private async poll(): Promise<void> {
+    // The next block can come at any moment, and a proof waits for it.
+    const isDue = this.head && !this.chooseTarget(this.head) && this.getUnusedAttempts().length > 0;
+    if (!this.head || isDue || this.readTimer.ms() >= this.pollIntervalMs) {
+      await this.refresh();
+    }
+    // Without a new block, the time of the next one changes. Whatever was not sent can go then.
+    const target = this.head && this.chooseTarget(this.head);
+    if (target && toTargetKey(target) !== this.announcedTarget) {
+      this.announce(target);
+    }
+  }
+
+  private announce(target: BundleTarget | undefined): void {
+    this.announcedTarget = target && toTargetKey(target);
+    this.listener();
   }
 
   /** Reads the last L1 block, and what became of every attempt if it is a new one. Throws if L1 cannot be read. */
@@ -817,22 +962,65 @@ export class PrivateProofAttempts {
         blockTag: 'latest',
         includeTransactions: false,
       });
+      this.readTimer = new Timer();
       if (hash !== this.head?.hash) {
         const { applied } = await this.journals!.bundles.reconcile({ number, hash });
         if (!applied) {
           throw new Error(`L1 block ${number} is before one that was seen`);
         }
         this.head = { number, hash, timestamp };
+        this.preparedFor.clear();
+        this.updateStates();
         this.tieAccounts();
+        await this.countOutcomes();
         await this.forgetSettled();
         // Whoever asked for the sync can be working on what it knew of the block before.
-        if (this.attempts.size > 0) {
-          this.listener();
-        }
+        this.announce(this.chooseTarget(this.head));
       }
       this.lastSyncError = undefined;
       return { number, hash, timestamp };
     });
+  }
+
+  /** Counts what became of the offers of this run, and does what is left to do after a proof is on L1. */
+  private async countOutcomes(): Promise<void> {
+    for (const [id, offer] of Array.from(this.offers)) {
+      const state = this.getState(id);
+      if (state?.type === 'mined') {
+        await this.countMined(id, offer, state.blockHash);
+      } else if (!offer.isMissed && !this.isOpen(offer.attempt)) {
+        offer.isMissed = true;
+        const { attempt, context, isRefused } = offer;
+        const outcome = isRefused ? 'refused' : 'not-included';
+        this.metrics.recordOutcome(outcome);
+        this.log.info(`The proof of epoch ${attempt.epoch} missed L1 block ${attempt.targetBlockNumber}: ${outcome}`, {
+          ...context,
+          id,
+          targetBlockNumber: attempt.targetBlockNumber,
+        });
+      }
+    }
+  }
+
+  /** Never throws. If the receipt cannot be read, it is left for the next block. */
+  private async countMined(id: string, offer: OpenOffer, blockHash: Hex): Promise<void> {
+    const { attempt, submission, publisher, prepared, timer, context } = offer;
+    const { hash } = attempt;
+    try {
+      const receipt = await this.deps.client.getTransactionReceipt({ hash });
+      if (receipt.blockHash !== blockHash) {
+        throw new Error('it is of another block');
+      }
+      const result = await publisher.finishPreparedEpochProof(submission, prepared, receipt, timer.ms(), context);
+      this.seenIn.set(id, { blockHash, hasProof: result === 'published' });
+      this.offers.delete(id);
+      this.metrics.recordOutcome(result === 'failed' ? 'reverted' : result);
+    } catch (err) {
+      this.log.warn(`Cannot read the receipt of a private proof: ${describeErrorWithoutUrls(err)}`, {
+        ...context,
+        hash,
+      });
+    }
   }
 
   private logSyncError(err: unknown): undefined {
@@ -862,9 +1050,8 @@ export class PrivateProofAttempts {
     const settled = bundles.getBundles().filter(isSettledBundle);
     const now = this.deps.dateProvider.now();
     // The bundles go after the end of the window, so that a service that asks for the state of an attempt can find it.
-    const over = [...this.attempts.values()].filter(
-      ({ id, deadlineMs }) => deadlineMs <= now && !bundles.getBundles().some(b => b.id === id && !isSettledBundle(b)),
-    );
+    const unsettled = new Set(bundles.getBundles().flatMap(b => (isSettledBundle(b) ? [] : [b.id])));
+    const over = [...this.attempts.values()].filter(({ id, deadlineMs }) => deadlineMs <= now && !unsettled.has(id));
     if (over.length > 0) {
       const ids = over.map(({ id }) => id);
       await bundles.forget(ids);
@@ -872,7 +1059,14 @@ export class PrivateProofAttempts {
       for (const id of ids) {
         this.attempts.delete(id);
         this.seenIn.delete(id);
+        this.offers.delete(id);
       }
+      this.updateStates();
+    }
+    const ended = [...this.progress.values()].filter(({ deadlineMs }) => deadlineMs <= now);
+    if (ended.length > 0) {
+      await attemptStore.deleteProgress(ended);
+      ended.forEach(({ proofId }) => this.progress.delete(proofId));
     }
     const orphans = settled.filter(({ id }) => !this.attempts.has(id)).map(({ id }) => id);
     if (orphans.length > 0) {
@@ -885,10 +1079,13 @@ export class PrivateProofAttempts {
     return attempt?.hash === expected.hash && attempt.targetBlockNumber === expected.targetBlockNumber;
   }
 
-  private findAttemptFor(obligation: string): PrivateProofAttempt | undefined {
-    return [...this.attempts.values()].find(
-      attempt => attempt.obligation === obligation && attempt.rollup.equals(this.deps.rollup),
-    );
+  private isOfRollup({ rollup }: { rollup: EthAddress }): boolean {
+    return rollup.equals(this.deps.rollup);
+  }
+
+  private getAttemptsOf(submission: EpochProofSubmission): PrivateProofAttempt[] {
+    const proofId = toProofId(submission);
+    return [...this.attempts.values()].filter(attempt => attempt.proofId === proofId && this.isOfRollup(attempt));
   }
 
   private getUnusedAttempts(): PrivateProofAttempt[] {
@@ -897,8 +1094,13 @@ export class PrivateProofAttempts {
 
   /** Returns what became of the transaction of an attempt, or undefined if it was never offered or is long over. */
   private getState(attemptId: string): BundledTransactionState | undefined {
-    const bundle = this.journals?.bundles.getBundles().find(({ id }) => id === attemptId);
-    return bundle?.transactions.find(({ role }) => role === 'proof')?.state;
+    return this.states.get(attemptId);
+  }
+
+  /** Has to be called after each change to the journal of bundles. */
+  private updateStates(): void {
+    const bundles = this.journals?.bundles.getBundles() ?? [];
+    this.states = new Map(bundles.map(({ id, transactions }) => [id, transactions[0].state]));
   }
 }
 
@@ -934,4 +1136,35 @@ function toObligation(
   const { endArchiveRoot } = publicInputs;
   const hasProposal = pendingProposal !== undefined;
   return getObligation({ epoch: epochNumber, toCheckpoint, endArchiveRoot, isDiscretionary, hasProposal });
+}
+
+/** Returns which proof a submission is. See {@link getProofId}. */
+function toProofId({ epochNumber, kind, toCheckpoint, publicInputs, discretionary }: EpochProofSubmission): string {
+  const { endArchiveRoot } = publicInputs;
+  return getProofId({ epoch: epochNumber, kind, toCheckpoint, endArchiveRoot, isDiscretionary: !!discretionary });
+}
+
+/** A proof behind a proposal is prepared on its own. */
+function toPreparationKey(submission: EpochProofSubmission): string {
+  return `${toProofId(submission)}:${submission.pendingProposal?.proposal.hash ?? ''}`;
+}
+
+function toTargetKey({ parent, timestamp }: BundleTarget): string {
+  return `${parent.hash}:${timestamp}`;
+}
+
+function toNonceKey({ sender, nonce }: Pick<PrivateProofAttempt, 'sender' | 'nonce'>): string {
+  return `${sender}:${nonce}`;
+}
+
+function toMs(timestamp: bigint): number {
+  return Number(timestamp) * 1000;
+}
+
+function getDeadlineMs({ deadline }: Pick<EpochProofSubmission, 'deadline'>): number {
+  return deadline?.getTime() ?? Number.MAX_SAFE_INTEGER;
+}
+
+function getMaxSpentNonces({ discretionary }: Pick<EpochProofSubmission, 'discretionary'>): number {
+  return discretionary ? MAX_SPENT_NONCES.discretionary : MAX_SPENT_NONCES.mandatory;
 }

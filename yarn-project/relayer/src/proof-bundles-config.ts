@@ -12,8 +12,6 @@ export type ProofBundlesConfig = {
   maxSimulationGas: bigint;
 };
 
-export const DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE = 0.25;
-
 /** What an L1 node takes for a whole `eth_simulateV1` request, unless its operator changes it. It is the default of Geth. */
 export const DEFAULT_BUNDLE_SIMULATION_MAX_GAS = 50_000_000;
 

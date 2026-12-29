@@ -7,16 +7,26 @@ import {
   createPrivateBundleTransport,
 } from '@aztec-labs/ethereum/private-bundles';
 import { getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
+import { getEnv } from '@aztec-labs/foundation/config/env';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 
-import { DEFAULT_DISPATCH_LEAD_MS, DEFAULT_MAX_EXIT_PLANNING_MS, type SpecificProverNodeConfig } from '../config.js';
+import {
+  DEFAULT_DISPATCH_LEAD_MS,
+  DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS,
+  DEFAULT_MAX_EXIT_PLANNING_MS,
+  type SpecificProverNodeConfig,
+} from '../config.js';
 import { PROOF_WITH_PROPOSAL, type ProofOffers } from './private-proof-attempts.js';
+
+/** Earlier settings of what to do after a miss, which there is no choice about any more. */
+const REMOVED_SETTINGS = ['PROVER_NODE_DISCRETIONARY_FALLBACK', 'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE'];
 
 /** The settings that say how to offer the proofs of a node that go without exits. */
 export type ProofRouteConfig = Pick<
   SpecificProverNodeConfig,
   | 'proverNodeProofRoute'
+  | 'proverNodeFullProofPublicAfterBlocks'
   | 'proverNodePrivateRpcUrl'
   | 'proverNodePrivateRpcFast'
   | 'proverNodeDispatchLeadMs'
@@ -31,8 +41,6 @@ export type ProofRouteConfig = Pick<
     l1DebugRpcUrls?: string[];
     dataDirectory?: string;
     ethereumSlotDuration?: number;
-    /** Part of the submission window that a mandatory proof keeps, with or without exits. */
-    relayerProofBundlesMinWindowShare: number;
   };
 
 /** The settings of the route of proofs are not safe to start with. The message never has a URL nor a key. */
@@ -57,6 +65,7 @@ export type ProofOffersDeps = {
  * @throws ProofRouteConfigError, or PrivateBundleConfigError for a setting of a builder, with what to fix.
  */
 export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDeps): ProofOffers | undefined {
+  assertNoRemovedSettings();
   const { joint } = deps;
   const alone = resolveAloneTransport(config, deps);
   const timing = resolveTiming(config, joint !== undefined);
@@ -64,11 +73,25 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
   if (!alone && !joint) {
     return undefined;
   }
-  const minWindowShare = config.relayerProofBundlesMinWindowShare;
-  if (!(minWindowShare >= 0 && minWindowShare <= 1)) {
-    throw new ProofRouteConfigError('RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE has to be from 0 to 1.');
+  const fullProofPublicAfterBlocks =
+    config.proverNodeFullProofPublicAfterBlocks ?? DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS;
+  if (!(Number.isSafeInteger(fullProofPublicAfterBlocks) && fullProofPublicAfterBlocks >= 1)) {
+    throw new ProofRouteConfigError('PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS has to be a whole number from 1.');
   }
-  return { alone, joint, minWindowShare, ...timing };
+  return { alone, joint, fullProofPublicAfterBlocks, ...timing };
+}
+
+/** An operator who set one counts on something that the node does not do any more. */
+function assertNoRemovedSettings(): void {
+  const env = getEnv();
+  const removed = REMOVED_SETTINGS.filter(name => env[name]);
+  if (removed.length > 0) {
+    throw new ProofRouteConfigError(
+      `${removed.join(' and ')} ${removed.length > 1 ? 'do' : 'does'} not exist any more, so remove ` +
+        `${removed.length > 1 ? 'them' : 'it'}. A proof that misses its L1 block is offered again for the next one. Only ` +
+        'the proof of a full epoch goes to the public pool in the end, after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS.',
+    );
+  }
 }
 
 function checkSameBlockPublish(
@@ -158,7 +181,7 @@ function resolveAloneTransport(
     if (problem) {
       throw new ProofRouteConfigError(`PROVER_NODE_PRIVATE_RPC_URL ${problem}`);
     }
-    return new ProtectTransport({ url, fast }, undefined, dateProvider);
+    return new ProtectTransport({ url, fast }, undefined, dateProvider, builderMetrics);
   }
   const builders = l1Builders.filter(({ uses }) => uses.includes('proof'));
   if (builders.length === 0) {

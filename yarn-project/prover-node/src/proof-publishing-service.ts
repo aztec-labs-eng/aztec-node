@@ -19,12 +19,20 @@ import type {
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 
-import type { DiscretionaryFallback } from './config.js';
 import type { ProverNodeJobMetrics } from './metrics.js';
 import type { PendingProposalSource } from './pending-proposals/index.js';
 import type { PrivateProofAttempt } from './private-attempts/attempt.js';
-import { MIN_ORDINARY_TIME_MS, type PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
-import type { EpochProofSubmission, ProverNodePublisher, SubmitEpochProofResult } from './prover-node-publisher.js';
+import {
+  PUBLIC_RESERVE_MS,
+  type PrivateProofAttempts,
+  type PrivateProofStep,
+} from './private-attempts/private-proof-attempts.js';
+import type {
+  EpochProofSubmission,
+  ProverNodePublisher,
+  RevertLimit,
+  SubmitEpochProofResult,
+} from './prover-node-publisher.js';
 import type { ProverPublisherFactory, SparePublisher } from './prover-publisher-factory.js';
 
 /** A single proof candidate offered to the publishing service by an `EpochSession`. */
@@ -66,13 +74,10 @@ export type PublishCandidate = {
    * Set only for a candidate that is not mandatory. It is sent only at a cost that this approves, from an account that
    * mandatory candidates can do without. A mandatory candidate never waits for it, nor is superseded by it.
    */
-  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'> & {
-    /** Called when the candidate is not going to be sent any more, and when an L1 reorg changes that. */
-    onHeldChange?: (isHeld: boolean) => void;
-  };
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'>;
   /**
-   * Set for a discretionary candidate whose last checkpoint is not on L1. It is only offered once, privately, in the
-   * block of this proposal. Once L1 has the checkpoint, it has to be replaced with a candidate without this.
+   * Set for a discretionary candidate whose last checkpoint is not on L1. It is only offered privately, in the block of
+   * this proposal. Once L1 has the checkpoint, it has to be replaced with a candidate without this.
    */
   pendingProposal?: PendingProposalSource;
 };
@@ -91,7 +96,9 @@ export type PublisherFactoryLike = {
   tryCreateSpare(
     ...args: Parameters<ProverPublisherFactory['tryCreateSpare']>
   ): Promise<SparePublisherLike | undefined>;
-  tryCreateForPrivateAttempt(): Promise<SparePublisherLike | undefined>;
+  tryCreateForPrivateOffer(
+    ...args: Parameters<ProverPublisherFactory['tryCreateForPrivateOffer']>
+  ): Promise<SparePublisherLike | undefined>;
 };
 
 type SparePublisherLike = Pick<SparePublisher, 'release'> & { publisher: PublisherLike };
@@ -105,12 +112,17 @@ export type PublisherLike = Pick<
 /** Subset of `PrivateProofAttempts` the service uses. */
 export type PrivateAttemptsLike = Pick<
   PrivateProofAttempts,
-  | 'canAttempt'
-  | 'attempt'
+  | 'getNextStep'
+  | 'offer'
+  | 'refresh'
   | 'getPending'
-  | 'getFallback'
-  | 'findReplaceable'
-  | 'offersAlone'
+  | 'isOpen'
+  | 'getReplaceableAccounts'
+  | 'wasOffered'
+  | 'wasPublished'
+  | 'markPublic'
+  | 'getRevertLimit'
+  | 'isInReserve'
   | 'wasProofLost'
   | 'findOffered'
   | 'onChange'
@@ -120,11 +132,6 @@ export type PrivateAttemptsLike = Pick<
 export type ProofPublishingServiceConfig = {
   /** When true, submitting a candidate runs `analyzeEpochProofSubmission` instead of publishing. */
   skipSubmitProof: boolean;
-  /**
-   * What to do with a discretionary proof after a private miss. Defaults to `hold`, which never sends it again. Each
-   * attempt keeps the one that it was made with.
-   */
-  discretionaryFallback?: DiscretionaryFallback;
 };
 
 export type ProofPublishingServiceDeps = {
@@ -133,11 +140,11 @@ export type ProofPublishingServiceDeps = {
   dateProvider: DateProvider;
   config: ProofPublishingServiceConfig;
   metrics?: Pick<ProverNodeJobMetrics, 'recordProofSubmissionUnaffordable'>;
-  /** Offers a proof with an exit to a private endpoint before it is sent. Unset if that is off. */
+  /** Offers proofs to private endpoints, and says when to do it. Unset if that is off and always was. */
   privateAttempts?: PrivateAttemptsLike;
-  /** Returns the last checkpoint that L1 has proven. Only used after a private attempt. */
+  /** Returns the last checkpoint that L1 has proven. Only used after a private offer. */
   getProvenCheckpoint?: () => Promise<CheckpointNumber>;
-  /** Returns whether L1 has a proof of the prover that makes this one useless. Only used after a private attempt. */
+  /** Returns whether L1 has a proof of the prover that makes this one useless. Only used after a private offer. */
   isAlreadySubmitted?: (submission: EpochProofSubmission) => Promise<boolean>;
   bindings?: LoggerBindings;
 };
@@ -171,12 +178,10 @@ type InFlightCandidate = {
   isWithdrawn?: boolean;
 };
 
-/** A mandatory candidate that waits for its private attempt. */
-type MandatoryAttempt = {
+/** A mandatory candidate that is being offered in private. */
+type MandatoryOffer = {
   candidate: PublishCandidate;
-  /** Last block that L1 had proven, as far as the service was told. */
-  proven: BlockNumber;
-  /** Ends the wait. */
+  /** Aborted once another one is better. */
   controller: AbortController;
 };
 
@@ -193,6 +198,8 @@ type DiscretionaryRun = {
   candidate: PublishCandidate;
   /** What to resolve the candidate with once its transaction is given up, if nobody wants it any more. */
   abandonedAs?: 'withdrawn' | 'superseded';
+  /** Whether it is only being offered in private, which ends soon after it is aborted. */
+  isOffering?: boolean;
   /** Whether it had no account to be sent from, so that no other candidate has one either. */
   lacksAccount?: boolean;
   /** Aborted together with that, or when the service stops. */
@@ -208,7 +215,8 @@ type DiscretionaryRun = {
  * Construction-time invariants:
  * - Every publish runs against a freshly-created `ProverNodePublisher` from the factory.
  * - Only one mandatory publish is ever in flight (`SerialQueue` drain) — no defensive locks.
- * - A mandatory candidate only waits for a private attempt while no other one can go.
+ * - A private offer only takes the drain until the endpoints can have it. What to do next with its candidate, which stays
+ *   in the queue, is decided again after each new L1 block, from what L1 has then.
  * - Discretionary candidates are sent one at a time next to the drain, never within it, so that mandatory ones do not
  *   wait for their approval nor for their transactions. They start only while no mandatory candidate is ready, and
  *   give up their account if a mandatory one does not get any other.
@@ -238,10 +246,8 @@ export class ProofPublishingService {
   protected readonly drainQueue = new SerialQueue();
   /** Tracks the candidate currently being published. Set while drain is awaiting the L1 publish. */
   private inFlight: InFlightCandidate | undefined;
-  /** The private attempt that the drain waits for. */
-  private mandatoryAttempt: MandatoryAttempt | undefined;
-  /** How many times L1 proved more, to notice it during a read of the proven block. */
-  private provenChanges = 0;
+  /** The private offer that the drain is making. */
+  private mandatoryOffer: MandatoryOffer | undefined;
   /** Mandatory candidates that are on L1 after a private attempt, by their ID, in case L1 reorgs take them back. */
   private readonly landed = new Map<string, LandedCandidate>();
   /**
@@ -275,7 +281,10 @@ export class ProofPublishingService {
   constructor(private readonly deps: ProofPublishingServiceDeps) {
     this.log = createLogger('prover-node:proof-publishing-service', deps.bindings);
     this.drainQueue.start();
-    deps.privateAttempts?.onChange(() => this.scheduleDrain());
+    deps.privateAttempts?.onChange(() => {
+      this.clearDiscretionaryRetries();
+      this.scheduleDrain();
+    });
   }
 
   /**
@@ -307,7 +316,10 @@ export class ProofPublishingService {
       deadline: candidate.deadline?.toISOString(),
       isDiscretionary: !!candidate.discretionary,
     });
-    this.endAttemptIfAnotherCanGo();
+    const offered = this.mandatoryOffer?.candidate;
+    if (!candidate.discretionary && offered?.epoch === candidate.epoch && candidate.endBlock > offered.endBlock) {
+      this.mandatoryOffer?.controller.abort();
+    }
     this.scheduleDrain();
     return promise;
   }
@@ -317,8 +329,8 @@ export class ProofPublishingService {
    * If the candidate is already being published, the publish runs to completion and the
    * outcome reports whatever L1 returned — callers that cancelled mid-publish must rely
    * on their own terminal-state check to ignore the late outcome. A discretionary candidate
-   * that is being published has its transaction cancelled instead, and one whose private attempt has not
-   * offered it yet is not sent. No-op if the candidate is unknown.
+   * that is being published has its transaction cancelled instead, and one that is about to be offered in private
+   * is not. A private offer that was made can still land. No-op if the candidate is unknown.
    */
   public withdraw(candidateId: string): void {
     if (this.discretionaryRun?.candidate.id === candidateId) {
@@ -330,17 +342,28 @@ export class ProofPublishingService {
         candidateId,
       });
       this.inFlight.isWithdrawn = true;
-      this.endAttemptIfAnotherCanGo();
       return;
     }
     for (const bucket of this.epochs.values()) {
       if (bucket.candidates.has(candidateId)) {
         this.log.info(`Candidate ${candidateId} withdrawn`, { candidateId });
-        this.resolveCandidate(bucket, candidateId, 'withdrawn');
+        void this.resolveWithdrawn(bucket, bucket.candidates.get(candidateId)!);
         this.scheduleDrain();
         return;
       }
     }
+  }
+
+  /** Resolves a candidate that nobody wants any more, which L1 can already have thanks to a private offer. */
+  private async resolveWithdrawn(bucket: EpochBucket, candidate: PublishCandidate): Promise<void> {
+    const { privateAttempts } = this.deps;
+    // Now, so that nothing starts with it meanwhile.
+    bucket.candidates.delete(candidate.id);
+    const submission = this.toSubmission(candidate);
+    if (privateAttempts?.wasOffered(submission)) {
+      await privateAttempts.refresh();
+    }
+    this.resolveCandidate(bucket, candidate.id, privateAttempts?.wasPublished(submission) ? 'published' : 'withdrawn');
   }
 
   /**
@@ -348,14 +371,8 @@ export class ProofPublishingService {
    * The drain reads the proven block number from `l2BlockSource` itself rather than
    * relying on the value passed here — that way the eligibility check uses a value read
    * inside the serial drain, not one captured by a concurrent caller of `onChainProven`.
-   * The value is only used to end the wait of a private attempt, after which the drain reads it again.
    */
-  public onChainProven(provenBlock: BlockNumber): void {
-    this.provenChanges++;
-    if (this.mandatoryAttempt) {
-      this.mandatoryAttempt.proven = provenBlock;
-      this.endAttemptIfAnotherCanGo();
-    }
+  public onChainProven(_provenBlock: BlockNumber): void {
     this.scheduleDrain();
   }
 
@@ -367,9 +384,8 @@ export class ProofPublishingService {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
-    clearTimeout(this.discretionaryRetryTimer);
-    this.refusedDiscretionary.forEach(timer => clearTimeout(timer));
-    this.mandatoryAttempt?.controller.abort();
+    this.clearDiscretionaryRetries();
+    this.mandatoryOffer?.controller.abort();
     this.discretionaryRun?.controller.abort();
     await this.drainQueue.end();
     await this.discretionaryDone;
@@ -411,10 +427,11 @@ export class ProofPublishingService {
     if (this.stopped) {
       return;
     }
-    await this.requeueTakenBack(await this.readProvenBlockNumber());
-    const proven = await this.publishMandatory();
-    this.reportHeld();
-    this.startDiscretionary(proven);
+    const seen = await this.readProvenBlockNumber();
+    await this.settleOffered();
+    await this.requeueTakenBack(seen);
+    const proven = await this.publishMandatory(seen);
+    await this.startDiscretionary(proven);
 
     // Drop empty buckets
     for (const [key, bucket] of Array.from(this.epochs.entries())) {
@@ -428,46 +445,80 @@ export class ProofPublishingService {
    * Publishes the mandatory candidates that can go, one after the other. Each time it chooses again among all of them,
    * since others can arrive, and L1 can prove what they need, in the time that one takes. Returns the proven block
    * number.
+   * @param seen - The proven block number as of which the private offers are settled.
    */
-  private async publishMandatory(): Promise<BlockNumber> {
+  private async publishMandatory(seen: BlockNumber): Promise<BlockNumber> {
     const heldBack = new Set<string>();
-    const offered = new Set<string>();
     this.isMandatoryHeldBack = false;
     await this.settleTimedOut();
     for (;;) {
       // Read again for each choice, so that it is consistent with the publish that follows it.
-      const proven = await this.readLatestProvenBlockNumber();
+      const proven = await this.readProvenBlockNumber();
+      if (proven !== seen) {
+        seen = proven;
+        await this.settleOffered();
+      }
       const ready = this.stopped ? [] : this.getReadyWinners(proven).filter(({ id }) => !heldBack.has(id));
       if (ready.length === 0) {
         return proven;
       }
       const winner = ready[0];
-      if (this.unsettled.has(winner.id) && !this.isLastChance(winner)) {
+      if (this.unsettled.has(winner.id) && !(await this.isLastChance(winner))) {
         heldBack.add(winner.id);
         this.scheduleRetry(PUBLISHER_ACQUIRE_RETRY_DELAY_MS);
         continue;
       }
       const bucket = this.epochs.get(winner.epoch)!;
       this.supersedeRivals(bucket, winner, proven);
-      const abandoned = this.getAbandonedAttempts(proven);
-      // An ordinary transaction is what frees the account of an abandoned attempt.
-      const canWait = ready.length === 1 && heldBack.size === 0 && abandoned.length === 0 && !offered.has(winner.id);
       this.isPublishingMandatory = true;
       try {
-        if (canWait && this.deps.privateAttempts && !this.deps.config.skipSubmitProof) {
-          offered.add(winner.id);
-          await this.tryPrivately(this.deps.privateAttempts, winner, bucket, proven);
-        } else {
-          const abandonedAccounts = abandoned.map(({ sender }) => sender);
-          await this.publishWinner(winner.epoch, winner, bucket, abandonedAccounts);
-          if (bucket.candidates.has(winner.id)) {
-            heldBack.add(winner.id);
-          }
-        }
+        await this.advance(winner, bucket, proven);
+        // One that is still there waits for another L1 block, or for an account.
+        heldBack.add(winner.id);
       } finally {
         this.isPublishingMandatory = false;
       }
     }
+  }
+
+  /** Does what can be done now with a mandatory candidate, and resolves it if that is the end of it. */
+  private async advance(winner: PublishCandidate, bucket: EpochBucket, proven: BlockNumber): Promise<void> {
+    const submission = this.toSubmission(winner);
+    const step = await this.getNextStep(submission);
+    if (step === 'wait') {
+      return;
+    }
+    if (step === 'give-up') {
+      const isOnL1 = await this.isOnL1(submission);
+      if (!isOnL1) {
+        this.log.error(
+          `Giving up candidate ${winner.id}, since L1 charged for too many transactions of it`,
+          undefined,
+          {
+            candidateId: winner.id,
+            epoch: winner.epoch,
+          },
+        );
+      }
+      this.settleWinner(bucket, winner, isOnL1 ? 'already-submitted' : 'failed');
+      return;
+    }
+    // Only one proof is prepared at once, and what it would use can be what this one needs.
+    await this.stopDiscretionaryOffer();
+    const pending = this.getPendingAttempts(winner.epoch).filter(({ isDiscretionary }) => isDiscretionary);
+    const replaceable = [...pending, ...this.getAbandonedAttempts(proven)];
+    if (step === 'offer' && !(await this.offerMandatory(winner, submission, bucket, replaceable))) {
+      return;
+    }
+    if (bucket.candidates.has(winner.id)) {
+      const preferredAccounts = replaceable.map(({ sender }) => sender);
+      await this.publishWinner(winner.epoch, winner, bucket, preferredAccounts);
+    }
+  }
+
+  private async getNextStep(submission: EpochProofSubmission): Promise<PrivateProofStep> {
+    const { privateAttempts, config } = this.deps;
+    return (config.skipSubmitProof ? undefined : await privateAttempts?.getNextStep(submission)) ?? 'send';
   }
 
   /**
@@ -505,7 +556,8 @@ export class ProofPublishingService {
    */
   private dropUseless(bucket: EpochBucket, proven: BlockNumber): void {
     for (const candidate of Array.from(bucket.candidates.values())) {
-      if (this.isExpired(candidate) && !this.isBeingSentAsDiscretionary(candidate)) {
+      const canLand = this.isBeingSentAsDiscretionary(candidate) || this.hasOpenOffer(candidate);
+      if (this.isExpired(candidate) && !canLand) {
         this.resolveCandidate(bucket, candidate.id, 'expired');
       } else if (isOvertaken(candidate, proven)) {
         this.supersede(bucket, candidate);
@@ -522,59 +574,103 @@ export class ProofPublishingService {
     }
   }
 
-  // ---------------- private attempts ----------------
+  // ---------------- private offers ----------------
 
   /**
-   * Offers a mandatory candidate to the private endpoint, if it can have an attempt, and waits for the result, or until
-   * another one can go. Resolves the candidate if L1 has it. What goes next has to be chosen again anyway. Never
-   * throws.
+   * Resolves the candidates that L1 has thanks to a private offer. Has to be called after each read of the proven block, or
+   * else those would seem to be overtaken by another proof.
    */
-  private async tryPrivately(
-    privateAttempts: PrivateAttemptsLike,
+  private async settleOffered(): Promise<void> {
+    const { privateAttempts } = this.deps;
+    const candidates = this.getCandidates();
+    if (!privateAttempts || candidates.length === 0) {
+      return;
+    }
+    await privateAttempts.refresh();
+    for (const candidate of candidates.filter(c => privateAttempts.wasPublished(this.toSubmission(c)))) {
+      const bucket = this.epochs.get(candidate.epoch);
+      if (bucket?.candidates.has(candidate.id)) {
+        this.settleWinner(bucket, candidate, 'published');
+      }
+    }
+  }
+
+  private getCandidates(): PublishCandidate[] {
+    return Array.from(this.epochs.values()).flatMap(bucket => Array.from(bucket.candidates.values()));
+  }
+
+  /** Returns whether a block that L1 does not have yet can bring a proof of the epoch of a candidate. */
+  private hasOpenOffer({ epoch, discretionary }: PublishCandidate): boolean {
+    return this.getPendingAttempts(epoch).some(
+      attempt => attempt.isDiscretionary === !!discretionary && this.deps.privateAttempts!.isOpen(attempt),
+    );
+  }
+
+  /** Ends the preparation of a private offer of a discretionary candidate. It can already be on its way, though. */
+  private async stopDiscretionaryOffer(): Promise<void> {
+    if (this.discretionaryRun?.isOffering) {
+      this.discretionaryRun.controller.abort();
+      await this.discretionaryDone;
+    }
+  }
+
+  /**
+   * Offers a mandatory candidate to the private endpoints. Resolves it if L1 has it, or if nobody wants it any more.
+   * Returns whether it has to go the ordinary way instead, at once. Never throws.
+   * @param replaceable - The attempts that this one can replace.
+   */
+  private async offerMandatory(
     winner: PublishCandidate,
+    submission: EpochProofSubmission,
     bucket: EpochBucket,
-    proven: BlockNumber,
-  ): Promise<void> {
-    const submission = this.toSubmission(winner);
+    replaceable: PrivateProofAttempt[],
+  ): Promise<boolean> {
+    const privateAttempts = this.deps.privateAttempts!;
     // Set before the first wait, so that whatever happens to the candidate from now on is seen at the end.
     const inFlight: InFlightCandidate = { id: winner.id };
     this.inFlight = inFlight;
     const controller = new AbortController();
-    this.mandatoryAttempt = { candidate: winner, proven, controller };
-    let lease: SparePublisherLike | undefined;
+    this.mandatoryOffer = { candidate: winner, controller };
+    if (this.hasDiscretionaryTwin(winner)) {
+      this.abandonDiscretionary('superseded');
+    }
     try {
-      if (!(await privateAttempts.canAttempt(submission))) {
-        return;
-      }
-      lease = await this.deps.publisherFactory.tryCreateForPrivateAttempt();
-      if (!lease) {
-        this.log.verbose(`No account is free for a private attempt of candidate ${winner.id}`, {
-          candidateId: winner.id,
+      for (const account of this.getAccountsForOffer(winner, replaceable)) {
+        const lease = await this.deps.publisherFactory.tryCreateForPrivateOffer(account, {
+          canBeReplaced: winner.kind === 'full',
         });
-        return;
+        if (!lease) {
+          continue;
+        }
+        const result = await privateAttempts
+          .offer({
+            submission,
+            endBlock: winner.endBlock,
+            publisher: lease.publisher,
+            signal: controller.signal,
+            isWanted: () => !inFlight.isWithdrawn,
+          })
+          .finally(() => lease.release());
+        if (result.type === 'not-sent' && result.lacksFunds) {
+          continue;
+        }
+        if (result.type === 'already-submitted') {
+          this.settleWinner(bucket, winner, result.type);
+        }
+        return result.type === 'ordinary';
       }
-      if (controller.signal.aborted) {
-        return;
-      }
-      const result = await privateAttempts.attempt({
-        submission,
-        endBlock: winner.endBlock,
-        publisher: lease.publisher,
-        signal: controller.signal,
-        isWanted: () => !inFlight.isWithdrawn,
+      this.isMandatoryHeldBack = true;
+      this.log.warn(`No account can offer candidate ${winner.id} in private for the next L1 block`, {
+        candidateId: winner.id,
+        epoch: winner.epoch,
       });
-      if (result.type === 'published' || result.type === 'already-submitted') {
-        this.settleWinner(bucket, winner, result.type);
-      }
-      if (result.type !== 'not-sent') {
-        await this.supersedeProven(bucket, Array.from(bucket.candidates.values()));
-      }
+      return false;
     } catch (err) {
-      this.log.error(`Error in the private attempt of candidate ${winner.id}`, err, { candidateId: winner.id });
+      this.log.error(`Error in the private offer of candidate ${winner.id}`, err, { candidateId: winner.id });
+      return false;
     } finally {
-      lease?.release();
       this.inFlight = undefined;
-      this.mandatoryAttempt = undefined;
+      this.mandatoryOffer = undefined;
       if (inFlight.isWithdrawn && bucket.candidates.has(winner.id)) {
         this.resolveCandidate(bucket, winner.id, 'withdrawn');
       }
@@ -582,44 +678,18 @@ export class ProofPublishingService {
   }
 
   /**
-   * Ends the wait of the drain for a private attempt if there is a candidate that would go before it, or right after.
+   * Returns the accounts that a mandatory candidate can be offered from, in order. After its first offer there is only one,
+   * since two accounts could both have the proof mined. Before it, those whose nonces are better used are first, and
+   * those that a discretionary candidate would use again are last.
    */
-  private endAttemptIfAnotherCanGo(): void {
-    if (!this.mandatoryAttempt) {
-      return;
+  private getAccountsForOffer({ epoch }: PublishCandidate, replaceable: PrivateProofAttempt[]): (EthAddress | 'any')[] {
+    const privateAttempts = this.deps.privateAttempts!;
+    const own = this.getPendingAttempts(epoch).find(({ isDiscretionary }) => !isDiscretionary);
+    if (own) {
+      return [own.sender];
     }
-    const { candidate: waiting, proven, controller } = this.mandatoryAttempt;
-    const candidates = Array.from(this.epochs.values()).flatMap(bucket => Array.from(bucket.candidates.values()));
-    const other = candidates.find(
-      candidate =>
-        candidate.id !== waiting.id &&
-        this.canGo(candidate, proven) &&
-        (candidate.epoch !== waiting.epoch || candidate.endBlock > waiting.endBlock || this.inFlight?.isWithdrawn),
-    );
-    if (other && !controller.signal.aborted) {
-      this.log.info(`Not waiting for the private attempt of candidate ${waiting.id}, since another one can go`, {
-        candidateId: waiting.id,
-        epoch: waiting.epoch,
-        otherCandidateId: other.id,
-        otherEpoch: other.epoch,
-      });
-      controller.abort();
-    }
-  }
-
-  /** Drops the partial candidates that L1 has already proven, which the node can take a moment to see. */
-  private async supersedeProven(bucket: EpochBucket, candidates: PublishCandidate[]): Promise<void> {
-    try {
-      const proven = (await this.deps.getProvenCheckpoint?.()) ?? 0;
-      for (const candidate of candidates) {
-        if (candidate.kind === 'partial' && candidate.toCheckpoint <= proven) {
-          this.supersede(bucket, candidate);
-        }
-      }
-    } catch (err) {
-      // The publisher makes the checks that matter.
-      this.log.warn(`Cannot read the proven checkpoint after a private attempt`, { err });
-    }
+    const free = replaceable.filter(attempt => !privateAttempts.isOpen(attempt));
+    return [...free.map(({ sender }) => sender), 'any', ...privateAttempts.getReplaceableAccounts()];
   }
 
   /**
@@ -728,7 +798,7 @@ export class ProofPublishingService {
     const isWanted = (attempt: PrivateProofAttempt) => {
       const candidates = Array.from(this.epochs.get(attempt.epoch)?.candidates.values() ?? []);
       return attempt.isDiscretionary
-        ? this.discretionaryRun?.candidate.epoch === attempt.epoch
+        ? candidates.some(({ discretionary }) => discretionary)
         : candidates.some(candidate => !candidate.discretionary) ||
             landed.some(({ attemptId, isLost }) => attemptId === attempt.id && isLost) ||
             (attempt.endBlock > proven && attempt.deadlineMs > dateProvider.now());
@@ -740,71 +810,55 @@ export class ProofPublishingService {
   // ---------------- discretionary candidates ----------------
 
   /** Starts sending a discretionary candidate, without waiting for it, unless there is something else to send. */
-  private startDiscretionary(proven: BlockNumber): void {
+  private async startDiscretionary(proven: BlockNumber): Promise<void> {
     const isBusy = this.discretionaryRun || this.discretionaryRetryTimer || this.isMandatoryHeldBack;
     if (isBusy || this.stopped || this.deps.config.skipSubmitProof) {
       return;
     }
-    const ready = Array.from(this.epochs.values())
-      .flatMap(bucket => Array.from(bucket.candidates.values()))
-      .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c))
+    const candidates = this.getCandidates();
+    // A mandatory proof waits for the discretionary offer of its epoch that is on its way, but not for another one.
+    const mandatoryEpochs = new Set(candidates.filter(c => this.canGo(c, proven)).map(({ epoch }) => epoch));
+    const ready = candidates
+      .filter(c => c.discretionary && c.startBlock - 1 <= proven && !mandatoryEpochs.has(c.epoch))
       .filter(c => !this.refusedDiscretionary.has(c.id))
       // Those that need a proposal go last, since they can easily lose their chance.
       .sort((a, b) => +!!a.pendingProposal - +!!b.pendingProposal || a.epoch - b.epoch || b.endBlock - a.endBlock);
-    if (ready.length > 0) {
-      const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
+    for (const candidate of ready) {
+      const step = await this.getNextStep(this.toSubmission(candidate));
+      if (this.stopped || step === 'wait' || !this.epochs.get(candidate.epoch)?.candidates.has(candidate.id)) {
+        continue;
+      }
+      const run: DiscretionaryRun = { candidate, controller: new AbortController() };
       this.discretionaryRun = run;
-      this.discretionaryDone = this.sendDiscretionary(run);
+      this.discretionaryDone = this.sendDiscretionary(run, step);
+      return;
     }
   }
 
-  /** Tells the discretionary candidates whether their only attempt is over, so that nothing is going to send them. */
-  private reportHeld(): void {
-    for (const candidate of Array.from(this.epochs.values()).flatMap(({ candidates }) => [...candidates.values()])) {
-      const isHeld = !this.isBeingSentAsDiscretionary(candidate) && this.isHeld(candidate);
-      candidate.discretionary?.onHeldChange?.(isHeld);
-    }
-  }
-
-  /**
-   * Returns whether a discretionary candidate had its private attempt, and is not sent again. It waits until L1 has the
-   * proof, from that attempt or from somebody else, or until its deadline.
-   */
-  private isHeld(candidate: PublishCandidate): boolean {
-    const fallback = this.deps.privateAttempts?.getFallback(this.toSubmission(candidate));
-    return candidate.pendingProposal ? fallback !== undefined : fallback === 'hold';
-  }
-
-  /**
-   * Returns whether a discretionary candidate can use an account. While a transaction of another attempt of its epoch can
-   * still be mined, it can only replace that one, which has to be discretionary. If that one is held, the candidate also
-   * has to be longer, unless that one needed a pending proposal.
-   */
-  private canUseSpare(candidate: PublishCandidate): boolean {
-    const pending = this.getPendingAttempts(candidate.epoch);
-    return (
-      pending.every(({ isDiscretionary, fallback }) => isDiscretionary && fallback === 'ordinary') ||
-      this.deps.privateAttempts?.findReplaceable(this.toSubmission(candidate)) !== undefined
-    );
+  /** Lets the discretionary candidates that were not sent be tried again, since L1 changed. */
+  private clearDiscretionaryRetries(): void {
+    clearTimeout(this.discretionaryRetryTimer);
+    this.discretionaryRetryTimer = undefined;
+    this.refusedDiscretionary.forEach(timer => clearTimeout(timer));
+    this.refusedDiscretionary.clear();
   }
 
   /** Sends a discretionary candidate, and resolves it unless it has to be tried again. Never throws. */
-  private async sendDiscretionary(run: DiscretionaryRun): Promise<void> {
+  private async sendDiscretionary(run: DiscretionaryRun, step: PrivateProofStep): Promise<void> {
     const { candidate } = run;
-    const outcome = await this.trySendDiscretionary(run);
+    const result = await this.trySendDiscretionary(run, step);
     this.discretionaryRun = undefined;
+    const outcome = result === 'offered' ? undefined : result;
     const final = outcome ?? run.abandonedAs;
     const bucket = this.epochs.get(candidate.epoch);
     if (bucket && final) {
       this.resolveCandidate(bucket, candidate.id, final);
     }
-    if (final || this.stopped) {
+    if (result === 'offered' || final || this.stopped || !bucket?.candidates.has(candidate.id)) {
       this.scheduleDrain();
       return;
     }
-    if (!this.isHeld(candidate)) {
-      candidate.discretionary?.onNotSent?.();
-    }
+    candidate.discretionary?.onNotSent?.();
     if (run.lacksAccount) {
       this.discretionaryRetryTimer = setTimeout(() => {
         this.discretionaryRetryTimer = undefined;
@@ -821,16 +875,19 @@ export class ProofPublishingService {
     this.scheduleDrain();
   }
 
-  /** Returns undefined if the candidate was not sent, or its transaction was given up. */
-  private async trySendDiscretionary(run: DiscretionaryRun): Promise<PublishOutcome | undefined> {
+  /**
+   * Returns undefined if the candidate was not sent, or its transaction was given up, and `offered` if a private endpoint can
+   * have it, so that only L1 can say what becomes of it.
+   */
+  private async trySendDiscretionary(
+    run: DiscretionaryRun,
+    step: PrivateProofStep,
+  ): Promise<PublishOutcome | 'offered' | undefined> {
     const { candidate } = run;
     const { approveCost } = candidate.discretionary!;
     const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
-    const { privateAttempts, config, publisherFactory } = this.deps;
+    const { privateAttempts, publisherFactory } = this.deps;
     const pending = this.getPendingAttempts(candidate.epoch);
-    // The checkpoints of a held proof stay out of the public pool, whatever the setting is now.
-    const replacesHeld = pending.some(attempt => attempt.isDiscretionary && attempt.fallback !== 'ordinary');
-    const newFallback = replacesHeld ? 'hold' : (config.discretionaryFallback ?? 'hold');
     let spare: Awaited<ReturnType<PublisherFactoryLike['tryCreateSpare']>>;
     try {
       spare = await publisherFactory.tryCreateSpare(pending.at(0)?.sender);
@@ -852,18 +909,19 @@ export class ProofPublishingService {
           isAbandoned: () => run.abandonedAs !== undefined,
         },
       };
-      const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher, newFallback);
-      if (result) {
-        return toOutcome(result);
-      }
-      if (candidate.pendingProposal) {
-        return undefined;
-      }
-      const isOnlyPrivate = replacesHeld || (!!privateAttempts?.offersAlone && newFallback === 'hold');
-      const fallback = privateAttempts?.getFallback(submission) ?? (isOnlyPrivate ? 'hold' : 'ordinary');
-      if (fallback === 'hold') {
-        this.log.info(`Not sending the discretionary proof ${candidate.id} to the public pool`, context);
-        return undefined;
+      if (step === 'offer') {
+        run.isOffering = true;
+        const { signal } = run.controller;
+        const { publisher } = spare;
+        const { endBlock } = candidate;
+        const result = await privateAttempts!.offer({ submission, endBlock, publisher, signal });
+        run.isOffering = false;
+        if (result.type !== 'ordinary') {
+          return result.type === 'not-sent' ? undefined : result.type;
+        }
+        if (signal.aborted) {
+          return undefined;
+        }
       }
       return toOutcome(await spare.publisher.submitEpochProof(submission));
     } catch (err) {
@@ -876,46 +934,6 @@ export class ProofPublishingService {
     } finally {
       spare?.release();
     }
-  }
-
-  /**
-   * Offers a discretionary candidate to the private endpoint, if it can have an attempt. Returns undefined if L1 does not
-   * have it. If it can go the ordinary way then, it keeps the same account.
-   * @throws L1TxNotApprovedError if nobody wants the proof any more.
-   */
-  private async tryDiscretionaryPrivately(
-    run: DiscretionaryRun,
-    submission: EpochProofSubmission,
-    publisher: PublisherLike,
-    fallback: DiscretionaryFallback,
-  ): Promise<SubmitEpochProofResult | undefined> {
-    const { privateAttempts } = this.deps;
-    if (!(await privateAttempts?.canAttempt(submission))) {
-      return undefined;
-    }
-    const { signal } = run.controller;
-    const result = await privateAttempts!.attempt({
-      submission,
-      endBlock: run.candidate.endBlock,
-      fallback,
-      publisher,
-      signal,
-    });
-    if (result.type === 'published' || result.type === 'already-submitted') {
-      return result.type;
-    }
-    const bucket = this.epochs.get(run.candidate.epoch);
-    if (result.type === 'missed' && bucket) {
-      // Not the others, since a mandatory one can be on its way.
-      await this.supersedeProven(bucket, [run.candidate]);
-    }
-    if (signal.aborted) {
-      throw new L1TxNotApprovedError(result.type === 'missed');
-    }
-    if (result.type === 'missed' && result.reason === 'without-proof') {
-      return 'failed';
-    }
-    return undefined;
   }
 
   private async approve(
@@ -937,6 +955,12 @@ export class ProofPublishingService {
       });
       return undefined;
     }
+  }
+
+  /** Returns whether a discretionary candidate with the same blocks is being sent, so that one of the two would revert. */
+  private hasDiscretionaryTwin({ epoch, endBlock }: PublishCandidate): boolean {
+    const rival = this.discretionaryRun?.candidate;
+    return rival?.epoch === epoch && rival.endBlock === endBlock;
   }
 
   private abandonDiscretionary(as: 'withdrawn' | 'superseded'): void {
@@ -973,14 +997,16 @@ export class ProofPublishingService {
     this.scheduleRetry(retryDelayMs);
   }
 
-  /** @param abandonedAccounts - Accounts of the attempts that nobody wants. This proof can use the nonce of one. */
+  /** @param preferredAccounts - Accounts of attempts that this proof can replace, if it has none of its own. */
   private async publishWinner(
     epoch: EpochNumber,
     winner: PublishCandidate,
     bucket: EpochBucket,
-    abandonedAccounts: EthAddress[],
+    preferredAccounts: EthAddress[],
   ): Promise<void> {
-    const publisher = await this.acquirePublisher(winner, bucket, { preferredAccounts: abandonedAccounts });
+    const { privateAttempts, config } = this.deps;
+    const submission = this.toSubmission(winner);
+    const publisher = await this.acquirePublisher(winner, bucket, { preferredAccounts });
     // The candidate may have been withdrawn or have expired while the publisher was being acquired.
     if (!publisher || !bucket.candidates.has(winner.id)) {
       return;
@@ -997,22 +1023,26 @@ export class ProofPublishingService {
       toCheckpoint: winner.toCheckpoint,
     });
 
-    const rival = this.discretionaryRun?.candidate;
-    const hasTwin = rival?.epoch === winner.epoch && rival.endBlock === winner.endBlock;
+    const hasTwin = this.hasDiscretionaryTwin(winner);
     if (hasTwin) {
       this.abandonDiscretionary('superseded');
     }
+    const revertLimit = config.skipSubmitProof ? undefined : privateAttempts?.getRevertLimit(submission);
+    if (revertLimit) {
+      await privateAttempts!.markPublic(submission);
+    }
     // Of any epoch, since the account may be the one of another attempt if there is no other.
-    const attemptId = this.findAttemptId(winner) ?? this.deps.privateAttempts?.getPending().at(0)?.id;
+    const attemptId = this.findAttemptId(winner) ?? privateAttempts?.getPending().at(0)?.id;
     if (hasTwin || attemptId) {
       this.retriable.set(winner.id, attemptId);
     }
     const canTryAgain = this.retriable.has(winner.id);
-    const isUnsettled = (result: SubmitEpochProofResult) =>
-      canTryAgain && result === 'unknown' && !inFlight.isWithdrawn && !this.isLastChance(winner);
+    const isUnsettled = async (result: SubmitEpochProofResult) =>
+      canTryAgain && result === 'unknown' && !inFlight.isWithdrawn && !(await this.isLastChance(winner));
     let lastPublisher = publisher;
-    let result = await this.runPublish(winner, publisher);
-    if (canTryAgain && toOutcome(result) === 'failed' && !isUnsettled(result)) {
+    let result = await this.runPublish(winner, publisher, revertLimit);
+    const canSendAnother = canTryAgain && toOutcome(result) === 'failed' && !revertLimit?.isReached();
+    if (canSendAnother && !(await isUnsettled(result))) {
       // The rollup rejects the second proof of the same checkpoints, so this one reverts if the other one landed right
       // before, or cannot be mined if the other one used its nonce. The publisher looks for that before it sends
       // anything.
@@ -1030,9 +1060,9 @@ export class ProofPublishingService {
         return;
       }
       lastPublisher = another;
-      result = await this.runPublish(winner, another);
+      result = await this.runPublish(winner, another, revertLimit);
     }
-    if (isUnsettled(result)) {
+    if (await isUnsettled(result)) {
       // Another transaction would revert if this one lands, so the candidate waits for the end of this one.
       this.log.warn(`The transaction of candidate ${winner.id} timed out. Will try again once it cannot be mined`, {
         candidateId: winner.id,
@@ -1066,7 +1096,7 @@ export class ProofPublishingService {
     // of a discretionary one, though.
     const attempt = this.getPendingAttempts(winner.epoch).find(({ isDiscretionary }) => !isDiscretionary);
     try {
-      return await this.createPublisher(attempt?.sender, this.isLastChance(winner), preferredAccounts);
+      return await this.createPublisher(attempt?.sender, await this.isLastChance(winner), preferredAccounts);
     } catch (err) {
       if (err instanceof NoAffordablePublisherError) {
         // The candidate may have expired or been withdrawn while the publisher was being acquired.
@@ -1131,8 +1161,12 @@ export class ProofPublishingService {
    * Returns whether the window of a mandatory proof is about to close. Then, a second transaction that reverts because the
    * first one landed is better than no proof.
    */
-  private isLastChance({ deadline }: PublishCandidate): boolean {
-    return (deadline?.getTime() ?? Infinity) - this.deps.dateProvider.now() < MIN_ORDINARY_TIME_MS;
+  private async isLastChance({ deadline }: PublishCandidate): Promise<boolean> {
+    const { privateAttempts, dateProvider } = this.deps;
+    if (privateAttempts) {
+      return await privateAttempts.isInReserve(deadline);
+    }
+    return deadline !== undefined && deadline.getTime() - dateProvider.now() <= PUBLIC_RESERVE_MS;
   }
 
   /**
@@ -1160,7 +1194,7 @@ export class ProofPublishingService {
 
   private settleWinner(bucket: EpochBucket, winner: PublishCandidate, outcome: PublishOutcome): void {
     const isOnL1 = outcome === 'published' || outcome === 'already-submitted';
-    if (isOnL1) {
+    if (isOnL1 && !winner.discretionary) {
       this.rememberLanded(winner);
     }
     this.resolveCandidate(bucket, winner.id, outcome);
@@ -1174,7 +1208,8 @@ export class ProofPublishingService {
     }
   }
 
-  private toSubmission(candidate: PublishCandidate) {
+  private toSubmission(candidate: PublishCandidate): EpochProofSubmission {
+    const { discretionary } = candidate;
     return {
       epochNumber: candidate.epoch,
       kind: candidate.kind,
@@ -1188,10 +1223,15 @@ export class ProofPublishingService {
       // Stop the L1 tx retrying past the candidate's submission-window deadline.
       deadline: candidate.deadline,
       pendingProposal: candidate.pendingProposal,
+      discretionary: discretionary && { approveCost: discretionary.approveCost, isAbandoned: () => false },
     };
   }
 
-  private async runPublish(candidate: PublishCandidate, publisher: PublisherLike): Promise<SubmitEpochProofResult> {
+  private async runPublish(
+    candidate: PublishCandidate,
+    publisher: PublisherLike,
+    revertLimit: RevertLimit | undefined,
+  ): Promise<SubmitEpochProofResult> {
     const submitArgs = this.toSubmission(candidate);
 
     if (this.deps.config.skipSubmitProof) {
@@ -1211,7 +1251,7 @@ export class ProofPublishingService {
     }
 
     try {
-      return await publisher.submitEpochProof(submitArgs);
+      return await publisher.submitEpochProof(submitArgs, revertLimit);
     } catch (err) {
       this.log.error(`Error publishing candidate ${candidate.id}`, err, {
         candidateId: candidate.id,
@@ -1268,25 +1308,16 @@ export class ProofPublishingService {
       return;
     }
     for (const bucket of this.epochs.values()) {
-      if (bucket.candidates.has(candidateId)) {
+      const candidate = bucket.candidates.get(candidateId);
+      if (candidate && this.hasOpenOffer(candidate)) {
+        // The next L1 block says if it landed, and it expires then if not.
+        return;
+      }
+      if (candidate) {
         this.log.info(`Candidate ${candidateId} expired before publishing`, { candidateId });
         this.resolveCandidate(bucket, candidateId, 'expired');
         this.scheduleDrain();
         return;
-      }
-    }
-  }
-
-  /**
-   * Reads it again if L1 proves more in the meantime. Otherwise the drain could start to wait for a private attempt
-   * without knowing that another candidate can go, since {@link onChainProven} has nothing to stop yet.
-   */
-  private async readLatestProvenBlockNumber(): Promise<BlockNumber> {
-    for (;;) {
-      const changes = this.provenChanges;
-      const proven = await this.readProvenBlockNumber();
-      if (changes === this.provenChanges) {
-        return proven;
       }
     }
   }

@@ -142,7 +142,6 @@ export class EpochSession implements Traceable {
   private readonly log: Logger;
   private currentState: EpochProvingJobState = 'initialized';
   private stateListener: (() => void) | undefined;
-  private isProofHeld = false;
   private deadlineTimeoutHandler: NodeJS.Timeout | undefined;
 
   private topTreeJob: TopTreeJob | undefined;
@@ -222,11 +221,6 @@ export class EpochSession implements Traceable {
   /** Whether the session only goes on while it pays. See {@link DiscretionaryProofRequest}. */
   public isDiscretionary(): boolean {
     return this.deps.discretionary !== undefined;
-  }
-
-  /** Whether its proof is ready and will not be sent, unless an L1 reorg changes that. */
-  public isHeld(): boolean {
-    return this.isProofHeld && !this.isTerminal();
   }
 
   public getCheckpoints(): readonly CheckpointProver[] {
@@ -445,9 +439,7 @@ export class EpochSession implements Traceable {
       ...candidate,
       id: this.uuid,
       attestations,
-      ...(this.deps.discretionary && {
-        discretionary: { ...this.deps.discretionary, onHeldChange: isHeld => this.setHeld(isHeld) },
-      }),
+      discretionary: this.deps.discretionary,
     });
 
     if (this.isTerminal()) {
@@ -559,13 +551,6 @@ export class EpochSession implements Traceable {
         return;
       case 'failed':
         throw new Error('Failed to submit epoch proof to L1');
-    }
-  }
-
-  private setHeld(isHeld: boolean): void {
-    if (isHeld !== this.isProofHeld && !this.isTerminal()) {
-      this.isProofHeld = isHeld;
-      this.stateListener?.();
     }
   }
 

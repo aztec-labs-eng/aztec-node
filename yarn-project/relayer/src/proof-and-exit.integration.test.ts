@@ -67,7 +67,6 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
       keys,
       dataDirectory,
       relayVault: l1.contracts.vault,
-      discretionaryFallback: 'ordinary',
     });
   });
 
@@ -121,16 +120,30 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
     await expect(operator.getActions()).resolves.not.toContain('execute');
   });
 
-  it('sends the proof alone and then the exit if the bundle misses its block', async () => {
-    const { outcome, bundle } = await submitProof();
+  /** Lets the first bundle miss its block, and returns the next one. */
+  const missFirstBundle = async () => {
     await network.mineOnly();
-    const isInPool = async () =>
-      (await network.l1.cheatCodes.getTxPoolContents()).some(({ from }) =>
-        accounts.some(account => account.equals(EthAddress.fromString(from))),
-      );
-    await retryFastUntil(isInPool, 'the ordinary transaction', 60);
-    await expect(operator.getSent()).resolves.toEqual([]);
-    await network.mineOnly();
+    await retryFastUntil(() => builder.bundles.length > 1, 'another bundle', 60);
+    return builder.bundles[1];
+  };
+
+  it('offers both again for the next block if the bundle misses its own', async () => {
+    const { outcome, bundle: first } = await submitProof();
+    const bundle = await missFirstBundle();
+    const getNonces = ({ txs }: { txs: Hex[] }) => txs.map(tx => parseTransaction(tx).nonce);
+    expect(getNonces(bundle)).toEqual(getNonces(first));
+    expect(BigInt(bundle.blockNumber)).toEqual(BigInt(first.blockNumber) + 1n);
+    await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(2);
+    await expect(outcome).resolves.toEqual('published');
+    await syncProof();
+    await network.mine(6);
+    await expect(network.getExecutions(request)).resolves.toMatchObject([{ payee: operator.payee }]);
+  });
+
+  it('only executes the exit afterwards if the block has the proof without it', async () => {
+    const { outcome } = await submitProof();
+    const bundle = await missFirstBundle();
+    await expect(builder.mine(bundle.txs[0])).resolves.toEqual(['success']);
     await expect(outcome).resolves.toEqual('published');
     await expect(network.isExecuted(request)).resolves.toBe(false);
 
@@ -139,5 +152,10 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
     await expect(operator.getSent()).resolves.toMatchObject([{ action: 'execute', nonce }]);
     await network.mine(6);
     await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    expect(builder.bundles).toHaveLength(2);
+    const pool = await network.l1.cheatCodes.getTxPoolContents();
+    const isOfProver = ({ from }: { from: string }) =>
+      accounts.some(account => account.equals(EthAddress.fromString(from)));
+    expect(pool.filter(isOfProver)).toEqual([]);
   });
 });

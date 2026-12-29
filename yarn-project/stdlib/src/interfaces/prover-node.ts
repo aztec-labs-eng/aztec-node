@@ -58,11 +58,6 @@ export type EpochProvingJob = {
    * other jobs are mandatory, and nothing about these ones affects them.
    */
   isDiscretionary?: boolean;
-  /**
-   * Whether the only attempt to send the proof of a discretionary job is over, and it will not be sent again. The job goes
-   * on until L1 has the proof or its window closes, since an L1 reorg can still change that.
-   */
-  isHeld?: boolean;
 };
 
 /** Returns whether a job is over, with or without a proof. */
@@ -124,7 +119,7 @@ export type DiscretionaryProofRequest = {
   readonly approveCost: (cost: ProofSubmissionCost) => Promise<ProofCostApproval | undefined>;
   /**
    * Called when the prover stops trying for now, although it may have had an approval. It asks again before it signs
-   * another transaction. If the proof had its only attempt, its job says that it is held instead.
+   * another transaction.
    */
   readonly onNotSent?: () => void;
 };
@@ -210,7 +205,6 @@ export const ProverNodeApiSchema: ApiSchemaFor<ProverNodeApi> = {
         toCheckpoint: optional(CheckpointNumberSchema),
         endArchiveRoot: optional(schemas.Fr),
         isDiscretionary: optional(z.boolean()),
-        isHeld: optional(z.boolean()),
       }),
     ),
   }),
