@@ -69,6 +69,10 @@ describe('withdrawal records', () => {
         'invalid_record',
       );
     }
+    const hash = txHash.toString();
+    for (const wrongHash of [`${hash}00`, hash.slice(0, -2), hash.slice(2)]) {
+      expectReason(() => parseRelayWithdrawalRecord(change(json => (json.txHash = wrongHash))), 'invalid_record');
+    }
     const context = { deployment, app, salt: new Fr(1), anchorTimestamp: 1000n };
     const request = buildProofRequest(context, { latencyTip: 1n, latencyDeadline: 2000n });
     const requestText = serializeRelayRequestRecord(createRelayRequestRecord(deployment, request, txHash));

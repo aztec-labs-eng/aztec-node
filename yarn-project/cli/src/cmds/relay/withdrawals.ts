@@ -18,6 +18,7 @@ import {
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
 import {
+  type StatusL1Block,
   type WithdrawalClients,
   type WithdrawalStatus,
   type WithdrawalStatusOptions,
@@ -157,7 +158,8 @@ export function finalizeWithdrawal(options: WithdrawalOptions & SignerOptions): 
       throw new Error('The proof of the withdrawal changed meanwhile, so nothing was sent. Run this again.');
     }
 
-    const receipt = await sendOnce(client, transaction, log);
+    const nonce = await getNonce(client, lastStatus.l1Block);
+    const receipt = await sendOnce(client, { ...transaction, nonce }, log);
     if (hasPaid(receipt, record)) {
       const { transactionHash, blockNumber: number, blockHash: hash } = receipt;
       report(record, { status: 'finalized', l1Block: { number, hash }, transactionHash }, options);
@@ -245,20 +247,19 @@ function assertSameDeployment({ deployment }: RelayWithdrawalRecord, manifest: R
 }
 
 type PreparedTransaction = UnsignedL1Call & {
-  nonce: number;
   gas: bigint;
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
 };
 
-/** Simulates the call from the account of the client, and decides its nonce and fees. */
+/** Simulates the call from the account of the client, and decides its gas and fees. */
 async function prepareTransaction(
   client: ExtendedViemWalletClient,
   call: UnsignedL1Call,
 ): Promise<PreparedTransaction> {
   const { address } = client.account;
-  const nonce = await client.getTransactionCount({ address, blockTag: 'latest' });
-  if ((await client.getTransactionCount({ address, blockTag: 'pending' })) > nonce) {
+  const includedCount = await client.getTransactionCount({ address, blockTag: 'latest' });
+  if ((await client.getTransactionCount({ address, blockTag: 'pending' })) > includedCount) {
     throw new Error(
       `Account ${address} has transactions that are not included yet, and one of them can be the one that finalizes ` +
         `this withdrawal. Run this again once they are included.`,
@@ -289,7 +290,25 @@ async function prepareTransaction(
       `Account ${address} has ${formatEther(balance)} ETH, and the transaction can take ${formatEther(gas * maxFeePerGas)}.`,
     );
   }
-  return { ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas };
+  return { ...call, gas, maxFeePerGas, maxPriorityFeePerGas };
+}
+
+/**
+ * Returns the nonce of the account on the L1 block on which the withdrawal is ready. If an earlier run sent a transaction
+ * that finalized it later, the next one then has the same nonce, so L1 cannot include both.
+ */
+async function getNonce(client: ExtendedViemWalletClient, l1Block: StatusL1Block): Promise<number> {
+  const { address } = client.account;
+  const nonce = await client.getTransactionCount({ address, blockHash: l1Block.hash });
+  const latestNonce = await client.getTransactionCount({ address, blockTag: 'latest' });
+  if (latestNonce > nonce) {
+    throw new Error(
+      `The L1 RPC answers from different blocks: account ${address} has sent ${nonce} transactions on block ` +
+        `${l1Block.number}, and ${latestNonce} on the last one. One of them can be the one that finalizes this ` +
+        `withdrawal, so nothing was sent. Run this again later.`,
+    );
+  }
+  return nonce;
 }
 
 /** Finds what the call returned when it reverted. The client wraps the errors of the RPC, so viem does not find it. */
@@ -311,7 +330,7 @@ function describeRevert(data: Hex): string {
 /** Signs a transaction, sends it, and waits for it. Never signs another one. */
 async function sendOnce(
   client: ExtendedViemWalletClient,
-  { chainId: _chainId, ...transaction }: PreparedTransaction,
+  { chainId: _chainId, ...transaction }: PreparedTransaction & { nonce: number },
   log: LogFn,
 ): Promise<TransactionReceipt> {
   const serializedTransaction = await client.signTransaction({ ...transaction, type: 'eip1559' });

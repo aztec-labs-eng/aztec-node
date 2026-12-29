@@ -54,7 +54,7 @@ import { type Server, createServer } from 'http';
 import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { type Hex, encodeFunctionData } from 'viem';
+import { type Hex, encodeFunctionData, numberToHex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -83,6 +83,8 @@ describe('relay-withdrawals commands', () => {
   let beforeAnswer: Map<string, () => Promise<unknown>>;
   /** Methods for which the RPC does what it is asked and then fails. */
   let failingAfter: Set<string>;
+  /** The block that the RPC takes for the last one, other than to count the transactions of an account. */
+  let laggingBlock: Hex | undefined;
   let node: Record<string, () => unknown>;
 
   let directory: string;
@@ -236,6 +238,15 @@ describe('relay-withdrawals commands', () => {
           chunks.push(chunk);
         }
         const body = Buffer.concat(chunks).toString();
+        const lag = (text: string) => {
+          const request: { method: string; params: unknown[] } = JSON.parse(text);
+          const index = request.method === 'eth_getBlockByNumber' ? 0 : 1;
+          const methods = ['eth_getBlockByNumber', 'eth_call', 'eth_estimateGas'];
+          if (methods.includes(request.method) && (request.params[index] ?? 'latest') === 'latest') {
+            request.params[index] = laggingBlock;
+          }
+          return JSON.stringify(request);
+        };
         const answer = (status: number, text: string) => {
           response.writeHead(status, { 'content-type': 'application/json' });
           response.end(text);
@@ -258,7 +269,11 @@ describe('relay-withdrawals commands', () => {
             await action?.();
           }
           const headers = { 'content-type': 'application/json' };
-          const forwarded = await fetch(started.rpcUrl, { method: 'POST', body, headers });
+          const forwarded = await fetch(started.rpcUrl, {
+            method: 'POST',
+            body: laggingBlock ? lag(body) : body,
+            headers,
+          });
           const text = await forwarded.text();
           if (requests.some(({ method }) => failingAfter.has(method))) {
             throw new Error('Failed after the request');
@@ -280,6 +295,7 @@ describe('relay-withdrawals commands', () => {
   beforeEach(async () => {
     beforeAnswer = new Map();
     failingAfter = new Set();
+    laggingBlock = undefined;
     output = [];
     directory = await mkdtemp(join(tmpdir(), 'relay-withdrawals-'));
     withdrawalPath = join(directory, 'withdrawal.json');
@@ -424,6 +440,11 @@ describe('relay-withdrawals commands', () => {
         const values = [...getValues(), `--amount=${amount}`];
         await expect(execute('status', ...values, ...manifest)).rejects.toThrow(/whole number/);
       }
+      const hash = record.txHash.toString();
+      for (const wrongHash of [hash.slice(0, -2), '1', `${hash}00`]) {
+        const values = [...getValues(), '--tx-hash', wrongHash];
+        await expect(execute('status', ...values, ...manifest)).rejects.toThrow(/32 bytes/);
+      }
       await expect(execute('status', ...getValues(), '--amount', '0', ...manifest)).rejects.toThrow(/zero amount/);
       await writeFile(withdrawalPath, '{}');
       await expect(run('status')).rejects.toThrow(/Cannot read the record/);
@@ -564,6 +585,18 @@ describe('relay-withdrawals commands', () => {
     }
     await cheatCodes.mine();
     expect(await finalize()).toMatchObject({ code: 0, text: expect.stringMatching(/\[finalized\]/) });
+    expect(await getSentCount()).toEqual(1);
+  });
+
+  it('does not send another transaction if some answers of the RPC are from before the first one', async () => {
+    await prove();
+    // The state that the cheat codes write is only in the blocks after it.
+    await cheatCodes.mine();
+    const blockBefore = numberToHex((await client.getBlock()).number);
+    expect((await finalize()).code).toEqual(0);
+    laggingBlock = blockBefore;
+    expect(await getStatus()).toMatchObject({ status: 'ready' });
+    await expect(finalize()).rejects.toThrow(/answers from different blocks/);
     expect(await getSentCount()).toEqual(1);
   });
 

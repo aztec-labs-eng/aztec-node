@@ -1,6 +1,7 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn, Logger } from '@aztec-labs/foundation/log';
 import type { RelayFactoryKind } from '@aztec-labs/relay-lib';
+import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type Command, InvalidArgumentError, Option } from 'commander';
 import { isAddress } from 'viem';
 
@@ -243,7 +244,7 @@ function addWithdrawalOptions(command: Command): Command {
     .option('--salt <field>', 'Salt of the withdrawal, and not of a request to finalize it', parseField)
     .option('--amount <integer>', 'Amount of the withdrawal, in base units', parseAmount)
     .option('--recipient <address>', 'L1 account that the vault pays', parseL1Address)
-    .option('--tx-hash <hash>', 'L2 transaction that has the withdrawal', parseTxHash)
+    .option('--tx-hash <hash>', 'L2 transaction that has the withdrawal', parseWholeTxHash)
     .addOption(
       new Option(
         '--manifest <path>',
@@ -267,6 +268,14 @@ function parseAmount(value: string): bigint {
     throw new InvalidArgumentError('It is not a whole number of base units.');
   }
   return BigInt(value);
+}
+
+/** Rejects a hash that is cut or has something else after it, which could be read as another one. */
+function parseWholeTxHash(value: string): TxHash {
+  if (!/^0x[0-9a-f]{64}$/i.test(value)) {
+    throw new InvalidArgumentError('It does not have 32 bytes in hexadecimal, after 0x.');
+  }
+  return parseTxHash(value);
 }
 
 /** Without defaults, since a deployment should never use a test account by mistake. */

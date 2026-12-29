@@ -39,7 +39,11 @@ const recordSchema: ZodFor<RelayWithdrawalRecord & { version: number }> = z.obje
       .transform(amount => BigInt(amount)),
     recipient: schemas.EthAddress,
   }),
-  txHash: TxHash.schema,
+  // The schema of the class ignores what comes after 32 bytes.
+  txHash: z
+    .string()
+    .regex(/^0x[0-9a-f]{64}$/i, 'The transaction hash has to have 32 bytes')
+    .transform(hash => TxHash.fromString(hash)),
 });
 
 /** Makes the record of a withdrawal. Save it before sending the transaction: its hash is known once it is proven. */
