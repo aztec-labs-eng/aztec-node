@@ -42,15 +42,14 @@ node:
     # Relayer of the prover node, and its scheduler of proofs of part of an epoch. Off if unset. See README.md.
     # There are no defaults here because the pod has a hash of its values, and any new one restarts every prover node.
     # relayer:
-    #   enabled: true
+    #   mode: both # off, execute, prove, both or collect
     #   vaultAddress: "0x..." # Optional if the node version has a default for the rollup
-    #   payeeAddress: ""
-    #   executionRoute: "" # Optional. private by default, builders, ordinary or none
+    #   payeeAddress: "" # Optional with prove and collect
+    #   executionRoute: "" # Optional. protect by default, builders or public
     #   minProfitWei: ""
     #   publisherKeyIndexStart: 0
     #   publisherCount: 2
     #   partialProofs:
-    #     enabled: true
     #     minProfitWei: ""
     #     provingTimeSeconds: 1800 # Optional
     #   proofForwarderAddress: "" # Optional
