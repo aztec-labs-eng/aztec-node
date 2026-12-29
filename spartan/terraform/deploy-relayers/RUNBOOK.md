@@ -37,6 +37,7 @@ Nothing here is live, other than creating the secrets.
    in_image() { docker run --rm --entrypoint bash $IMAGE -c "cd /usr/src/yarn-project && $1" > /dev/null && echo "ok: $2" || echo "MISSING: $2"; }
    in_image 'test -f relay-testing/dest/server/start.js' 'HTTPS service'
    in_image 'node aztec/dest/bin/index.js relay-test --help | grep "aztec relay-test"' 'aztec relay-test'
+   in_image 'grep -q RELAYER_MODE relayer/dest/config.js' 'modes of the relayer'
    in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
    in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
    in_image 'grep -q PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS prover-node/dest/config.js' 'another bundle after one that misses, for bundled'
@@ -57,7 +58,7 @@ Nothing here is live, other than creating the secrets.
    | Requester on L1 | Its own key | | The bridge to L2, the test contracts and deposits, the withdrawals on L1 | Withdrawals, test tokens | ETH and AZTEC, before step 2 |
    | Requester on L2 | Its own key | | Its own account, the claims of Fee Juice, the apps, the requests | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Payer of the ledger, on L2 | Its own key | | The ledger | Nothing | Fee Juice, from the requester on L1, in step 2 |
-   | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with route `none` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
+   | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with the mode `collect` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
    | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions. On mainnet, also ETH of the refunds of Flashbots, if it pays any | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
    | Prover publishers of B, in all the profiles | B | 1, 2, 3 | Proofs | Nothing | ETH, after step 5 |
    | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
@@ -185,7 +186,7 @@ spartan/scripts/check_relayers.sh --environment $ENV --profile <profile> --image
 spartan/scripts/check_relayers.sh --environment $ENV --profile retiring --image $IMAGE --stop-time <time>
 ```
 
-Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`. In `bundled`, also see that `operator-b-node` has `L1_BUILDER_IDS` with `BUILDERNET` and nothing else, since without a list the node uses its default builders.
+Read what it wrote to `/tmp/relayers`. The mode, the lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`. In `bundled`, also see that `operator-b-node` has `L1_BUILDER_IDS` with `BUILDERNET` and nothing else, since without a list the node uses its default builders.
 
 ## 4. Deploy the nodes
 
@@ -221,6 +222,7 @@ Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limi
 All of these, or the publishers get no funds:
 
 - [ ] `relayer_getStatus` of both says `running`, with the vault and the ledger of the manifest, and the declared publishers and payee.
+- [ ] The log of each node says the mode of its relayer, as `RELAYER_MODE is '<mode>'`, and it is the one of the [profile](./README.md#profiles).
 - [ ] `aztec relay-contracts verify --l1-rpc-urls <urls> --node-url http://localhost:8080 --registry-address <address> --manifest relay.json` passes, with `kubectl -n $NS port-forward svc/operator-a 8080`.
 - [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost. That also happens with a forwarder of an earlier build. Then run `deploy-forwarder` again with this image, which is **LIVE** and gives another address, and update `relay-manifest.json`.
 - [ ] On mainnet, the log of the operator that executes has `The relayer sends executions only to a private endpoint, in the fast mode`, and `Flashbots pays the gas refunds of <address> to the payee`, with the declared one. If it has `It is not confirmed that Flashbots pays`, it tries again by itself, and only the refunds depend on that. Write down the address, which is the identity of that relayer for Flashbots. Its key is in the file `relayer-private-rpc-key` of its volume.
@@ -403,7 +405,7 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
 9. **Stop the nodes. LIVE:** `kubectl -n $NS scale statefulset/operator-a statefulset/operator-b-node statefulset/operator-b-broker --replicas=0`. The volumes stay. To start them again, scale them to 1.
 10. **Keep the volumes for a month**, and then ask for approval to remove everything. The namespace has `prevent_destroy`, so it takes a change in the module, on purpose. Destroy the secrets last, once the accounts are empty.
 
-**If something cannot be collected**, write down the request, the amount, why it waits and until when, and who follows it. Keep the nodes with route `none`, or their volumes and the mnemonics.
+**If something cannot be collected**, write down the request, the amount, why it waits and until when, and who follows it. Keep the nodes with the mode `collect`, or their volumes and the mnemonics.
 
 ## Evidence
 

@@ -19,13 +19,15 @@ A profile says which operator executes, and how. `PROFILE` chooses it.
 
 | Profile | A executes | B executes | B proves for tips |
 |---|---|---|---|
-| `rehearsal` | through the L1 RPC | through the L1 RPC | Yes |
-| `independent` | privately | No | Yes |
-| `combined` | No | privately | Yes |
-| `bundled` | No | privately, and first in a bundle with the proof | Yes |
-| `retiring` | No | No | No |
+| `rehearsal` | through the L1 RPC, `execute` | through the L1 RPC, `both` | Yes |
+| `independent` | privately, `execute` | No, `prove` | Yes |
+| `combined` | No, `collect` | privately, `both` | Yes |
+| `bundled` | No, `collect` | privately, and first in a bundle with the proof, `both` | Yes |
+| `retiring` | No, `collect` | No, `collect` | No |
 
-Private executions go through Flashbots Protect in its Fast mode, which shows each call to Flashbots, all the builders that it has registered and the searchers in its secure enclaves. The refunds of Flashbots go to the payee. This is also what the node does by default on mainnet and Sepolia, but the files of `independent`, `combined` and `bundled` set the route, the endpoint, the mode, the number of blocks and the refunds, and those of `rehearsal` set the route `ordinary`. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
+The table has the [mode of each relayer](../../../yarn-project/relayer/README.md#modes), in `RELAYER_MODE`. All of them settle and collect.
+
+Private executions go through Flashbots Protect in its Fast mode, which shows each call to Flashbots, all the builders that it has registered and the searchers in its secure enclaves. The refunds of Flashbots go to the payee. This is also what the node does by default on mainnet and Sepolia, but the files of `independent`, `combined` and `bundled` set the route, the endpoint, the mode, the number of blocks and the refunds, and those of `rehearsal` set the route `public`. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
 
 **Each private execution can be mined in any of the next three L1 blocks**, with `RELAYER_PRIVATE_RPC_MAX_BLOCKS=3`, and its account is busy until the last one. If none of them has it, the relayer makes another one with the same account and nonce. The blocks are only what the relayer asks for: whoever has the transaction can have it mined for as long as its nonce is free. Set it to `"1"` in the `operator-*-execution.yaml` for executions that are only for the next block. Bundles, proofs and settlements are always for one block, and so are the executions of `rehearsal`.
 
@@ -59,7 +61,8 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 
 - The manifest of the relay contracts is of a development deployment on that chain, and has the vault that both use and its proof forwarder. The version of the rollup is that number, and not `canonical`.
 - The lists of apps, of apps with tips and of HTTP hosts are there, and not empty.
-- Executions wait for the L1 checkpoint, and have a limit of what is in flight. Whoever does not execute has neither.
+- Each relayer has the mode of the profile, and only the prover node of `bundled` has bundles.
+- Executions wait for the L1 checkpoint, and have a limit of what is in flight.
 - On mainnet, executions are private, with every setting of that route in the values, and only one operator executes.
 - Only the prover node of `bundled` has a builder, which is `BUILDERNET`, only for bundles with a proof and an exit.
 - Proofs without an exit go through the L1 RPC, and no proof goes in the block of a proposal, which is experimental.
