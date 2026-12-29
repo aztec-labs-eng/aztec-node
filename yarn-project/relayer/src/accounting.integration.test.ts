@@ -49,6 +49,8 @@ describeWithAnvil('the accounting of an operator', () => {
   const addOperator = async (...args: Parameters<TestRelayNetwork['addOperator']>) => {
     const operator = await network.addOperator(...args);
     initialFunds.set(operator.payee.toString(), await getFunds(operator));
+    // The accounting starts in the background, at the last L1 block, and counts nothing from before.
+    await operator.getAccounting();
     return operator;
   };
 
