@@ -1,13 +1,16 @@
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
+import { getInactiveProofSettings, resolveProofOffers, resolveProofRoutes } from '@aztec-labs/prover-node';
 import {
   DEFAULT_DISPATCH_LEAD_MS,
+  DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS,
   DEFAULT_MAX_EXIT_PLANNING_MS,
   countIgnoredPublisherKeys,
   createKeyStoreForProver,
 } from '@aztec-labs/prover-node/config';
-import { type ProtectRelayRoute, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { type ProtectRelayRoute, getRelayerWork, loadBuilders, resolveRelayerSettings } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer, relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
@@ -44,17 +47,6 @@ const examples = getBlocks('sh')
   .map(block => ({ settings: getExports(block), isProver: block.includes('--prover-node') }))
   .filter(({ settings }) => settings.some(([name]) => NODE_SETTING.test(name)))
   .map(example => ({ ...example, name: example.settings.map(([name]) => name).join(', ') }));
-
-/** The settings that the guide describes as they will be, and the ones that they replace. */
-const NOT_YET = [
-  'PROVER_NODE_PROOF_ROUTE',
-  'PROVER_NODE_FAST_PROOF_ROUTE',
-  'PROVER_NODE_PRIVATE_RPC_FAST',
-  'PROVER_NODE_DISCRETIONARY_FALLBACK',
-  'RELAYER_PROOF_BUNDLES_ENABLED',
-  'RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE',
-];
-const isNotYet = (name: string) => NOT_YET.includes(name);
 
 /** The example of a node that does everything. */
 const fullExample = examples.find(({ settings }) => settings.some(([, value]) => value === 'both'))!;
@@ -122,7 +114,7 @@ describe('operator guide of the relayer', () => {
     );
 
   /** Reads the settings and the accounts of a mainnet node as it does when it starts. */
-  function startNode(settings: Record<string, string>, isProver = false) {
+  async function startNode(settings: Record<string, string>, isProver = false) {
     process.env = {
       NODE_ENV: 'test',
       L1_CHAIN_ID: '1',
@@ -134,30 +126,40 @@ describe('operator guide of the relayer', () => {
     const keyStores: KeyStore[] = config.keyStoreDirectory
       ? loadKeystores(config.keyStoreDirectory)
       : compactArray([isProver ? createKeyStoreForProver(config) : undefined, createKeyStoreForRelayer(config)]);
-    return { config, relayer: resolveRelayerSettings(config, new KeystoreManager(mergeKeystores(keyStores)))! };
+    const manager = new KeystoreManager(mergeKeystores(keyStores));
+    const { provesForTips } = getRelayerWork(config.relayerMode);
+    const routes = isProver ? resolveProofRoutes(config, { hasFastProofs: provesForTips }) : undefined;
+    const builders = await loadBuilders(config, {
+      sendsProofs: routes?.mandatory === 'builders' || routes?.discretionary === 'builders',
+      getL1ChainId: () => Promise.resolve(config.l1ChainId),
+      log: createLogger('test:operator-guide'),
+    });
+    const relayer = resolveRelayerSettings(config, manager, { builders })!;
+    const joint = relayer.execution?.proofBundles?.transport;
+    const getAccounts = () => manager.getAllAddresses();
+    const offers = routes && resolveProofOffers(config, routes, { getAccounts, builders, joint });
+    const inactive = [...relayer.inactive, ...(routes ? getInactiveProofSettings(config, routes, offers) : [])];
+    return { config, relayer, routes, offers, inactive };
   }
 
-  it.each(examples.filter(({ settings }) => !settings.some(([name]) => isNotYet(name))))(
-    'has a valid example with $name',
-    async ({ settings, isProver }) => {
-      await saveKeystore(keystores[0]);
-      const example = readExample(settings);
-      // The examples of a few settings are for a node that has a relayer already.
-      const isWhole = example.RELAYER_MODE !== undefined && example.RELAYER_MODE !== 'collect';
-      // The keys of a builder are for the example that has the rest of it.
-      const builder = examples.find(({ settings }) => settings.some(([name]) => name === 'L1_BUILDER_IDS'))!;
-      const base = [
-        ...fullExample.settings,
-        ...(settings.some(([name]) => name.startsWith('L1_BUILDER_')) ? builder.settings : []),
-      ];
-      const { config, relayer } = isWhole
-        ? startNode(example, isProver)
-        : startNode({ ...readExample(base), ...example }, fullExample.isProver);
-      expect(relayer.mode).toEqual(example.RELAYER_MODE ?? 'both');
-      expect(relayer.inactive).toEqual([]);
-      expect(countIgnoredPublisherKeys(config)).toEqual(0);
-    },
-  );
+  it.each(examples)('has a valid example with $name', async ({ settings, isProver }) => {
+    await saveKeystore(keystores[0]);
+    const example = readExample(settings);
+    // The examples of a few settings are for a node that has a relayer already.
+    const isWhole = example.RELAYER_MODE !== undefined && example.RELAYER_MODE !== 'collect';
+    // The keys of a builder are for the example that has the rest of it.
+    const builder = examples.find(({ settings }) => settings.some(([name]) => name === 'L1_BUILDER_IDS'))!;
+    const base = [
+      ...fullExample.settings,
+      ...(settings.some(([name]) => name.startsWith('L1_BUILDER_')) ? builder.settings : []),
+    ];
+    const { config, relayer, inactive } = await (isWhole
+      ? startNode(example, isProver)
+      : startNode({ ...readExample(base), ...example }, fullExample.isProver));
+    expect(relayer.mode).toEqual(example.RELAYER_MODE ?? 'both');
+    expect(inactive).toEqual([]);
+    expect(countIgnoredPublisherKeys(config)).toEqual(0);
+  });
 
   it('has an example for each mode that starts new work', () => {
     const modes = examples.flatMap(({ settings }) => settings.filter(([name]) => name === 'RELAYER_MODE'));
@@ -180,12 +182,14 @@ describe('operator guide of the relayer', () => {
     expect(Object.keys(rendered.env).filter(isShared).sort()).toEqual(Object.keys(example).filter(isShared).sort());
 
     const files = { DATA_DIRECTORY: directory, KEY_STORE_DIRECTORY: join(directory, 'keys') };
-    const inChart = startNode({ ...rendered.env, ...files }, rendered.isProver);
-    const inGuide = startNode(example, true);
+    const inChart = await startNode({ ...rendered.env, ...files }, rendered.isProver);
+    const inGuide = await startNode(example, true);
     // Without the accounts, which are not the same.
-    const describeNode = ({ config, relayer }: ReturnType<typeof startNode>) => ({
+    const describeNode = ({ config, relayer, routes, inactive }: Awaited<ReturnType<typeof startNode>>) => ({
       mode: relayer.mode,
-      inactive: relayer.inactive,
+      inactive,
+      proofRoutes: [routes?.mandatory, routes?.discretionary],
+      hasBundles: relayer.execution?.proofBundles !== undefined,
       publishers: relayer.publishers.length,
       route: relayer.execution?.sender.route.type,
       timing: relayer.execution?.policy.rules.timing,
@@ -200,7 +204,7 @@ describe('operator guide of the relayer', () => {
     'has a valid keystore $number',
     async ({ keystore }) => {
       await saveKeystore(keystore);
-      const { relayer } = startNode({ RELAYER_MODE: 'execute', KEY_STORE_DIRECTORY: join(directory, 'keys') });
+      const { relayer } = await startNode({ RELAYER_MODE: 'execute', KEY_STORE_DIRECTORY: join(directory, 'keys') });
       expect(relayer.publishers).toHaveLength(2);
     },
   );
@@ -208,7 +212,7 @@ describe('operator guide of the relayer', () => {
   it('only names settings that exist', () => {
     const named = [...guide.matchAll(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g)].map(([name]) => name);
     const settings = named.filter(
-      name => NODE_SETTING.test(name) && !name.startsWith('L1_BUILDER_') && !(name in values) && !isNotYet(name),
+      name => NODE_SETTING.test(name) && !name.startsWith('L1_BUILDER_') && !(name in values),
     );
     expect(settings).not.toHaveLength(0);
     expect(settings.filter(name => getMappings(name).length === 0)).toEqual([]);
@@ -216,24 +220,26 @@ describe('operator guide of the relayer', () => {
 
   it('has every setting of the relayer in its reference, once', () => {
     const names = reference.map(({ name }) => name);
-    const expected = Object.values(relayerConfigMappings)
-      .map(({ env }) => env!)
-      .filter(name => !isNotYet(name));
+    const expected = Object.values(relayerConfigMappings).map(({ env }) => env!);
     expect(expected.filter(name => names.filter(other => other === name).length !== 1)).toEqual([]);
   });
 
-  it('has the defaults of the node in its reference', () => {
-    const { relayer } = startNode(readExample(fullExample.settings), true);
+  it('has the defaults of the node in its reference', async () => {
+    const { relayer, routes } = await startNode(readExample(fullExample.settings), true);
     const route = relayer.execution!.sender.route as ProtectRelayRoute;
     // Settings that are unset until the node looks at others.
     const later: Record<string, unknown> = {
       RELAYER_PRIVATE_RPC_FAST: route.fast,
       RELAYER_PRIVATE_RPC_MAX_BLOCKS: route.maxBlocks,
+      PROVER_NODE_PROOF_ROUTE: routes!.mandatory,
+      PROVER_NODE_FAST_PROOF_ROUTE: routes!.discretionary,
+      PROVER_NODE_PRIVATE_RPC_FAST: routes!.privateRpc!.fast,
+      PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS: DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS,
       PROVER_NODE_DISPATCH_LEAD_MS: DEFAULT_DISPATCH_LEAD_MS,
       PROVER_NODE_MAX_EXIT_PLANNING_MS: DEFAULT_MAX_EXIT_PLANNING_MS,
     };
     const rows = reference
-      .filter(({ name }) => !isNotYet(name) && name !== 'L1_CHAIN_ID') // The network sets the chain.
+      .filter(({ name }) => name !== 'L1_CHAIN_ID') // The network sets the chain.
       .flatMap(row => getMappings(row.name).map(mapping => ({ ...row, mapping })));
     expect(rows).not.toHaveLength(0);
     const isEmpty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);

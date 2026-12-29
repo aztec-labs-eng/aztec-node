@@ -352,7 +352,7 @@ Both kinds of proof can carry exits. A regular proof takes exits ready when the 
 ### What happens after a miss
 
 - **Standalone execution.** One Protect submission normally covers up to three consecutive L1 blocks. If none includes it, the node rechecks the request for the next block. A direct builder offer covers one block.
-- **Regular proof.** After a missed private attempt, the node offers the proof again at each new L1 block. A proof of a full epoch falls back to public submission once six L1 blocks have passed without it, or once only about two minutes are left before the proving deadline. You can change the number of blocks. That fallback sends the proof alone, with the same account and nonce. A partial proof that you requested yourself has no public fallback.
+- **Regular proof.** After a missed private attempt, the node offers the proof again at each new L1 block. A proof of a full epoch falls back to public submission once six L1 blocks have passed without it, or once only about two minutes are left before the proving deadline. `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` changes the number of blocks. That fallback sends the proof alone, with the same account and nonce. A partial proof that you requested yourself has no public fallback.
 - **Fast proof.** The node keeps it private and never falls back to public submission. It makes a single-block offer at each new L1 block while the proof is still useful and profitable. It checks the chain, prices and deadlines again, rebuilds any bundle and uses the private proof route when no exits remain. If your private route fails until the deadline, you lose the tip. A longer profitable proof may replace it using the same account and nonce.
 - **Omitted exit.** Once a qualifying proof lands, the node can send that exit separately with the same publisher and nonce if still eligible.
 
@@ -547,6 +547,7 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | Automatic | Delegate Flashbots gas refunds to the payee for a generated identity. For your own key set true to request delegation. False leaves any prior delegation intact. |
 | `PROVER_NODE_PRIVATE_RPC_URL` | Chain default | Override the Protect endpoint for proofs. Use an endpoint separate from public and debug RPCs. |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | true | Use Fast for proofs sent through Protect. Set false for standard mode. |
+| `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | 6 | L1 blocks without a full epoch proof before it goes to the public pool. It also goes there with about two minutes left. Proofs of part of an epoch with a private route never do. Minimum 1. |
 
 ### Builders and bundles
 
