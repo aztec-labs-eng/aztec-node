@@ -7,6 +7,7 @@ import { SweepAppContract } from '@aztec-labs/noir-test-contracts.js/SweepApp';
 import { RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import {
   type ExecutionTerms,
+  type RelayLimits,
   type RelayRequestContext,
   type RelayRequestRecord,
   assertWithdrawal,
@@ -85,6 +86,12 @@ export async function requestSweep(
 export async function follow({ relay }: App, record: RelayRequestRecord) {
   const { outcome, status } = await relay.waitForExecution(record, { timeoutS: 1_800 });
   return { outcome, execution: status.execution, settlement: status.settlement };
+}
+
+export async function quoteSponsoredSweep({ relay }: App, limits: RelayLimits, maxCost: bigint) {
+  const call = { targetGas: 350_000, fixedArgsLength: 64, validForS: 3_600 };
+  const { offer, costs, exceeded } = await relay.quoteExecution({ ...call, limits, maxCost });
+  return { offer, costs, isSponsored: exceeded.length === 0 };
 }
 
 export function buildExit(

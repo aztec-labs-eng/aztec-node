@@ -26,6 +26,7 @@ export * from './record.js';
 export * from './references.js';
 export * from './retry.js';
 export * from './settlement.js';
+export * from './settlement_price.js';
 export * from './state.js';
 export * from './target_args.js';
 export * from './url.js';

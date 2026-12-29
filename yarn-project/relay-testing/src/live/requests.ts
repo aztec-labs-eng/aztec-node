@@ -238,7 +238,7 @@ async function chooseTerms(
     throw new LiveTestError('refused', 'A request for only a proof needs a tip for it.');
   }
   const deadline = anchorTimestamp + BigInt(windowS);
-  const market = await readRelayMarket(deployment, client, deadline);
+  const market = await readRelayMarket(deployment, { l1: client }, deadline);
   const maxAztecPerGas = options.maxAztecPerGas ?? GAS_PRICE_MARGIN * convertToAztec(gasPrice, market);
   return {
     maxAztecPerGas,

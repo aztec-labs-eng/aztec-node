@@ -12,6 +12,7 @@ import {
   buildProofRequest,
   buildRelayCall,
   buildVanillaRequest,
+  convertToAztec,
   createRelayRequestRecord,
   encodeDeposit,
   encodeExecuteCalldata,
@@ -20,9 +21,11 @@ import {
   parseRelayRequestRecord,
   serializeRelayDepositRecord,
   serializeRelayRequestRecord,
+  suggestOffer,
 } from '@aztec-labs/relay-lib';
-import type { RelayRequestStatus } from '@aztec-labs/relay-lib/client';
+import { type RelayRequestStatus, readRelayMarket } from '@aztec-labs/relay-lib/client';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { SuggestedRelayPrices } from '@aztec-labs/stdlib/interfaces/client';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
@@ -652,6 +655,78 @@ describeWithAnvil('client of apps', () => {
       await expect(build({ maxCost: costs.reserved.total / 2n })).rejects.toMatchObject({
         reason: 'over_budget',
         message: expect.stringMatching(/up to .* AZTEC, and the limit is /),
+        exceeded: [{ name: 'maxCost', value: costs.reserved.total, limit: costs.reserved.total / 2n }],
+      });
+    });
+
+    it('says when the tip that it suggests is above the limit of the app, and builds with one that the app chooses', async () => {
+      const { relayTip } = (await build()).terms;
+      const limits = { relayTip: relayTip / 2n };
+      await expect(build({ limits })).rejects.toMatchObject({
+        reason: 'over_budget',
+        exceeded: [{ name: 'relayTip', value: relayTip, limit: relayTip / 2n }],
+      });
+      expect((await build({ limits, relayTip: relayTip / 2n })).terms.relayTip).toBe(relayTip / 2n);
+    });
+
+    it('makes up in the tip for a price cap that is under the prices of now', async () => {
+      const usual = await build();
+      const cheap = await build({ maxAztecPerGas: 1n });
+      const { baseFee, priorityFee } = cheap.market;
+      const missing = convertToAztec(BigInt(cheap.terms.maxTotalGasLimit) * (baseFee + priorityFee), cheap.market);
+      expect(cheap.terms.relayTip - usual.terms.relayTip).toBeGreaterThan((missing * 9n) / 10n);
+    });
+
+    describe('with the prices of the node', () => {
+      const HISTORICAL_BASE_FEE = 12_345n;
+
+      const getPrices = async (): Promise<SuggestedRelayPrices> => {
+        const { number, hash, timestamp } = await l1.publicClient.getBlock();
+        return {
+          l1Block: { number, hash, timestamp },
+          readAt: timestamp,
+          baseFee: 1_000_000n,
+          priorityFee: 1_000n,
+          historicalBaseFee: HISTORICAL_BASE_FEE,
+          ethPerFeeAsset: 10n ** 9n,
+        };
+      };
+
+      it('uses them, with the fee of the vault', async () => {
+        const prices = await getPrices();
+        l2.node.getSuggestedRelayPrices.mockResolvedValue(prices);
+        const { market, terms } = await build();
+        const { baseFee, priorityFee, ethPerFeeAsset } = prices;
+        const expected = { baseFee, priorityFee, ethPerFeeAsset, historicalBaseFee: HISTORICAL_BASE_FEE };
+        expect(market).toMatchObject({ ...expected, source: 'node', l1Block: { hash: prices.l1Block.hash } });
+        const { tipFeeBps } = await readRelayMarket(l1.deployment, { l1: l1.publicClient }, terms.deadline);
+        expect(market.tipFeeBps).toBe(tipFeeBps);
+        expect(terms.relayTip).toBe(suggestOffer({ ...expected, tipFeeBps }).relayTip);
+      });
+
+      it('estimates with the base fee of now if the node does not know the history', async () => {
+        l2.node.getSuggestedRelayPrices.mockResolvedValue({ ...(await getPrices()), historicalBaseFee: null });
+        const { market, terms } = await build();
+        expect(market).toMatchObject({ source: 'node', baseFee: 1_000_000n });
+        expect(terms.relayTip).toBe(suggestOffer({ ...market, historicalBaseFee: undefined }).relayTip);
+      });
+
+      it.each([
+        ['does not have the method', () => Promise.reject(new Error('Method not found'))],
+        ['cannot read L1', () => Promise.reject(new Error('The node could not read the prices from L1'))],
+        [
+          'is behind L1',
+          async () => {
+            const { l1Block, ...prices } = await getPrices();
+            return { ...prices, l1Block: { ...l1Block, timestamp: l1Block.timestamp - 200n } };
+          },
+        ],
+      ])('reads L1 itself if the node %s', async (_, answer) => {
+        l2.node.getSuggestedRelayPrices.mockImplementation(answer);
+        const { market } = await build();
+        const { hash, baseFeePerGas } = await l1.publicClient.getBlock();
+        expect(market).toMatchObject({ source: 'l1', l1Block: { hash }, baseFee: baseFeePerGas });
+        expect(market.historicalBaseFee).toBeUndefined();
       });
     });
 

@@ -1,18 +1,18 @@
+import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
+import { formatEther } from 'viem';
 
 import { type BuiltRelayRequest, computeMaxArgsLength, getOverheadParams } from './builders.js';
-import type { RelayTerms } from './core.js';
+import { type RelayTerms, computeReservation } from './core.js';
 import { RelayCodecError } from './errors.js';
 import { RelayFlag } from './flags.js';
-import { type OverheadParams, computeMaxTotalGasLimit, computeTargetGas } from './gas.js';
-import { type RelayCost, computeExpectedGasPayment, computeMaxCost, computeMaxSettlementGas } from './quotes.js';
+import { type OverheadParams, computeGasPayment, computeMaxTotalGasLimit, computeTargetGas } from './gas.js';
+import { assertUint } from './integers.js';
+import { type RelayCost, computeExpectedGasPayment, computeMaxCost } from './quotes.js';
+import { type SettlementPrices, computeSettlementCost } from './settlement_price.js';
 
 /** What decides how much relaying costs, on one L1 block. */
-export type RelayMarket = {
-  /** Base fee of the block, in wei. */
-  baseFee: bigint;
-  /** What transactions pay per gas on top of the base fee, in wei. */
-  priorityFee: bigint;
+export type RelayMarket = SettlementPrices & {
   /** Price of AZTEC in ETH, with the 12 decimals that the rollup uses. */
   ethPerFeeAsset: bigint;
   /** Share of the relay tip that the protocol takes, in basis points. */
@@ -29,31 +29,121 @@ export type RelayOffer = Pick<RelayTerms, 'maxAztecPerGas' | 'maxPriorityAztecPe
  */
 export const DEFAULT_PRICE_MARGIN = 2n;
 
+/** What the suggested tip pays by default on top of the estimated cost of the settlement, in basis points of it. */
+export const DEFAULT_TIP_MARKUP_BPS = 2_500;
+
 const MAX_BPS = 10_000n;
+
+/** What an app chooses about an offer. The rest is suggested. */
+export type OfferOptions = Partial<RelayOffer> & {
+  /**
+   * All the gas that the request pays for. Only needed if the offer has a price cap under the current prices, so that the
+   * tip makes up for what the gas payment does not cover.
+   */
+  maxTotalGasLimit?: number;
+  /** What the tip pays on top of the cost of the settlement, in basis points of it. {@link DEFAULT_TIP_MARKUP_BPS}. */
+  tipMarkupBps?: number;
+};
+
+/** What the relay tip has to pay for, in wei, as a relayer estimates it before it simulates anything. */
+export type TipCosts = {
+  /** What the settlement is likely to cost. The actual cost can be higher, such as for the first request of an app. */
+  settlement: bigint;
+  /** What all the gas of the request costs above what its price caps let it pay. */
+  gasShortfall: bigint;
+};
+
+/** Estimates what the relay tip of an offer has to pay for. */
+export function estimateTipCosts(
+  market: Omit<RelayMarket, 'tipFeeBps'>,
+  caps: Omit<RelayOffer, 'relayTip'>,
+  maxTotalGasLimit: number,
+): TipCosts {
+  const { baseFee, priorityFee, ethPerFeeAsset } = market;
+  const gasPrice = baseFee + priorityFee;
+  const gasPayment = computeGasPayment({
+    ...caps,
+    reimbursableGas: maxTotalGasLimit,
+    gasPrice,
+    baseFee,
+    ethPerFeeAsset,
+  });
+  const missing = BigInt(maxTotalGasLimit) * gasPrice - convertToWei(gasPayment, market);
+  return { settlement: computeSettlementCost(market), gasShortfall: maxBigint(missing, 0n) };
+}
 
 /**
  * Suggests what to offer for an execution. Relayers decide for themselves, so nobody has to accept it.
  * - The caps of the gas price are {@link DEFAULT_PRICE_MARGIN} times the current prices.
- * - What the protocol fee leaves of the tip pays, at the current price, for a transaction that settles just this request.
- *   If the fee is the whole tip, no tip does, and the app has to choose one.
- * @param options - Any of the terms of the offer, to use it as it is, and the latency tip, if there is one.
+ * - What the protocol fee leaves of the tip pays for the estimated cost of the settlement with a markup, and for the gas
+ *   that the price caps do not cover. If the fee is the whole tip, no tip does, and the app has to choose one.
+ *
+ * A latency tip does not change it: the app chooses that one apart.
+ * @param options - Any of the terms of the offer, to use it as it is.
  */
 export function suggestOffer(
-  { baseFee, priorityFee, ethPerFeeAsset, tipFeeBps }: RelayMarket,
-  { latencyTip = 0n, ...offer }: Partial<RelayOffer> & Partial<Pick<RelayTerms, 'latencyTip'>> = {},
+  market: RelayMarket,
+  { maxTotalGasLimit = 0, tipMarkupBps = DEFAULT_TIP_MARKUP_BPS, ...offer }: OfferOptions = {},
 ): RelayOffer {
-  const toAztec = (wei: bigint) => convertToAztec(wei, { ethPerFeeAsset });
-  const gasPrice = baseFee + priorityFee;
-  const maxAztecPerGas = offer.maxAztecPerGas ?? toAztec(DEFAULT_PRICE_MARGIN * gasPrice);
-  const suggestedPriority = toAztec(DEFAULT_PRICE_MARGIN * priorityFee);
-  return {
-    maxAztecPerGas,
-    maxPriorityAztecPerGas:
-      offer.maxPriorityAztecPerGas ?? (suggestedPriority < maxAztecPerGas ? suggestedPriority : maxAztecPerGas),
-    relayTip:
-      offer.relayTip ??
-      addFee(toAztec(BigInt(computeMaxSettlementGas([{ terms: { latencyTip } }])) * gasPrice), BigInt(tipFeeBps)),
-  };
+  const { baseFee, priorityFee, tipFeeBps } = market;
+  const maxAztecPerGas = offer.maxAztecPerGas ?? convertToAztec(DEFAULT_PRICE_MARGIN * (baseFee + priorityFee), market);
+  const maxPriorityAztecPerGas =
+    offer.maxPriorityAztecPerGas ??
+    minBigint(convertToAztec(DEFAULT_PRICE_MARGIN * priorityFee, market), maxAztecPerGas);
+  const caps = { maxAztecPerGas, maxPriorityAztecPerGas };
+  if (offer.relayTip !== undefined) {
+    return { ...caps, relayTip: offer.relayTip };
+  }
+  assertUint(tipMarkupBps, 32, 'tipMarkupBps');
+  const { settlement, gasShortfall } = estimateTipCosts(market, caps, maxTotalGasLimit);
+  const income = divideUp(settlement * (MAX_BPS + BigInt(tipMarkupBps)), MAX_BPS) + gasShortfall;
+  return { ...caps, relayTip: addFee(convertToAztec(income, market), BigInt(tipFeeBps)) };
+}
+
+/** Terms that an app can limit. A contract that pays for others has to enforce its limits itself. */
+export type RelayLimits = Partial<
+  Pick<RelayTerms, 'maxTotalGasLimit' | 'maxAztecPerGas' | 'maxPriorityAztecPerGas' | 'relayTip' | 'latencyTip'>
+>;
+
+/** The most that an app pays for a request. */
+export type RelayBudget = {
+  /** Limit of what the ledger takes from the balance of the app, in AZTEC base units. */
+  maxCost?: bigint;
+  /** Limits of the terms. */
+  limits?: RelayLimits;
+};
+
+/** A limit of the app that the terms of a request are above. */
+export type ExceededLimit = { name: 'maxCost' | keyof RelayLimits; value: bigint; limit: bigint };
+
+const LIMITED_TERMS = [
+  'maxTotalGasLimit',
+  'maxAztecPerGas',
+  'maxPriorityAztecPerGas',
+  'relayTip',
+  'latencyTip',
+] as const satisfies (keyof RelayLimits)[];
+
+/** Returns the limits of the app that some terms are above. It is for the app to choose a lower offer, or none. */
+export function findExceededLimits(terms: RelayTerms, { maxCost, limits = {} }: RelayBudget): ExceededLimit[] {
+  const all = [
+    { name: 'maxCost' as const, value: computeReservation(terms), limit: maxCost },
+    ...LIMITED_TERMS.map(name => ({ name, value: BigInt(terms[name]), limit: limits[name] })),
+  ];
+  return all.flatMap(({ name, value, limit }) =>
+    limit !== undefined && value > BigInt(limit) ? [{ name, value, limit: BigInt(limit) }] : [],
+  );
+}
+
+/** Thrown for a request that is above the limits of its app. It has the reason `over_budget`. */
+export class RelayBudgetError extends RelayCodecError {
+  constructor(public readonly exceeded: ExceededLimit[]) {
+    const describe = ({ name, value, limit }: ExceededLimit) =>
+      name === 'maxCost'
+        ? `can cost up to ${formatEther(value)} AZTEC, and the limit is ${formatEther(limit)}`
+        : `has a ${name} of ${value}, and the limit is ${limit}`;
+    super('over_budget', `The request ${exceeded.map(describe).join('. It ')}.`);
+  }
 }
 
 /** What a request takes from the balance of its app, and what it is likely to cost. */
@@ -81,7 +171,8 @@ export function computeRequestCosts(
 }
 
 /** What decides the cost of a call, before there is a request for it. Lengths are in bytes. */
-export type QuoteOptions = Partial<RelayOffer> &
+export type QuoteOptions = Omit<OfferOptions, 'maxTotalGasLimit'> &
+  RelayBudget &
   Partial<Pick<RelayTerms, 'latencyTip'>> & {
     /** Gas that the target needs. */
     targetGas: number;
@@ -103,23 +194,27 @@ export type RelayQuote = {
   maxArgsLen: number;
   /** The prices that all this is for. */
   market: RelayMarket;
+  /** What the relay tip has to pay for with those prices, in wei. */
+  tipCosts: TipCosts;
+  /** The limits of the app that this is above. The offer is never lowered for them. */
+  exceeded: ExceededLimit[];
 };
 
 /**
  * Tells what a request for a call would cost, for the initial executor, without building it. A request with the same
  * values, built with the same prices, costs the same.
  */
-export function quoteExecution(
-  market: RelayMarket,
-  { targetGas, fixedArgsLength, messageCount = 0, resolvedArgsLength, latencyTip = 0n, ...chosen }: QuoteOptions,
-): RelayQuote {
+export function quoteExecution(market: RelayMarket, options: QuoteOptions): RelayQuote {
+  const { targetGas, fixedArgsLength, messageCount = 0, resolvedArgsLength, latencyTip = 0n } = options;
+  const { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, tipMarkupBps, maxCost, limits } = options;
   const flags =
     (messageCount > 0 ? RelayFlag.WITNESSES : 0) | (resolvedArgsLength === undefined ? 0 : RelayFlag.RESOLVED_ARGS);
   const call = { flags, fixedArgsLength, messageCount };
   const maxArgsLen = computeMaxArgsLength(call, resolvedArgsLength ?? 0);
   const params = { ...call, maxArgsLen };
   const maxTotalGasLimit = computeMaxTotalGasLimit(params, targetGas);
-  const offer = suggestOffer(market, { ...chosen, latencyTip });
+  const chosen = { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, tipMarkupBps };
+  const offer = suggestOffer(market, { ...chosen, maxTotalGasLimit });
   const terms = {
     ...offer,
     maxTotalGasLimit,
@@ -129,7 +224,15 @@ export function quoteExecution(
     latencyTip,
     latencyDeadline: 0n,
   };
-  return { offer, costs: computeExecutionCosts(params, terms, market), maxTotalGasLimit, maxArgsLen, market };
+  return {
+    offer,
+    costs: computeExecutionCosts(params, terms, market),
+    maxTotalGasLimit,
+    maxArgsLen,
+    market,
+    tipCosts: estimateTipCosts(market, offer, maxTotalGasLimit),
+    exceeded: findExceededLimits(terms, { maxCost, limits }),
+  };
 }
 
 function computeExecutionCosts(
@@ -155,6 +258,11 @@ export function convertToAztec(wei: bigint, { ethPerFeeAsset }: Pick<RelayMarket
     throw new RelayCodecError('zero_fee_asset_price', 'The price of AZTEC in ETH is zero');
   }
   return divideUp(wei * ETH_PER_FEE_ASSET_PRECISION, ethPerFeeAsset);
+}
+
+/** Converts AZTEC base units to wei, rounded down. */
+export function convertToWei(aztec: bigint, { ethPerFeeAsset }: Pick<RelayMarket, 'ethPerFeeAsset'>): bigint {
+  return (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION;
 }
 
 /** Returns a tip from which an amount is left once the protocol takes its share. */

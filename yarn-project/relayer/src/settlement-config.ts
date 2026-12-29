@@ -1,5 +1,6 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { parseGwei } from 'viem';
+import { DEFAULT_MAX_SETTLEMENT_GAS_PRICE } from '@aztec-labs/relay-lib';
+import { formatGwei, parseGwei } from 'viem';
 
 import type { RelayerConfig } from './config.js';
 import { RelayerConfigError } from './errors.js';
@@ -17,7 +18,7 @@ export type RelaySettlementConfig = {
 };
 
 export const DEFAULT_RELAY_SETTLEMENT_CONFIG = {
-  maxGasPriceGwei: 20,
+  maxGasPriceGwei: Number(formatGwei(DEFAULT_MAX_SETTLEMENT_GAS_PRICE)),
   maxAgeS: 7 * 24 * 3600,
   minAmountWei: 10n ** 17n,
 };

@@ -8,12 +8,13 @@ import { Timer } from '@aztec-labs/foundation/timer';
 import {
   type BuiltRelayRequest,
   type ExecutionTerms,
+  type OfferOptions,
   type QuoteOptions,
-  RelayCodecError,
+  type RelayBudget,
+  RelayBudgetError,
   type RelayCosts,
   type RelayManifest,
   type RelayMarket,
-  type RelayOffer,
   type RelayQuote,
   type RelayRequestContext,
   type RelayRequestDraft,
@@ -23,6 +24,7 @@ import {
   computeRequestCosts,
   computeReservation,
   createRelayRequestRecord,
+  findExceededLimits,
   getRecordId,
   quoteExecution as quoteWithMarket,
   relayTermsToNoir,
@@ -48,11 +50,16 @@ import { getStartBlock } from './funding.js';
 export const MAX_REQUEST_AGE_S = 600n;
 
 /** What an app decides about a request. The terms that it does not give come from the prices on L1. */
-export type RequestOptions = Partial<RelayOffer> & {
+export type RequestOptions = Omit<OfferOptions, 'maxTotalGasLimit'> & {
   /** How long the request can be executed, in seconds. It includes the time to get to L2 and, usually, the proof. */
   validForS: number;
   /** The most that the ledger can take from the balance of the app, in AZTEC base units. A higher cost is an error. */
   maxCost: bigint;
+  /**
+   * The limits that the contract of the app has for the terms. A suggestion or a choice above them is a
+   * {@link RelayBudgetError}, which says by how much. The offer is never lowered for them.
+   */
+  limits?: RelayBudget['limits'];
   /** A tip for whoever proves the transaction in time. */
   latency?: { tip: bigint; validForS: number };
   /** Tells apart equal requests of the app. By default, a random one. */
@@ -125,18 +132,18 @@ export async function quoteExecution(
   { validForS, ...options }: ExecutionQuoteOptions,
 ): Promise<RelayQuote> {
   const deadline = (await readAnchorTimestamp(context)) + BigInt(validForS);
-  return quoteWithMarket(await readRelayMarket(context.deployment, context.l1, deadline), options);
+  return quoteWithMarket(await readRelayMarket(context.deployment, context, deadline), options);
 }
 
 /**
  * Builds a request with any of the builders, with the current prices, and computes its costs.
- * @param build - Builds the request with the given context and terms, to which it adds the gas.
+ * @param build - Builds the request with the given context and terms, to which it adds the gas. It is called twice.
  * @param targetGas - Gas that the target is expected to use, for the expected cost.
  */
 export async function buildRequest(
   context: RelayClientContext,
   app: AztecAddress,
-  { validForS, maxCost, latency, salt = Fr.random(), ...offer }: RequestOptions,
+  { validForS, maxCost, limits, latency, salt = Fr.random(), ...offer }: RequestOptions,
   build: (
     context: RelayRequestContext,
     terms: Omit<ExecutionTerms, 'targetGas' | 'maxTotalGasLimit' | 'executionAuthorityId'>,
@@ -146,21 +153,23 @@ export async function buildRequest(
   const { l1, deployment } = context;
   const anchorTimestamp = await readAnchorTimestamp(context);
   const deadline = anchorTimestamp + BigInt(validForS);
-  const market = await readRelayMarket(deployment, l1, deadline);
+  const market = await readRelayMarket(deployment, context, deadline);
   const latencyTerms = latency && {
     latencyTip: latency.tip,
     latencyDeadline: anchorTimestamp + BigInt(latency.validForS),
   };
-  const request = build(
-    { deployment, app, salt, anchorTimestamp },
-    { ...suggestOffer(market, { ...offer, latencyTip: latency?.tip }), deadline, ...latencyTerms },
-  );
-  const costs = computeRequestCosts(request, market, targetGas);
-  if (costs.reserved.total > maxCost) {
-    throw new RelayCodecError(
-      'over_budget',
-      `The request can cost up to ${formatEther(costs.reserved.total)} AZTEC, and the limit is ${formatEther(maxCost)}.`,
+  const buildWith = (maxTotalGasLimit?: number) =>
+    build(
+      { deployment, app, salt, anchorTimestamp },
+      { ...suggestOffer(market, { ...offer, maxTotalGasLimit }), deadline, ...latencyTerms },
     );
+  // Only the builder knows how much gas the request needs, which the tip depends on if the price caps are low.
+  const { maxTotalGasLimit } = buildWith().terms;
+  const request = buildWith(maxTotalGasLimit);
+  const costs = computeRequestCosts(request, market, targetGas);
+  const exceeded = findExceededLimits(request.terms, { maxCost, limits });
+  if (exceeded.length > 0) {
+    throw new RelayBudgetError(exceeded);
   }
   return {
     ...request,

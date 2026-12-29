@@ -1,5 +1,9 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import { MARGINAL_SETTLEMENT_GAS, MAX_OUTER_GAS_LIMIT } from '@aztec-labs/relay-lib';
+import {
+  MARGINAL_SETTLEMENT_GAS,
+  MAX_OUTER_GAS_LIMIT,
+  computeSettlementGasPrice as computeGasPrice,
+} from '@aztec-labs/relay-lib';
 
 import type { L1FeeMarket } from './publisher-pool.js';
 
@@ -53,7 +57,10 @@ export function computeSettlementGasPrice(
   { next, low }: SettlementBaseFees,
   maxGasPrice: bigint,
 ): bigint {
-  return minBigint((low ?? next) + market.fees.maxPriorityFeePerGas, market.maxFeePerGas, maxGasPrice);
+  return computeGasPrice(
+    { baseFee: next, priorityFee: market.fees.maxPriorityFeePerGas, historicalBaseFee: low },
+    minBigint(market.maxFeePerGas, maxGasPrice),
+  );
 }
 
 /** Estimates what one more request adds to what the relayer pays to settle. */

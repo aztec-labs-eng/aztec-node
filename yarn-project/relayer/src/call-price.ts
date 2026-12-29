@@ -1,6 +1,5 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import { RelayCodecError, computeGasPayment } from '@aztec-labs/relay-lib';
-import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
+import { RelayCodecError, computeGasPayment, convertToWei } from '@aztec-labs/relay-lib';
 
 import type { RelayCall } from './call-assembler.js';
 import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
@@ -133,7 +132,7 @@ export function computeMaxBaseFee(
 
 /** Converts AZTEC base units to wei, rounding down. */
 export function aztecToWei(aztec: bigint, ethPerFeeAsset: bigint): bigint {
-  return (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION;
+  return convertToWei(aztec, { ethPerFeeAsset });
 }
 
 function divideUp(value: bigint, divisor: bigint): bigint {

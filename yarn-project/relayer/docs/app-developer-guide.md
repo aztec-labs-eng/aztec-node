@@ -244,9 +244,9 @@ export async function requestSweep(
 }
 ```
 
-To show a price before there is a request, call `relay.quoteExecution({ targetGas, fixedArgsLength, validForS })`. The length is in bytes, without the selector: 64 for this call. It returns the offer, the costs, the gas limit and the prices that they assume, and needs no wallet.
+To show a price before there is a request, call `relay.quoteExecution({ targetGas, fixedArgsLength, validForS })`. The length is in bytes, without the selector: 64 for this call. It returns the offer, the costs, the gas limit and the prices that they assume, and needs no wallet. Give it your limits to know [which ones the offer is above](#price-the-request-and-set-deadlines).
 
-`buildVanillaRequest` reads the prices on L1 and offers enough for them to double. [You can set any of the terms yourself](#price-the-request-and-set-deadlines). `costs.reserved` is what the ledger takes, and `costs.expected` is what the request is likely to cost. If the reservation is over `maxCost`, it fails and says both numbers. For the other kinds of requests, use `relay.buildRequest` with any [builder](#pick-a-builder).
+`buildVanillaRequest` gets the L1 prices from the node, or from L1 if the node doesn't know them, and offers enough gas payment for them to double. [You can set any of the terms yourself](#price-the-request-and-set-deadlines). `costs.reserved` is what the ledger takes, and `costs.expected` is what the request is likely to cost. If the reservation is over `maxCost`, it fails and says both numbers. For the other kinds of requests, use `relay.buildRequest` with any [builder](#pick-a-builder).
 
 `sendRequest` sends nothing if:
 
@@ -349,9 +349,25 @@ Quote fees and tips in AZTEC base units (`1 AZTEC = 10^18` base units). Gas pric
 `relay.buildVanillaRequest` and `relay.buildRequest` read the current prices and suggest the caps and the tip:
 
 - `maxAztecPerGas` and `maxPriorityAztecPerGas` are twice the current prices. The Ethereum base fee can double in about six full blocks. The priority fee has no such limit. A higher cap lets a request wait through a busier market, but holds more of your balance until settlement. You only pay the actual price.
-- `relayTip` is what leaves enough, after the protocol fee at the execution deadline, for the gas of settling just this request at the current price. If the fee takes the whole tip, no tip is enough, and the quote fails until you choose one.
+- `relayTip` pays for the settlement, which the gas payment doesn't cover, and 25% more. The settlement counts as 230,000 gas at the price that relayers wait for: a low base fee of the last day plus the current priority fee, and at most 20 gwei. If nobody knows that low base fee, it's the current one. Then the tip is raised so that this is what the protocol fee leaves of it, with the fee at the execution deadline. If the fee takes the whole tip, no tip is enough, and the quote fails until you choose one.
 
-These are suggestions. No relayer has to accept them, and you can give any of the terms yourself.
+For example, with a low base fee and a priority fee that add up to 3 gwei, no protocol fee and 0.001 ETH per AZTEC, the settlement is 0.00069 ETH and the tip is 0.8625 AZTEC. `tipMarkupBps` changes the 25%, which is `2500`.
+
+**If you set a price cap under the current price**, the suggested tip also pays for the gas that the cap doesn't cover, for all the gas of the request. A latency tip doesn't change the relay tip. You always choose it yourself.
+
+These are suggestions. No relayer has to accept them, and a quote doesn't guarantee an execution. You can give any of the terms yourself.
+
+**The SDK never lowers an offer to fit your budget.** If your app sponsors requests, give the SDK the limits that your contract enforces. Then the quote has the ones that the offer is above in `exceeded`, with both numbers, and you can choose a lower offer or not sponsor the call. `buildVanillaRequest` and `buildRequest` take the same `limits`, and throw a `RelayBudgetError` with that list:
+
+```ts
+import type { RelayLimits } from '@aztec-labs/relay-lib';
+
+export async function quoteSponsoredSweep({ relay }: App, limits: RelayLimits, maxCost: bigint) {
+  const call = { targetGas: 350_000, fixedArgsLength: 64, validForS: 3_600 };
+  const { offer, costs, exceeded } = await relay.quoteExecution({ ...call, limits, maxCost });
+  return { offer, costs, isSponsored: exceeded.length === 0 };
+}
+```
 
 **Maximum reservation = `maxTotalGasLimit × maxAztecPerGas + relayTip + latencyTip`.** A proof-only request reserves just the latency tip.
 
@@ -361,7 +377,7 @@ These are suggestions. No relayer has to accept them, and you can give any of th
 | `executionAuthorityId` | Use the initial executor (0) through `targetGas`. An explicit authority and total limit require an executor you trust and operators who support it. |
 | `maxAztecPerGas` | Cap the total gas price you're willing to reimburse. A low cap can leave the request waiting for cheaper gas. |
 | `maxPriorityAztecPerGas` | Cap the priority portion within the total price. It doesn't add to the total cap. |
-| `relayTip` | Reward a successful call. Leave room for the operator's settlement gas, which the executor doesn't reimburse. |
+| `relayTip` | Reward a successful call. Leave room for the operator's settlement gas, which the executor doesn't reimburse. The first request of an app or for a payee costs more to settle than the suggestion counts. |
 | `deadline` | Last L1 second for execution. Set it after the L2 anchor timestamp and at most seven days later. Allow time for inclusion, any required proof and execution. |
 | `latencyTip` and `latencyDeadline` | Set both to zero to skip the reward. Otherwise give a positive tip and a deadline after the anchor, at most 24 hours later. |
 | `maxArgsLen` | Maximum ABI argument bytes including offsets, padding, witnesses and resolved data. Exclude the four-byte selector. Limit it to 65,536. |

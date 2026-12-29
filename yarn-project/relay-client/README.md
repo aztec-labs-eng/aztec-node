@@ -24,6 +24,10 @@ const { settlements, credits } = await relay.recoverFunds(app, { requests: [reco
 | `withdrawals` | Finalizes on L1 what an app withdrew |
 | `l1_transactions` | Simulates, signs and sends L1 transactions, with a key or with a browser wallet |
 
+## Prices
+
+The quote and the builders take the prices from `getSuggestedRelayPrices` of the node, which also knows the low base fee that relayers wait for to settle. If the node does not have the method, fails or is behind L1, they read L1 instead, without that base fee. `market.source` tells which one it was. The [README of `relay-lib`](../relay-lib/README.md#what-to-offer) explains what they suggest.
+
 ## Failures
 
 The client saves nothing. `fundApp` and `sendRequest` give a record to `save`, wait for it **before they send anything**, and stop if it fails. `save` is optional, but **without it a failure in the middle loses the deposit or the request**: nothing can tell whether it was sent, to try again without paying twice, and the request cannot be settled to get back what is left. After a failure, the record is what tells whether the transaction was sent:
@@ -55,4 +59,4 @@ L1 transactions can pay for a base fee that doubles, and **the client never repl
 
 ## Errors
 
-A `RelayClientError` has a `reason`, and means that the deposit, the request or the credit was not sent. `RelayCodecError`, from `relay-lib`, is for what the contracts would not accept, and for a request that costs more than `maxCost`. Errors of the L1 client and of the node come as they are, and **can have the URL of the RPC, with its key**: do not show them to users.
+A `RelayClientError` has a `reason`, and means that the deposit, the request or the credit was not sent. `RelayCodecError`, from `relay-lib`, is for what the contracts would not accept, and for a request that is above `maxCost` or the `limits` of the app: that one is a `RelayBudgetError`, whose `exceeded` has each limit and the value above it. Errors of the L1 client and of the node come as they are, and **can have the URL of the RPC, with its key**: do not show them to users.

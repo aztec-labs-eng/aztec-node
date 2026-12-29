@@ -105,7 +105,7 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | How much does the app get back? | `computeCost(terms, { gasPayment, isLatencyTipEarned })`, as the vault splits it |
 | How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
 
-`computeRequestCosts(request, market)` gives the first two together, with the prices of `readRelayMarket`. **Before there is a request**, `quoteExecution(market, { targetGas, fixedArgsLength })` gives the same from the size of the call, with the offer, the gas limit and the prices that it assumes.
+`computeRequestCosts(request, market)` gives the first two together, with the prices of `readRelayMarket`. They come from the node, and from L1 if the node is of an older version, fails or is behind. The protocol fee always comes from the vault. **Before there is a request**, `quoteExecution(market, { targetGas, fixedArgsLength })` gives the same from the size of the call, with the offer, the gas limit and the prices that it assumes.
 
 ### What to offer
 
@@ -114,13 +114,22 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | Term | Default | Why |
 |---|---|---|
 | `maxAztecPerGas`, `maxPriorityAztecPerGas` | `DEFAULT_PRICE_MARGIN`, twice the current price | The base fee can double in about six full L1 blocks. That is only for the base fee: the priority fee can grow by any amount. A higher cap lets the request wait for longer in a busy market, but locks more of the balance until the settlement. The app only pays the actual price |
-| `relayTip` | What is left of it after the protocol fee is the gas to settle just this request, at the current price: `ceil(gas × 10000 / (10000 - fee))`, with the fee at the execution deadline | The gas payment does not cover the settlement, and a request can be the only one in its batch. If the fee is 100%, no tip pays a relayer, and it fails |
+| `relayTip` | What is left of it after the protocol fee is 1.25 times the estimated cost of the settlement, plus the gas that low price caps do not cover | The gas payment does not cover the settlement. If the fee is 100%, no tip pays a relayer, and it fails |
 
-**The relay tip has to pay for the settlement too**, since the gas payment only pays for the execution. Relayers of this repo only execute a request if what it earns them also covers `MARGINAL_SETTLEMENT_GAS`, 230,000 gas to settle it, at the low L1 gas price that they wait for.
+**The settlement counts as `MARGINAL_SETTLEMENT_GAS`, 230,000 gas**, at `computeSettlementGasPrice`: the low base fee that relayers wait for plus the priority fee of now, and never more than 20 gwei. Without the low base fee, it is the one of now. The relayers of this repo use the same two functions to decide what is worth it, each with its own limit for the price, and only execute a request if what it earns them also covers its settlement.
 
-**Any Aztec node tells the prices that this depends on**, with `getSuggestedRelayPrices()`: the base fee and the priority fee of L1, the low base fee that relayers wait for, and the price of AZTEC, with the L1 block and the time that they are of. It needs no relayer. If the node cannot read L1, the answer can be up to 120 seconds old, which `readAt` tells, and then it is an error. The low base fee is `null` if the node cannot tell it. The protocol fee is not there, since it depends on the vault and the deadline.
+In wei, `estimateTipCosts` gives the two parts of what the tip pays for:
 
-`computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
+- `settlement`: `230,000 × gas price`. The tip has a markup on it, `DEFAULT_TIP_MARKUP_BPS` or the `tipMarkupBps` of the caller.
+- `gasShortfall`: what all the gas of the request costs now above what its price caps let it pay. It is 0 with the default caps. To count it, `suggestOffer` needs the `maxTotalGasLimit` of the request. `quoteExecution` and `RelayClient` give it.
+
+The tip in AZTEC is then `ceil(ceil(wei × 10^12 / ethPerFeeAsset) × 10000 / (10000 - fee))`, with the fee at the execution deadline. Every step rounds up, so the relayer never gets less. A latency tip does not change it.
+
+**An offer is never lowered to fit a budget.** `findExceededLimits(terms, { maxCost, limits })` returns the limits of an app that some terms are above, with both numbers. `quoteExecution` takes the same limits and returns the result as `exceeded`. The contract of the app has to enforce them.
+
+**Any Aztec node tells the prices that this depends on**, with `getSuggestedRelayPrices()`: the base fee and the priority fee of L1, the low base fee that relayers wait for, and the price of AZTEC, with the L1 block and the time that they are of. It needs no relayer. If the node cannot read L1, the answer can be up to 120 seconds old, which `readAt` tells, and then it is an error. The low base fee is `null` if the node cannot tell it. The protocol fee is not there, since it depends on the vault and the deadline. `readRelayMarket` puts the two together.
+
+**The 230,000 gas are an estimate, and no limit.** `computeMaxSettlementGas` gives the most that a settlement can take. It assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 
 ## Getting the money back
 

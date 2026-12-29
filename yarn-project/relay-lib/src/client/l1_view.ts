@@ -21,7 +21,7 @@ export const OUTBOX_ABI = parseAbi([
 export const ROLLUP_ABI = parseAbi(['function getProvenCheckpointNumber() external view returns (uint256)']);
 
 /** A node that follows L1 is never this far behind it. */
-const MAX_NODE_DELAY_SECONDS = 120n;
+export const MAX_NODE_DELAY_SECONDS = 120n;
 
 /** Names of the errors of viem for a contract that is not there, or does not have the function. */
 const NOT_THE_CONTRACT_ERRORS = ['ContractFunctionZeroDataError', 'ContractFunctionRevertedError'];

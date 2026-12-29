@@ -6,9 +6,18 @@ import { encodeFunctionData, parseAbi } from 'viem';
 import { buildProofRequest, buildResolverRequest, buildVanillaRequest, getOverheadParams } from './builders.js';
 import type { RelayErrorReason } from './errors.js';
 import { computeGasPayment, computeMaxOverheadGas } from './gas.js';
-import { type RelayMarket, computeRequestCosts, quoteExecution, suggestOffer } from './offers.js';
-import { computeMaxSettlementGas } from './quotes.js';
+import {
+  RelayBudgetError,
+  type RelayMarket,
+  computeRequestCosts,
+  convertToWei,
+  findExceededLimits,
+  quoteExecution,
+  suggestOffer,
+} from './offers.js';
 
+const GWEI = 10n ** 9n;
+const AZTEC = 10n ** 18n;
 const NOW = 1_900_000_000n;
 const MAX_BPS = 10_000n;
 
@@ -57,13 +66,64 @@ describe('offers', () => {
     expect(computeRequestCosts(request, busier).expected.gasPayment).toEqual(priceOf(gas, busier));
   });
 
-  it.each([0n, 5n])('has a tip that pays for the settlement after the fee, with a latency tip of %s', latencyTip => {
-    const { relayTip } = suggestOffer(market, { latencyTip });
-    const net = relayTip - (relayTip * BigInt(market.tipFeeBps)) / MAX_BPS;
-    const cost = priceOf(computeMaxSettlementGas([{ terms: { latencyTip } }]), market);
-    expect(net).toBeGreaterThanOrEqual(cost);
-    // And not more than what rounding adds.
-    expect(net - cost).toBeLessThanOrEqual(1n);
+  /** What a relayer gets from a tip, in wei. */
+  const getIncome = (relayTip: bigint, { tipFeeBps, ethPerFeeAsset }: RelayMarket) =>
+    convertToWei(relayTip - (relayTip * BigInt(tipFeeBps)) / MAX_BPS, { ethPerFeeAsset });
+
+  describe('suggest a tip', () => {
+    /** 0.001 ETH per AZTEC, and no fee. */
+    const simple = { baseFee: 9n * GWEI, priorityFee: GWEI, ethPerFeeAsset: 10n ** 9n, tipFeeBps: 0 };
+
+    it('of the estimated settlement and a quarter more', () => {
+      // 230,000 gas at 3 gwei are 0.00069 ETH.
+      expect(suggestOffer({ ...simple, historicalBaseFee: 2n * GWEI }).relayTip).toBe((AZTEC * 8625n) / 10_000n);
+    });
+
+    it.each([
+      ['the low base fee that relayers wait for', { historicalBaseFee: 2n * GWEI }, 3n],
+      ['the low base fee also if gas is cheaper now', { historicalBaseFee: 12n * GWEI }, 13n],
+      ['the base fee of now if no other is known', {}, 10n],
+      ['at most what relayers pay to settle', { historicalBaseFee: 50n * GWEI }, 20n],
+      ['at most that too if only the base fee of now is known', { baseFee: 50n * GWEI }, 20n],
+    ])('for %s', (_, prices, gwei) => {
+      const relayTip = (230_000n * gwei * GWEI * 5n * 1000n) / 4n;
+      expect(suggestOffer({ ...simple, ...prices }).relayTip).toBe(relayTip);
+    });
+
+    it('with another markup', () => {
+      const known = { ...simple, historicalBaseFee: 2n * GWEI };
+      expect(suggestOffer(known, { tipMarkupBps: 0 }).relayTip).toBe((AZTEC * 69n) / 100n);
+      expect(suggestOffer(known, { tipMarkupBps: 10_000 }).relayTip).toBe((AZTEC * 138n) / 100n);
+      expectReason(() => suggestOffer(known, { tipMarkupBps: -1 }), 'value_out_of_range');
+    });
+
+    it('that never leaves less than that after the fee and the rounding', () => {
+      for (const [fee, ethPerFeeAsset] of [
+        [0, 7_000_003n],
+        [1_234, 7_000_003n],
+        [9_999, 10n ** 12n],
+        [3_333, 1n],
+        [1, 3n * 10n ** 12n + 1n],
+      ] as const) {
+        const odd = { ...market, historicalBaseFee: 1_000_000_007n, tipFeeBps: fee, ethPerFeeAsset };
+        const settlement = 230_000n * (1_000_000_007n + market.priorityFee);
+        const income = getIncome(suggestOffer(odd, { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n }).relayTip, odd);
+        expect(income).toBeGreaterThanOrEqual((settlement * 5n) / 4n);
+        // And not more than what rounding adds: a wei, and twice what a unit of AZTEC is worth.
+        expect(income).toBeLessThanOrEqual((settlement * 5n) / 4n + (2n * ethPerFeeAsset) / 10n ** 12n + 2n);
+      }
+    });
+
+    it.each([
+      ['the cap of the gas price', { maxAztecPerGas: 4_000n * GWEI }, 6n],
+      ['the cap of the priority fee', { maxPriorityAztecPerGas: 250n * GWEI }, 0n],
+      ['no gas payment', { maxAztecPerGas: 0n }, 10n],
+    ])('that also pays for the gas that is above %s', (_, caps, missingGwei) => {
+      const known = { ...simple, historicalBaseFee: 2n * GWEI };
+      const missing = missingGwei === 0n ? (GWEI * 3n) / 4n : missingGwei * GWEI;
+      const { relayTip } = suggestOffer(known, { ...caps, maxTotalGasLimit: 500_000 });
+      expect(relayTip).toBe((AZTEC * 8625n) / 10_000n + 500_000n * missing * 1000n);
+    });
   });
 
   it('uses the terms that the app chooses', () => {
@@ -86,6 +146,44 @@ describe('offers', () => {
     expect(expected.total).toBeLessThan(computeRequestCosts(request, market).expected.total);
   });
 
+  describe('limits of the app', () => {
+    const terms = build(suggestOffer(market)).terms;
+    const cost = BigInt(terms.maxTotalGasLimit) * terms.maxAztecPerGas + terms.relayTip;
+
+    it('are exceeded by what is above them, and not by what is the same', () => {
+      const { maxAztecPerGas, maxTotalGasLimit, relayTip } = terms;
+      const same = { maxCost: cost, limits: { maxAztecPerGas, maxTotalGasLimit, relayTip, latencyTip: 0n } };
+      expect(findExceededLimits(terms, same)).toEqual([]);
+      expect(findExceededLimits(terms, {})).toEqual([]);
+      const lower = { maxCost: cost - 1n, limits: { maxTotalGasLimit: 5, relayTip: relayTip - 1n } };
+      expect(findExceededLimits(terms, lower)).toEqual([
+        { name: 'maxCost', value: cost, limit: cost - 1n },
+        { name: 'maxTotalGasLimit', value: BigInt(maxTotalGasLimit), limit: 5n },
+        { name: 'relayTip', value: relayTip, limit: relayTip - 1n },
+      ]);
+    });
+
+    it('do not change the offer of a quote, which says which ones it is above', () => {
+      const call = { targetGas: 300_000, fixedArgsLength: 0 };
+      const quote = quoteExecution(market, call);
+      expect(quote.exceeded).toEqual([]);
+      const limited = quoteExecution(market, { ...call, maxCost: cost - 1n, limits: { relayTip: 1n } });
+      expect(limited.offer).toEqual(quote.offer);
+      expect(limited.exceeded.map(({ name }) => name)).toEqual(['maxCost', 'relayTip']);
+    });
+
+    it('are all in the error', () => {
+      const error = new RelayBudgetError([
+        { name: 'maxCost', value: 3n * AZTEC, limit: 2n * AZTEC },
+        { name: 'relayTip', value: 7n, limit: 5n },
+      ]);
+      expect(error).toMatchObject({ name: 'RelayCodecError', reason: 'over_budget' });
+      expect(error.message).toBe(
+        'The request can cost up to 3 AZTEC, and the limit is 2. It has a relayTip of 7, and the limit is 5.',
+      );
+    });
+  });
+
   describe('quote before there is a request', () => {
     const WITNESSES = parseAbi([
       'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
@@ -93,6 +191,23 @@ describe('offers', () => {
     ]);
     const target = EthAddress.fromNumber(8);
     const quoted = { targetGas: 300_000, latencyTip: 5n };
+
+    it('makes up in the tip for a low price cap, with all the gas of the request', () => {
+      const shape = { targetGas: 300_000, fixedArgsLength: 0, maxAztecPerGas: 0n };
+      const { offer, tipCosts, maxTotalGasLimit } = quoteExecution(market, shape);
+      expect(tipCosts.gasShortfall).toBe(BigInt(maxTotalGasLimit) * (market.baseFee + market.priorityFee));
+      expect(getIncome(offer.relayTip, market)).toBeGreaterThanOrEqual(
+        tipCosts.gasShortfall + (tipCosts.settlement * 5n) / 4n,
+      );
+    });
+
+    it('offers the same relay tip with a latency tip and without it', () => {
+      const shape = { targetGas: 300_000, fixedArgsLength: 0 };
+      expect(quoteExecution(market, { ...shape, latencyTip: AZTEC }).offer).toEqual(
+        quoteExecution(market, shape).offer,
+      );
+    });
+
     const terms = { ...quoted, deadline: NOW + 3600n, latencyDeadline: NOW + 60n };
 
     it.each([
