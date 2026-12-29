@@ -395,6 +395,59 @@ describe('L1AttemptJournal', () => {
       expect(getState(attempts[4])).toMatchObject({ type: 'displaced', winner: attempts[1].hash });
     });
 
+    describe('with many attempts at a nonce', () => {
+      let attempts: L1Attempt[];
+      let reads: Hex[];
+      let mostAtOnce: number;
+
+      beforeEach(async () => {
+        attempts = await timesAsync(100, async () => {
+          const attempt = await record({}, 'r1');
+          await mineAndReconcile();
+          return attempt;
+        });
+        // The order in which they are read from the store says nothing.
+        jest.spyOn(store, 'loadAttempts').mockResolvedValue(journal.getAttempts().reverse());
+        await restart();
+        reads = [];
+        mostAtOnce = 0;
+        let running = 0;
+        const { getTransactionReceipt } = l1.client;
+        jest.spyOn(l1.client, 'getTransactionReceipt').mockImplementation(async args => {
+          reads.push(args.hash);
+          mostAtOnce = Math.max(mostAtOnce, ++running);
+          try {
+            return await getTransactionReceipt(args);
+          } finally {
+            running--;
+          }
+        });
+      });
+
+      it('finds the last one without asking for the receipts of the rest', async () => {
+        await mineAndReconcile(attempts[99]);
+        expect(getState(attempts[99])).toMatchObject({ type: 'mined' });
+        expect(getState(attempts[0])).toMatchObject({ type: 'displaced', winner: attempts[99].hash });
+        expect(reads.length).toBeLessThan(attempts.length / 2);
+        expect(reads).not.toContain(attempts[0].hash);
+      });
+
+      it('finds the first one without asking for all the receipts at once', async () => {
+        await mineAndReconcile(attempts[0]);
+        expect(getState(attempts[0])).toMatchObject({ type: 'mined' });
+        expect(getState(attempts[99])).toMatchObject({ type: 'displaced', winner: attempts[0].hash });
+        expect(mostAtOnce).toBeLessThan(attempts.length / 2);
+      });
+
+      it('asks for all the receipts before it says that the winner is unknown', async () => {
+        await mineAndReconcile({ sender: x, nonce: 5, hash: numberToHex(1, { size: 32 }) });
+        expectFenced(x, 'unknown-winner');
+        expect(new Set(reads)).toEqual(new Set(attempts.map(({ hash }) => hash)));
+        expect(getState(attempts[99])).toEqual({ type: 'live' });
+        expect(mostAtOnce).toBeLessThan(attempts.length / 2);
+      });
+    });
+
     it('reviews a miss whose target block was replaced before it was final', async () => {
       const attempt = await record({}, 'r1');
       await mineAndReconcile();

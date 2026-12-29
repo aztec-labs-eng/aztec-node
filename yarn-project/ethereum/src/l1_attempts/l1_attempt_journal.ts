@@ -1,5 +1,5 @@
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
-import { compactArray, unique, uniqueBy } from '@aztec-labs/foundation/collection';
+import { chunk, compactArray, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -18,6 +18,9 @@ import {
 } from './attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from './canonical_view.js';
 import type { IL1AttemptStore } from './store.js';
+
+/** Receipts to ask L1 for at the same time, for the attempts at one nonce. */
+const MAX_RECEIPTS_AT_ONCE = 20;
 
 /** An attempt to record. Everything has to be final, since the transaction is already signed. */
 export type NewL1Attempt = Pick<
@@ -417,9 +420,16 @@ export class L1AttemptJournal {
         return { hash, outcome: { blockNumber, blockHash, status, cost } };
       }
     }
-    const receipts = await Promise.all(group.map(({ hash }) => view.getReceipt(hash)));
-    const index = receipts.findIndex(receipt => receipt !== undefined);
-    return index === -1 ? undefined : { hash: group[index].hash, outcome: toL1AttemptOutcome(receipts[index]!) };
+    // There can be thousands, and most likely the last one was mined.
+    const newestFirst = [...group].sort((a, b) => Number(b.target.blockNumber - a.target.blockNumber));
+    for (const attempts of chunk(newestFirst, MAX_RECEIPTS_AT_ONCE)) {
+      const receipts = await Promise.all(attempts.map(({ hash }) => view.getReceipt(hash)));
+      const index = receipts.findIndex(receipt => receipt !== undefined);
+      if (index !== -1) {
+        return { hash: attempts[index].hash, outcome: toL1AttemptOutcome(receipts[index]!) };
+      }
+    }
+    return undefined;
   }
 
   /** Checks that sending the attempt is safe, and returns what to record. */
