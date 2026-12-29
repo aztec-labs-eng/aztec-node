@@ -4,7 +4,7 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { FeeHistory } from 'viem';
 
-import { BaseFeeHistory, type BaseFeeHistoryDeps } from './base-fee-history.js';
+import { BaseFeeHistory, type BaseFeeHistoryDeps } from './base_fee_history.js';
 
 const DAY_BLOCKS = 7168;
 const MINUTE_MS = 60_000;
@@ -35,7 +35,7 @@ describe('BaseFeeHistory', () => {
         return Promise.resolve(answer({ oldestBlock: BigInt(start), baseFeePerGas, gasUsedRatio: [] }));
       },
     };
-    history = new BaseFeeHistory({ client, dateProvider, log: createLogger('relayer:test:base-fees') });
+    history = new BaseFeeHistory({ client, dateProvider, log: createLogger('ethereum:test:base-fees') });
   });
 
   /** Counts each block of the last day exactly once: a repeated or missing one moves the percentile. */

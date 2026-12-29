@@ -1,3 +1,4 @@
+import { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
@@ -47,7 +48,6 @@ import {
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { AccountClaims } from './account-claims.js';
-import { BaseFeeHistory } from './base-fee-history.js';
 import { aztecToWei } from './call-price.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';

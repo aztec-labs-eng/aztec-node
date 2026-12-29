@@ -1,10 +1,10 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import type { BaseFeeHistory } from './base-fee-history.js';
 import { subtractTipFee } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
 import { readExecutionPayment } from './execution-payment.js';

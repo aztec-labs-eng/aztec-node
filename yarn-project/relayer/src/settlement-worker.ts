@@ -1,3 +1,4 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
 import { minBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray, unique, uniqueBy } from '@aztec-labs/foundation/collection';
@@ -13,7 +14,6 @@ import type {
 } from '@aztec-labs/stdlib/interfaces/server';
 import { type Hex, encodeFunctionData, isAddressEqual, maxUint256, parseEventLogs } from 'viem';
 
-import type { BaseFeeHistory } from './base-fee-history.js';
 import { aztecToWei } from './call-price.js';
 import { ManualCollection } from './collection-run.js';
 import {

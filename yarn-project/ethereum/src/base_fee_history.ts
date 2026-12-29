@@ -1,9 +1,9 @@
-import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { times } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 
-import { describeError } from './errors.js';
+import type { ViemPublicClient } from './types.js';
+import { describeErrorWithoutUrls } from './utils.js';
 
 /** Most blocks that L1 nodes return in an answer to `eth_feeHistory`. */
 const BLOCKS_PER_REQUEST = 1024n;
@@ -78,7 +78,7 @@ export class BaseFeeHistory {
         error: error instanceof Error ? error : new Error(String(error)),
         failedAtMs: dateProvider.now(),
       };
-      log.verbose(`Could not read the history of the L1 base fee: ${describeError(error)}`);
+      log.verbose(`Could not read the history of the L1 base fee: ${describeErrorWithoutUrls(error)}`);
     }
   }
 

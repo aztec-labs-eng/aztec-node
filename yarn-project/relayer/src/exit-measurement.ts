@@ -1,3 +1,4 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { MAX_BUNDLE_EXITS } from '@aztec-labs/ethereum/private-bundles';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import type { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -10,7 +11,6 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import type { DiscretionaryProofSource, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import type { BaseFeeHistory } from './base-fee-history.js';
 import { computeGasLimit, subtractTipFee } from './call-assembler.js';
 import { computeProfit, estimateRelayPrice } from './call-price.js';
 import { describeError } from './errors.js';

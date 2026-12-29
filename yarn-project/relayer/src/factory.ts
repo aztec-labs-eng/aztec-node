@@ -1,3 +1,4 @@
+import { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import {
   type IL1TxStore,
   type L1TxUtilsConfig,
@@ -29,7 +30,6 @@ import {
 import { AccountClaims } from './account-claims.js';
 import { AccountingTracker, openAccountingDatabase } from './accounting-tracker.js';
 import { createArgsLookups } from './args-lookups.js';
-import { BaseFeeHistory } from './base-fee-history.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { CallScreener } from './call-screener.js';
 import { RelayCallSimulator } from './call-simulator.js';
@@ -128,6 +128,8 @@ export type RelayerDeps = {
   sentTransactions?: SentTransactions;
   /** Tops up the L1 accounts. Whoever gives it starts it before the relayer and stops it after. */
   funder?: PublisherFunder;
+  /** The base fees of the last day on L1, to share them with the rest of the node. */
+  baseFees?: BaseFeeHistory;
   /**
    * Signs the requests to the private endpoints of the node, which can also get proofs. Needed if the executions go to
    * one. The relayer sends its gas refunds to the payee.
@@ -168,6 +170,7 @@ export async function createRelayer(
     telemetry: nodeTelemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
+    baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') }),
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
@@ -251,7 +254,6 @@ export async function createRelayer(
   const checkpoints = new ProvableCheckpoints(blockSource, settings.provesNextCheckpoint ?? false);
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const claims = new AccountClaims();
-  const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
   if (settings.execution?.policy.usesMempool && !pendingTxSource) {
     throw new Error('The relayer needs the mempool of the node to execute requests from it');
   }

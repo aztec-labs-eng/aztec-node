@@ -1,3 +1,4 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import type { SharedPublisherReads } from '@aztec-labs/ethereum/publisher-manager';
 import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
@@ -10,7 +11,6 @@ import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
-import type { BaseFeeHistory } from './base-fee-history.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
   type RelayPayment,
