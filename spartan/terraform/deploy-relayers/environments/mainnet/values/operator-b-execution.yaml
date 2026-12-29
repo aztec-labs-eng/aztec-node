@@ -3,5 +3,5 @@ node:
   node:
     relayer:
       env:
-        # In wei. Comes from the budget that was approved. Has to be more than one execution can cost.
-        RELAYER_MAX_IN_FLIGHT_WEI: ""
+        # 0.2 ETH
+        RELAYER_MAX_IN_FLIGHT_WEI: "200000000000000000"

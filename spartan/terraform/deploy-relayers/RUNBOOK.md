@@ -160,7 +160,7 @@ In `$DIR`, on a branch, and have somebody else review it:
 - `relay-manifest.json`: the manifest, after `deploy-forwarder`.
 - `values/network.yaml`: the version of the rollup.
 - `values/operator-a.yaml` and `values/operator-b.yaml`: the vault, the payees and the lists of apps.
-- `values/operator-a-execution.yaml` and `values/operator-b-execution.yaml`: the limit of what is in flight, from the approval, in both files and in both environments. Those of mainnet are empty, and the checks fail until they have one. Those of Sepolia have 0.2 ETH, so change it if the approval says something else.
+- `values/operator-a-execution.yaml` and `values/operator-b-execution.yaml`: the limit of what is in flight, from the approval, in both files and in both environments. They have 0.2 ETH, so change it if the approval says something else. The checks fail without one.
 - `values/relay-testing.yaml`: the addresses of all the accounts.
 
 The apps in each list:
