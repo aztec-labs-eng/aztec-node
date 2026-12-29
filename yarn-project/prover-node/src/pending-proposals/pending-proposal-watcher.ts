@@ -126,10 +126,13 @@ export class PendingProposalWatcher {
 
   private async find(expected: ExpectedProposal): Promise<PendingProposal | undefined> {
     const { client, rollup } = this.deps;
-    const [block, parentArchive] = await Promise.all([
+    const reads = [
       client.getBlock({ blockTag: 'pending', includeTransactions: true }),
       client.readContract({ address: rollup.toString(), abi: RollupAbi, functionName: 'archive' }),
-    ]);
+    ] as const;
+    // If one fails, the other could still send requests to more L1 nodes after the watcher stops.
+    await Promise.allSettled(reads);
+    const [block, parentArchive] = await Promise.all(reads);
     if (parentArchive !== this.checkpoint.header.lastArchiveRoot.toString()) {
       this.report('L1 does not have its parent as the last checkpoint');
       return undefined;

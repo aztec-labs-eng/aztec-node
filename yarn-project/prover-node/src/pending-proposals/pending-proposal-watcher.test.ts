@@ -11,6 +11,7 @@ import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer'
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { CommitteeAttestation, CommitteeAttestationsAndSigners } from '@aztec-labs/stdlib/block';
 import { Checkpoint, computeCheckpointPayloadDigest } from '@aztec-labs/stdlib/checkpoint';
@@ -50,6 +51,7 @@ describe('pending proposals', () => {
   /** What the L1 node answers instead of the truth, by method. */
   let lies: { [method: string]: ((answer: unknown) => unknown) | undefined };
   let requests: string[];
+  let unanswered: number;
 
   beforeAll(async () => {
     ({ anvil, rpcUrl } = await startAnvil({ l1BlockTime: 3600 }));
@@ -60,7 +62,7 @@ describe('pending proposals', () => {
   afterAll(() => anvil.stop());
 
   beforeEach(async () => {
-    [lies, requests, found] = [{}, [], []];
+    [lies, requests, found, unanswered] = [{}, [], [], 0];
     getCommittee = () =>
       Promise.resolve({
         state: 'members',
@@ -94,9 +96,14 @@ describe('pending proposals', () => {
       {
         request: async (args: { method: string; params?: unknown }) => {
           requests.push(args.method);
-          const answer: unknown = await l1.request(args);
-          const lie = lies[args.method];
-          return lie ? lie(answer) : answer;
+          unanswered++;
+          try {
+            const answer: unknown = await l1.request(args);
+            const lie = lies[args.method];
+            return lie ? await lie(answer) : answer;
+          } finally {
+            unanswered--;
+          }
         },
       },
       { retryCount: 0 },
@@ -271,6 +278,17 @@ describe('pending proposals', () => {
     await expect(watcher.refresh()).resolves.toBeUndefined();
     expect(watcher.getProposal()).toBeUndefined();
     expect(requests).toEqual([]);
+  });
+
+  it('leaves no request without an answer when it stops, also if another one failed', async () => {
+    lies['eth_getBlockByNumber'] = () => {
+      throw new Error('Not supported');
+    };
+    lies['eth_call'] = answer => sleep(300, answer);
+    watcher.start();
+    await retryFastUntil(() => requests.includes('eth_call'), 'a request');
+    await watcher.stop();
+    expect(unanswered).toEqual(0);
   });
 
   describe('does not take', () => {
