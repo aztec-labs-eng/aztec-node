@@ -1745,6 +1745,49 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(2);
     });
 
+    describe('when a relayer keeps what the proofs can earn', () => {
+      let canSave: boolean;
+      let saved: { toCheckpoint: number; isDiscretionary: boolean; offers: number }[];
+
+      beforeEach(async () => {
+        canSave = true;
+        saved = [];
+        discretionaryFallback = 'ordinary';
+        const recordProof = ({ toCheckpoint, isDiscretionary }: { toCheckpoint: number; isDiscretionary: boolean }) => {
+          saved.push({ toCheckpoint, isDiscretionary, offers: builder.requests.length });
+          return canSave ? Promise.resolve() : Promise.reject(new Error('disk full'));
+        };
+        await restartNode({}, { claimRecorder: { recordProof } });
+      });
+
+      it('saves it before a builder gets the proof', async () => {
+        await submitDiscretionary();
+        await waitForBundle();
+        expect(saved[0]).toEqual({ toCheckpoint: 1, isDiscretionary: true, offers: 0 });
+      });
+
+      it('neither offers nor sends the proof if that cannot be saved, and still offers a mandatory one', async () => {
+        canSave = false;
+        await submitDiscretionary();
+        await retryFastUntil(() => saved.length > 0, 'the proof to be saved');
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+        await submit();
+        await waitForBundle();
+        expect(saved.at(-1)).toEqual({ toCheckpoint: CHECKPOINTS, isDiscretionary: false, offers: 0 });
+      });
+
+      it('does not send the proof after a miss if that cannot be saved any more', async () => {
+        await submitDiscretionary();
+        await waitForBundle();
+        canSave = false;
+        const before = saved.length;
+        await mine();
+        await retryFastUntil(() => saved.length > before, 'the proof to be saved again', 20);
+        await expectNothingSent();
+      });
+    });
+
     describe('after a miss', () => {
       /** Offers a proof that no block has. */
       const miss = async (length?: number) => {

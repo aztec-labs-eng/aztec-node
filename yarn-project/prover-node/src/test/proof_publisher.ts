@@ -5,6 +5,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -40,6 +41,8 @@ export type TestProofPublisherOptions = {
   dataDirectory: string;
   /** The relay vault that the node is configured with. */
   relayVault?: EthAddress;
+  /** Keeps what the proofs can earn, as a relayer in the same node does. */
+  claimRecorder?: ProofClaimRecorder;
   overrides?: Partial<PrivateProofAttemptsDeps>;
   /** What the node knows about L1, if it has not seen its last blocks. */
   getSyncedProvenCheckpoint?: () => Promise<CheckpointNumber>;
@@ -67,6 +70,7 @@ export class TestProofPublisher {
     keys,
     dataDirectory,
     relayVault,
+    claimRecorder,
     overrides,
     getSyncedProvenCheckpoint = () => chain.rollup.getProvenCheckpointNumber(),
   }: TestProofPublisherOptions): Promise<TestProofPublisher> {
@@ -83,6 +87,9 @@ export class TestProofPublisher {
       publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: allowsInvalidStates }),
       relayVault,
     });
+    if (claimRecorder) {
+      factory.setClaimRecorder(claimRecorder);
+    }
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
     const l1Config = { l1ChainId: foundry.id, l1RpcUrls: [rpcUrl] };
