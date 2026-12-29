@@ -1057,7 +1057,7 @@ The low base fee only matters when a transaction is sent. One that replaces anot
 
 Payments do not expire, so nothing is lost if gas is expensive for long. The relayer logs an info message when it starts to wait for a low base fee, which is usual, and a warning if the base fee is low but gas still costs more than the limit. The ages come from what is on disk, so restarts do not reset them.
 
-**The L1 RPC needs `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back.** The relayer reads it again about every 3 minutes. If the RPC does not have it or returns fewer blocks, the relayer does not settle or collect, logs why, and asks again after a minute. The executions go on.
+**The L1 RPC needs `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back.** The relayer reads it again about every 3 minutes, and shares it with [the prices that the node tells apps](../relay-lib/README.md#what-to-offer). If the RPC does not have it or returns fewer blocks, the relayer does not settle or collect, logs why, and asks again after a minute. The executions go on.
 
 `settle` pays the payee at once, and leaves latency tips in the vault until someone calls `collect`. The worker calls it for each payee and prover of the operator, under the same conditions, also if someone else settled everything.
 

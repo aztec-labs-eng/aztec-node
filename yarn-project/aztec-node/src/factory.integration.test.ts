@@ -1,6 +1,7 @@
 import { GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { type Anvil, describeWithAnvil, startAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
@@ -354,6 +355,16 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     expect(stores).toContain('archiver');
     expect(stores.filter(name => name.includes('relayer') || name.includes('attempt'))).toEqual([]);
 
+    // Apps can ask any node what the price of a relay request depends on.
+    const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
+    const { l1Block, baseFee, historicalBaseFee, ethPerFeeAsset } = await node.getSuggestedRelayPrices();
+    const block = await client.getBlock({ blockHash: l1Block.hash });
+    expect(l1Block).toEqual({ number: block.number, hash: block.hash, timestamp: block.timestamp });
+    expect(baseFee).toBe(block.baseFeePerGas);
+    expect(historicalBaseFee).toBeGreaterThan(0n);
+    const rollup = new RollupContract(client, config.rollupAddress.toString());
+    expect(ethPerFeeAsset).toBe(await rollup.getEthPerFeeAsset({ blockHash: l1Block.hash }));
+
     await node.stop();
     node = undefined;
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
@@ -404,6 +415,42 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     node = undefined;
     await expect(relayer.getStatus()).resolves.toMatchObject({ state: 'stopped' });
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it('reads the history of the L1 base fee once for its relayer and for whoever asks for prices', async () => {
+    const deployer = createExtendedL1Client(config.l1RpcUrls, privateKeyToAccount(ANVIL_FUNDED_KEY), foundry);
+    const { vault } = await deployRelayForTests(deployer, { rollup: config.rollupAddress });
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-relayer-test-'));
+    const l1 = await startRecordingRpcServer({ forwardTo: config.l1RpcUrls[0] });
+    try {
+      node = await createAztecNodeService(
+        {
+          ...config,
+          l1RpcUrls: [l1.url],
+          dataDirectory,
+          relayerMode: 'execute',
+          relayerExecutionRoute: 'public',
+          relayerMinProfitWei: 0n,
+          relayerVaultAddress: vault,
+          relayerPayeeAddress: EthAddress.random(),
+          relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+        },
+        {},
+        { genesis: DEFAULT_GENESIS_DATA },
+      );
+      // The ones for the priority fee ask for a percentile of the rewards.
+      const getReads = () =>
+        l1.requests.filter(({ method, params }) => method === 'eth_feeHistory' && String(params[2]) === '');
+      await retryFastUntil(() => getReads().length > 0, 'the relayer to read the history');
+      const { historicalBaseFee } = await node.getSuggestedRelayPrices();
+      expect(historicalBaseFee).toBeGreaterThan(0n);
+      expect(getReads()).toHaveLength(1);
+    } finally {
+      await node?.stop();
+      node = undefined;
+      await l1.close();
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 
   describe('with stores of what it signed before', () => {

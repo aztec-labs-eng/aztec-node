@@ -1,0 +1,77 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
+import type { RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
+import type { Logger } from '@aztec-labs/foundation/log';
+import type { DateProvider } from '@aztec-labs/foundation/timer';
+import type { SuggestedRelayPrices } from '@aztec-labs/stdlib/interfaces/client';
+
+export type RelayPricesProviderDeps = {
+  client: Pick<ViemPublicClient, 'getBlock' | 'estimateMaxPriorityFeePerGas'>;
+  rollup: Pick<RollupContract, 'getEthPerFeeAsset'>;
+  baseFees: Pick<BaseFeeHistory, 'getLowBaseFee'>;
+  /** How often to read L1 at most, in milliseconds. */
+  minIntervalMs: number;
+  dateProvider: DateProvider;
+  log: Logger;
+};
+
+type CurrentPrices = Omit<SuggestedRelayPrices, 'historicalBaseFee'>;
+
+/**
+ * Tells anyone what the price of a relay request depends on. It only reads L1 when somebody asks, and all who ask in an
+ * interval get the result of the same read, also if it failed. So the public cannot make the node ask its L1 RPC more.
+ */
+export class RelayPricesProvider {
+  private last: { startedAtMs: number; isRunning: boolean; prices: Promise<CurrentPrices> } | undefined;
+
+  constructor(private readonly deps: RelayPricesProviderDeps) {}
+
+  /** @throws If the L1 RPC does not answer. Without only the history, the rest is still returned. */
+  public async getPrices(): Promise<SuggestedRelayPrices> {
+    const [prices, historicalBaseFee] = await Promise.all([
+      this.getCurrent(),
+      this.deps.baseFees.getLowBaseFee().catch(() => null),
+    ]);
+    return { ...prices, historicalBaseFee };
+  }
+
+  private getCurrent(): Promise<CurrentPrices> {
+    const now = this.deps.dateProvider.now();
+    if (!this.last || (!this.last.isRunning && now - this.last.startedAtMs >= this.deps.minIntervalMs)) {
+      const read = { startedAtMs: now, isRunning: true, prices: this.read(now) };
+      const end = () => {
+        read.isRunning = false;
+      };
+      read.prices.then(end, end);
+      this.last = read;
+    }
+    return this.last.prices;
+  }
+
+  private async read(now: number): Promise<CurrentPrices> {
+    const { client, rollup, log } = this.deps;
+    try {
+      const { number, hash, timestamp, baseFeePerGas } = await client.getBlock({ blockTag: 'latest' });
+      if (baseFeePerGas === null) {
+        throw new Error('The L1 block has no base fee');
+      }
+      const [priorityFee, ethPerFeeAsset] = await Promise.all([
+        client.estimateMaxPriorityFeePerGas(),
+        rollup.getEthPerFeeAsset({ blockHash: hash }),
+      ]);
+      return {
+        l1Block: { number, hash, timestamp },
+        readAt: BigInt(Math.floor(now / 1000)),
+        baseFee: baseFeePerGas,
+        priorityFee,
+        ethPerFeeAsset,
+      };
+    } catch (err) {
+      const reason = describeErrorWithoutUrls(err);
+      log.warn(`Could not read the prices of relay requests from L1: ${reason}`);
+      // Goes to the caller, who must not see the URL of the RPC. Viem has it in its errors and in their causes.
+      throw new Error(`The node could not read the prices from L1: ${reason}`);
+    }
+  }
+}

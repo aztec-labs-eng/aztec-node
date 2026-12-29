@@ -77,12 +77,14 @@ import type { CheckpointIncludeOptions, CheckpointResponse } from './checkpoint_
 import type { SequencerConfig } from './configs.js';
 import type { PeerInfo, ProposalsForSlot } from './p2p.js';
 import type { ProverConfig } from './prover-client.js';
+import type { SuggestedRelayPrices } from './relay_prices.js';
 import type { WorldStateSyncStatus } from './world_state.js';
 
 describe('AztecNodeApiSchema', () => {
   let handler: MockAztecNode;
   let context: JsonRpcTestContext<AztecNode>;
   let artifact: ContractArtifact;
+  let relayPrices: SuggestedRelayPrices;
 
   const tested: Set<string> = new Set();
 
@@ -91,7 +93,15 @@ describe('AztecNodeApiSchema', () => {
   });
 
   beforeEach(async () => {
-    handler = new MockAztecNode(artifact);
+    relayPrices = {
+      l1Block: { number: 7n, hash: `0x${'ab'.repeat(32)}`, timestamp: 1_800_000_000n },
+      readAt: 1_800_000_005n,
+      baseFee: 3n * 10n ** 9n,
+      priorityFee: 10n ** 9n,
+      historicalBaseFee: 2n * 10n ** 9n,
+      ethPerFeeAsset: 10n ** 9n,
+    };
+    handler = new MockAztecNode(artifact, relayPrices);
     context = await createJsonRpcTestSetup<AztecNode>(handler, AztecNodeApiSchema);
   });
 
@@ -301,6 +311,12 @@ describe('AztecNodeApiSchema', () => {
   it('getMaxPriorityFees', async () => {
     const response = await context.client.getMaxPriorityFees();
     expect(response).toEqual(GasFees.empty());
+  });
+
+  it('getSuggestedRelayPrices', async () => {
+    await expect(context.client.getSuggestedRelayPrices()).resolves.toEqual(relayPrices);
+    relayPrices.historicalBaseFee = null;
+    await expect(context.client.getSuggestedRelayPrices()).resolves.toEqual(relayPrices);
   });
 
   it('getBlockNumber', async () => {
@@ -751,7 +767,10 @@ class MockAztecNode implements AztecNode {
   public lastReferenceBlock: BlockParameter | undefined;
   public lastFindLeavesIndexesBlock: BlockParameter | undefined;
 
-  constructor(private artifact: ContractArtifact) {}
+  constructor(
+    private artifact: ContractArtifact,
+    private relayPrices: SuggestedRelayPrices,
+  ) {}
 
   getWorldStateSyncStatus(): Promise<WorldStateSyncStatus> {
     return Promise.resolve({
@@ -937,6 +956,9 @@ class MockAztecNode implements AztecNode {
   }
   getMaxPriorityFees(): Promise<GasFees> {
     return Promise.resolve(GasFees.empty());
+  }
+  getSuggestedRelayPrices(): Promise<SuggestedRelayPrices> {
+    return Promise.resolve(this.relayPrices);
   }
   getBlockNumber(_tip?: L2BlockTag): Promise<BlockNumber> {
     return Promise.resolve(BlockNumber(1));

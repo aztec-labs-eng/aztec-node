@@ -109,6 +109,7 @@ import {
 } from './checkpoint_response.js';
 import { type GetTxByHashOptions, GetTxByHashOptionsSchema } from './get_tx_by_hash_options.js';
 import { type PeerInfo, PeerInfoSchema, type ProposalsForSlot, ProposalsForSlotSchema } from './p2p.js';
+import { type SuggestedRelayPrices, SuggestedRelayPricesSchema } from './relay_prices.js';
 import { type WorldStateSyncStatus, WorldStateSyncStatusSchema } from './world_state.js';
 
 export type { GetTxByHashOptions } from './get_tx_by_hash_options.js';
@@ -410,6 +411,14 @@ export interface AztecNode {
    * @returns The current max priority fees.
    */
   getMaxPriorityFees(): Promise<GasFees>;
+
+  /**
+   * Returns what the price of a relay request depends on, for apps that pay relayers for L1 calls: the gas prices of L1
+   * and the price of AZTEC. The node does not need a relayer for it, and tells nothing about the settings of the one that
+   * it may have. It reads L1 at most once per L1 slot, and `readAt` tells when.
+   * @throws If the L1 RPC of the node does not answer.
+   */
+  getSuggestedRelayPrices(): Promise<SuggestedRelayPrices>;
 
   /**
    * Method to fetch the version of the package.
@@ -758,6 +767,8 @@ export const AztecNodeApiSchema: ApiSchemaFor<AztecNode> = {
   }),
 
   getMaxPriorityFees: z.function({ input: z.tuple([]), output: GasFees.schema }),
+
+  getSuggestedRelayPrices: z.function({ input: z.tuple([]), output: SuggestedRelayPricesSchema }),
 
   getNodeVersion: z.function({ input: z.tuple([]), output: z.string() }),
 

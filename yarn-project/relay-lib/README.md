@@ -118,6 +118,8 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 
 **The relay tip has to pay for the settlement too**, since the gas payment only pays for the execution. Relayers of this repo only execute a request if what it earns them also covers `MARGINAL_SETTLEMENT_GAS`, 230,000 gas to settle it, at the low L1 gas price that they wait for.
 
+**Any Aztec node tells the prices that this depends on**, with `getSuggestedRelayPrices()`: the base fee and the priority fee of L1, the low base fee that relayers wait for, and the price of AZTEC, with the L1 block and the time that they are of. It needs no relayer. The low base fee is `null` if the node cannot tell it. The protocol fee is not there, since it depends on the vault and the deadline.
+
 `computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 
 ## Getting the money back

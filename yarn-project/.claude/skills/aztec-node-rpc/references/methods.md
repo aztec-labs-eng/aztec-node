@@ -36,6 +36,7 @@ parameter and return types.
 
 **Fees / validators**
 - `getCurrentMinFees`, `getPredictedMinFees`, `getMaxPriorityFees`
+- `getSuggestedRelayPrices` (L1 gas prices and ETH per AZTEC, for the price of relay requests)
 - `getValidatorsStats`, `getValidatorStats`
 
 ## `p2p_*` — p2p API (port 8080, no auth)

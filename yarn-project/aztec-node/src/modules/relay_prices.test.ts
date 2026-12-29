@@ -1,0 +1,106 @@
+import { createLogger } from '@aztec-labs/foundation/log';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+
+import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_prices.js';
+
+const GWEI = 10n ** 9n;
+const SLOT_MS = 12_000;
+
+describe('RelayPricesProvider', () => {
+  let dateProvider: ManualDateProvider;
+  let block: { number: bigint; hash: `0x${string}`; timestamp: bigint; baseFeePerGas: bigint | null };
+  /** The price of AZTEC on each block. */
+  let rates: Record<string, bigint>;
+  let blockReads: number;
+  let getLowBaseFee: () => Promise<bigint>;
+  /** Runs before each read of the block. */
+  let onRead: () => Promise<void>;
+  let provider: RelayPricesProvider;
+
+  beforeEach(() => {
+    dateProvider = new ManualDateProvider(1_000_000_500);
+    block = { number: 7n, hash: '0x07', timestamp: 999_990n, baseFeePerGas: 5n * GWEI };
+    rates = { '0x07': 10n ** 9n, '0x08': 2n * 10n ** 9n };
+    blockReads = 0;
+    getLowBaseFee = () => Promise.resolve(2n * GWEI);
+    onRead = () => Promise.resolve();
+    const client = {
+      getBlock: async () => {
+        blockReads++;
+        const found = block;
+        await onRead();
+        return found;
+      },
+      estimateMaxPriorityFeePerGas: () => Promise.resolve(GWEI),
+    } as unknown as RelayPricesProviderDeps['client'];
+    provider = new RelayPricesProvider({
+      client,
+      rollup: { getEthPerFeeAsset: options => Promise.resolve(rates[options!.blockHash!]) },
+      baseFees: { getLowBaseFee: () => getLowBaseFee() },
+      minIntervalMs: SLOT_MS,
+      dateProvider,
+      log: createLogger('node:test:relay-prices'),
+    });
+  });
+
+  it('returns the prices of the last L1 block, and when it read them', async () => {
+    await expect(provider.getPrices()).resolves.toEqual({
+      l1Block: { number: 7n, hash: '0x07', timestamp: 999_990n },
+      readAt: 1_000_000n,
+      baseFee: 5n * GWEI,
+      priorityFee: GWEI,
+      historicalBaseFee: 2n * GWEI,
+      ethPerFeeAsset: 10n ** 9n,
+    });
+  });
+
+  it('reads L1 once per slot, however many ask', async () => {
+    const first = await Promise.all([provider.getPrices(), provider.getPrices()]);
+    block = { ...block, number: 8n, hash: '0x08', baseFeePerGas: 6n * GWEI };
+    dateProvider.advanceTimeMs(SLOT_MS - 1);
+    const later = await provider.getPrices();
+    expect([...first, later].map(({ l1Block }) => l1Block.number)).toEqual([7n, 7n, 7n]);
+    expect(later.readAt).toBe(1_000_000n);
+    expect(blockReads).toBe(1);
+
+    dateProvider.advanceTimeMs(1);
+    await expect(provider.getPrices()).resolves.toMatchObject({
+      l1Block: { number: 8n },
+      readAt: 1_000_012n,
+      baseFee: 6n * GWEI,
+      ethPerFeeAsset: 2n * 10n ** 9n,
+    });
+    expect(blockReads).toBe(2);
+  });
+
+  it('starts no other read while a slow one runs', async () => {
+    const { promise, resolve } = promiseWithResolvers<void>();
+    onRead = () => promise;
+    const first = provider.getPrices();
+    dateProvider.advanceTimeMs(3 * SLOT_MS);
+    const second = provider.getPrices();
+    resolve();
+    await Promise.all([first, second]);
+    expect(blockReads).toBe(1);
+  });
+
+  it('returns the rest if the history is not available', async () => {
+    getLowBaseFee = () => Promise.reject(new Error('the method does not exist'));
+    await expect(provider.getPrices()).resolves.toMatchObject({ baseFee: 5n * GWEI, historicalBaseFee: null });
+  });
+
+  it('shares a failure too, without the URL of the RPC, and reads again in the next slot', async () => {
+    onRead = () => Promise.reject(new Error('Could not reach https://rpc.example/secret-key'));
+    for (let i = 0; i < 3; i++) {
+      const error = await provider.getPrices().catch(err => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(`${error} ${error.cause}`).not.toContain('secret-key');
+    }
+    expect(blockReads).toBe(1);
+
+    onRead = () => Promise.resolve();
+    dateProvider.advanceTimeMs(SLOT_MS);
+    await expect(provider.getPrices()).resolves.toMatchObject({ baseFee: 5n * GWEI });
+  });
+});

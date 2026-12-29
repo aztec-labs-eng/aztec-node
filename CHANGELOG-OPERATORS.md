@@ -32,6 +32,15 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### The new `aztec_getSuggestedRelayPrices` tells apps what the price of a relay request depends on
+
+It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the priority fee that the L1 RPC suggests, the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup. It says nothing about the settings of a relayer.
+
+- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with three requests, however many ask.
+- The percentile takes up to seven `eth_feeHistory` requests of 1,024 blocks, about every 3 minutes while somebody asks. A relayer in the same node uses the same ones. If the L1 RPC does not have that history, the method returns the rest, with `null` for it.
+
+**Migration**: none.
+
 ### `fundingAccount` works with several keystore files, and also tops up the accounts of a relayer
 
 **A `fundingAccount` in a `KEY_STORE_DIRECTORY` with several files was ignored, and now works.** So if `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, such a node starts to spend from that account. If two files have different funding accounts, the node does not start, and the error names both files.
