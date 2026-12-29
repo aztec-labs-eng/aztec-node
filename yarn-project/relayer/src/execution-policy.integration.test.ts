@@ -6,6 +6,7 @@ import { type ExecutionPayload, RelayFlag, RelayPayloadType } from '@aztec-labs/
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 
+import { AllowedApps } from './allowed-apps.js';
 import { FakeAppServer } from './test/fake_app_server.js';
 import type { TestOperator } from './test/operator.js';
 import { TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
@@ -59,6 +60,24 @@ describeWithAnvil('operators that only execute some kinds of requests', () => {
       alice.setRules({});
       await alice.restart();
       await network.mineUntil(() => network.isExecuted(ignored), 'the execution');
+    });
+
+    it('still prove part of an epoch for their latency tips', async () => {
+      const jobs = new TestProverJobs(network.chain);
+      const { baseFeePerGas } = await network.l1.publicClient.getBlock();
+      jobs.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: true };
+      const proverId = network.addParty('prover');
+      const config = { proverId, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL };
+      const alice = await network.addOperator('alice', {
+        rules: noVanilla,
+        provingJobs: jobs,
+        partialProofs: { prover: jobs, config },
+      });
+      await network.addRequest('execution', { latencyTip: 10_000n * AZTEC });
+      await network.checkpoint();
+      await network.act();
+      expect(jobs.requests).toHaveLength(1);
+      await expect(alice.getSent()).resolves.toEqual([]);
     });
 
     it('settle one that was executed before, without executing it again', async () => {
