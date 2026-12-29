@@ -137,8 +137,8 @@ export type L1SignedTransaction = {
 /** Is told of the transactions that L1TxUtils signs, for example to know later what each one cost. */
 export interface IL1TxObserver {
   /**
-   * Called before a transaction is sent, which waits for it, but only for a short time. The transaction is sent whatever
-   * this does, so the observer has to accept that it may not know of all of them.
+   * Called before a transaction is sent, and does not hold it back, so whatever takes time has to go on later. If it
+   * throws, the transaction is sent anyway.
    */
-  onSigned(tx: L1SignedTransaction): Promise<void>;
+  onSigned(tx: L1SignedTransaction): void;
 }

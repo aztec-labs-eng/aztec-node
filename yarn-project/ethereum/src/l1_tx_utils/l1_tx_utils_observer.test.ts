@@ -1,7 +1,7 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
-import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type Hex, keccak256 } from 'viem';
 import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -32,7 +32,7 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
   let cheatCodes: EthCheatCodes;
   /** What the observer was told, with how many transactions had been sent by then. */
   let observed: (L1SignedTransaction & { sentBefore: number })[];
-  let onSigned: () => Promise<void>;
+  let onSigned: () => void;
   let utils: L1TxUtils;
 
   beforeEach(async () => {
@@ -45,7 +45,7 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
     await cheatCodes.setAutomine(false);
     await cheatCodes.mine();
     observed = [];
-    onSigned = () => Promise.resolve();
+    onSigned = () => {};
     utils = makeUtils();
   });
 
@@ -64,7 +64,7 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
         observer: {
           onSigned: tx => {
             observed.push({ ...tx, sentBefore: getSentHashes().length });
-            return onSigned();
+            onSigned();
           },
         },
       },
@@ -122,20 +122,11 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
     expect(observed).toMatchObject([{ hash, nonce: 7, isPrivate: true, purpose: 'something' }]);
   });
 
-  it.each([
-    ['fails', () => Promise.reject(new Error('The disk is full'))],
-    [
-      'throws',
-      () => {
-        throw new Error('The disk is full');
-      },
-    ],
-    ['never answers', () => new Promise<void>(() => {})],
-  ])('sends the transaction in a short time if the observer %s', async (_, answer) => {
-    onSigned = answer;
-    const timer = new Timer();
+  it('sends the transaction if the observer fails', async () => {
+    onSigned = () => {
+      throw new Error('The disk is full');
+    };
     const { txHash } = await utils.sendTransaction(request);
     expect(getSentHashes()).toEqual([txHash]);
-    expect(timer.ms()).toBeLessThan(5_000);
   });
 });

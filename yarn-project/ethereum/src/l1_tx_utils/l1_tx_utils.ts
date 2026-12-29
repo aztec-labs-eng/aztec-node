@@ -9,7 +9,7 @@ import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foun
 import { Semaphore } from '@aztec-labs/foundation/queue';
 import { NoRetryError, makeBackoff, retry, retryUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { DateProvider, executeTimeout } from '@aztec-labs/foundation/timer';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import pickBy from 'lodash.pickby';
 import {
@@ -30,14 +30,7 @@ import type { ViemClient } from '../types.js';
 import { formatViemError, redactFromError } from '../utils.js';
 import { type L1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
 import { INSUFFICIENT_FUNDS_BACKOFF_MS, MAX_L1_TX_LIMIT } from './constants.js';
-import type {
-  IL1TxGuard,
-  IL1TxMetrics,
-  IL1TxObserver,
-  IL1TxStore,
-  L1Broadcast,
-  L1SignedTransaction,
-} from './interfaces.js';
+import type { IL1TxGuard, IL1TxMetrics, IL1TxObserver, IL1TxStore, L1Broadcast } from './interfaces.js';
 import { type L1SimulationResult, ReadOnlyL1TxUtils, isInsufficientFundsRpcError } from './readonly_l1_tx_utils.js';
 import { Delayer, createDelayer, wrapClientWithDelayer } from './tx_delayer.js';
 import {
@@ -62,9 +55,6 @@ import {
 import { summarizeTransactionReceipt } from './utils.js';
 
 const MAX_L1_TX_STATES = 32;
-
-/** How long a transaction waits for the observer before it is sent anyway. */
-const OBSERVER_TIMEOUT_MS = 1000;
 
 /** Delays in seconds before each retry of a raw tx send that failed without a definitive answer from the L1 node. */
 const SEND_RETRY_BACKOFF_S = [0.15, 0.3, 0.6];
@@ -399,30 +389,24 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       ...pick(request, 'to', 'data', 'value'),
       ...pick(opts, 'nonce', 'maxFeePerGas', 'maxPriorityFeePerGas'),
     });
-    await this.notifyObserver(serializedTransaction, opts.nonce, { isPrivate: true, purpose: opts.purpose });
+    this.notifyObserver(serializedTransaction, opts.nonce, { isPrivate: true, purpose: opts.purpose });
     return { hash: computeSignedTransactionHash(serializedTransaction), serializedTransaction };
   }
 
-  /** Tells the observer, if any, of a signed transaction. Never throws, and does not wait for long. */
-  private async notifyObserver(
+  /** Tells the observer, if any, of a signed transaction. Never throws. */
+  private notifyObserver(
     serializedTransaction: Hex,
     nonce: number,
     details: { isPrivate: boolean } & ({ purpose: string | undefined } | { replaces: Hex }),
-  ): Promise<void> {
-    const { observer } = this;
-    if (!observer) {
+  ): void {
+    if (!this.observer) {
       return;
     }
     const hash = computeSignedTransactionHash(serializedTransaction);
-    const tx: L1SignedTransaction = { sender: this.getSenderAddress(), nonce, hash, ...details };
     try {
-      await executeTimeout(() => observer.onSigned(tx), OBSERVER_TIMEOUT_MS, 'the observer of L1 transactions');
+      this.observer.onSigned({ sender: this.getSenderAddress(), nonce, hash, ...details });
     } catch (err) {
-      this.logger.warn(`The observer of L1 transactions did not save ${hash} in time, sending it anyway`, {
-        hash,
-        nonce,
-        err,
-      });
+      this.logger.warn(`The observer of L1 transactions failed for ${hash}, sending it anyway`, { hash, nonce, err });
     }
   }
 
@@ -611,7 +595,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         const signedRequest = await this.prepareSignedTransaction(txData);
         const timeoutMs = this.getRemainingTimeMs(gasConfig, now, now);
         await this.awaitGuard(signedRequest, txData, nonce, { kind: 'initial', timeoutMs });
-        await this.notifyObserver(signedRequest, nonce, { isPrivate: false, purpose });
+        this.notifyObserver(signedRequest, nonce, { isPrivate: false, purpose });
         try {
           txHash = await this.sendSignedTransaction(signedRequest, nonce);
         } catch (err) {
@@ -1012,7 +996,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
               : this.getRemainingTimeMs(gasConfig, state.sentAtL1Ts, new Date(l1Timestamp)),
           });
           guardedHashes.push(...compactArray([guardedHash]));
-          await this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: currentTxHash });
+          this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: currentTxHash });
           const newHash = await this.sendSignedTransaction(signedRequest, nonce);
           state.feesPerGas = newFeesPerGas;
           state.feesPerGasHistory?.push(newFeesPerGas);
@@ -1319,7 +1303,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       replaces: state.txHashes.at(-1)!,
       timeoutMs: merge(this.config, state.txConfigOverrides).txCancellationFinalTimeoutMs,
     });
-    await this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: state.txHashes.at(-1)! });
+    this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: state.txHashes.at(-1)! });
     const cancelTxHash = await this.sendSignedTransaction(signedRequest, nonce);
 
     state.feesPerGas = cancelFeesPerGas;
