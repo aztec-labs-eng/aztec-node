@@ -1,4 +1,6 @@
 import type { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { LruMap, compactArray } from '@aztec-labs/foundation/collection';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type OutboxWitness, RelayFlag, hasFlag, toOutboxWitness } from '@aztec-labs/relay-lib';
 import type { L2Block } from '@aztec-labs/stdlib/block';
 import { computeL2ToL1MembershipWitnessFromCheckpoint } from '@aztec-labs/stdlib/messaging';
@@ -10,15 +12,18 @@ import type { CanonicalL1State } from './l1-state.js';
 import { type LocatedMessage, type LocationSource, type MessageLocation, MessageLocator } from './message-locator.js';
 import { type MessageWitnessFinder, getPaymentMessage } from './message-witnesses.js';
 import type { ProvableCheckpoint } from './provable-checkpoints.js';
-import { RelayRejectedError } from './rejection.js';
+import { RelayRejectedError, toRelayResult } from './rejection.js';
 import type { RelayCandidate } from './request.js';
 
 /** The part of the L2 chain of the node that has what a proof will cover. */
 export type ProjectionSource = LocationSource & {
   getBlockData(query: { number: BlockNumber }): Promise<{ checkpointNumber: CheckpointNumber } | undefined>;
   getCheckpointsData(query: { epoch: EpochNumber }): Promise<ProvableCheckpoint[]>;
-  getBlocks(query: { from: BlockNumber; limit: number }): Promise<Pick<L2Block, 'body'>[]>;
+  getBlocks(query: { from: BlockNumber; limit: number }): Promise<Pick<L2Block, 'body' | 'archive'>[]>;
 };
+
+/** Checkpoints to keep the messages of. */
+const MAX_LOADED_CHECKPOINTS = 8;
 
 /**
  * Witnesses of the messages of a request, some of them for the root that L1 will have if a proof lands. They are a guess,
@@ -40,10 +45,13 @@ export type ProjectedWitnesses = {
 
 /**
  * Computes the witnesses that requests will have once a proof lands, with the root of exactly the checkpoints that the
- * proof covers. Keeps nothing, and nobody else can get them from here.
+ * proof covers. Keeps no witness, and nobody else can get them from here. Only keeps the messages of some checkpoints, since
+ * the node takes long to load one with many transactions.
  */
 export class ProjectedWitnessFinder {
   private readonly locator: MessageLocator;
+  /** Messages of each transaction of each block of a checkpoint, by the root of its archive, which commits to them. */
+  private readonly messages = new LruMap<string, Promise<Fr[][][]>>(MAX_LOADED_CHECKPOINTS);
 
   /**
    * @param canonical - Finds the witnesses of the messages that are already proven.
@@ -80,6 +88,28 @@ export class ProjectedWitnessFinder {
     state: Pick<CanonicalL1State, 'getOutboxRoot'>,
   ): Promise<ProjectedWitnesses> {
     return this.findAll(candidate, [proof], state, hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN));
+  }
+
+  /**
+   * Loads the checkpoints of some proofs that have some blocks, for the next witnesses. At most as many as this keeps,
+   * those of the first proofs and blocks first. Skips the proofs whose checkpoints are not the ones of the node.
+   */
+  public async load(proofs: ExpectedProof[], blocks: BlockNumber[], signal: AbortSignal): Promise<void> {
+    const wanted = new Map<string, ProvableCheckpoint>();
+    for (const proof of proofs) {
+      const covered = await toRelayResult(() => this.getCoveredCheckpoints(proof));
+      if (covered.status === 'ok') {
+        compactArray(blocks.map(block => findCheckpoint(covered.value, block))).forEach(checkpoint =>
+          wanted.set(checkpoint.archive.root.toString(), checkpoint),
+        );
+      }
+    }
+    for (const checkpoint of [...wanted.values()].slice(0, MAX_LOADED_CHECKPOINTS)) {
+      if (signal.aborted) {
+        return;
+      }
+      await this.getMessages(checkpoint);
+    }
   }
 
   private async findAll(
@@ -160,21 +190,15 @@ export class ProjectedWitnessFinder {
     { epoch }: ExpectedProof,
     covered: ProvableCheckpoint[],
   ): Promise<OutboxWitness> {
-    const checkpointIndex = covered.findIndex(
-      ({ startBlock, blockCount }) => startBlock <= tx.l2BlockNumber && tx.l2BlockNumber < startBlock + blockCount,
-    );
-    const checkpoint: ProvableCheckpoint | undefined = covered[checkpointIndex];
-    const blocks = checkpoint
-      ? await this.source.getBlocks({ from: checkpoint.startBlock, limit: checkpoint.blockCount })
-      : [];
-    if (!checkpoint || blocks.length !== checkpoint.blockCount) {
+    const checkpoint = findCheckpoint(covered, tx.l2BlockNumber);
+    if (!checkpoint) {
       throw new RelayRejectedError('stale', 'new-state', `Transaction ${txHash} is no longer in the same checkpoint`);
     }
     const { root, leafIndex, siblingPath } = this.computeWitness(
-      blocks.map(({ body }) => body.txEffects.map(({ l2ToL1Msgs }) => l2ToL1Msgs)),
+      await this.getMessages(checkpoint),
       covered.map(({ checkpointOutHash }) => checkpointOutHash),
       hash,
-      checkpointIndex,
+      covered.indexOf(checkpoint),
       tx.l2BlockNumber - checkpoint.startBlock,
       tx.txIndexInBlock,
       index,
@@ -191,6 +215,35 @@ export class ProjectedWitnessFinder {
     return toOutboxWitness({ epochNumber: epoch, numCheckpointsInEpoch: covered.length, root, leafIndex, siblingPath });
   }
 
+  /** Returns the messages of a checkpoint. Several callers share the same read, and one that fails is not kept. */
+  private getMessages(checkpoint: ProvableCheckpoint): Promise<Fr[][][]> {
+    const key = checkpoint.archive.root.toString();
+    const loaded = this.messages.get(key);
+    if (loaded) {
+      return loaded;
+    }
+    const loading = this.loadMessages(checkpoint).catch(err => {
+      this.messages.delete(key);
+      throw err;
+    });
+    this.messages.set(key, loading);
+    return loading;
+  }
+
+  private async loadMessages({
+    startBlock,
+    blockCount,
+    archive,
+    checkpointNumber,
+  }: ProvableCheckpoint): Promise<Fr[][][]> {
+    const blocks = await this.source.getBlocks({ from: startBlock, limit: blockCount });
+    // The chain can change between two reads, and what is kept has to be of this checkpoint.
+    if (blocks.length !== blockCount || !blocks.at(-1)?.archive.root.equals(archive.root)) {
+      throw new RelayRejectedError('stale', 'new-state', `Checkpoint ${checkpointNumber} is no longer the same`);
+    }
+    return blocks.map(({ body }) => body.txEffects.map(({ l2ToL1Msgs }) => l2ToL1Msgs));
+  }
+
   private computeWitness(...params: Parameters<typeof computeL2ToL1MembershipWitnessFromCheckpoint>) {
     try {
       return computeL2ToL1MembershipWitnessFromCheckpoint(...params);
@@ -199,4 +252,8 @@ export class ProjectedWitnessFinder {
       throw new RelayRejectedError('stale', 'new-state', `Could not find a message again: ${describeError(err)}`);
     }
   }
+}
+
+function findCheckpoint(checkpoints: ProvableCheckpoint[], block: BlockNumber): ProvableCheckpoint | undefined {
+  return checkpoints.find(({ startBlock, blockCount }) => startBlock <= block && block < startBlock + blockCount);
 }

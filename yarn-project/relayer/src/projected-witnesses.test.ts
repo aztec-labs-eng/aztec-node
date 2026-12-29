@@ -166,6 +166,46 @@ describe('ProjectedWitnessFinder', () => {
     expect(await reject(candidate)).toBe('stale');
   });
 
+  it('load the blocks of a checkpoint once for all its messages and requests', async () => {
+    const [first, second] = [randomMessage(), randomMessage()];
+    const candidate = addRequest([{ hash: first }, { hash: second }], [first, second]);
+    chain.addTx([]);
+    jobs.prove(2);
+    await Promise.all([project(candidate), project(candidate)]);
+    jobs.prove(1);
+    await project(candidate);
+    expect(chain.loadedBlockCount).toBe(1);
+  });
+
+  it('load a checkpoint again if a reorg replaces it, or if it could not be read', async () => {
+    const candidate = addOwnMessage();
+    jobs.prove(1);
+    const getBlocks = chain.getBlocks.bind(chain);
+    chain.getBlocks = () => Promise.reject(new Error('The store is closed'));
+    await expect(project(candidate)).rejects.toThrow('The store is closed');
+    chain.getBlocks = getBlocks;
+    await project(candidate);
+    const other = randomMessage();
+    chain.prune(0);
+    const replaced = addRequest([{ hash: other }], [other]);
+    jobs.prove(1);
+    const { witnesses } = await projected.find(replaced, expected.getProofs().slice(-1), state);
+    land(1);
+    expect((await canonical.find(replaced, state)).witnesses).toEqual(witnesses);
+    expect(chain.loadedBlockCount).toBe(2);
+  });
+
+  it('are not there if the chain changes while the blocks are read', async () => {
+    const candidate = addOwnMessage();
+    jobs.prove(1);
+    const getBlocks = chain.getBlocks.bind(chain);
+    chain.getBlocks = query => {
+      chain.reincludeTx(candidate.request.txHash);
+      return getBlocks(query);
+    };
+    expect(await reject(candidate)).toBe('stale');
+  });
+
   it('are not there once a reorg changes what the proof covers', async () => {
     const candidate = addOwnMessage();
     const { data } = chain.addTx([randomMessage()]);

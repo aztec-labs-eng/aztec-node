@@ -56,6 +56,8 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   public hasProposedCheckpoint = false;
   /** Number of witnesses that were built, each of which costs the node a lot of work. */
   public witnessCount = 0;
+  /** Number of blocks that were read with their transactions, which also takes long. */
+  public loadedBlockCount = 0;
   private readonly txs: IndexedTxEffect[] = [];
 
   constructor(
@@ -286,7 +288,13 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
 
   public getBlocks({ from, limit }: { from: BlockNumber; limit: number }) {
     const txs = this.txs.slice(from - 1, from - 1 + limit);
-    return Promise.resolve(txs.map(({ data }) => ({ body: new Body([data]) })));
+    this.loadedBlockCount += txs.length;
+    return Promise.resolve(
+      txs.map(({ data, l2BlockNumber }) => ({
+        body: new Body([data]),
+        archive: new AppendOnlyTreeSnapshot(this.getArchiveRoot(l2BlockNumber), TreeLeafIndex(l2BlockNumber)),
+      })),
+    );
   }
 
   public getL1Constants(): Promise<L1RollupConstants> {
