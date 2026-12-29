@@ -193,6 +193,7 @@ describe('settings of createAztecNodeService for each combination of roles', () 
   const validatorConfig: Partial<AztecNodeConfig> = {
     disableValidator: false,
     validatorPrivateKeys: new SecretValue([randomKey()]),
+    sequencerPublisherPrivateKeys: [new SecretValue(randomKey())],
   };
   const proverConfig: Partial<AztecNodeConfig> = {
     enableProverNode: true,
