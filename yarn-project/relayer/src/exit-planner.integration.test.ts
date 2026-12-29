@@ -4,6 +4,7 @@ import {
   MAX_EXIT_DATA_BYTES,
   type PlannedBundle,
   type PlannedProof,
+  type PlannedProposal,
   type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
 import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
@@ -552,6 +553,133 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     await network.actUntil(async () => (await plan()).length > 0, 'the arguments');
     expect(network.servers[appHost].requests).toHaveLength(1);
     expect(operator.getAttempts().filter(isFor(added))).toHaveLength(1);
+  });
+
+  describe('with the proposal of the last checkpoint of the proof in front', () => {
+    const proposer = EthAddress.random();
+    let target: EthAddress;
+    let proposal: PlannedProposal;
+
+    beforeEach(async () => {
+      target = EthAddress.random();
+      // Works for anyone once the proposer has called it in a transaction with a blob.
+      const code = `0x3373${proposer.toString().slice(2)}146022575f546028575f5ffd5b5f495f55005b00` as const;
+      await network.l1.cheatCodes.etch(target, code);
+      proposal = {
+        sender: proposer,
+        to: target.toString(),
+        data: '0x',
+        gasLimit: 1_000_000n,
+        blobVersionedHashes: [`0x01${'ab'.repeat(31)}`],
+      };
+    });
+
+    const useTiming = async (timing: 'l2-block' | 'l1-checkpoint', options: Partial<TestOperatorOptions> = {}) => {
+      await operator.stop();
+      const all = { provingJobs: jobs, provesNextCheckpoint: true, accountCount: 3, timing, ...options };
+      operator = await network.addOperator('bob', all);
+    };
+
+    /** Adds some requests in a checkpoint that L1 does not have, whose calls only work after its proposal. */
+    const addProposed = async (count: number, flags: number = RelayFlag.REQUIRE_PROVEN) => {
+      const { chain } = network;
+      const requests = times(count, i =>
+        network.makeRequest('execution', { relayTip: BigInt(3000 - i) * AZTEC }, { flags, target }),
+      );
+      chain.checkpointedBlock = chain.length;
+      const added = await network.addBlock(requests);
+      chain.hasProposedCheckpoint = true;
+      await network.act();
+      return added;
+    };
+
+    const planAfterProposal = async (overrides: Partial<PlannedProposal> = {}) =>
+      plan(makeProof(), { ...(await getBundle()), proposal: { ...proposal, ...overrides } });
+
+    const landProposal = async () => {
+      const { chain, blockSource, l1 } = network;
+      chain.checkpointedBlock = undefined;
+      chain.hasProposedCheckpoint = false;
+      blockSource.setCheckpointedBlockNumber(chain.length);
+      await l1.cheatCodes.store(target, 0n, 1n);
+    };
+
+    it.each(['l2-block', 'l1-checkpoint'] as const)(
+      'works in the block of both, also for requests of that checkpoint (with the timing %s)',
+      async timing => {
+        await useTiming(timing);
+        const requests = await addProposed(2);
+        // Without the proposal, its calls do not work.
+        await expect(plan()).resolves.toEqual([]);
+        const before = operator.getSimulations().length;
+        const exits = await planAfterProposal();
+        expect(exits).toHaveLength(2);
+        const [first, ...others] = operator.getSimulations().slice(before);
+        expect(others).toEqual([]);
+        expect(first).toHaveLength(4);
+        expect(first[0].from.toLowerCase()).toEqual(proposer.toString());
+        await expect(operator.getSent()).resolves.toEqual([]);
+
+        await landProposal();
+        const receipts = await mineWithProof(exits);
+        expect(receipts.map(({ status }) => status)).toEqual(['success', 'success']);
+        await network.mine(6);
+        for (const request of requests) {
+          await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+        }
+        await expect(operator.getActions()).resolves.not.toContain('execute');
+      },
+    );
+
+    it.each([[], [0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]].map(mined => ({ mined })))(
+      'executes each request once if the block only has the exits $mined of three',
+      async ({ mined }: { mined: number[] }) => {
+        await useTiming('l1-checkpoint', { maxInFlightWei: 10n ** 18n });
+        const requests = await addProposed(3);
+        const exits = await planAfterProposal();
+        expect(exits).toHaveLength(3);
+        await landProposal();
+        const receipts = await mineWithProof(exits.filter((_, i) => mined.includes(i)));
+        expect(receipts.map(({ status }) => status)).toEqual(mined.map(() => 'success'));
+        await network.mine(6);
+        for (const request of requests) {
+          await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+        }
+        expect(operator.getInFlight().committed).toEqual(0n);
+      },
+    );
+
+    it('waits for the proof as any other if L1 only gets the proposal', async () => {
+      await useTiming('l1-checkpoint');
+      const [request] = await addProposed(1);
+      await expect(planAfterProposal()).resolves.toHaveLength(1);
+      await landProposal();
+      await network.checkpoint();
+      await network.mine(2);
+      await expect(operator.getActions()).resolves.not.toContain('execute');
+      await network.prove(network.addParty('prover'));
+      await network.mine(6);
+      await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    });
+
+    it('is not there if the proposal fails, or leaves no gas in a simulation', async () => {
+      const maxSimulationGas = 10n ** 7n;
+      await useTiming('l1-checkpoint', { maxSimulationGas });
+      await addProposed(1);
+      await expect(planAfterProposal({ gasLimit: 22_000n })).resolves.toEqual([]);
+      const before = operator.getSimulations().length;
+      await expect(planAfterProposal({ gasLimit: maxSimulationGas })).resolves.toEqual([]);
+      expect(operator.getSimulations()).toHaveLength(before);
+      expect(operator.getAttempts()).toEqual([]);
+      await expect(planAfterProposal()).resolves.toHaveLength(1);
+    });
+
+    it('is not there for a request that does not need the proof, which could be executed without its checkpoint', async () => {
+      await useTiming('l1-checkpoint');
+      await addProposed(1, 0);
+      await expect(planAfterProposal()).resolves.toEqual([]);
+      expect(operator.getAttempts()).toEqual([]);
+    });
   });
 
   describe('with a target that depends on its block', () => {

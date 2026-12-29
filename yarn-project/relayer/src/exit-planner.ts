@@ -53,7 +53,7 @@ export type RelayExitPlannerDeps = {
   inFlight: { wasFromMempool(id: Fr): boolean };
   sender: Pick<L1RelaySender, 'estimateProfit' | 'tryReserveForBundle'>;
   /** The L2 chain of the node. */
-  blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData'>;
+  blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData' | 'getProposedCheckpointData'>;
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
   /** Most gas that the transactions of a simulation can have together, with the proof. */
@@ -87,7 +87,8 @@ type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBu
 /**
  * Prepares the exits that go in the same block as the proof that they wait for. Only takes requests that the worker would
  * execute after that proof, with the same checks. Those that look best get an account each, and then one simulation runs the
- * proof and all of them in order, in the block of the bundle. What works and pays is signed.
+ * proof and all of them in order, in the block of the bundle. What works and pays is signed. If the bundle starts with the
+ * proposal of the last checkpoint of the proof, the simulation does too, and the requests of that checkpoint also count.
  *
  * An exit is simulated after the ones before it. If one of those is then left out, by this or by a builder, it can do
  * something else in the block. The planner accepts that instead of running every combination, as the contracts check
@@ -156,9 +157,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
 
   private async findExits(base: Omit<Plan, 'state'>): Promise<SignedBundleTransaction[]> {
     const { proof, bundle, signal } = base;
-    const items = await this.findItems(proof);
+    const items = await this.findItems(proof, bundle);
     const state = items.length > 0 ? await this.getStateForBundle(bundle) : undefined;
-    const maxGas = state && this.getGasForExits(proof, state);
+    const maxGas = state && this.getGasForExits(proof, bundle, state);
     if (!state || !maxGas) {
       return [];
     }
@@ -178,14 +179,20 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /** Returns the requests that wait for a proof, up to a limit, those with the highest tips. */
-  private async findItems(proof: PlannedProof): Promise<Readonly<WorkItem>[]> {
-    const lastCheckpoint = await this.deps.blockSource.getCheckpointData({ number: proof.toCheckpoint });
+  private async findItems(
+    { toCheckpoint: number }: PlannedProof,
+    { proposal }: PlannedBundle,
+  ): Promise<Readonly<WorkItem>[]> {
+    const { blockSource, worker } = this.deps;
+    const lastCheckpoint = proposal
+      ? await blockSource.getProposedCheckpointData({ number })
+      : await blockSource.getCheckpointData({ number });
     if (!lastCheckpoint) {
       return [];
     }
     const endBlock = lastCheckpoint.startBlock + lastCheckpoint.blockCount - 1;
-    return this.deps.worker
-      .getWaitingForProof()
+    return worker
+      .getWaitingForProof({ withNextCheckpoint: proposal !== undefined })
       .filter(({ id, blockNumber }) => blockNumber !== undefined && blockNumber <= endBlock && this.canTake(id))
       .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1))
       .slice(0, MAX_CANDIDATES);
@@ -202,18 +209,23 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return undefined;
   }
 
-  /** Returns how much gas the exits can have together, or undefined if there is none left after the proof. */
-  private getGasForExits(proof: PlannedProof, state: CanonicalL1State): bigint | undefined {
+  /** Returns how much gas the exits can have together, or undefined if there is none left after what goes before them. */
+  private getGasForExits(
+    proof: PlannedProof,
+    { proposal }: PlannedBundle,
+    state: CanonicalL1State,
+  ): bigint | undefined {
     const { maxSimulationGas, simulator } = this.deps;
-    const left = minBigint(maxSimulationGas, state.blockGasLimit) - proof.gasLimit - simulator.overheadGas;
+    const gasBefore = proof.gasLimit + (proposal?.gasLimit ?? 0n);
+    const left = minBigint(maxSimulationGas, state.blockGasLimit) - gasBefore - simulator.overheadGas;
     if (left > 0n) {
       return left;
     }
     if (!this.hasWarnedAboutGas) {
       this.hasWarnedAboutGas = true;
       this.log.warn(
-        `There are no exits in the block of a proof while its gas limit is ${proof.gasLimit}, since that leaves no gas for ` +
-          'them in a simulation. RELAYER_BUNDLE_SIMULATION_MAX_GAS sets the limit, up to that of an L1 block',
+        `There are no exits in the block of a proof while what goes before them has a gas limit of ${gasBefore}, since ` +
+          'that leaves no gas for them in a simulation. RELAYER_BUNDLE_SIMULATION_MAX_GAS sets the limit, up to that of an L1 block',
         { maxSimulationGas, blockGasLimit: state.blockGasLimit },
       );
     }
@@ -326,14 +338,19 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
 
   /** Runs the exits after the proof, and signs those that can go. They keep their order. */
   private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<SignedBundleTransaction[]> {
-    const { proof, signal, state } = plan;
+    const { proof, bundle, signal, state } = plan;
     const calls = exits.map(({ projected, slot: { account: sender, fees, assertWorthIt } }) => ({
       projected,
       sender,
       fees,
       assertWorthIt,
     }));
-    const simulated = await this.deps.simulator.simulateAfterProof(calls, toTransaction(proof), signal);
+    const simulated = await this.deps.simulator.simulateAfterProof(
+      calls,
+      toTransaction(proof),
+      signal,
+      bundle.proposal,
+    );
     if (simulated.status === 'rejected' && simulated.rejection.code === 'stale') {
       // Whoever asked for the exits needs others for the new block.
       this.log.verbose(`There are no exits for a proof: ${simulated.rejection.message}`, { block: state.block.number });

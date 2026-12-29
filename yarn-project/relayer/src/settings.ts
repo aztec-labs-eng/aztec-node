@@ -77,6 +77,8 @@ export type RelayerSettings = RelayerAccounts & {
   screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
   settlement: RelaySettlementConfig;
+  /** Whether the prover can offer a proof in the same block as the proposal of its last checkpoint. */
+  provesNextCheckpoint?: boolean;
   /** Unset if the relayer does not ask for proofs. */
   partialProofs?: PartialProofsConfig;
   /** Unset if the prover does not offer its proofs in bundles with exits. */
@@ -151,6 +153,7 @@ export function resolveRelayerSettings(
     screening,
     lookups,
     settlement,
+    provesNextCheckpoint: config.enableProverNode && config.proverNodeSameBlockPublish === 'on',
     partialProofs,
     proofBundles,
   };

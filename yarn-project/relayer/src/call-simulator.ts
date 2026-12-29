@@ -1,3 +1,4 @@
+import type { PlannedProposal } from '@aztec-labs/ethereum/private-bundles';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { Semaphore } from '@aztec-labs/foundation/queue';
 import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
@@ -121,12 +122,14 @@ export class RelayCallSimulator {
    * the ones before it, also after those that turn out not to be worth it. If the screener looks at calls by itself, it
    * cannot see that state, so this rejects them all. Never throws.
    * @param calls - All on the same state.
+   * @param proposal - A checkpoint proposal that goes before the proof, if the proof needs it.
    * @returns What became of each call, or a rejection if nothing is known of any of them, as when the proof would fail.
    */
   public simulateAfterProof(
     calls: CallAfterProof[],
     proof: RelayTransaction,
     signal?: AbortSignal,
+    proposal?: PlannedProposal,
   ): Promise<RelayResult<RelayResult<PreparedBundledCall>[]>> {
     return toRelayResult(async () => {
       if (this.screener && !this.tracesTransfers) {
@@ -134,7 +137,7 @@ export class RelayCallSimulator {
       }
       const txs = calls.map(({ projected: { call }, sender, fees }) => makeTransaction(call, sender, fees));
       const { state } = calls[0].projected.call;
-      const executions = await this.run(state, [proof, ...txs], ([proofResult, ...results]) => {
+      const read = ([proofResult, ...results]: SimulatedTransaction[]) => {
         if (proofResult.status === 'failure') {
           throw new RelayRejectedError('not-proven', 'new-state', 'The proof that goes before the calls would fail');
         }
@@ -143,7 +146,8 @@ export class RelayCallSimulator {
             toRelayResult(() => Promise.resolve(this.readExecution(calls[i].projected.call, result))),
           ),
         );
-      });
+      };
+      const executions = await this.run(state, [proof, ...txs], read, proposal);
       signal?.throwIfAborted();
       return await Promise.all(
         calls.map(({ projected, fees, assertWorthIt }, i) =>
@@ -210,10 +214,11 @@ export class RelayCallSimulator {
     state: CanonicalL1State,
     txs: RelayTransaction[],
     read: (results: SimulatedTransaction[]) => T | Promise<T>,
+    proposal?: PlannedProposal,
   ): Promise<T> {
     await this.slots.acquire();
     try {
-      return await read(await state.simulateInOrder(txs, { traceTransfers: this.tracesTransfers }));
+      return await read(await state.simulateInOrder(txs, { traceTransfers: this.tracesTransfers, proposal }));
     } finally {
       this.slots.release();
     }

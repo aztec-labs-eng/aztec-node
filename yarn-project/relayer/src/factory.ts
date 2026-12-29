@@ -61,6 +61,7 @@ import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
+import { ProvableCheckpoints } from './provable-checkpoints.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
@@ -227,6 +228,7 @@ export async function createRelayer(
   const contracts = { vault: vault.address, rollup: node.rollupAddress, outbox: node.outboxAddress };
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
+  const checkpoints = new ProvableCheckpoints(blockSource, settings.provesNextCheckpoint ?? false);
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const claims = new AccountClaims();
   const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
@@ -353,7 +355,7 @@ export async function createRelayer(
       dateProvider,
       log: log.createChild('worker'),
     });
-    const witnessFinder = new ProjectedWitnessFinder(blockSource, new MessageWitnessFinder(blockSource));
+    const witnessFinder = new ProjectedWitnessFinder(blockSource, new MessageWitnessFinder(blockSource), checkpoints);
     const earlyLookups =
       earlySource &&
       new EarlyLookups({
@@ -442,6 +444,7 @@ export async function createRelayer(
             baseFees,
           }),
           blockSource,
+          checkpoints,
           getL1State,
           config: settings.partialProofs,
           metrics: new PartialProofMetrics(telemetry),

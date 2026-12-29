@@ -184,11 +184,17 @@ export class WorkQueue {
     return [...this.items.values()].filter(item => isReady(item, view));
   }
 
-  /** Returns the requests in blocks that wait for a proof, which L1 can still take after it. */
-  public getWaitingForProof({ nowMs, provenBlock }: Pick<L2View, 'nowMs' | 'provenBlock'>): WorkItem[] {
+  /**
+   * Returns the requests in blocks that wait for a proof, which L1 can still take after it. With `lastBlock`, also those
+   * in later blocks that nobody has tried yet, which may need a proof or not.
+   */
+  public getWaitingForProof({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
+    const isWaiting = ({ wait, blockNumber }: WorkItem) =>
+      wait
+        ? wait.until === 'proof' && wait.blockNumber > provenBlock
+        : lastBlock !== undefined && blockNumber !== undefined && blockNumber > lastBlock;
     return [...this.items.values()].filter(
-      ({ wait, endsAt, pendingTx }) =>
-        !pendingTx && wait?.until === 'proof' && wait.blockNumber > provenBlock && nowMs <= Number(endsAt) * 1000,
+      item => !item.pendingTx && isWaiting(item) && nowMs <= Number(item.endsAt) * 1000,
     );
   }
 

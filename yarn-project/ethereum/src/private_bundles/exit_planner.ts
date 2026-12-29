@@ -29,12 +29,23 @@ export type BundleTarget = {
   parent: { number: bigint; hash: Hex };
 };
 
+/** The transaction with a checkpoint proposal that goes in front of a proof, without its blobs. Others signed it. */
+export type PlannedProposal = {
+  sender: EthAddress;
+  to: Hex;
+  data: Hex;
+  gasLimit: bigint;
+  blobVersionedHashes: Hex[];
+};
+
 /** The bundle that a proof is about to go in. */
 export type PlannedBundle = {
   id: string;
   /** The endpoints that will get it. */
   endpointIds: string[];
   target: BundleTarget;
+  /** What goes before the proof, if L1 does not have the last checkpoint of the proof yet. */
+  proposal?: PlannedProposal;
 };
 
 /**

@@ -234,14 +234,23 @@ export class RelayWorker implements RelayerComponent {
     );
   }
 
-  /** Returns the requests that will be tried once there is a proof on L1 that the relayer has not seen yet. */
-  public getWaitingForProof(): Readonly<WorkItem>[] {
+  /**
+   * Returns the requests that will be tried once there is a proof on L1 that the relayer has not seen yet.
+   * @param opts.withNextCheckpoint - Whether to add those that also wait for their checkpoint to be on L1. Some of them may
+   *   not need a proof.
+   */
+  public getWaitingForProof({ withNextCheckpoint = false } = {}): Readonly<WorkItem>[] {
     if (!this.l2) {
       return [];
     }
+    const { provenBlock, lastBlock } = this.l2;
     const histories = this.deps.reservations.getHistories();
     return this.queue
-      .getWaitingForProof({ nowMs: this.dateProvider.now(), provenBlock: this.l2.provenBlock })
+      .getWaitingForProof({
+        nowMs: this.dateProvider.now(),
+        provenBlock,
+        lastBlock: withNextCheckpoint ? lastBlock : undefined,
+      })
       .filter(item => this.hasRoomFor(item, histories));
   }
 

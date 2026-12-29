@@ -1,9 +1,7 @@
 import type { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { type OutboxWitness, RelayFlag, hasFlag, toOutboxWitness } from '@aztec-labs/relay-lib';
 import type { L2Block } from '@aztec-labs/stdlib/block';
-import type { CheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import { computeL2ToL1MembershipWitnessFromCheckpoint } from '@aztec-labs/stdlib/messaging';
-import type { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import type { IndexedTxEffect } from '@aztec-labs/stdlib/tx';
 
 import { describeError } from './errors.js';
@@ -11,20 +9,15 @@ import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { type LocatedMessage, type LocationSource, type MessageLocation, MessageLocator } from './message-locator.js';
 import { type MessageWitnessFinder, getPaymentMessage } from './message-witnesses.js';
+import type { ProvableCheckpoint } from './provable-checkpoints.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RelayCandidate } from './request.js';
-
-/** What this reads of a checkpoint that is on L1. */
-type ProvableCheckpoint = Pick<
-  CheckpointData,
-  'checkpointNumber' | 'archive' | 'checkpointOutHash' | 'startBlock' | 'blockCount'
-> & { header: Pick<CheckpointHeader, 'epochOutHash'> };
 
 /** The part of the L2 chain of the node that has what a proof will cover. */
 export type ProjectionSource = LocationSource & {
   getBlockData(query: { number: BlockNumber }): Promise<{ checkpointNumber: CheckpointNumber } | undefined>;
   getCheckpointsData(query: { epoch: EpochNumber }): Promise<ProvableCheckpoint[]>;
-  getBlocks(query: { from: BlockNumber; limit: number; onlyCheckpointed: true }): Promise<Pick<L2Block, 'body'>[]>;
+  getBlocks(query: { from: BlockNumber; limit: number }): Promise<Pick<L2Block, 'body'>[]>;
 };
 
 /**
@@ -52,10 +45,14 @@ export type ProjectedWitnesses = {
 export class ProjectedWitnessFinder {
   private readonly locator: MessageLocator;
 
-  /** @param canonical - Finds the witnesses of the messages that are already proven. */
+  /**
+   * @param canonical - Finds the witnesses of the messages that are already proven.
+   * @param checkpoints - The ones that a proof can cover. By default, those of the source.
+   */
   constructor(
     private readonly source: ProjectionSource,
     private readonly canonical: Pick<MessageWitnessFinder, 'findMessageWitness'>,
+    private readonly checkpoints: Pick<ProjectionSource, 'getCheckpointsData'> = source,
   ) {
     this.locator = new MessageLocator(source);
   }
@@ -139,11 +136,11 @@ export class ProjectedWitnessFinder {
     return block.checkpointNumber;
   }
 
-  /** Returns the checkpoints of a proof, once they are on L1 and if they are the ones that the node has. */
+  /** Returns the checkpoints of a proof, if they are the ones that the node has. */
   private async getCoveredCheckpoints(proof: ExpectedProof): Promise<ProvableCheckpoint[]> {
     const { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot } = proof;
     const count = toCheckpoint - fromCheckpoint + 1;
-    const covered = (await this.source.getCheckpointsData({ epoch })).slice(0, count);
+    const covered = (await this.checkpoints.getCheckpointsData({ epoch })).slice(0, count);
     const last = covered.at(-1);
     const isExact =
       covered.length === count &&
@@ -168,11 +165,7 @@ export class ProjectedWitnessFinder {
     );
     const checkpoint: ProvableCheckpoint | undefined = covered[checkpointIndex];
     const blocks = checkpoint
-      ? await this.source.getBlocks({
-          from: checkpoint.startBlock,
-          limit: checkpoint.blockCount,
-          onlyCheckpointed: true,
-        })
+      ? await this.source.getBlocks({ from: checkpoint.startBlock, limit: checkpoint.blockCount })
       : [];
     if (!checkpoint || blocks.length !== checkpoint.blockCount) {
       throw new RelayRejectedError('stale', 'new-state', `Transaction ${txHash} is no longer in the same checkpoint`);
@@ -186,7 +179,7 @@ export class ProjectedWitnessFinder {
       tx.txIndexInBlock,
       index,
     );
-    // The header is on L1, and the proof writes this same value to the Outbox.
+    // L1 has the header, or will have it before the proof, which writes this same value to the Outbox.
     const expected = covered[covered.length - 1].header.epochOutHash;
     if (!root.equals(expected)) {
       throw new RelayRejectedError(

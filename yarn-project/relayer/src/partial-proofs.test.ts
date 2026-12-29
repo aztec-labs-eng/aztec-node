@@ -12,6 +12,7 @@ import { AllowedApps } from './allowed-apps.js';
 import { PartialProofMetrics } from './metrics.js';
 import { PartialProofs, type PartialProofsL1State } from './partial-proofs.js';
 import { ProofPricer } from './proof-pricer.js';
+import { ProvableCheckpoints } from './provable-checkpoints.js';
 import type { RelayRequest } from './request.js';
 import { ANY_BASE_FEE } from './test/base_fees.js';
 import { TestL2Chain } from './test/l2_chain.js';
@@ -46,11 +47,18 @@ describe('PartialProofs', () => {
   let prover: TestProverJobs;
   let metrics: InMemoryMetrics;
   let partialProofs: PartialProofs;
-  let restart: (allowedApps: AllowedApps) => Promise<void>;
+  let restart: (allowedApps: AllowedApps, provesNextCheckpoint?: boolean) => Promise<void>;
   let firstOfNextEpoch: number;
   /** Whether the store has no room for more tips. */
   let isStoreFull: boolean;
-  let l1: { block: bigint; gasPrice: bigint; provers: EthAddress[]; isDown: boolean };
+  let l1: {
+    block: bigint;
+    gasPrice: bigint;
+    provers: EthAddress[];
+    isDown: boolean;
+    checkpoints?: number;
+    lastArchive?: Fr;
+  };
 
   beforeEach(async () => {
     dateProvider = new ManualDateProvider(START_S * 1000);
@@ -72,7 +80,7 @@ describe('PartialProofs', () => {
         return isStoreFull;
       },
     };
-    const create = (allowedApps: AllowedApps) =>
+    const create = (allowedApps: AllowedApps, provesNextCheckpoint: boolean) =>
       new PartialProofs({
         tracker: { requests },
         executionAuthorityIds: [0],
@@ -88,20 +96,26 @@ describe('PartialProofs', () => {
           },
           baseFees: ANY_BASE_FEE,
         }),
-        blockSource: {
-          getCheckpointsData: async ({ epoch }) =>
-            (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
-          getBlockData: query => chain.getBlockData(query),
-        },
+        blockSource: chain,
+        checkpoints: new ProvableCheckpoints(
+          {
+            getCheckpointsData: async ({ epoch }) =>
+              (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
+            getCheckpointNumber: () => chain.getCheckpointNumber(),
+            getProposedCheckpointData: query => chain.getProposedCheckpointData(query),
+            getL1Constants: () => chain.getL1Constants(),
+          },
+          provesNextCheckpoint,
+        ),
         getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
         config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S, allowedApps },
         metrics: new PartialProofMetrics(metrics),
         dateProvider,
         pollIntervalMs: 3600_000,
       });
-    restart = async allowedApps => {
+    restart = async (allowedApps, provesNextCheckpoint = false) => {
       await partialProofs?.stop();
-      partialProofs = create(allowedApps);
+      partialProofs = create(allowedApps, provesNextCheckpoint);
       await partialProofs.start();
       await partialProofs.sync();
     };
@@ -116,7 +130,8 @@ describe('PartialProofs', () => {
   const getState = (): PartialProofsL1State => {
     const { block, gasPrice, provers } = l1;
     const proven = [...provers];
-    const roots = times(chain.length, i => chain.getArchiveRoot(i + 1));
+    const count = l1.checkpoints ?? chain.length;
+    const roots = times(count, i => (i + 1 === count && l1.lastArchive) || chain.getArchiveRoot(i + 1));
     return {
       block: { number: block, hash: '0x' },
       nextBlock: { number: block + 1n, timestamp: BigInt(getTime() + 12), baseFee: gasPrice },
@@ -293,6 +308,69 @@ describe('PartialProofs', () => {
       chain.checkpointedBlock = 2;
       await mine();
       expect(getAsked()).toEqual([]);
+    });
+  });
+
+  describe('with a checkpoint that L1 does not have yet', () => {
+    /** L1 has two checkpoints, and the node also has the next one. */
+    const NEXT = 3;
+
+    beforeEach(() => {
+      chain.checkpointedBlock = l1.checkpoints = NEXT - 1;
+    });
+
+    const mineCheckpoint = async () => {
+      chain.checkpointedBlock = l1.checkpoints = NEXT;
+      await mine();
+    };
+
+    it('starts nothing unless the prover can go in the same block as its proposal', async () => {
+      chain.hasProposedCheckpoint = true;
+      addTip(NEXT, ETH);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      await mineCheckpoint();
+      expect(getAsked()).toEqual([NEXT]);
+    });
+
+    it('starts a proof as soon as the node has the checkpoint, and keeps it once L1 does', async () => {
+      await restart(AllowedApps.ALL, true);
+      addTip(NEXT, ETH);
+      addTip(NEXT + 1, 10n * ETH);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      chain.hasProposedCheckpoint = true;
+      // The prover gets it a little later than the node.
+      prover.refusal = 'checkpoints-not-ready';
+      await partialProofs.sync();
+      prover.refusal = undefined;
+      await partialProofs.sync();
+      expect(getAsked()).toEqual([NEXT]);
+      expect(prover.requests[0]).toMatchObject({ epochNumber: EPOCH, endArchiveRoot: chain.getArchiveRoot(NEXT) });
+      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeDefined();
+      chain.hasProposedCheckpoint = false;
+      await mineCheckpoint();
+      expect(getWanted()).toEqual([NEXT]);
+      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeDefined();
+    });
+
+    it.each([
+      ['the node drops it', () => (chain.hasProposedCheckpoint = false)],
+      ['another one takes its place', () => replaceBlock(NEXT)],
+      ['L1 gets another one', () => (l1 = { ...l1, checkpoints: NEXT, lastArchive: Fr.random() })],
+      ['L1 has another one before it', () => (l1.lastArchive = Fr.random())],
+    ])('gives up its proof if %s', async (_, change) => {
+      await restart(AllowedApps.ALL, true);
+      chain.hasProposedCheckpoint = true;
+      addTip(NEXT, ETH);
+      await mine();
+      expect(getWanted()).toEqual([NEXT]);
+      const [{ approveCost }] = prover.requests;
+      change();
+      await expect(approveCost(prover.cost!)).resolves.toBeUndefined();
+      await mine();
+      expect(getWanted()).toEqual([]);
+      expect(await getEnded()).toEqual({ replaced: 1 });
     });
   });
 

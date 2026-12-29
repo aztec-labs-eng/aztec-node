@@ -158,6 +158,7 @@ export type RelayerProverConfig = {
   enableProverNode?: boolean;
   proverId?: EthAddress;
   proverNodeDisableProofPublish?: boolean;
+  proverNodeSameBlockPublish?: 'off' | 'on';
 };
 
 /** Setting of the node that says where it stores its data. */

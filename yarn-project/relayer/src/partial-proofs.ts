@@ -6,7 +6,6 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { BlockData } from '@aztec-labs/stdlib/block';
-import type { CheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import {
   type DiscretionaryProofSource,
   type EpochProvingJob,
@@ -36,6 +35,7 @@ import {
   sortByEnd,
 } from './proof-plan.js';
 import type { ProofPricer, ProofPrices, ProofPricingState } from './proof-pricer.js';
+import type { ProvableCheckpoint, ProvableCheckpoints } from './provable-checkpoints.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 
@@ -96,11 +96,12 @@ export type PartialProofsDeps = {
   provingJobs: EpochProvingJobSource;
   prover: DiscretionaryProofSource;
   pricer: ProofPricer;
-  /** The chain of the node. The checkpoints are only those that are on L1. */
+  /** The chain of the node. */
   blockSource: {
     getBlockData(query: { number: BlockNumber }): Promise<Pick<BlockData, 'blockHash'> | undefined>;
-    getCheckpointsData(query: { epoch: EpochNumber }): Promise<Pick<CheckpointData, 'checkpointNumber' | 'archive'>[]>;
   };
+  /** The checkpoints of that chain that the prover takes. */
+  checkpoints: Pick<ProvableCheckpoints, 'getNext' | 'getCheckpointsData' | 'getEpoch' | 'isProvable'>;
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<PartialProofsL1State>;
   config: PartialProofsConfig;
@@ -113,7 +114,7 @@ export type PartialProofsDeps = {
 /**
  * Asks the prover of the node to prove part of an epoch while the latency tips of relay requests pay for it. There can be
  * several proofs at once, each up to another checkpoint, as long as each one pays with the tips that the others do not
- * win before. Looks again at each L1 block, and gives up the ones that do not pay.
+ * win before. Looks again at each L1 block and proposed checkpoint, and gives up the ones that do not pay.
  *
  * The prover also asks this right before it signs each transaction, and signs nothing unless the proof still pays with
  * what the transaction can cost. The proofs that the prover has to make do not depend on anything here.
@@ -136,6 +137,8 @@ export class PartialProofs implements RelayerComponent {
   private stopping = new AbortController();
   /** The last L1 block that was looked at, unless something changed since. */
   private seen: PartialProofsL1State | undefined;
+  /** The archive after the checkpoint that was going to be the next one on L1 the last time. */
+  private seenNext: string | undefined;
   /** What a transaction can cost, according to the last time that the prover knew. */
   private lastSubmission: ProofSubmissionCost | undefined;
   private hasWarnedAccounts = false;
@@ -207,9 +210,11 @@ export class PartialProofs implements RelayerComponent {
 
   private async runPass(): Promise<void> {
     try {
-      if (this.seen && !this.tips.hasChanges && (await this.seen.isLatest())) {
+      const next = (await this.deps.checkpoints.getNext())?.archive.root.toString();
+      if (this.seen && next === this.seenNext && !this.tips.hasChanges && (await this.seen.isLatest())) {
         return;
       }
+      this.seenNext = next;
       await this.tips.update(this.stopping.signal);
       const state = await this.deps.getL1State();
       // Before the rest, so that a job that changes meanwhile is looked at in the next pass.
@@ -307,21 +312,21 @@ export class PartialProofs implements RelayerComponent {
     );
   }
 
-  /** Returns the prefixes of the epochs that end where a tip does, if this node and L1 have the same ones. */
+  /** Returns the prefixes of the epochs that end where a tip does, if L1 has the ones of this node or is about to. */
   private async findPrefixes({ tips }: TipMarket, state: PartialProofsL1State): Promise<Map<string, EpochPrefix>> {
-    const { blockSource } = this.deps;
+    const { checkpoints: source } = this.deps;
     const prefixes = new Map<string, EpochPrefix>();
-    const epochs = new Map<EpochNumber, Pick<CheckpointData, 'checkpointNumber' | 'archive'>[]>();
+    const epochs = new Map<EpochNumber, ProvableCheckpoint[]>();
     for (const toCheckpoint of unique(tips.map(({ checkpoint }) => checkpoint))) {
-      const endArchiveRoot = await state.getArchiveRoot(toCheckpoint);
-      if (endArchiveRoot.isZero()) {
+      const epoch = await source.getEpoch(toCheckpoint, state);
+      if (epoch === undefined) {
         continue;
       }
-      const epoch = await state.getEpoch(toCheckpoint);
-      const checkpoints = epochs.get(epoch) ?? (await blockSource.getCheckpointsData({ epoch }));
+      const checkpoints = epochs.get(epoch) ?? (await source.getCheckpointsData({ epoch }));
       epochs.set(epoch, checkpoints);
       const last = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint);
-      if (last?.archive.root.equals(endArchiveRoot)) {
+      if (last && (await source.isProvable(last, state))) {
+        const endArchiveRoot = last.archive.root;
         const key = `${epoch}:${toCheckpoint}:${endArchiveRoot}`;
         const fromCheckpoint = checkpoints[0].checkpointNumber;
         prefixes.set(key, { key, epoch, fromCheckpoint, toCheckpoint, endArchiveRoot });
@@ -346,6 +351,10 @@ export class PartialProofs implements RelayerComponent {
       });
       if ('refusal' in result) {
         this.wanted.delete(key);
+        if (result.refusal === 'checkpoints-not-ready' && this.seenNext === endArchiveRoot.toString()) {
+          // The prover gets a proposed checkpoint a little later than the node, long before the next L1 block.
+          this.seen = undefined;
+        }
         this.log.verbose(`The prover does not prove part of epoch ${epoch} now`, { ...context, ...result });
         return;
       }
@@ -377,9 +386,10 @@ export class PartialProofs implements RelayerComponent {
   }
 
   private async isInChain({ epoch, toCheckpoint, endArchiveRoot }: EpochPrefix, state: PartialProofsL1State) {
-    const checkpoints = await this.deps.blockSource.getCheckpointsData({ epoch });
-    const root = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint)?.archive.root;
-    return !!root?.equals(endArchiveRoot) && endArchiveRoot.equals(await state.getArchiveRoot(toCheckpoint));
+    const { checkpoints } = this.deps;
+    const inEpoch = await checkpoints.getCheckpointsData({ epoch });
+    const last = inEpoch.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint);
+    return !!last?.archive.root.equals(endArchiveRoot) && (await checkpoints.isProvable(last, state));
   }
 
   /** Gives up the proofs that do not pay any more. */

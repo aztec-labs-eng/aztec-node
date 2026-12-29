@@ -183,7 +183,10 @@ describe('ProjectedWitnessFinder', () => {
     jobs.prove(1);
     const getCheckpointsData = chain.getCheckpointsData.bind(chain);
     chain.getCheckpointsData = async query =>
-      (await getCheckpointsData(query)).map(data => ({ ...data, header: { epochOutHash: Fr.random() } }));
+      (await getCheckpointsData(query)).map(data => ({
+        ...data,
+        header: { ...data.header, epochOutHash: Fr.random() },
+      }));
     expect(await reject(candidate)).toBe('root-mismatch');
   });
 

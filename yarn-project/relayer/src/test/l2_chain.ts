@@ -13,8 +13,14 @@ import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ExecutionPayload, RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
-import { type BlockData, BlockHash, type BlockQuery, Body } from '@aztec-labs/stdlib/block';
-import { type CheckpointData, L1PublishedData } from '@aztec-labs/stdlib/checkpoint';
+import {
+  type BlockData,
+  BlockHash,
+  type BlockQuery,
+  Body,
+  type ProposedCheckpointQuery,
+} from '@aztec-labs/stdlib/block';
+import { type CheckpointData, L1PublishedData, type ProposedCheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants, type L1RollupConstants, getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type L2ToL1MembershipWitness,
@@ -31,18 +37,23 @@ import type { RelayL1Contracts } from '../l1-state.js';
 import type { InclusionSource } from '../lookup-inputs.js';
 import type { MessageSource } from '../message-witnesses.js';
 import type { ProjectionSource } from '../projected-witnesses.js';
+import type { CheckpointSource, ProvableCheckpoint } from '../provable-checkpoints.js';
 import type { RelayCandidate } from '../request.js';
 import { makeCapturedRequest } from './requests.js';
+
+const L1_CONSTANTS: L1RollupConstants = { ...EmptyL1RollupConstants, epochDuration: 2 };
 
 /**
  * An L2 chain whose only epoch has a transaction per block and a block per checkpoint. Finds the roots of the epoch in
  * the Outbox, as the node does.
  */
-export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSource {
+export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSource, CheckpointSource {
   public provenBlock = 0;
   public finalBlock = 0;
   /** Last block whose checkpoint is on L1. Unset if all are. */
   public checkpointedBlock: number | undefined;
+  /** Whether the node has the checkpoint after the last one on L1, once its proposal is ready. */
+  public hasProposedCheckpoint = false;
   /** Number of witnesses that were built, each of which costs the node a lot of work. */
   public witnessCount = 0;
   private readonly txs: IndexedTxEffect[] = [];
@@ -210,18 +221,45 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
     return computeEpochOutHash(this.getMessages().slice(0, blockNumber));
   }
 
-  public getCheckpointsData({ epoch }: { epoch: EpochNumber }) {
+  public getCheckpointsData({ epoch }: { epoch: EpochNumber }): Promise<ProvableCheckpoint[]> {
     const txs = epoch === this.epoch ? this.txs.slice(0, this.checkpointedBlock) : [];
-    return Promise.resolve(
-      txs.map(({ data, l2BlockNumber }) => ({
-        checkpointNumber: CheckpointNumber.fromBlockNumber(l2BlockNumber),
-        header: { epochOutHash: this.getRootAt(l2BlockNumber) },
-        archive: new AppendOnlyTreeSnapshot(this.getArchiveRoot(l2BlockNumber), TreeLeafIndex(l2BlockNumber)),
-        checkpointOutHash: computeCheckpointOutHash([[data.l2ToL1Msgs]]),
-        startBlock: l2BlockNumber,
-        blockCount: 1,
-      })),
-    );
+    return Promise.resolve(txs.map(tx => this.toCheckpoint(tx)));
+  }
+
+  public getCheckpointNumber(): Promise<CheckpointNumber> {
+    return Promise.resolve(CheckpointNumber(this.checkpointedBlock ?? this.txs.length));
+  }
+
+  public async getProposedCheckpointData(query?: ProposedCheckpointQuery): Promise<ProposedCheckpointData | undefined> {
+    const next = CheckpointNumber((await this.getCheckpointNumber()) + 1);
+    const tx = this.txs.at(next - 1);
+    if (!this.hasProposedCheckpoint || !tx || !query || !('number' in query) || query.number !== next) {
+      return undefined;
+    }
+    const checkpoint = this.toCheckpoint(tx);
+    return {
+      ...checkpoint,
+      header: CheckpointHeader.empty(checkpoint.header),
+      totalManaUsed: 0n,
+      feeAssetPriceModifier: 0n,
+      inboxMsgTotal: 0n,
+    };
+  }
+
+  private toCheckpoint({ data, l2BlockNumber }: IndexedTxEffect): ProvableCheckpoint {
+    const { epochDuration } = L1_CONSTANTS;
+    return {
+      checkpointNumber: CheckpointNumber.fromBlockNumber(l2BlockNumber),
+      header: {
+        epochOutHash: this.getRootAt(l2BlockNumber),
+        lastArchiveRoot: this.getArchiveRoot(l2BlockNumber - 1),
+        slotNumber: SlotNumber(this.epoch * epochDuration),
+      },
+      archive: new AppendOnlyTreeSnapshot(this.getArchiveRoot(l2BlockNumber), TreeLeafIndex(l2BlockNumber)),
+      checkpointOutHash: computeCheckpointOutHash([[data.l2ToL1Msgs]]),
+      startBlock: l2BlockNumber,
+      blockCount: 1,
+    };
   }
 
   /** Each checkpoint is in the L1 block with ten times its number. */
@@ -240,12 +278,12 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
   }
 
   public getBlocks({ from, limit }: { from: BlockNumber; limit: number }) {
-    const txs = this.txs.slice(0, this.checkpointedBlock).slice(from - 1, from - 1 + limit);
+    const txs = this.txs.slice(from - 1, from - 1 + limit);
     return Promise.resolve(txs.map(({ data }) => ({ body: new Body([data]) })));
   }
 
   public getL1Constants(): Promise<L1RollupConstants> {
-    return Promise.resolve({ ...EmptyL1RollupConstants, epochDuration: 2 });
+    return Promise.resolve(L1_CONSTANTS);
   }
 
   public getBlockHash(blockNumber: number): string | undefined {

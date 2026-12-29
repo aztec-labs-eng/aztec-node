@@ -273,12 +273,12 @@ export class L1RelaySender implements RelaySender {
   private async signForBundle(
     lease: RelayPublisherLease,
     prepared: PreparedBundledCall,
-    { id: bundleId, endpointIds }: PlannedBundle,
+    { id: bundleId, endpointIds, proposal }: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool, claims, dateProvider } = this.deps;
     const { call } = prepared.projected;
-    await this.confirmRequest(call);
+    await this.confirmRequest(call, proposal !== undefined);
     this.checkBeforeSigning(call);
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, tracker.requests));
     // All the exits of a bundle wait until the last one is screened, and the answers about the others can get old meanwhile.
@@ -627,10 +627,10 @@ export class L1RelaySender implements RelaySender {
    * Checks again that the L2 chain has a request where the timing of the operator needs it.
    * @throws RelayRejectedError if it does not any more.
    */
-  private async confirmRequest({ request: { id, txHash, inclusion } }: RelayCall): Promise<void> {
+  private async confirmRequest({ request: { id, txHash, inclusion } }: RelayCall, hasProposal = false): Promise<void> {
     const { pending } = this.deps;
     if (inclusion) {
-      return this.confirmCheckpoint(inclusion);
+      return this.confirmCheckpoint(inclusion, hasProposal);
     }
     if (!pending) {
       throw new RelayRejectedError('invalid-request', 'when-proven', `Transaction ${txHash} is not in a block`);
@@ -638,11 +638,15 @@ export class L1RelaySender implements RelaySender {
     await pending.confirm(id, txHash);
   }
 
-  /** Checks that the last checkpoints on L1 have the block of a request, unless the operator does not wait for them. */
-  private async confirmCheckpoint({
-    blockNumber,
-    blockHash,
-  }: Pick<RelayRequestInclusion, 'blockNumber' | 'blockHash'>): Promise<void> {
+  /**
+   * Checks that the last checkpoints on L1 have the block of a request, unless the operator does not wait for them.
+   * @param hasProposal - Whether the proposal of its checkpoint goes first in the same bundle. The call then only works
+   *   after the proof that is between both, so it is enough that the node still has the block.
+   */
+  private async confirmCheckpoint(
+    { blockNumber, blockHash }: Pick<RelayRequestInclusion, 'blockNumber' | 'blockHash'>,
+    hasProposal: boolean,
+  ): Promise<void> {
     const { checkpoints } = this.deps;
     if (!checkpoints) {
       return;
@@ -650,7 +654,8 @@ export class L1RelaySender implements RelaySender {
     // The block goes last, since what replaces a checkpoint that was pruned can have as many blocks but not this one.
     const { checkpointed } = await checkpoints.getL2Tips();
     const block = await checkpoints.getBlockData({ number: blockNumber });
-    if (blockNumber > checkpointed.block.number || block?.blockHash.toString() !== blockHash) {
+    const isOnL1 = hasProposal || blockNumber <= checkpointed.block.number;
+    if (!isOnL1 || block?.blockHash.toString() !== blockHash) {
       throw new RelayRejectedError('stale', 'new-state', `No checkpoint on L1 has L2 block ${blockNumber} any more`);
     }
   }

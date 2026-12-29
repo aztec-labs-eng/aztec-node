@@ -723,6 +723,14 @@ One simulation runs the proof and then all of them, in that order, and there is 
 
 **Each execution is simulated after the ones before it, and those can be missing from the block.** The relayer or a builder can leave one out, or somebody else can execute its request first. Then the ones after it run on another state than in the simulation. The relayer accepts that, and does not simulate again without them. The checks of the executor and of the vault hold in any order, so a request is never paid for twice, and a builder leaves out an execution that would revert. But one that depends on another request, such as two that trade in the same pool, can use other gas or have another result than in the simulation, and so earn less.
 
+#### With a checkpoint that L1 does not have yet
+
+With [`PROVER_NODE_SAME_BLOCK_PUBLISH`](../prover-node/README.md#in-the-block-of-a-proposal), which is experimental and `off` by default, a proof of part of an epoch can end at the checkpoint that the node expects next on L1. The bundle then starts with the proposal of that checkpoint, which someone else signed, followed by the proof and the executions. The builders need the `joint`, `proof` and `proposal` uses.
+
+- The simulation starts with the proposal too, and its gas limit takes part of `RELAYER_BUNDLE_SIMULATION_MAX_GAS`. If the proposal or the proof fails there, there are no executions.
+- The requests of that checkpoint also count, whatever `RELAYER_EXECUTION_TIMING` says, as long as their executions need the proof. One of those reverts if the block does not have the proposal and the proof before it, so it never runs before its checkpoint is on L1. The others wait as usual.
+- A request that leaves its arguments to the relayer is only there if they were found before. That is never the case for Oxide, whose signatures are for an archive that L1 has, nor for the requests of that checkpoint with the timing `l1-checkpoint`.
+
 #### What happens after that
 
 If there are no executions to add, or anything fails, the proof goes alone, as `PROVER_NODE_PROOF_ROUTE` says. Each bundle is for one L1 block, and nothing gets a second one: all the proofs of an epoch that the node has to send have one bundle at most between them, and so does each different [proof of part of an epoch](#proofs-of-part-of-an-epoch) that the relayer asks for. A proof that the node has to send only waits for it if there is still time to send it as usual afterwards. The [README of the prover node](../prover-node/README.md#private-attempts) has the rules and what happens after a crash.
@@ -962,7 +970,7 @@ The proofs of whole epochs, and those that an operator asks for, do not depend o
 
 #### What it counts
 
-At each L1 block, `PartialProofs` compares the proofs that end at each checkpoint with a tip, and asks for the one that adds the most to what the operator earns. Then it does the same with the others, until none is worth it. It counts, for each proof:
+At each L1 block, `PartialProofs` compares the proofs that end at each checkpoint with a tip, and asks for the one that adds the most to what the operator earns. Then it does the same with the others, until none is worth it. The checkpoints are those on L1. If the prover can offer a proof [with the proposal of its last checkpoint](#with-a-checkpoint-that-l1-does-not-have-yet), the next one that the node expects also counts as soon as the node has it. If L1 gets another one in its place, the relayer gives up that proof. It counts, for each proof:
 
 | | What | Where it comes from |
 |---|---|---|

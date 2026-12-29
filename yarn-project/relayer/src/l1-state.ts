@@ -1,7 +1,7 @@
 import { isTransientL1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { isInsufficientFundsRpcError } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
+import type { BundleTarget, PlannedProposal } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -55,7 +55,14 @@ export type RelayTransaction = Readonly<L1Fees & { sender: Hex; to: Hex; data: H
 /** A call that is only simulated, so nobody has to pay for it. */
 export type SimulatedCall = Readonly<{ to: Hex; data: Hex; gasLimit: bigint }>;
 
-type SimulatedBlockCall = { to: Hex; data?: Hex; gas: bigint; account?: Hex; value?: bigint } & Partial<L1Fees>;
+type SimulatedBlockCall = {
+  to: Hex;
+  data?: Hex;
+  gas: bigint;
+  account?: Hex;
+  value?: bigint;
+  blobVersionedHashes?: Hex[];
+} & Partial<L1Fees>;
 
 /** Gas of the transfer of ETH that a simulation with `traceTransfers` adds, whatever the rules of the L1 fork say. */
 export const ETH_TRANSFER_GAS = 100_000n;
@@ -375,21 +382,34 @@ export class CanonicalL1State {
    * Runs some transactions in the block that this state is for, one after the other. Each one sees what the ones before it
    * did. One that fails does not stop the others.
    * @param traceTransfers - Whether to include logs for the transfers of ETH. Needs the first sender to have ETH left.
-   * @throws RelayRejectedError if L1 cannot run them, or ran them in another block.
+   * @param proposal - A checkpoint proposal that goes before all of them. It is not in the results.
+   * @throws RelayRejectedError if L1 cannot run them, or ran them in another block, or if the proposal fails.
    */
   public async simulateInOrder(
     txs: RelayTransaction[],
-    { traceTransfers = false }: { traceTransfers?: boolean } = {},
+    { traceTransfers = false, proposal }: { traceTransfers?: boolean; proposal?: PlannedProposal } = {},
   ): Promise<SimulatedTransaction[]> {
     const calls = txs.map(({ sender, gasLimit, ...rest }) => ({ ...rest, account: sender, gas: gasLimit }));
+    const simulate = async (calls: SimulatedBlockCall[], traceTransfers = false) => {
+      if (!proposal) {
+        return this.simulateBlock(calls, { traceTransfers });
+      }
+      const { sender, gasLimit: gas, ...rest } = proposal;
+      const before = { ...rest, account: sender.toString(), gas };
+      const [first, ...results] = await this.simulateBlock([before, ...calls], { traceTransfers });
+      if (first.status === 'failure') {
+        throw new RelayRejectedError('stale', 'new-state', 'The checkpoint proposal that goes first would fail');
+      }
+      return results;
+    };
     if (!traceTransfers) {
-      return this.simulateBlock(calls);
+      return simulate(calls);
     }
     // An RPC can ignore the option, and then the answer is the one of calls without transfers. So another transaction
     // that has one goes after them, where they cannot see it.
     const { account: sender } = calls[0];
     const transfer = { account: sender, to: zeroAddress, value: 1n, gas: ETH_TRANSFER_GAS };
-    const results = await this.simulateBlock([...calls, transfer], { traceTransfers });
+    const results = await simulate([...calls, transfer], true);
     const { status, logs } = results[calls.length];
     if (status === 'failure') {
       throw new RelayRejectedError(

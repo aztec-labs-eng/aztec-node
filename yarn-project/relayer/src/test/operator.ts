@@ -58,6 +58,7 @@ import { PendingRequests, type PendingTxSource, createWorthCheck } from '../pend
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
 import { ProofLatency } from '../proof-latency.js';
 import { ProofPricer } from '../proof-pricer.js';
+import { ProvableCheckpoints } from '../provable-checkpoints.js';
 import type { OpenConnection } from '../public-connection.js';
 import { RelayPublisherPool } from '../publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from '../relay-transport.js';
@@ -111,6 +112,8 @@ export type TestOperatorOptions = {
   provingJobs?: EpochProvingJobSource;
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
+  /** Whether its prover can offer a proof in the same block as the proposal of its last checkpoint. */
+  provesNextCheckpoint?: boolean;
   /** When it executes requests. By default, once a block has them. */
   timing?: RelayTiming;
   /** Most that it can have in flight, in wei. By default, there is no limit. The timing `mempool` needs one. */
@@ -493,6 +496,7 @@ export class TestOperator {
     const { timing = 'l2-block', allowedApps = AllowedApps.ALL, senderAllowedApps = allowedApps } = this.options;
     const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
     const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
+    const checkpoints = new ProvableCheckpoints(chain, this.options.provesNextCheckpoint ?? false);
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
       const { allowedHosts = AllowedHosts.ALL } = this.options;
@@ -547,7 +551,7 @@ export class TestOperator {
         log,
         pollIntervalMs,
       });
-      const witnessFinder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain));
+      const witnessFinder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain), checkpoints);
       const earlyLookups =
         provingJobs &&
         new EarlyLookups({
@@ -638,6 +642,7 @@ export class TestOperator {
               baseFees: ANY_BASE_FEE,
             }),
             blockSource: chain,
+            checkpoints,
             getL1State,
             config: partial.config,
             metrics: new PartialProofMetrics(telemetry),
