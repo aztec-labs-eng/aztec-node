@@ -105,8 +105,8 @@ export const PrivateProofProgressSchema: ZodFor<PrivateProofProgress> = z.object
 });
 
 /**
- * A proof that needed its exits, and of which L1 has something else than the whole bundle or nothing. It says that a
- * builder does not keep such bundles whole, so no other one goes out until the operator clears it.
+ * A proof that needed its exits, and of which L1 has something else than the whole bundle or nothing. That can cost the
+ * whole proof, so no other one goes out until the operator clears it.
  */
 export type GuardedProofSplit = {
   /** ID of the bundle. */
@@ -115,8 +115,9 @@ export type GuardedProofSplit = {
   rollup: EthAddress;
   /** What L1 did with it. */
   problem: string;
-  /** The transaction that shows it. */
+  /** The transaction that shows it, and its block then. */
   hash: Hex;
+  blockNumber: bigint;
   endpointIds: string[];
   /** Whether the operator said to go on. Kept while the bundle is, so that it does not count again. */
   isCleared?: boolean;
@@ -128,6 +129,7 @@ export const GuardedProofSplitSchema: ZodFor<GuardedProofSplit> = z.object({
   rollup: schemas.EthAddress,
   problem: z.string().min(1),
   hash: L1HashSchema,
+  blockNumber: schemas.BigInt,
   endpointIds: z.array(z.string().min(1)),
   isCleared: optional(z.boolean()),
 });

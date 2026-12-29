@@ -7,11 +7,13 @@ import type { Hex } from 'viem';
  *   others were enough.
  * - `none`: it has nothing of it. Its transactions can still be mined later.
  * - `unknown`: a nonce of it was used, and it is not known yet whether by it.
- * - `split`: anything else, which a builder that keeps the bundle whole never does.
+ * - `split`: anything else. A builder can do it, and so can an L1 reorg after which the transactions are mined apart. An exit
+ *   only counts by its hash, so one that was signed again for the same request is not a part of the bundle.
  */
-export type GuardedProofOutcome =
-  | { type: 'whole' | 'none' | 'unknown' }
-  | { type: 'split'; problem: string; hash: Hex };
+export type GuardedProofOutcome = { type: 'whole' | 'none' | 'unknown' } | ({ type: 'split' } & GuardedProofSighting);
+
+/** The transaction of a bundle that shows that L1 does not have all of it. */
+export type GuardedProofSighting = { problem: string; hash: Hex; blockNumber: bigint };
 
 /**
  * Works out what L1 did with a proof that needs its exits, as of the last reconciled block.
@@ -22,14 +24,16 @@ export function getGuardedOutcome(
   isAnother: (tx: BundledTransaction) => boolean,
 ): GuardedProofOutcome {
   const [proof, check] = (['proof', 'check'] as const).map(role => transactions.find(tx => tx.role === role)!);
-  const split = (problem: string, { hash }: BundledTransaction): GuardedProofOutcome => ({
+  const split = (problem: string, { hash }: BundledTransaction, blockNumber: bigint): GuardedProofOutcome => ({
     type: 'split',
     problem,
     hash,
+    blockNumber,
   });
-  const reverted = [proof, check].find(({ state }) => state.type === 'mined' && state.status === 'reverted');
-  if (reverted) {
-    return split(`its ${reverted.role} was mined and failed`, reverted);
+  for (const tx of [proof, check]) {
+    if (tx.state.type === 'mined' && tx.state.status === 'reverted') {
+      return split(`its ${tx.role} was mined and failed`, tx, tx.state.blockNumber);
+    }
   }
   // An L1 node can lack the receipt of a transaction for a while, which then seems to be replaced.
   const isUnclear = [proof, check].some(tx => tx.state.type === 'replaced' && !tx.state.irreversible && !isAnother(tx));
@@ -37,15 +41,16 @@ export function getGuardedOutcome(
     return { type: 'unknown' };
   }
   if (proof.state.type === 'mined' && check.state.type !== 'mined') {
-    return split('its proof was mined without the check', proof);
+    return split('its proof was mined without the check', proof, proof.state.blockNumber);
   }
   if (check.state.type === 'mined' && proof.state.type !== 'mined') {
-    return split('its check was mined without the proof', check);
+    return split('its check was mined without the proof', check, check.state.blockNumber);
   }
   const { blockHash } = proof.state.type === 'mined' ? proof.state : { blockHash: undefined };
-  const elsewhere = transactions.find(({ state }) => state.type === 'mined' && state.blockHash !== blockHash);
-  if (elsewhere) {
-    return split(`its ${elsewhere.role} was mined in a block without the proof`, elsewhere);
+  for (const tx of transactions) {
+    if (tx.state.type === 'mined' && tx.state.blockHash !== blockHash) {
+      return split(`its ${tx.role} was mined in a block without the proof`, tx, tx.state.blockNumber);
+    }
   }
   return { type: blockHash ? 'whole' : 'none' };
 }

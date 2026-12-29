@@ -9,11 +9,11 @@ type State = BundledTransaction['state'];
 describe('getGuardedOutcome', () => {
   const [blockA, blockB]: Hex[] = [pad('0x0a'), pad('0x0b')];
   const pending: State = { type: 'pending' };
-  const minedIn = (blockHash: Hex, status: 'success' | 'reverted' = 'success'): State => ({
+  const minedIn = (blockHash: Hex, status: 'success' | 'reverted' = 'success', blockNumber = 1n): State => ({
     type: 'mined',
     irreversible: false,
     blockHash,
-    blockNumber: 1n,
+    blockNumber,
     status,
     cost: 1n,
   });
@@ -40,7 +40,7 @@ describe('getGuardedOutcome', () => {
         state,
       }),
     );
-    return getGuardedOutcome({ transactions }, () => isAnother).type;
+    return getGuardedOutcome({ transactions }, () => isAnother);
   };
 
   it.each<[string, State[], string]>([
@@ -55,15 +55,29 @@ describe('getGuardedOutcome', () => {
     ['a check without the proof', [replaced(true), pending, minedIn(blockA)], 'split'],
     ['an exit alone', [pending, minedIn(blockA), pending], 'split'],
     ['an exit after something else than the proof', [replaced(true), minedIn(blockA), pending], 'split'],
+    ['the same request executed by another transaction', [minedIn(blockA), replaced(true), minedIn(blockA)], 'whole'],
     ['an exit in a later block', [minedIn(blockA), minedIn(blockB), minedIn(blockA)], 'split'],
     ['something else for good', [replaced(true), pending, replaced(true)], 'none'],
     ['something that is not known, in place of the proof', [replaced(false), pending, pending], 'unknown'],
     ['a proof, and something not known after it', [minedIn(blockA), minedIn(blockA), replaced(false)], 'unknown'],
   ])('knows that L1 has %s', (_, states, expected) => {
-    expect(getOutcome(states)).toEqual(expected);
+    expect(getOutcome(states).type).toEqual(expected);
   });
 
   it('knows that nothing of it was mined once another known transaction has its nonce', () => {
-    expect(getOutcome([replaced(false), pending, pending], true)).toEqual('none');
+    expect(getOutcome([replaced(false), pending, pending], true).type).toEqual('none');
+  });
+
+  it('says which transaction shows a split, and in which block', () => {
+    const later = minedIn(blockB, 'success', 2n);
+    const sightings: [State[], number, bigint][] = [
+      [[minedIn(blockA), later, minedIn(blockA)], 2, 2n],
+      [[later, pending, pending], 1, 2n],
+      [[minedIn(blockA), pending, minedIn(blockA, 'reverted')], 3, 1n],
+    ];
+    for (const [states, position, blockNumber] of sightings) {
+      const hash = pad(`0x${position}`, { size: 32 });
+      expect(getOutcome(states)).toMatchObject({ type: 'split', hash, blockNumber });
+    }
   });
 });

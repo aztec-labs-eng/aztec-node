@@ -250,6 +250,10 @@ type Journals = {
   attemptStore: IPrivateProofAttemptStore;
 };
 
+const HOW_TO_CLEAR_SPLITS =
+  'Look at what happened to its transactions. To offer such proofs again, start the node once with ' +
+  "RELAYER_PARTIAL_PROOFS_EXITS set to 'off' or 'measure', and then again with 'guarded'";
+
 /**
  * Offers proofs to private endpoints, alone or in bundles with exits, for one L1 block at a time, and follows their
  * transactions until the nonces are used for good. The publishing service asks what to do with each proof whenever L1
@@ -1252,16 +1256,16 @@ export class PrivateProofAttempts {
     for (const { bundle, outcome } of outcomes) {
       if (outcome.type === 'split') {
         const { id, l1ChainId, endpointIds, targetBlockNumber } = bundle;
-        const { problem, hash } = outcome;
+        const { problem, hash, blockNumber } = outcome;
         const { rollup } = this.deps;
         this.log.error(
-          `L1 does not have the whole bundle ${id} of a proof that needed its exits: ${problem}. No other such proof goes ` +
-            `out until the node starts once with another value of RELAYER_PARTIAL_PROOFS_EXITS`,
+          `L1 block ${blockNumber} has transaction ${hash} of a proof that needed its exits, but not its whole bundle: ` +
+            `${problem}. A builder or an L1 reorg can do that. No other such proof goes out. ${HOW_TO_CLEAR_SPLITS}`,
           undefined,
-          { bundleId: id, hash, endpointIds, targetBlockNumber },
+          { bundleId: id, hash, blockNumber, endpointIds, targetBlockNumber },
         );
         this.metrics.recordOutcome('split');
-        await this.saveSplits([{ id, l1ChainId, rollup, problem, hash, endpointIds }]);
+        await this.saveSplits([{ id, l1ChainId, rollup, problem, hash, blockNumber, endpointIds }]);
       }
     }
   }
@@ -1285,11 +1289,15 @@ export class PrivateProofAttempts {
     if (open.length === 0) {
       return;
     }
-    const context = { splits: open.map(({ id, problem, hash, endpointIds }) => ({ id, problem, hash, endpointIds })) };
+    const context = {
+      splits: open.map(({ id, problem, hash, blockNumber, endpointIds }) => ({
+        ...{ id, problem, hash, blockNumber, endpointIds },
+      })),
+    };
     if (!this.deps.clearsSplits) {
       this.log.error(
         `Not offering any proof that needs its exits, since L1 did not have the whole bundle of ${open.length} of them. ` +
-          `Check the builders, and start the node once with another value of RELAYER_PARTIAL_PROOFS_EXITS to go on`,
+          HOW_TO_CLEAR_SPLITS,
         undefined,
         context,
       );

@@ -2333,7 +2333,97 @@ describe('private attempts of proofs', () => {
       expect(planner.guardedCount).toBeGreaterThan(0);
     });
 
+    /** Runs something after each time that the bundles are on disk, before they go. */
+    const restartWithHook = (afterSave: () => Promise<void> | void) =>
+      restartNode({
+        openBundleStore: async () => {
+          const store = await createL1BundleStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+          const save = store.saveBundles.bind(store);
+          store.saveBundles = async bundles => {
+            await save(bundles);
+            await afterSave();
+          };
+          return store;
+        },
+      });
+
+    /** Checks that a proof that needs its exits can use both nonces of the account of the last one. */
+    const expectNoncesFree = async () => {
+      const count = builder.bundles.length;
+      const account = getPlannedAccount();
+      expect(node!.attempts.getPending()).toEqual([]);
+      expect(node!.attempts.getGuardedSpend()).toEqual([]);
+      expect(account.getPrivateTransaction()).toBeUndefined();
+      await changeExitAccount();
+      await submitGuarded(2);
+      await waitForBundles(count + 1);
+      const [proof, , check] = builder.bundles[count].txs.map(tx => parseTransaction(tx));
+      expect([proof.nonce, check.nonce]).toEqual([0, 1]);
+      expect(planner.planned.at(-1)!.proof.sender).toEqual(account.getSenderAddress());
+    };
+
+    it.each([
+      ['at once', () => Promise.resolve()],
+      ['after a restart', () => restartNode()],
+    ])('frees both nonces %s if the last check discards a bundle that is signed and on disk', async (_, then) => {
+      let isSaved = false;
+      await restartWithHook(() => {
+        if (!isSaved) {
+          isSaved = true;
+          planner.isConfirmed = false;
+        }
+      });
+      const { candidate } = await submitGuarded();
+      await retryFastUntil(() => isSaved, 'the bundle to be on disk');
+      await isPlanOver();
+      expect(builder.requests).toEqual([]);
+      node!.service.withdraw(candidate.id);
+      planner.isConfirmed = true;
+      await then();
+      await expectNoncesFree();
+    });
+
+    it('frees both nonces after a crash before the bundle is on disk', async () => {
+      await restartNode({
+        openBundleStore: async () => {
+          const store = await createL1BundleStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+          store.saveBundles = () => Promise.reject(new Error('Crash'));
+          return store;
+        },
+      });
+      await submitGuarded();
+      await retryFastUntil(() => planner.guardedCount > 0, 'the plan');
+      await isPlanOver();
+      await restartNode();
+      await expectNoncesFree();
+    });
+
+    it('takes a bundle as sent after a crash once it is on disk, since nobody knows', async () => {
+      await restartWithHook(() => Promise.reject(new Error('Crash')));
+      await submitGuarded();
+      await retryFastUntil(() => planner.guardedCount > 0, 'the plan');
+      await isPlanOver();
+      await restartNode();
+      expect(builder.requests).toEqual([]);
+      expect(node!.attempts.getPending()).toMatchObject([{ nonce: 0 }]);
+      expect(node!.attempts.getGuardedSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
+      expect(getPlannedAccount().getPrivateTransaction()).toMatchObject({ nonce: 0 });
+    });
+
     describe('if L1 has something else than the whole bundle', () => {
+      it('offers no other after an L1 reorg that leaves the proof without the rest', async () => {
+        const { outcome } = await submitGuarded();
+        const bundle = await waitForBundle();
+        await builder.mineHonestly(bundle);
+        await expect(outcome).resolves.toEqual('published');
+        await waitForNoPending();
+        expect(node!.attempts.canNeedExits()).toBe(true);
+        await chain.cheatCodes.reorgWithReplacement(1, [[bundle.txs[0]]]);
+        await retryFastUntil(() => !node!.attempts.canNeedExits(), 'the split to be seen');
+        await changeExitAccount();
+        await expectNoOffer();
+      });
+
       type Case = [string, (bundle: ReceivedBundle) => Promise<unknown>];
       const cases: Case[] = [
         ['the proof alone', ({ txs: [proof] }) => builder.mine(proof)],
@@ -2412,7 +2502,7 @@ describe('private attempts of proofs', () => {
       await waitForNoPending();
       await expect(getProven()).resolves.toEqual(1);
       await sleep(300);
-      expect(Reflect.get(node!.attempts, 'splits').size).toBe(0);
+      expect(node!.attempts.canNeedExits()).toBe(true);
     });
 
     it('leaves the nonce of a check that a mandatory proof left behind to the next proof', async () => {

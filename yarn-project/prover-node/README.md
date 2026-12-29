@@ -623,10 +623,12 @@ Its bundle has a check after them, with the next nonce of the same account. It d
 - It only goes to builders with the `guarded` use, and never to the public pool. If there is no plan for it, nothing is
   signed, and it is asked for again at the next L1 block.
 - The account cannot be the last one that the other proofs can use, and needs ETH for both transactions.
-- The plan is confirmed again right before each signature and before the bundle goes out.
+- The plan is confirmed again right before each signature and before the bundle goes out. If it does not hold at the end,
+  the records are deleted and both nonces are free at once. After a crash, a bundle on disk counts as sent.
 - While L1 can still take one of its transactions, no other proof of this kind is offered.
-- If L1 has the proof, an exit or the check without the rest, the store has a record of that *split*. No other proof of
-  this kind is offered until the node starts once with another value of `RELAYER_PARTIAL_PROOFS_EXITS`.
+- If L1 has the proof, an exit or the check without the rest, also after a reorg, the store has a record of that *split*,
+  with the transaction that shows it and its block. No other proof of this kind is offered until the node starts once
+  with another value of `RELAYER_PARTIAL_PROOFS_EXITS`.
 
 ### What can go wrong
 
