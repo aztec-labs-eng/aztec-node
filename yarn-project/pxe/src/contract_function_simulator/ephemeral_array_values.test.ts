@@ -20,6 +20,15 @@ const optionOf = (value: AbiType): AbiType => ({
   ],
 });
 
+const boundedVecOf = (element: AbiType, maxLength: number): AbiType => ({
+  kind: 'struct',
+  path: 'std::collections::bounded_vec::BoundedVec',
+  fields: [
+    { name: 'storage', type: { kind: 'array', length: maxLength, type: element } },
+    { name: 'len', type: { kind: 'integer', sign: 'unsigned', width: 32 } },
+  ],
+});
+
 const fields = (...values: number[]) => values.map(value => new Fr(value));
 
 describe('ephemeral array values', () => {
@@ -97,20 +106,17 @@ describe('ephemeral array values', () => {
       expect(to.readArrayAt(copied[4])).toEqual([fields(3)]);
     });
 
-    it('does not copy the array at slot zero', () => {
-      from.push(Fr.ZERO, fields(1));
-
-      expect(copyEphemeralArrays([ephemeralArrayOf(field)], [Fr.ZERO], from, to)).toEqual([Fr.ZERO]);
-      expect(to.readArrayAt(Fr.ZERO)).toEqual([]);
+    it('leaves the zeroed value of an absent option unchanged', () => {
+      expect(copyEphemeralArrays([optionOf(ephemeralArrayOf(field))], fields(0, 0), from, to)).toEqual(fields(0, 0));
     });
 
-    it('does not copy an array through the zeroed value of an absent option', () => {
-      from.push(Fr.ZERO, fields(1));
+    it('leaves the unused entries of a BoundedVec unchanged', () => {
+      const slot = from.newArray([fields(1)]);
 
-      const copied = copyEphemeralArrays([optionOf(ephemeralArrayOf(field))], fields(0, 0), from, to);
+      const copied = copyEphemeralArrays([boundedVecOf(ephemeralArrayOf(field), 2)], [slot, ...fields(0, 1)], from, to);
 
-      expect(copied).toEqual(fields(0, 0));
-      expect(to.readArrayAt(Fr.ZERO)).toEqual([]);
+      expect(copied).toEqual([expect.any(Fr), ...fields(0, 1)]);
+      expect(to.readArrayAt(copied[0])).toEqual([fields(1)]);
     });
 
     it('returns values that hold no arrays unchanged', () => {
@@ -147,12 +153,18 @@ describe('ephemeral array values', () => {
       expect(extractEphemeralArrayContents([ephemeralArrayOf(pair)], [Fr.random()], from)).toEqual(fields(0));
     });
 
-    it('gives the array at slot zero the contents of an empty array', () => {
-      from.push(Fr.ZERO, fields(1, 2));
-
+    it('gives the zeroed value of an absent option the contents of an empty array', () => {
       expect(extractEphemeralArrayContents([optionOf(ephemeralArrayOf(pair))], fields(0, 0), from)).toEqual(
         fields(0, 0),
       );
+    });
+
+    it('gives the unused entries of a BoundedVec the contents of an empty array', () => {
+      const slot = from.newArray([fields(1, 2)]);
+
+      expect(
+        extractEphemeralArrayContents([boundedVecOf(ephemeralArrayOf(pair), 2)], [slot, ...fields(0, 1)], from),
+      ).toEqual(fields(1, 1, 2, 0, 1));
     });
 
     it('throws when an element does not have the size of the element type', () => {

@@ -11,6 +11,8 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 ///
 /// Each logical array operation (push, pop, get, etc.) is a single oracle call.
 ///
+/// Slot zero cannot be used: every operation on an array at slot zero fails.
+///
 /// ## Use Cases
 ///
 /// Ephemeral arrays are designed for passing data between PXE (TypeScript) and contracts (Noir) during simulation,
@@ -31,9 +33,6 @@ use crate::unconstrained_array::{ArrayOracles, UnconstrainedArray};
 ///
 /// An ephemeral array can appear anywhere in a utility function's signature, such as in a struct's field, a tuple or an
 /// `Option`, but nested ephemeral arrays are not allowed.
-///
-/// An array at slot zero is not copied: don't pass or return one created with `EphemeralArray::empty_at(0)`.
-// TODO(F-1028): make the ephemeral array oracles fail at slot zero, then remove this comment.
 ///
 /// Private and public external functions cannot take or return ephemeral arrays. In the signature a function's
 /// selector is computed from, an `EphemeralArray<T>` is written as `[T]`: `foo(values: EphemeralArray<Field>)` signs
@@ -111,4 +110,22 @@ impl<T> Deserialize for UnconstrainedArray<T, EphemeralOracles> {
 }
 
 #[crate::unconstrained_array::test_suite::unconstrained_array_tests(quote { crate::ephemeral::EphemeralOracles })]
-mod test {}
+mod test {
+    use crate::test::helpers::test_environment::TestEnvironment;
+    use super::EphemeralArray;
+
+    #[test(should_fail_with = "Ephemeral array slot 0 cannot be used")]
+    unconstrained fn should_fail_empty_at_slot_zero() {
+        let env = TestEnvironment::new();
+        env.utility_context(|_| { let _: EphemeralArray<Field> = EphemeralArray::empty_at(0); });
+    }
+
+    #[test(should_fail_with = "Ephemeral array slot 0 cannot be used")]
+    unconstrained fn should_fail_push_at_slot_zero() {
+        let env = TestEnvironment::new();
+        env.utility_context(|_| {
+            let array: EphemeralArray<Field> = EphemeralArray::at(0);
+            array.push(5);
+        });
+    }
+}
