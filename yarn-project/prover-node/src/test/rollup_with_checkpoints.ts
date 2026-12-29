@@ -37,6 +37,9 @@ import type { PendingProposal } from '../pending-proposals/index.js';
 
 const DEPLOYER_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 
+/** Anvil takes several seconds to check the first blob on an idle machine, and much longer on a busy one. */
+const L1_TIMEOUT_MS = 60_000;
+
 /** A real rollup on anvil, whose first epoch has checkpoints with empty blobs, and whose verifier accepts any proof. */
 export class RollupWithCheckpoints {
   private readonly headers: CheckpointHeader[] = [];
@@ -58,6 +61,8 @@ export class RollupWithCheckpoints {
 
   public static async start(numCheckpoints: number): Promise<RollupWithCheckpoints> {
     const { anvil, rpcUrl } = await startAnvil({ port: 0 });
+    await using resources = new AsyncDisposableStack();
+    resources.defer(() => anvil.stop());
     const dateProvider = new TestDateProvider();
     const cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
     const vkTreeRoot = Fr.random();
@@ -79,13 +84,16 @@ export class RollupWithCheckpoints {
       protocolContractsHash,
       Fr.ZERO,
     );
-    const client = createExtendedL1Client([rpcUrl], DEPLOYER_KEY, foundry, 100);
+    const client = createExtendedL1Client([rpcUrl], DEPLOYER_KEY, foundry, 100, undefined, {
+      httpTimeoutMS: L1_TIMEOUT_MS,
+    });
     const rollup = new RollupContract(client, l1ContractAddresses.rollupAddress);
     const chain = new RollupWithCheckpoints(anvil, rpcUrl, cheatCodes, dateProvider, client, rollup, constants);
     chain.archives.push(genesisArchiveRoot);
     for (let i = 0; i < numCheckpoints; i++) {
       await chain.propose();
     }
+    resources.move();
     return chain;
   }
 
