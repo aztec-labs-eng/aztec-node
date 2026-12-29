@@ -159,7 +159,7 @@ By default, the relayer executes a request that needs no proof once its L2 block
 |---|---|---|
 | `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | `l1-checkpoint`, `l2-block` or `mempool`. Defaults to `l1-checkpoint`. |
 | `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | Another timing for some L2 apps, as comma-separated `<address>:<timing>` pairs. An empty list, an app that is there twice and a wrong entry are errors. Not set by default. |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | Most that the relayer can have committed to executions at once, in wei, with any timing. Defaults to `200000000000000000`, which is 0.2 ETH, and has to be above 0. The relayer warns once about each execution that does not fit by itself. |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | Most that the node can have committed at once to executions, with any timing, and to [partial proofs](#partial-proofs-count-in-relayer_max_in_flight_wei), in wei. Defaults to `200000000000000000`, which is 0.2 ETH, and has to be above 0. The relayer warns once about each execution that does not fit by itself. |
 
 So you can take that risk only for the apps that you trust, such as with `RELAYER_EXECUTION_TIMING_BY_APP=<address>:mempool`. The timing does not allow an app that is not in `RELAYER_ALLOWED_APPS`, and does not skip the proof that a request needs. All the apps share the limit. The [README of the relayer](./yarn-project/relayer/README.md#a-timing-for-each-app) has the details.
 
@@ -168,6 +168,12 @@ An execution counts at the most that it can cost, from before it is signed until
 **It does not limit what the relayer can lose over time**, since what a call that reverted cost is available again once its request is proven. Watch the balances of its accounts too. No timing makes the payment certain before the proof: if an epoch is not proven in time, all its executions lose their payment at once. So the limit is for `l1-checkpoint` too.
 
 The record is in a new directory of `DATA_DIRECTORY`, `relayer-exposure`. Do not delete it nor restore it from an old copy. It is for one L1 chain, and the relayer does not start with the record of another one. The limit is per data directory, so two nodes with the same accounts have one each.
+
+#### Partial proofs count in `RELAYER_MAX_IN_FLIGHT_WEI`
+
+The proofs of part of an epoch that the node sends share the limit with the executions, whether latency tips pay for them, [exits](#exits-can-pay-for-proofs-experimental) do, or you ask for them with `startProof`. **So the limit applies to a node with `RELAYER_MODE=prove` too.** Each one counts with the most that it can cost, until an L1 block uses its nonce. One that does not fit waits, and the log says why. The ordinary proofs of full epochs, the settlements and the collections do not count and never wait for it.
+
+**The default of 0.2 ETH has no room for a proof with a maximum fee above about 57 gwei**, since a proof can use 3,500,000 gas. Set the limit to that gas at the highest fee that you accept, plus what the executions need. A prover node without a relayer has no limit.
 
 The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.relayer.snapshot_valid` if that is up to date. The [README of the relayer](./yarn-project/relayer/README.md#what-the-relayer-has-in-flight) has the details.
 
@@ -308,7 +314,7 @@ With `RELAYER_PARTIAL_PROOFS_EXITS=guarded`, a proof that latency tips do not pa
 - An L1 builder with `guarded` in its `L1_BUILDER_<ID>_USES`. No default builder has it.
 - `RELAYER_PARTIAL_PROOFS_EXIT_SHARE`.
 - Prover accounts without code, such as from an EIP-7702 delegation.
-- Enough `RELAYER_MAX_IN_FLIGHT_WEI`. The proof and its executions count there together, which **can be more than the default of 0.2 ETH**, and the other executions share that limit.
+- Enough `RELAYER_MAX_IN_FLIGHT_WEI`. The proof, its check and its executions count there together, which **can be more than the default of 0.2 ETH**, and the other executions and partial proofs share that limit.
 
 If L1 ever has only a part of such a bundle, also because of a reorg, the node logs an error with the transaction and its block. It offers no other one until you start it once with `RELAYER_PARTIAL_PROOFS_EXITS` set to `off` or `measure`.
 

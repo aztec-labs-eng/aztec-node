@@ -227,13 +227,17 @@ Both minimum profits default to zero. That allows estimated break-even transacti
 
 ### How much ETH can be in flight?
 
-`RELAYER_MAX_IN_FLIGHT_WEI` defaults to **0.2 ETH** across all relay publishers. It covers standalone and bundled executions, including executions after proof. It excludes proof publication, settlement and collection.
+`RELAYER_MAX_IN_FLIGHT_WEI` defaults to **0.2 ETH** across all relay publishers and the partial proofs of the prover in the same node. It covers standalone and bundled executions, including executions after proof. It covers every proof of part of an epoch, whether latency tips pay for it, exits pay for it or you request it with `startProof`. It excludes ordinary proofs of full epochs, settlement and collection. It applies in the `execute`, `prove` and `both` modes.
 
-The exception is a proof that [needs its exits to pay](#let-exits-pay-for-a-proof). The proof, its check and its exits all count, at their maximum cost, before the node signs any of them. **That can take more than the default 0.2 ETH**, and then the node sends no such proof. Other executions share the same budget and can wait while one is in flight.
+A proof that [needs its exits to pay](#let-exits-pay-for-a-proof) always counts, even if it covers a whole epoch that is over. The proof, its check and its exits all count, at their maximum cost, before the node signs any of them. **That can take more than the default 0.2 ETH**, and then the node sends no such proof. Other executions share the same budget and can wait while one is in flight.
 
 Suppose a signed transaction can cost 0.08 ETH. It leaves 0.12 ETH for other executions. If it lands for 0.03 ETH while the request awaits proof, it leaves 0.17 ETH. Once the exact request is proven and the transaction has landed, the full 0.2 ETH is available again, even if that transaction reverted. No refill or collection is needed.
 
 An outstanding signature can still land after a private target block passes. Its maximum cost stays reserved while it can be mined. A different transaction using the nonce can release the reservation. If a mined request disappears, the node waits until it can rule out later inclusion. A reorg can restore a reservation. The node does not send an execution that could cost more than the whole budget. It logs a warning once per request.
+
+A partial proof reserves its gas limit at its highest fee before it goes out. Each proof or check is released as soon as an L1 block uses its nonce, whatever the outcome. A reorg can restore it. A proof without room waits and is tried again at each L1 block. Full epoch proofs never wait for room.
+
+**Check that a proof fits.** A proof can take 3,500,000 gas or more. At a maximum fee of 57 gwei, it takes the whole default of 0.2 ETH. At 100 gwei, it needs 0.35 ETH. Multiply the gas by the highest fee that you accept, and add the executions that should run next to it. The node logs a warning when a proof does not fit even alone.
 
 **This cap limits concurrent commitments. You can lose the same amount repeatedly.** Keep only the operating funds you need in publisher accounts. Start at checkpoint timing. For early execution, choose apps whose behavior and payment risk you understand. Watch losses, account balances and the age of reservations.
 
@@ -418,7 +422,7 @@ Check the JSON-RPC response for an `error` even on HTTP 200. Expect `result.stat
 | Requests appear but no calls go out | Check full transaction coverage, app and executor filters, timing, proofs, lookup failures, screening and publisher balances. Look at `aztec.relayer.request.without_payload_count`. |
 | Guarded proofs stopped | Find the error with the transaction and block that Ethereum had without the rest of the bundle. See [Let exits pay for a proof](#let-exits-pay-for-a-proof). |
 | No fast proofs start | Check the forwarder, available prover publishers, broker and agents, spare job slots, collected IDs and tip deadlines. The default estimate needs 30 minutes to prove plus a minute to land. |
-| The in-flight budget looks stuck | Compare `aztec.relayer.in_flight.committed`, `.available` and `.oldest_age` with the proven checkpoint and pending publisher nonces. |
+| The in-flight budget looks stuck | Compare `aztec.relayer.in_flight.committed`, `.available` and `.oldest_age` with the proven checkpoint and the pending nonces of relay and prover publishers. |
 | Earnings appear low | Compare `aztec.relayer.window.earned` with `aztec.relayer.window.fees` for a complete 7- or 30-day window. Exclude regular proof fees for incremental relay margin. Subtract compute separately. Never add collected tips to earned tips a second time. |
 | No payouts | Read `relayer_getPendingCollection`. Check fee history, proof finality, screening, publisher ETH and the settlement thresholds. |
 
@@ -511,7 +515,7 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `RELAYER_ALLOWED_APPS` | All apps | Comma-separated L2 addresses for execution. Also supplies the default tip list. An empty list is invalid. |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | 0 | Comma-separated executor IDs in the vault. Review the executors before adding any. |
 | `RELAYER_MIN_PROFIT_WEI` | 0 | Nonnegative estimated margin per execution after gas and settlement. |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | 200000000000000000 | Positive shared execution budget in wei. Includes early and bundled calls, and whole guarded bundles with their proof. |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | 200000000000000000 | Positive shared budget in wei for executions and partial proofs. Includes early and bundled calls, and whole guarded bundles with their proof. Excludes ordinary full epoch proofs. |
 | `RELAYER_MONITORING_WINDOW_S` | 86400 | Stop at the earlier of the execution deadline or this interval from the L2 block used to build the transaction. Maximum 604800. |
 | `RPC_SIMULATE_PUBLIC_MAX_GAS_LIMIT` | 10000000000 | Limits public gas for L2 simulation of a pending transaction. |
 

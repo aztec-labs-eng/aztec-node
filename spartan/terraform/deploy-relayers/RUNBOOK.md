@@ -92,7 +92,7 @@ Nothing here is live, other than creating the secrets.
    | Each proof on L1 | Gas of recent proofs of that rollup, plus 410,000 for the forwarder, which includes its check that the proof adds enough checkpoints. If another prover was first, the transaction fails before it verifies the proof, and only pays for that check |
    | Tips and deposits | Number of requests times the tip. Most of it comes back to our own payees |
    | Agents | Number of agents times hours times the price of a machine with 16 cores and 64 GB |
-   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost in the last of its blocks, with room for all those whose requests L1 has no proof of yet, and less than what a publisher holds. It is for each operator that executes, and **both environments need it**. It limits what is committed at once, **not what can be lost over time**, and it does not count proofs, settlements or collections |
+   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost in the last of its blocks, with room for all those whose requests L1 has no proof of yet, and less than what a publisher holds. An operator that also proves needs room for a partial proof too, which is its gas limit at the highest fee. It is for each operator that executes or proves for tips, and **both environments need it**. It limits what is committed at once, **not what can be lost over time**, and it does not count proofs of full epochs, settlements or collections |
 
    What limits the total is the balance of the publishers, with any limit of what is in flight, so do not fund them with more than the budget.
 

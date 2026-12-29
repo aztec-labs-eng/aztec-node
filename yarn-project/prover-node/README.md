@@ -15,12 +15,13 @@ This document describes the internal architecture. Paths are relative to `yarn-p
 5. [When things do not go to plan](#when-things-do-not-go-to-plan)
 6. [The `startProof` and `getJobs` API](#the-startproof-and-getjobs-api)
 7. [Discretionary proofs](#discretionary-proofs)
-8. [Private attempts](#private-attempts)
-9. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
-10. [Configuration](#configuration)
-11. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
-12. [Design decisions](#design-decisions)
-13. [Known limitations](#known-limitations)
+8. [The limit of partial proofs](#the-limit-of-partial-proofs)
+9. [Private attempts](#private-attempts)
+10. [Proving blocks before their checkpoint lands](#proving-blocks-before-their-checkpoint-lands)
+11. [Configuration](#configuration)
+12. [Logs, metrics and failure uploads](#logs-metrics-and-failure-uploads)
+13. [Design decisions](#design-decisions)
+14. [Known limitations](#known-limitations)
 
 ## Background
 
@@ -416,6 +417,28 @@ A discretionary proof never delays or replaces a mandatory one:
 
 `getJobs` and `watchJobs` mark these jobs with `isDiscretionary`.
 
+## The limit of partial proofs
+
+A relayer in the same node limits what the proofs of part of an epoch can cost at once, together with its executions. The
+limit is [`RELAYER_MAX_IN_FLIGHT_WEI`](../relayer/README.md#partial-proofs-in-flight), and the interface is
+`ProofSpendLimit`, in `stdlib`. A node without a relayer has none.
+
+- **Which proofs.** All the discretionary ones, and the partial ones that an operator asks for with `startProof`. A proof
+  is exempt if it is the ordinary one of a full epoch, or if the archiver says that the epoch is over and the proof has its
+  first and last checkpoints. If the archiver cannot tell, the proof counts. This only decides whether it needs room.
+  A partial proof that is exempt still goes, waits and is dropped as a partial one. A proof that needs its exits always
+  counts, with its check.
+- **When.** For each transaction, once its account, nonce and fees are known. What it can cost is on disk before an endpoint
+  or the pool can have it. In the pool, that is before the signature too. A replacement is asked for again, and only needs
+  room for what it adds to its nonce. If there is none, the pending transaction stays. A cancellation asks for nothing.
+- **Without room**, the proof stays in the queue for 12 seconds, or until the next L1 block if private attempts are on. The
+  others go meanwhile, and a full proof with the same last block goes instead of it.
+- **If the record does not answer** in 5 seconds or fails, the proof is not sent, and is tried again in the same way.
+- **When the node starts**, partial proofs wait until the relayer sets the limit. It gets what the earlier private attempts
+  can still cost first.
+- **After a restart**, the node does not replace a transaction of a partial proof in the pool, and cancels it if it does not
+  land soon. That is what it does with discretionary ones too.
+
 ## Private attempts
 
 **Experimental. It was never tried with a real endpoint.** A prover without a relayer has none by default: all its proofs
@@ -622,7 +645,8 @@ Its bundle has a check after them, with the next nonce of the same account. It d
 
 - It only goes to builders with the `guarded` use, and never to the public pool. If there is no plan for it, nothing is
   signed, and it is asked for again at the next L1 block.
-- The account cannot be the last one that the other proofs can use, and needs ETH for both transactions.
+- The account cannot be the last one that the other proofs can use, and needs ETH for both transactions. Both need room in
+  [the limit](#the-limit-of-partial-proofs), which has them with a nonce each.
 - The plan is confirmed again right before each signature and before the bundle goes out. If it does not hold at the end,
   the records are deleted and both nonces are free at once. After a crash, a bundle on disk counts as sent.
 - While L1 can still take one of its transactions, no other proof of this kind is offered.

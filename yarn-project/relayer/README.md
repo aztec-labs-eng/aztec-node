@@ -56,7 +56,7 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.minProfitWei` | | Least that an execution has to earn after its gas and that of its settlement, in wei. `0` by default, which only covers those costs. An empty value is an error. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | | Comma-separated `<address>:<timing>` pairs, for the L2 apps with a timing other than `RELAYER_EXECUTION_TIMING`. See [A timing for each app](#a-timing-for-each-app) |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | | Most that the relayer can have committed to executions at once, in wei, with any timing. 0.2 ETH by default, and has to be above 0. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | | Most that the node can have committed at once to executions, with any timing, and to proofs of part of an epoch, in wei. 0.2 ETH by default, and has to be above 0. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.monitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.executionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
 | `RELAYER_ALLOWED_APPS` | `--relayer.allowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
@@ -959,7 +959,7 @@ The request is saved before anything is signed, as if its block had been pruned.
 
 ### What the relayer has in flight
 
-An execution spends ETH before the vault pays for it, and any execution can [revert](#what-is-worth-it) and pay nothing. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much ETH all the accounts of the relayer can have committed to executions at once. It is 0.2 ETH by default, whatever the [timing](#when-a-request-is-executed) of each app is, and all the apps share it.
+An execution spends ETH before the vault pays for it, and any execution can [revert](#what-is-worth-it) and pay nothing. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much ETH can be committed to them at once, with all the accounts of the relayer. It is 0.2 ETH by default, whatever the [timing](#when-a-request-is-executed) of each app is, and all the apps share it. The [proofs of part of an epoch](#partial-proofs-in-flight) that the prover of the node sends are in the same limit. It applies in the modes `execute`, `prove` and `both`.
 
 **It does not limit what the relayer can lose over time.** What an execution cost stops counting once its request is proven, also if it reverted or was paid less than its gas. So calls that revert on purpose can cost the limit again in each epoch. Watch the balances of the accounts, `aztec.relayer.execution.cost` and `aztec.relayer.execution.income`.
 
@@ -985,8 +985,6 @@ It stops counting in one of these cases, with its `aztec.reason` in the metrics:
 
 None of them waits for a final L1 block, for the settlement or for the operator.
 
-A proof that [exits pay for](#exits-that-pay-for-a-proof) counts too, with its check. Other proofs do not.
-
 If the nonce was used and the relayer does not know by which transaction, for example because you sent one from the account yourself, that may still have been its own. Then the most that it can cost counts until the request is proven, no L2 block can include it, or the relayer finds the transaction.
 
 **An L1 reorg can undo any of them**, and then it counts again. The relayer compares all its reservations with each new L1 block before it signs anything else, and after a restart too. So the total can go over the limit after a reorg, or if you lower the limit. The relayer then logs a warning and commits nothing more until enough of it stops counting. It can still replace a transaction with another one that does not cost more.
@@ -995,9 +993,29 @@ Reservations with the same account and nonce count once, at the highest, since o
 
 For example, with a limit of 1 ETH, an execution that reverts and costs 0.2 ETH leaves 0.8 ETH available. Once its request is proven, 1 ETH is available again. If an L1 reorg removes that proof, it is 0.8 ETH until there is another one.
 
+#### Partial proofs in flight
+
+A proof of part of an epoch counts with the most that its transaction can cost, whoever pays for it: latency tips, [exits](#exits-that-pay-for-a-proof), or nobody, if you ask for it with `startProof`. That is saved to disk before the transaction goes out, by any route. **The ordinary proof of a full epoch never counts and never waits for room.**
+
+- **What the proof has decides, not who asked for it.** One that you ask for with `startProof` does not count either if its epoch is over and it has all of its checkpoints. If the node cannot tell, it counts.
+- **A proof that needs its exits always counts, with its check**, also if it has all of an epoch that is over, since it is not an ordinary full proof. The check has a nonce of its own.
+- **It stops counting as soon as an L1 block uses its nonce**, with any transaction and any result, also if it paid nothing. It does not wait for a final block or for the tips. If a reorg takes the nonce back, it counts again before the node commits to anything new, also after a restart. That a transaction is late does not free anything.
+- **If one does not fit, it waits**, and the node looks again with each L1 block. Meanwhile the full proofs go on. A replacement that does not fit is not sent, and the pending transaction stays. One with the same nonce only needs room for what it adds, and a cancellation needs none.
+- **If the record cannot be written, or L1 cannot be read, no partial proof is sent.** Full proofs still are. With the mode `collect` there is no limit, and the node only records what the proofs can cost.
+
+A proof can use 3,500,000 gas and more, so the default of 0.2 ETH has no room for one with a maximum fee above about 57 gwei per gas, even with nothing else in flight. The log then says so once for each proof. For a proof and executions at once, set at least:
+
+```
+gas limit of the proof × highest fee that you accept + what the executions can cost
+```
+
+For example, 3,500,000 gas at 100 gwei is 0.35 ETH.
+
+#### The record
+
 The relayer keeps the record in the modes that execute nothing too, so the limit of a later mode counts what is already in flight. The record is in `relayer-exposure`, in the data directory. If it is deleted, the relayer reserves again what its journal of L1 transactions still has, but not what it had already forgotten. **Do not delete it nor restore it from an old copy.** The limit does not include:
 
-- The gas to [settle the requests](#what-it-costs), that of the proofs, and changes in the price of AZTEC.
+- The gas to [settle the requests](#what-it-costs) and to collect tips, that of the proofs of full epochs, and changes in the price of AZTEC.
 - Other nodes or data directories with the same accounts. Each has a limit of its own.
 - What a remote signer sends by itself. If it answers too late, the relayer throws away what it signed and counts it as not signed.
 
@@ -1016,12 +1034,12 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
 | `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH at the price of AZTEC when they were final on L1. **It is a projection**: the vault pays nothing until the requests are proven and settled, and some may never be |
-| `aztec.relayer.in_flight.enabled` | 1 if the relayer executes requests, up to its [limit](#what-the-relayer-has-in-flight), 0 if not |
+| `aztec.relayer.in_flight.enabled` | 1 if there is a [limit](#what-the-relayer-has-in-flight), 0 with the mode `collect` |
 | `aztec.relayer.in_flight.committed` | ETH that [counts](#what-counts) as in flight, in any mode. It can be over the limit |
-| `aztec.relayer.in_flight.limit`, `aztec.relayer.in_flight.available` | The limit and what is left of it, in ETH. Absent in the modes that execute nothing. With `available` near 0, requests wait |
+| `aztec.relayer.in_flight.limit`, `aztec.relayer.in_flight.available` | The limit and what is left of it, in ETH. Absent with the mode `collect`. With `available` near 0, requests and partial proofs wait |
 | `aztec.relayer.in_flight.oldest_age` | Seconds since the oldest reservation that counts was made, or 0 if there is none. If it goes on growing, the network is not proving, or a transaction is stuck |
-| `aztec.relayer.in_flight.blocked_count` | Times that an execution did not fit in the limit |
-| `aztec.relayer.in_flight.released_count` | Reservations that [stopped counting](#what-counts), by `aztec.reason`. One that a reorg brings back can be here twice |
+| `aztec.relayer.in_flight.blocked_count` | Times that an execution did not fit in the limit. Not for proofs, which have a log |
+| `aztec.relayer.in_flight.released_count` | Reservations of executions that [stopped counting](#what-counts), by `aztec.reason`. One that a reorg brings back can be here twice |
 | `aztec.relayer.snapshot_valid` | With `in_flight` in `aztec.source`: 1 if those amounts were compared with L1 in the last minute. If it is 0, they are old, or L1 or the node could not say what became of some executions, which then count in full |
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
@@ -1276,7 +1294,7 @@ It adds what the vault pays for it, less the gas of its transaction, its settlem
 
 **When a proof pays.** What the executions and the latency tips add has to cover the most that the proof and the check can cost, what it costs to collect the tips, and `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI`. To start, only the share of the executions counts. All of this is worked out again before each signature, with the calls simulated after the proof. The ones that fail are left out if the others are enough.
 
-**What it needs in flight.** The proof, the check and all the executions count in `RELAYER_MAX_IN_FLIGHT_WEI` with the most that they can cost, from before the first signature until final blocks have used both nonces of the prover. The executions then count like any other. **That can be more than the default of 0.2 ETH**, mostly because of the proof, and then none is ever sent: the log says so once, with the most that the proof and the check can cost. The other executions share the same limit, so they can wait while such a proof is offered. The limit is also the most that one of these offers can lose.
+**What it needs in flight.** The proof, the check and all the executions count in `RELAYER_MAX_IN_FLIGHT_WEI` with the most that they can cost, from before the first signature. The proof and the check each [stop counting](#partial-proofs-in-flight) once an L1 block uses their nonce, and the executions count like any other. **That can be more than the default of 0.2 ETH**, mostly because of the proof, and then none is ever sent: the log says so once, with the most that the proof and the check can cost. The other executions share the same limit, so they can wait while such a proof is offered. The limit is also the most that one of these offers can lose.
 
 **One at a time.** For now, there is one of these proofs at once, also if exits would pay for another one, and no other is offered while it is not known what became of the last one. The proofs that latency tips pay for are not limited by this. It uses two nonces of an account of the prover, which needs ETH for both transactions, and it never takes the last account that the other proofs need.
 
