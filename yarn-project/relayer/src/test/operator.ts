@@ -605,6 +605,7 @@ export class TestOperator {
         getL1State,
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
         signTimeoutMs,
+        dateProvider,
         telemetry,
         log,
       });

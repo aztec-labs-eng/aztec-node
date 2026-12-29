@@ -282,20 +282,31 @@ const EXIT_PLAN_RESULTS = ['signed', 'none', 'failed'] as const;
 export class ExitPlannerMetrics {
   private readonly plans: UpDownCounter;
   private readonly freePlaces: UpDownCounter;
+  private readonly forgoneProfit: UpDownCounter;
+  private readonly timeLeft: Histogram;
 
   constructor(client: TelemetryClient) {
-    this.plans = createUpDownCounterWithDefault(client.getMeter('Relayer'), Metrics.RELAYER_EXIT_PLAN_COUNT, {
+    const meter = client.getMeter('Relayer');
+    this.plans = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_COUNT, {
       [Attributes.STATUS]: [...EXIT_PLAN_RESULTS],
     });
-    this.freePlaces = createUpDownCounterWithDefault(
-      client.getMeter('Relayer'),
-      Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT,
-    );
+    this.freePlaces = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT);
+    this.forgoneProfit = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_FORGONE_PROFIT);
+    this.timeLeft = meter.createHistogram(Metrics.RELAYER_EXIT_PLAN_TIME_LEFT);
   }
 
-  /** Counts a plan whose simulation left an exit out, while another one had no room or no account. */
-  public recordFreePlace(): void {
+  /**
+   * Counts a plan whose simulation left exits out, while others had no room or no account.
+   * @param profit - What those that could have taken their places would have earned, in wei.
+   */
+  public recordFreePlaces(profit: bigint): void {
     this.freePlaces.add(1);
+    this.forgoneProfit.add(toEth(profit));
+  }
+
+  /** @param timeLeftMs - Time until the slot of the L1 block of a plan with candidates, when it starts. */
+  public recordTimeLeft(timeLeftMs: number): void {
+    this.timeLeft.record(Math.max(0, timeLeftMs));
   }
 
   /** @param result - Whether there was an exit for a proof, or an error that is not of any request. */

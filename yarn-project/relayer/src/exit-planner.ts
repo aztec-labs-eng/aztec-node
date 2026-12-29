@@ -11,7 +11,7 @@ import { minBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
-import { execWithSignal } from '@aztec-labs/foundation/timer';
+import { type DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
@@ -63,6 +63,7 @@ export type RelayExitPlannerDeps = {
   /** Most gas that the transactions of a simulation can have together, with the proof. */
   maxSimulationGas: bigint;
   signTimeoutMs?: number;
+  dateProvider: DateProvider;
   telemetry?: TelemetryClient;
   log?: Logger;
 };
@@ -176,24 +177,26 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
 
   private async findExits(base: Omit<Plan, 'state'>): Promise<void> {
     const { proof, bundle, signal } = base;
+    const timeLeftMs = Number(bundle.target.timestamp) * 1000 - this.deps.dateProvider.now();
     const items = await this.findItems(base);
     const state = items.length > 0 ? await this.getStateForBundle(bundle) : undefined;
     const maxGas = state && this.getGasForExits(proof, bundle, state);
     if (!state || !maxGas) {
       return;
     }
+    this.metrics.recordTimeLeft(timeLeftMs);
     const plan = { ...base, state };
     const ready = compactArray(await Promise.all(items.map(item => this.accept(item, () => this.prepare(item, plan)))));
-    const { reserved, hasOthers } = await this.reserve(
+    const { reserved, others } = await this.reserve(
       ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
       maxGas,
       plan,
     );
     try {
       if (reserved.length > 0 && !signal.aborted) {
-        const { hasLeftOut } = await this.simulateAndSign(reserved, plan);
-        if (hasLeftOut && hasOthers) {
-          this.metrics.recordFreePlace();
+        const leftOut = await this.simulateAndSign(reserved, plan);
+        if (leftOut > 0 && others.length > 0) {
+          this.metrics.recordFreePlaces(others.slice(0, leftOut).reduce((total, { profit }) => total + profit, 0n));
         }
       }
     } finally {
@@ -323,34 +326,34 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   /**
    * Reserves the requests and an account for each one, in order, as long as they fit in the bundle and in its simulation.
    * One that does not fit does not stop a smaller one. Never throws. Whoever calls this has to end the reservations.
-   * @returns Those with an account, and whether there are others that could go if there were more room or accounts.
+   * @returns Those with an account, and the others that only lack room or an account, both in the same order.
    */
   private async reserve(
     ready: ReadyExit[],
     maxGas: bigint,
     plan: Plan,
-  ): Promise<{ reserved: ReservedExit[]; hasOthers: boolean }> {
+  ): Promise<{ reserved: ReservedExit[]; others: ReadyExit[] }> {
     const reserved: ReservedExit[] = [];
     const reads = new SharedPublisherReads();
-    let hasOthers = false;
-    const rejectForRoom = (message: string): never => {
-      hasOthers = true;
+    const others: ReadyExit[] = [];
+    const rejectForRoom = (exit: ReadyExit, message: string): never => {
+      others.push(exit);
       throw new RelayRejectedError('unavailable', 'new-state', message);
     };
     let gasLeft = maxGas;
     let bytesLeft = MAX_EXIT_DATA_BYTES;
     let spend = 0n;
-    for (const exit of ready) {
+    for (const [i, exit] of ready.entries()) {
       if (reserved.length >= MAX_BUNDLE_EXITS || plan.signal.aborted) {
-        hasOthers = true;
+        others.push(...ready.slice(i));
         break;
       }
       const { gasLimit, data } = exit.projected.call;
       const slotted = await this.accept(exit.item, async () => {
         if (gasLimit > gasLeft || size(data) > bytesLeft) {
-          return rejectForRoom(`The bundle has no room for ${gasLimit} more gas and ${size(data)} more bytes`);
+          return rejectForRoom(exit, `The bundle has no room for ${gasLimit} more gas and ${size(data)} more bytes`);
         }
-        return (await this.reserveOne(exit, spend, reads, plan)) ?? rejectForRoom('There is no free account');
+        return (await this.reserveOne(exit, spend, reads, plan)) ?? rejectForRoom(exit, 'There is no free account');
       });
       if (slotted) {
         reserved.push(slotted);
@@ -359,7 +362,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         spend += gasLimit * slotted.slot.fees.maxFeePerGas;
       }
     }
-    return { reserved, hasOthers };
+    return { reserved, others };
   }
 
   /**
@@ -407,9 +410,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
 
   /**
    * Runs the exits after the proof, and signs those that can go. They keep their order.
-   * @returns Whether the simulation left any out.
+   * @returns How many the simulation left out.
    */
-  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<{ hasLeftOut: boolean }> {
+  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<number> {
     const { proof, bundle, signal, state, stopSigning, signed } = plan;
     const calls = exits.map(({ projected, slot: { account: sender, fees, assertWorthIt } }) => ({
       projected,
@@ -426,7 +429,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (simulated.status === 'rejected' && simulated.rejection.code === 'stale') {
       // Whoever asked for the exits needs others for the new block.
       this.log.verbose(`There are no exits for a proof: ${simulated.rejection.message}`, { block: state.block.number });
-      return { hasLeftOut: false };
+      return 0;
     }
     const results = unwrapRelayResult(simulated);
     const timer = setTimeout(stopSigning, this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
@@ -441,7 +444,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     } finally {
       clearTimeout(timer);
     }
-    return { hasLeftOut: results.some(({ status }) => status === 'rejected') };
+    return results.filter(({ status }) => status === 'rejected').length;
   }
 
   private async confirmAndSign(

@@ -2140,6 +2140,22 @@ export const RELAYER_EXIT_PLAN_FREE_PLACE_COUNT: MetricDefinition = {
     'Times that an exit failed in the simulation after a proof while another one that could go had no room or no account',
   valueType: ValueType.INT,
 };
+export const RELAYER_EXIT_PLAN_FORGONE_PROFIT: MetricDefinition = {
+  name: 'aztec.relayer.exit_plan.forgone_profit',
+  description:
+    'Most that the exits without room or account would have earned in the places of those that failed in the simulation, ' +
+    'by the estimate from before it',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_EXIT_PLAN_TIME_LEFT: MetricDefinition = {
+  name: 'aztec.relayer.exit_plan.time_left',
+  description:
+    'Time that is left until the slot of the L1 block of a proof when the relayer starts to prepare its exits. The rest ' +
+    'of an L1 slot is how old the last block is by then',
+  unit: 'ms',
+  valueType: ValueType.INT,
+};
 export const RELAYER_PROOF_WAIT: MetricDefinition = {
   name: 'aztec.relayer.proof.wait',
   description:

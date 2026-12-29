@@ -793,6 +793,8 @@ What it can cost:
 | `aztec.l1_builder.offer_count` | Bundles sent to each builder, by its ID in `aztec.l1.builder_id` and its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none or it was not clear. If it was an error, `aztec.reason` is `replacement-fee` if the fees were too low to replace another transaction, `nonce`, or `other`. Also counts the proofs that `PROVER_NODE_PROOF_ROUTE` sends to builders, and to `PROVER_NODE_PRIVATE_RPC_URL` as `private-rpc` |
 | `aztec.relayer.exit_plan.count` | Times that the prover asked for executions, by `aztec.status`: `signed`, `none` or `failed` |
 | `aztec.relayer.exit_plan.free_place_count` | The part of those times when an execution failed in the simulation while another one had no room or no account, so its place was lost |
+| `aztec.relayer.exit_plan.forgone_profit` | The most that those other executions would have earned in the lost places, in ETH |
+| `aztec.relayer.exit_plan.time_left` | Time until the slot of the L1 block of the proof when the relayer starts to prepare the executions. The rest of an L1 slot is how old the last block is by then |
 
 ### Executions from the mempool
 

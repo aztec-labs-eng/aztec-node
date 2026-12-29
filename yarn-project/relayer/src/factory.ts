@@ -391,6 +391,7 @@ export async function createRelayer(
         blockSource,
         getL1State,
         maxSimulationGas: settings.proofBundles.maxSimulationGas,
+        dateProvider,
         telemetry,
         log: log.createChild('exit-planner'),
       });
