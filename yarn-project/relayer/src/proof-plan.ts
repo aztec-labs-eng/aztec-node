@@ -84,8 +84,9 @@ export type ProofReview = Readonly<{ verdict: ProofVerdict; offer: ProofOffer }>
 
 /**
  * Decides which of the proofs that are being made go on, by their key. Each tip is counted for the first proof that can
- * win it, in the order in which they are expected to land: the ones that are ready, the longest first, and then the ones
- * still being made, the shortest first. A proof that does not pay is not sent, so the others get its tips.
+ * win it, in the order in which they are expected to land. Those of an epoch go before those of the next one. Within it,
+ * the ones that are ready go first, the longest one before the others, which is how the prover sends them. Then go the
+ * ones still being made, the shortest first. A proof that does not pay is not sent, so the others get its tips.
  */
 export function reviewProofs(
   schedule: ProofSchedule,
@@ -163,7 +164,18 @@ function priceSorted(
  */
 export function getEarlier({ first, mandatory }: ProofSchedule, proof: PlannedProof): PlannedProof[] {
   const shorter = mandatory.filter(({ toCheckpoint }) => toCheckpoint < proof.toCheckpoint);
-  return [...first, ...shorter.sort((a, b) => a.toCheckpoint - b.toCheckpoint)];
+  return sortByEnd([...first, ...shorter]);
+}
+
+/** Returns proofs in an order in which all of them land, if none has to pay. */
+export function sortByEnd(proofs: readonly PlannedProof[]): PlannedProof[] {
+  return [...proofs].sort((a, b) => a.toCheckpoint - b.toCheckpoint);
+}
+
+/** Compares proofs by the order in which they are expected to land. All those of an epoch start at the same checkpoint. */
+function compareLanding(a: OptionalProof, b: OptionalProof): number {
+  const byEnd = a.toCheckpoint - b.toCheckpoint;
+  return a.fromCheckpoint - b.fromCheckpoint || Number(b.isReady) - Number(a.isReady) || (a.isReady ? -byEnd : byEnd);
 }
 
 /** The highest tips go first. */
@@ -215,10 +227,8 @@ function project(
   minProfit: bigint,
 ): { reviews: Map<string, ProofReview>; profit: bigint } {
   const { first, optional } = schedule;
-  const ready = optional.filter(({ isReady }) => isReady).sort((a, b) => b.toCheckpoint - a.toCheckpoint);
-  const proving = optional.filter(({ isReady }) => !isReady).sort((a, b) => a.toCheckpoint - b.toCheckpoint);
   const reviews = new Map<string, ProofReview>();
-  const landed = new Set<string>();
+  const kept: OptionalProof[] = [];
   let progress = startAt(market);
   let profit = 0n;
   let longestReady: CheckpointNumber | undefined;
@@ -226,11 +236,10 @@ function project(
   /** Lands some proofs that do not have to pay, and maybe one that does. */
   const tryToLand = (others: readonly PlannedProof[], proof?: OptionalProof): ProofOffer | undefined => {
     const attempt = { ...progress };
-    const missing = others.filter(({ key }) => !landed.has(key));
-    const income = sumBigint(missing.map(other => land(other, attempt, market).profit));
+    // The ones that landed before win nothing more, and cost nothing.
+    const income = sumBigint(others.map(other => land(other, attempt, market).profit));
     const offer = proof && land(proof, attempt, market);
     if (!offer || offer.profit >= minProfit) {
-      missing.forEach(({ key }) => landed.add(key));
       progress = attempt;
       profit += income + (offer?.profit ?? 0n);
     }
@@ -238,21 +247,24 @@ function project(
   };
 
   tryToLand(first);
-  for (const proof of [...ready, ...proving]) {
+  for (const proof of [...optional].sort(compareLanding)) {
     const earlier = getEarlier(schedule, proof);
     const offer = tryToLand(earlier, proof)!;
     if (offer.profit >= minProfit) {
       reviews.set(proof.key, { verdict: 'keep', offer });
-      longestReady ??= proof.isReady ? proof.toCheckpoint : undefined;
+      kept.push(proof);
+      longestReady = proof.isReady ? proof.toCheckpoint : longestReady;
       continue;
     }
-    const alone = priceSorted(proof, earlier, market, minProfit);
+    // Without the longer ones of its epoch, but it still needs those of the epochs before.
+    const fromEarlierEpochs = kept.filter(({ fromCheckpoint }) => fromCheckpoint < proof.fromCheckpoint);
+    const alone = priceSorted(proof, sortByEnd([...fromEarlierEpochs, ...earlier]), market, minProfit);
     if (alone && longestReady !== undefined && proof.toCheckpoint <= longestReady) {
       reviews.set(proof.key, { verdict: 'wait', offer: alone.offer });
     } else {
       reviews.set(proof.key, { verdict: offer.income - proof.lastCost >= minProfit ? 'expensive' : 'drop', offer });
     }
   }
-  tryToLand(schedule.mandatory);
+  tryToLand(sortByEnd(schedule.mandatory));
   return { reviews, profit };
 }

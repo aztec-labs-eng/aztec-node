@@ -8,6 +8,7 @@ import {
   type ProofSchedule,
   type TipMarket,
   chooseProof,
+  getEarlier,
   priceProof,
   reviewProofs,
 } from './proof-plan.js';
@@ -132,6 +133,30 @@ describe('proof plan', () => {
         'to-9': ['keep', 100n + PAYS],
       });
       expect(review({ optional: [making(7), ready(9)] })).toMatchObject({ 'to-7': ['wait', 100n] });
+    });
+
+    it('lets the one of an earlier epoch go first if both are ready, although the other one is longer', () => {
+      [proven, tips] = [15, []];
+      addTip(16, PAYS);
+      addTip(18, 2n * PAYS);
+      const both = { 'to-16': ['keep', PAYS], 'to-18': ['keep', 2n * PAYS] };
+      expect(review({ optional: [ready(18), ready(16)] })).toEqual(both);
+      expect(review({ optional: [ready(18), making(16)] })).toEqual(both);
+      addTip(17, PAYS);
+      expect(review({ optional: [ready(17), ready(18), ready(16)] })).toEqual({
+        'to-16': ['keep', PAYS],
+        'to-17': ['wait', PAYS],
+        'to-18': ['keep', 3n * PAYS],
+      });
+    });
+
+    it('counts what a mandatory one wins once the one of the epoch before it is proven', () => {
+      [proven, tips] = [15, []];
+      addTip(18, PAYS);
+      addTip(20, PAYS);
+      const others = { first: [madeAnyway(18)], mandatory: [madeAnyway(16)] };
+      expect(review({ ...others, optional: [making(20)] })).toEqual({ 'to-20': ['keep', PAYS] });
+      expect(price(proofTo(20), getEarlier(schedule(others), proofTo(20)))).toEqual({ income: PAYS, minimumNew: 1 });
     });
 
     it('sends the shorter one if the longer one costs too much now', () => {
