@@ -163,35 +163,48 @@ type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint }
 /** A send priced at the given fees, with the ETH it requires. */
 type SendCost = { requirement: SendCostRequirement; fees: FeesPerGas; required: bigint };
 
+type SharedRead<V> = { activity: string; value: Promise<V> };
+
 /**
- * What several calls to {@link PublisherManager.tryAcquireLease} read from L1, so that each thing is only read once. Only for
- * calls that go one right after the other, since nothing is read again.
+ * What several calls to {@link PublisherManager.tryAcquireLease} read from L1, so that each thing is only read once. Only
+ * for calls that go one right after the other. A balance is read again if its publisher did something since, and everything
+ * if a read fails.
  */
 export class SharedPublisherReads {
-  private readonly balances = new Map<string, Promise<bigint>>();
-  private readonly fees = new Map<boolean, Promise<FeesPerGas>>();
+  private readonly balances = new Map<string, SharedRead<bigint>>();
+  private readonly fees = new Map<string, SharedRead<FeesPerGas>>();
 
-  public getBalance(publisher: Pick<L1TxUtils, 'getSenderAddress' | 'getSenderBalance'>): Promise<bigint> {
-    return shareRead(this.balances, publisher.getSenderAddress().toString(), () => publisher.getSenderBalance());
+  /** @param activity - Changes whenever the publisher may have spent or received something. */
+  public getBalance(
+    publisher: Pick<L1TxUtils, 'getSenderAddress' | 'getSenderBalance'>,
+    activity: string,
+  ): Promise<bigint> {
+    const address = publisher.getSenderAddress().toString();
+    return this.share(this.balances, address, activity, () => publisher.getSenderBalance());
   }
 
   public getFees(hasBlobs: boolean, read: () => Promise<FeesPerGas>): Promise<FeesPerGas> {
-    return shareRead(this.fees, hasBlobs, read);
+    return this.share(this.fees, `${hasBlobs}`, '', read);
   }
-}
 
-/** Returns the read of a key that is there or that starts now. One that fails is not kept. */
-function shareRead<K, V>(reads: Map<K, Promise<V>>, key: K, read: () => Promise<V>): Promise<V> {
-  const shared = reads.get(key);
-  if (shared) {
-    return shared;
+  private share<V>(
+    reads: Map<string, SharedRead<V>>,
+    key: string,
+    activity: string,
+    read: () => Promise<V>,
+  ): Promise<V> {
+    const shared = reads.get(key);
+    if (shared?.activity === activity) {
+      return shared.value;
+    }
+    const value = read().catch(err => {
+      this.balances.clear();
+      this.fees.clear();
+      throw err;
+    });
+    reads.set(key, { activity, value });
+    return value;
   }
-  const started = read().catch(err => {
-    reads.delete(key);
-    throw err;
-  });
-  reads.set(key, started);
-  return started;
 }
 
 export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
@@ -214,6 +227,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   /** Value of `unleasedSelectionCount` when `getAvailablePublisher` last returned each publisher address. */
   private readonly lastUnleasedSelection = new Map<string, number>();
   private unleasedSelectionCount = 0;
+  /** Times that publishers were funded. */
+  private fundingCount = 0;
 
   constructor(
     protected publishers: UtilsType[],
@@ -464,6 +479,13 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     return this.publishers.map(publisher => publisher.getSenderAddress());
   }
 
+  /** Returns something else each time that a publisher was used or that publishers were funded. */
+  private getActivity(publisher: UtilsType): string {
+    const address = publisher.getSenderAddress().toString();
+    const lease = this.latestLeases.get(address)?.generation;
+    return [publisher.state, lease, this.lastUnleasedSelection.get(address), this.fundingCount].join();
+  }
+
   private isLeased(publisher: UtilsType): boolean {
     const lease = this.latestLeases.get(publisher.getSenderAddress().toString());
     return lease !== undefined && lease.state !== 'released';
@@ -523,7 +545,12 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     publishers: UtilsType[],
     reads = new SharedPublisherReads(),
   ): Promise<PublisherWithBalance<UtilsType>[]> {
-    return Promise.all(publishers.map(async publisher => ({ publisher, balance: await reads.getBalance(publisher) })));
+    return Promise.all(
+      publishers.map(async publisher => ({
+        publisher,
+        balance: await reads.getBalance(publisher, this.getActivity(publisher)),
+      })),
+    );
   }
 
   /**
@@ -759,7 +786,11 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       value: fundingAmount,
     }));
 
-    await Multicall3.forwardValue(calls, funder, this.log);
+    try {
+      await Multicall3.forwardValue(calls, funder, this.log);
+    } finally {
+      this.fundingCount++;
+    }
     this.log.info(`Funded ${publishers.length} publishers`);
   }
 }

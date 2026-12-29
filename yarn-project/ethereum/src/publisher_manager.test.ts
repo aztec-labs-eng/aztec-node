@@ -500,6 +500,20 @@ describe('PublisherManager', () => {
       expect(mockPublishers.map(({ balanceReads }) => balanceReads)).toEqual([1, 1, 1]);
     });
 
+    it('reads the balance of a publisher again if it was used since, and only that one', async () => {
+      const reads = new SharedPublisherReads();
+      const acquireShared = () => publisherManager.tryAcquireLease({ requirement, expiresInMs, reads });
+      const lease = await acquireShared();
+      expect(lease?.address).toEqual(mockPublishers[0].senderAddress);
+      lease?.release();
+      mockPublishers[0].balance = required - 1n;
+      const leases = [await acquireShared(), await acquireShared(), await acquireShared()];
+      const { senderAddress: second } = mockPublishers[1];
+      const { senderAddress: third } = mockPublishers[2];
+      expect(leases.map(lease => lease?.address)).toEqual([second, third, undefined]);
+      expect(mockPublishers.map(({ balanceReads }) => balanceReads)).toEqual([2, 1, 1]);
+    });
+
     it.each(['failBalanceRead', 'failFeeRead'] as const)(
       'reads again what failed for an earlier lease (%s)',
       async fail => {
@@ -883,6 +897,19 @@ describe('PublisherManager', () => {
     beforeEach(() => {
       funder = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
       funder.balance = 5000n;
+    });
+
+    it('reads shared balances again after it funds publishers', async () => {
+      const [publisher] = (mockPublishers = createMockPublishers(1));
+      publisher.balance = threshold - 1n;
+      const manager = createFundedManager(mockPublishers, funder);
+      const reads = new SharedPublisherReads();
+      const acquire = () =>
+        manager.tryAcquireLease({ requirement: { gasLimit: threshold, blobCount: 0 }, expiresInMs: 5000, reads });
+      await expect(acquire()).resolves.toBeUndefined();
+      await triggerFunding(manager);
+      publisher.balance += fundingAmount;
+      await expect(acquire()).resolves.toBeDefined();
     });
 
     it('funds publisher when balance is below threshold', async () => {
