@@ -10,19 +10,20 @@ import {
 } from '@aztec-labs/ethereum/blob-tx';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { type EthCheatCodes, FakeBundleBuilder, type ReceivedBundle } from '@aztec-labs/ethereum/test';
-import { EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, timesAsync } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { bufferToHex } from '@aztec-labs/foundation/string';
-import { RelayFlag, relayTermsToNoir } from '@aztec-labs/relay-lib';
+import { RelayFlag, type RelayTerms, relayTermsToNoir } from '@aztec-labs/relay-lib';
 import { getTimestampForSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import { jest } from '@jest/globals';
-import type { Hex } from 'viem';
+import { type Hex, getAddress } from 'viem';
 
 import { getPrivateKeyFromIndex } from '../../fixtures/utils.js';
-import { type RelayerOperator, RelayerTest } from './relayer_test.js';
+import { RELAY_FEE_BPS, type RelayerOperator, RelayerTest } from './relayer_test.js';
 
 const CASES = 4;
 
@@ -91,7 +92,7 @@ describe('single-node/relayer/realtime_exits', () => {
         relayerPartialProofsEnabled: true,
         relayerPartialProofsMinProfitWei: MIN_PROFIT,
         relayerProofBundlesEnabled: true,
-        // The accounts of the relayer only send executions.
+        // It only settles when the test asks for it, so its accounts are free for the executions.
         relayerSettlementAmountWei: 10n ** 30n,
       },
       operator,
@@ -214,7 +215,7 @@ describe('single-node/relayer/realtime_exits', () => {
       }),
     );
     expect(new Set(checkpoints)).toEqual(new Set([checkpointNumber]));
-    return { bundle, hashes, requests, checkpointNumber, paused, nextIndex: index + 1 };
+    return { bundle, hashes, requests, terms, checkpointNumber, paused, nextIndex: index + 1 };
   };
 
   /** Checks that some transactions worked in the next L1 block, one after the other from its start. */
@@ -229,11 +230,45 @@ describe('single-node/relayer/realtime_exits', () => {
 
   type Requests = Awaited<ReturnType<typeof offerExits>>['requests'];
 
-  /** Returns the hashes of the transactions that executed some requests, each of them at most once. */
+  /** Checks that the vault saw the proof of a checkpoint in an L1 block, and that the rollup has it as the operator's. */
+  const expectProofInBlock = async (checkpointNumber: CheckpointNumber, block: bigint) => {
+    const { args, blockNumber } = await t.waitForProofObservation(checkpointNumber);
+    expect(args.lastNewCheckpoint).toEqual(BigInt(checkpointNumber));
+    expect(blockNumber).toEqual(block);
+    const { hash } = await t.l1Client.getBlock();
+    expect(await t.rollup.getFirstProvenBy(checkpointNumber, hash)).toEqual(operator.proverId);
+  };
+
+  /**
+   * Returns the hashes of the transactions that executed some requests, each of them at most once. Checks that the vault
+   * has to pay the operator for all of them.
+   */
   const getExecutionHashes = async (requests: Requests): Promise<(Hex | undefined)[]> => {
     const executions = await Promise.all(requests.map(request => t.getExecutions(request)));
     expect(executions.filter(({ length }) => length > 1)).toEqual([]);
+    const payee = getAddress(operator.payee.toString());
+    expect(executions.flat().filter(({ args }) => args.payee !== payee)).toEqual([]);
     return executions.map(events => events.at(0)?.transactionHash);
+  };
+
+  /** Asks the relayer to settle and collect, and checks what its operator gets for some requests and a latency tip. */
+  const expectPayment = async (requests: Requests, { relayTip }: Pick<RelayTerms, 'relayTip'>) => {
+    const executions = await Promise.all(requests.map(request => t.waitForExecution(request)));
+    const netRelayTip = relayTip - (relayTip * RELAY_FEE_BPS) / 10_000n;
+    const earned = sumBigint(executions.map(({ args }) => args.gasPayment + netRelayTip));
+    await retryUntil(
+      async () => {
+        // Each time only takes what the relayer knows by then that it is owed.
+        await relayerNode.getRelayer()!.collectPending();
+        const balances = await Promise.all([operator.payee, operator.proverId].map(owner => t.getTokens(owner)));
+        return balances.every(balance => balance > 0n) && balances[0] >= earned;
+      },
+      'operator is paid',
+      180,
+      1,
+    );
+    expect(await t.getTokens(operator.payee)).toEqual(earned);
+    expect(await t.getTokens(operator.proverId)).toEqual(TIP);
   };
 
   /** Checks that no account of the relayer paid for a transaction that did not work. */
@@ -242,20 +277,19 @@ describe('single-node/relayer/realtime_exits', () => {
     expect(receipts.filter(({ status }) => status !== 'success')).toEqual([]);
   };
 
-  it('puts the proposal, its proof and eight exits in one block', async () => {
-    const { bundle, hashes, requests, checkpointNumber, paused } = await offerExits(MAX_EXITS);
+  it('puts the proposal, its proof and eight exits in one block, and gets paid for them', async () => {
+    const { bundle, hashes, requests, terms, checkpointNumber, paused } = await offerExits(MAX_EXITS);
     // The builder only has the proposal from the bundle.
     await eth.dropTransaction(hashes[0]);
     await releaseClock();
     expect(await miner.mineHonestly(bundle)).toEqual(hashes);
 
     const block = await expectInBlock(hashes);
-    const { args, blockNumber } = await t.waitForProofObservation(checkpointNumber);
-    expect(args.lastNewCheckpoint).toEqual(BigInt(checkpointNumber));
-    expect(blockNumber).toEqual(block);
+    await expectProofInBlock(checkpointNumber, block);
     expect((await getExecutionHashes(requests)).toSorted()).toEqual(hashes.slice(2).toSorted());
     await resumeL1();
     await paused;
+    await expectPayment(requests, terms);
     await expectNoFailures();
   });
 
@@ -266,7 +300,7 @@ describe('single-node/relayer/realtime_exits', () => {
     expect(await miner.mine(...bundle.txs.slice(1))).toEqual(['success', 'success', 'success']);
 
     const block = await expectInBlock(hashes);
-    expect((await t.waitForProofObservation(checkpointNumber)).blockNumber).toEqual(block);
+    await expectProofInBlock(checkpointNumber, block);
     expect((await getExecutionHashes(requests)).toSorted()).toEqual(hashes.slice(2).toSorted());
     await resumeL1();
     await paused;
@@ -282,7 +316,7 @@ describe('single-node/relayer/realtime_exits', () => {
     expect(await miner.mine(...mined)).toEqual(mined.map(() => 'success'));
 
     const block = await expectInBlock([proposal, proof, ...others]);
-    expect((await t.waitForProofObservation(checkpointNumber)).blockNumber).toEqual(block);
+    await expectProofInBlock(checkpointNumber, block);
     const executed = await getExecutionHashes(requests);
     expect(compactArray(executed).toSorted()).toEqual(others.toSorted());
     await resumeL1();
@@ -319,7 +353,7 @@ describe('single-node/relayer/realtime_exits', () => {
     await releaseClock();
     expect(await miner.mineHonestly(next)).toEqual(nextHashes);
     const block = await expectInBlock(nextHashes);
-    expect((await t.waitForProofObservation(checkpointNumber)).blockNumber).toEqual(block);
+    await expectProofInBlock(checkpointNumber, block);
     await resumeL1();
     await paused;
     await Promise.all(requests.map(request => t.waitForExecution(request)));
