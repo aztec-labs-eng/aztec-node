@@ -1,53 +1,24 @@
-import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
 import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { hexToBuffer } from '@aztec-labs/foundation/string';
-import {
-  type ExecutionPayload,
-  OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
-  RelayFlag,
-  RelayPayloadType,
-  encodeOxideWithdrawal,
-  splitTargetCalldata,
-} from '@aztec-labs/relay-lib';
+import { type ExecutionPayload, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Buffer } from 'buffer';
 
 import { type RelayerConfig, relayerConfigMappings } from './config.js';
 import { type ExecutionPolicy, resolveExecutionPolicy } from './execution-policy.js';
 import { toRelayResult } from './rejection.js';
-import { makeExecutionPayload } from './test/requests.js';
+import { makeExecutionPayload, makeOxidePayload, makeOxideWithdrawal } from './test/requests.js';
 
 describe('ExecutionPolicy', () => {
   const [portal, otherPortal] = times(2, () => EthAddress.random());
-  const flags = RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS;
 
   const resolve = (overrides: Partial<RelayerConfig> = {}) =>
     resolveExecutionPolicy({ ...getDefaultConfig(relayerConfigMappings), ...overrides });
 
   const makeWithdrawal = (from: EthAddress, overrides: Partial<ExecutionPayload> = {}): ExecutionPayload => ({
-    payloadType: RelayPayloadType.OXIDE_WITHDRAWAL,
-    target: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
-    ...splitTargetCalldata(
-      flags,
-      hexToBuffer(
-        encodeOxideWithdrawal({
-          portal: from,
-          executor: EthAddress.random(),
-          amount: 1000n,
-          proverTip: 10n,
-          randomness: Fr.random(),
-          signature: { r: Buffer32.random(), s: Buffer32.random() },
-          userPayload: Buffer.from('user payload'),
-          relayerPayload: Buffer.from('relayer payload'),
-        }),
-      ),
-    ),
-    flags,
-    messages: [{ hash: Fr.random() }],
-    handlerData: Buffer.from('https://fleet.example/'),
+    ...makeOxidePayload(makeOxideWithdrawal({ portal: from }), Fr.random(), 'https://fleet.example/'),
     ...overrides,
   });
 
@@ -69,7 +40,7 @@ describe('ExecutionPolicy', () => {
   /** Returns why a payload is not executed, or undefined if it is. */
   const getRejection = async (policy: ExecutionPolicy, payload: ExecutionPayload) => {
     const app = AztecAddress.fromNumberUnsafe(4);
-    const result = await toRelayResult(async () => policy.assertAllows({ app, payload }));
+    const result = await toRelayResult(() => Promise.resolve(policy.assertAllows({ app, payload })));
     return result.status === 'rejected' ? result.rejection : undefined;
   };
 

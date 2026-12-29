@@ -1,17 +1,24 @@
 import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { hexToBuffer } from '@aztec-labs/foundation/string';
 import {
   type ExecutionPayload,
+  OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+  type OxideWithdrawal,
   type RelayCore,
   type RelayDeployment,
+  RelayFlag,
   RelayPayloadType,
   type RelayTerms,
   computeLedgerMessageLeaf,
   computePayloadHash,
   computeRelayRequestId,
   encodeExecutionPayload,
+  encodeOxideWithdrawal,
   packRelayTerms,
+  splitTargetCalldata,
 } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxHash } from '@aztec-labs/stdlib/tx';
@@ -30,6 +37,34 @@ export function makeExecutionPayload(fixedArgsLength = 32): ExecutionPayload {
     fixedArgs: Buffer.alloc(fixedArgsLength, 7),
     messages: [],
     handlerData: Buffer.alloc(0),
+  };
+}
+
+/** Returns a withdrawal from Oxide with a signature that nobody made. */
+export function makeOxideWithdrawal(overrides: Partial<OxideWithdrawal> = {}): OxideWithdrawal {
+  return {
+    portal: EthAddress.random(),
+    executor: EthAddress.random(),
+    amount: 1000n,
+    proverTip: 10n,
+    randomness: Fr.random(),
+    signature: { r: Buffer32.random(), s: Buffer32.random() },
+    userPayload: Buffer.from('user payload'),
+    relayerPayload: Buffer.from('relayer payload'),
+    ...overrides,
+  };
+}
+
+/** Returns the payload of a request that finalizes a withdrawal from Oxide. */
+export function makeOxidePayload(withdrawal: OxideWithdrawal, messageHash: Fr, fleetUrl: string): ExecutionPayload {
+  const flags = RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS;
+  return {
+    payloadType: RelayPayloadType.OXIDE_WITHDRAWAL,
+    target: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
+    ...splitTargetCalldata(flags, hexToBuffer(encodeOxideWithdrawal(withdrawal))),
+    flags,
+    messages: [{ hash: messageHash }],
+    handlerData: Buffer.from(fleetUrl),
   };
 }
 

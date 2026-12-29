@@ -275,7 +275,7 @@ export class PendingRequests implements RelayerComponent {
       if (!payload || needsProofOfOwnBlock(payload) || hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS)) {
         continue;
       }
-      const { status } = await toRelayResult(async () => policy.assertAllows({ app: core.app, payload }));
+      const { status } = await toRelayResult(() => Promise.resolve(policy.assertAllows({ app: core.app, payload })));
       if (status === 'ok' && (await isWorthIt(core))) {
         const request: PendingRelayRequest = {
           id,

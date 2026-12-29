@@ -30,7 +30,7 @@ import { FakeL1 } from './test/fake_l1.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { makeExecutionPolicy } from './test/policy.js';
 import { TestProverJobs } from './test/prover_jobs.js';
-import { makeExecutionPayload } from './test/requests.js';
+import { makeExecutionPayload, makeOxidePayload, makeOxideWithdrawal } from './test/requests.js';
 import { WorkQueue } from './work-queue.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
@@ -140,16 +140,19 @@ describe('EarlyLookups', () => {
   ): RelayCandidate => {
     const hash = randomMessage();
     const flags = RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS;
+    const url = 'https://app.test/';
     const payload = {
-      ...makeExecutionPayload(64),
+      ...(payloadType === Number(ON_L1)
+        ? makeOxidePayload(makeOxideWithdrawal(), hash, url)
+        : makeExecutionPayload(64)),
       payloadType,
       flags,
       messages: [{ hash }],
-      handlerData: Buffer.from(payloadType === Number(NEVER) ? EthAddress.random().toBuffer() : 'https://app.test/'),
+      handlerData: Buffer.from(payloadType === Number(NEVER) ? EthAddress.random().toBuffer() : url),
       ...overrides,
     };
     const maxArgsLen = 4096;
-    const params = { maxArgsLen, fixedArgsLength: 64, flags, messageCount: 1 };
+    const params = { maxArgsLen, fixedArgsLength: payload.fixedArgs.length, flags, messageCount: 1 };
     const candidate = chain.addRequest(
       deployment,
       payload,

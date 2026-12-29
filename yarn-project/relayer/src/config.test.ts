@@ -101,15 +101,8 @@ describe('relayer configuration', () => {
 
   describe('kinds of requests', () => {
     const [portal, other] = [EthAddress.random(), EthAddress.random()];
-    const names = [
-      'RELAYER_VANILLA_ENABLED',
-      'RELAYER_L1_RESOLVERS_ENABLED',
-      'RELAYER_APP_SERVERS_ENABLED',
-      'RELAYER_OXIDE_ENABLED',
-      'RELAYER_ALLOWED_OXIDE_PORTALS',
-    ] as const;
     /** Resolves the settings that the environment has, as the node does. */
-    const resolveEnv = (env: Partial<Record<(typeof names)[number], string>>) => {
+    const resolveEnv = (env: NodeJS.ProcessEnv) => {
       const { env: original } = process;
       process.env = env;
       try {

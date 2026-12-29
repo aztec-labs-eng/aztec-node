@@ -405,7 +405,7 @@ export class RelayWorker implements RelayerComponent {
       return false;
     }
     const { request, payload } = candidate;
-    const result = await toRelayResult(async () => policy.assertAllows({ app: request.core.app, payload }));
+    const result = await toRelayResult(() => Promise.resolve(policy.assertAllows({ app: request.core.app, payload })));
     if (result.status === 'rejected') {
       const { code, message } = result.rejection;
       this.log.verbose(`Relay request ${id} is not for this relayer: ${message}`, { id, code });
