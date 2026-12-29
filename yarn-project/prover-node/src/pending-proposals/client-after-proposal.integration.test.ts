@@ -1,5 +1,4 @@
-import { getPublicClient } from '@aztec-labs/ethereum/client';
-import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
+import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { L1TxNotApprovedError, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import { FakeBundleBuilder, signBundleTransaction } from '@aztec-labs/ethereum/test';

@@ -65,7 +65,7 @@ export function createClientAfterProposal(
     return maxUsedGas;
   };
 
-  const request = async ({ method, params }: { method: string; params: [Call, (Hex | string)?] }) => {
+  const request = async ({ method, params }: { method: string; params: [Call, string?] }) => {
     const [{ from, to, data, gas }, block = 'latest'] = params;
     const call = { from, to, data, gas };
     if (block !== 'latest') {

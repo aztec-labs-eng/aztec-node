@@ -16,7 +16,16 @@ import { CommitteeAttestation, CommitteeAttestationsAndSigners } from '@aztec-la
 import { Checkpoint, computeCheckpointPayloadDigest } from '@aztec-labs/stdlib/checkpoint';
 import { type Server, createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { type Hex, bytesToHex, createPublicClient, custom, encodeFunctionData, multicall3Abi, toHex } from 'viem';
+import {
+  type Hex,
+  bytesToHex,
+  createPublicClient,
+  custom,
+  encodeFunctionData,
+  isHex,
+  multicall3Abi,
+  toHex,
+} from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
@@ -39,7 +48,7 @@ describe('pending proposals', () => {
   let found: (Hex | undefined)[];
   let getCommittee: EpochCache['getCommitteeForEpoch'];
   /** What the L1 node answers instead of the truth, by method. */
-  let lies: Record<string, (answer: any) => unknown>;
+  let lies: { [method: string]: ((answer: unknown) => unknown) | undefined };
   let requests: string[];
 
   beforeAll(async () => {
@@ -80,13 +89,14 @@ describe('pending proposals', () => {
   const setParent = (archive: Fr) => cheatCodes.store(rollup, 0n, archive.toBigInt());
 
   const makeWatcher = () => {
-    const { request } = createPendingProposalClient({ l1RpcUrls: [rpcUrl], l1ChainId: foundry.id });
+    const { transport: l1 } = createPendingProposalClient({ l1RpcUrls: [rpcUrl], l1ChainId: foundry.id });
     const transport = custom(
       {
-        request: async (args: any) => {
+        request: async (args: { method: string; params?: unknown }) => {
           requests.push(args.method);
-          const answer = await request(args);
-          return lies[args.method] ? lies[args.method](answer) : answer;
+          const answer: unknown = await l1.request(args);
+          const lie = lies[args.method];
+          return lie ? lie(answer) : answer;
         },
       },
       { retryCount: 0 },
@@ -218,6 +228,7 @@ describe('pending proposals', () => {
       nonce: 0,
       maxFeePerGas: 10n ** 11n,
       maxPriorityFeePerGas: 10n ** 10n,
+      call: expect.objectContaining({ to: rollup.toString(), gasLimit: 3_000_000n }),
       attestations: attest(checkpoint, committee),
     });
     await expect(watcher.refresh()).resolves.toMatchObject({ hash: signed.hash });
@@ -338,7 +349,7 @@ describe('pending proposals', () => {
     };
 
     it('has none without the transaction in the pending block, until it is there', async () => {
-      lies['eth_getBlockByNumber'] = block => ({ ...block, transactions: [] });
+      lies['eth_getBlockByNumber'] = block => Object.assign({}, block, { transactions: [] });
       const hash = await expectNone();
       lies = {};
       await expect(watcher.refresh()).resolves.toMatchObject({ hash });
@@ -360,6 +371,9 @@ describe('pending proposals', () => {
       const other = await signProposal({ fee: 1n });
       let hasLied = false;
       lies['eth_getRawTransactionByHash'] = raw => {
+        if (!isHex(raw)) {
+          return raw;
+        }
         const answer = lie(raw, other.serializedTransaction);
         hasLied = answer !== raw;
         return answer;

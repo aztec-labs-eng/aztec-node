@@ -15,6 +15,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
+import { Buffer } from 'buffer';
 import { type Hex, decodeFunctionData, isAddressEqual, multicall3Abi, toFunctionSelector } from 'viem';
 
 const PROPOSE_SELECTOR = toFunctionSelector(
