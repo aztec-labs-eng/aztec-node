@@ -294,26 +294,26 @@ describeWithAnvil('blocks with the submission guard', () => {
 
   it.each([1, 4, 8])('adds little gas to a proof and %i executions', async count => {
     const indexes = times(count, i => i);
+    const start = await takeSnapshot();
     const ordinary = await mine([{ account: prover, to: forwarder, data: encodeProof() }, ...execute(...indexes)]);
     expect(ordinary.outcomes).toEqual(times(count + 1, () => 'success'));
+    await l1.cheatCodes.rpcCall('evm_revert', [start]);
 
     const measureBundle = async () => {
-      await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
-      snapshot = await takeSnapshot();
+      const beforeBundle = await takeSnapshot();
       const plan = await makePlan(indexes.map(() => 1n));
-      const bundle = await mine([submitProof(plan), ...execute(...indexes), assertTips(plan)]);
-      expect(bundle.outcomes).toEqual(times(count + 2, () => 'success'));
+      const { outcomes, gas } = await mine([submitProof(plan), ...execute(...indexes), assertTips(plan)]);
+      expect(outcomes).toEqual(times(count + 2, () => 'success'));
+      await l1.cheatCodes.rpcCall('evm_revert', [beforeBundle]);
       return {
-        proof: bundle.gas[0] - ordinary.gas[0],
-        check: bundle.gas.at(-1)!,
-        total: sumBigint(bundle.gas) - sumBigint(ordinary.gas),
+        proof: gas[0] - ordinary.gas[0],
+        check: gas.at(-1)!,
+        total: sumBigint(gas) - sumBigint(ordinary.gas),
       };
     };
     const first = await measureBundle();
     // As if the account had used the guard before, since only its first use pays for new storage.
-    await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
     await l1.cheatCodes.store(guard, l1.cheatCodes.keccak256(0n, BigInt(prover.address)), 1n << 64n);
-    snapshot = await takeSnapshot();
     const later = await measureBundle();
     logger.info(`Gas that the guard adds with ${count} executions`, { first, later });
     expect(later.total).toBeLessThan(first.total);
