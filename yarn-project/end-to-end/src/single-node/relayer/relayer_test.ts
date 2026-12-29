@@ -210,7 +210,7 @@ export class RelayerTest extends SingleNodeTestContext {
     return RelayAppTestContract.at(app.address, wallet);
   }
 
-  /** Returns someone else who can run a relayer, with other accounts. By default, only the first 20 of Anvil have ETH. */
+  /** Returns someone else who can run a relayer, with other accounts. By default, only the first 20 have ETH. */
   public addOperator(accounts = ACCOUNTS_PER_RELAYER): RelayerOperator {
     const firstIndex = FIRST_RELAYER_ACCOUNT_INDEX + sum(this.operators.map(({ keys }) => keys.length));
     const operator: RelayerOperator = {

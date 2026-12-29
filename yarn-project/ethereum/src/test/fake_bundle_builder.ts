@@ -97,8 +97,8 @@ export class FakeBundleBuilder {
 
   /**
    * Mines the next block as an honest builder would: with the bundle if it is for that block and valid, and empty if not.
-   * Leaves out what the bundle allows to drop if it fails or cannot be mined. Anvil sorts a block by priority fee, so the
-   * transactions need fees that decrease in order. Returns the hashes that were mined.
+   * Leaves out what the bundle allows to drop if it fails or cannot be mined. Anvil sorts a block by fee cap and then by
+   * arrival, so the fee caps of the transactions must not increase. Returns the hashes that were mined.
    */
   public async mineHonestly(bundle: ReceivedBundle): Promise<Hex[]> {
     const { client, cheatCodes } = this.getChain();

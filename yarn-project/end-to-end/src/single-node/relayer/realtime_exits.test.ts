@@ -64,7 +64,8 @@ describe('single-node/relayer/realtime_exits', () => {
       aztecSlotDuration: 24,
       blockDurationMs: 4000,
       aztecEpochDuration: 32,
-      // Anvil sorts a block by priority fee, so the proposal has to offer the most. Exits offer less than their proof.
+      // Anvil sorts a block by fee cap, and then by arrival. The proposal arrives first, so it needs as much as the proof
+      // or more. The proof offers what the mempool does, and exits always less than their proof.
       minimumPriorityFeePerGas: 2,
     });
     const { config, cheatCodes } = t.context;
@@ -161,15 +162,16 @@ describe('single-node/relayer/realtime_exits', () => {
     await t.waitForLastBlock([relayerNode], last);
     const terms = await t.makeTerms({ fixedArgsLength: 96, flags: RelayFlag.WITNESSES, messageCount: 2 }, 300_000);
     const { address: ledger } = t.ledger;
-    const options = { from: t.user, wait: NO_WAIT } as const;
     const exits: TxHash[] = await timesAsync(count, async () => {
       const { txHash } = await t.app.methods
         .exit_and_request_relay(ledger, relayTermsToNoir(terms), Fr.random(), t.portal, [Fr.random(), Fr.random()])
-        .send(options);
+        .send({ from: t.user, wait: NO_WAIT });
       return txHash;
     });
     const deadline = (await t.getAnchorTimestamp()) + 12n * 3600n;
-    const tip = await t.app.methods.request_fast_proof(ledger, Fr.random(), TIP, deadline).send(options);
+    const tip = await t.app.methods
+      .request_fast_proof(ledger, Fr.random(), TIP, deadline)
+      .send({ from: t.user, wait: NO_WAIT });
     const requests = await Promise.all(exits.map(txHash => t.getPendingRequest(txHash)));
 
     const index = miner.bundles.length;
