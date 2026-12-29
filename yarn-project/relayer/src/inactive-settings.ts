@@ -47,6 +47,7 @@ export function getInactiveSettings(config: RelayerConfig): EnvVar[] {
   const unused = [
     ...(executes ? [] : EXECUTION_SETTINGS),
     ...(provesForTips ? [] : PARTIAL_PROOF_SETTINGS),
+    ...(executes && provesForTips ? [] : ['relayerPartialProofsExits' as const]),
     ...(executes || provesForTips ? [] : SHARED_SETTINGS),
   ];
   return unused

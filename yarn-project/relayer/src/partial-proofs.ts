@@ -63,7 +63,7 @@ export type PartialProofsL1State = ProofPricingState &
   >;
 
 /** The first checkpoints of an epoch, up to one of them. */
-type EpochPrefix = {
+export type EpochPrefix = {
   /** Different for each last checkpoint, also if an L1 reorg changes it. */
   readonly key: string;
   readonly epoch: EpochNumber;
@@ -83,6 +83,20 @@ type WantedProof = EpochPrefix & {
   signedOffer?: ProofOffer;
   /** First L1 block since which gas costs too much. */
   expensiveSince?: bigint;
+};
+
+/** What is known about the proofs on an L1 block, once the ones that pay were asked for. */
+export type ProofOutlook = {
+  readonly state: PartialProofsL1State;
+  readonly prices: ProofPrices;
+  /** What a transaction with a proof can cost. Unset if there was no reason to know, or if the prover has no account. */
+  readonly submission?: ProofSubmissionCost;
+  /** The proofs that can land, whether the prover has to make them or they pay. */
+  readonly coming: readonly PlannedProof[];
+  /** When a proof that starts now can land, in seconds. */
+  readonly landsAt: bigint;
+  /** Returns the parts of the epochs that end at some checkpoints, without those that cannot be proven. */
+  readonly findPrefixes: (ends: CheckpointNumber[]) => Promise<ReadonlyMap<string, EpochPrefix>>;
 };
 
 /** How a proof that did not get to L1 ended. */
@@ -109,6 +123,8 @@ export type PartialProofsDeps = {
   getL1State: () => Promise<PartialProofsL1State>;
   config: PartialProofsConfig;
   metrics: Pick<PartialProofMetrics, 'recordStarted' | 'recordEnded'>;
+  /** Is told about each L1 block. Cannot fail, delay anything or answer. */
+  observer?: { observe(outlook: ProofOutlook): void };
   dateProvider?: DateProvider;
   log?: Logger;
   pollIntervalMs?: number;
@@ -240,6 +256,7 @@ export class PartialProofs implements RelayerComponent {
         this.review(market, cost, state);
         await this.startAll(market, cost, submission, state);
       }
+      this.deps.observer?.observe(this.getOutlook(prices, submission, state));
       this.lastError = undefined;
     } catch (err) {
       this.seen = undefined;
@@ -249,6 +266,22 @@ export class PartialProofs implements RelayerComponent {
       }
       this.lastError = message;
     }
+  }
+
+  private getOutlook(
+    prices: ProofPrices,
+    submission: ProofSubmissionCost | undefined,
+    state: PartialProofsL1State,
+  ): ProofOutlook {
+    const { first, mandatory, optional } = this.getSchedule(0n, state);
+    return {
+      state,
+      prices,
+      submission,
+      coming: [...first, ...mandatory, ...optional],
+      landsAt: getLandingTime(state) + this.getProvingTime(),
+      findPrefixes: ends => this.findPrefixes(ends, state),
+    };
   }
 
   /** Returns what there is to win, with the tips of the proofs that L1 does not show yet. */
@@ -288,13 +321,16 @@ export class PartialProofs implements RelayerComponent {
   private async startAll(
     market: TipMarket,
     cost: bigint,
-    { gasLimit, maxFeePerGas }: ProofSubmissionCost,
+    submission: ProofSubmissionCost,
     state: PartialProofsL1State,
   ): Promise<void> {
     const { minProfitWei } = this.deps.config;
-    const margin = (gasLimit * maxFeePerGas * START_COST_MARGIN) / 100n;
+    const margin = getStartMargin(submission);
     const landsAt = getLandingTime(state) + this.getProvingTime();
-    const prefixes = await this.findPrefixes(market, state);
+    const prefixes = await this.findPrefixes(
+      market.tips.map(({ checkpoint }) => checkpoint),
+      state,
+    );
     // Without room to keep the tips that justify it, a proof can wait.
     while (!this.stopping.signal.aborted && !this.deps.tracker.requests.isFull) {
       const candidates = [...prefixes.values()]
@@ -312,12 +348,12 @@ export class PartialProofs implements RelayerComponent {
     }
   }
 
-  /** Returns the prefixes of the epochs that end where a tip does, if L1 has the ones of this node or is about to. */
-  private async findPrefixes({ tips }: TipMarket, state: PartialProofsL1State): Promise<Map<string, EpochPrefix>> {
+  /** Returns the prefixes of the epochs that end at some checkpoints, if L1 has the ones of this node or is about to. */
+  private async findPrefixes(ends: CheckpointNumber[], state: PartialProofsL1State): Promise<Map<string, EpochPrefix>> {
     const { checkpoints: source } = this.deps;
     const prefixes = new Map<string, EpochPrefix>();
     const epochs = new Map<EpochNumber, ProvableCheckpoint[]>();
-    for (const toCheckpoint of unique(tips.map(({ checkpoint }) => checkpoint))) {
+    for (const toCheckpoint of unique(ends)) {
       const epoch = await source.getEpoch(toCheckpoint, state);
       if (epoch === undefined) {
         continue;
@@ -616,8 +652,13 @@ function getLandingTime({ nextBlock }: PartialProofsL1State): bigint {
   return nextBlock.timestamp + LANDING_TIME_S;
 }
 
+/** Returns what a proof has to earn to start, on top of the minimum of the operator, in wei. */
+export function getStartMargin({ gasLimit, maxFeePerGas }: ProofSubmissionCost): bigint {
+  return (gasLimit * maxFeePerGas * START_COST_MARGIN) / 100n;
+}
+
 /** Returns what there is to win with a transaction. The vault pays nothing for a proof that it does not learn about. */
-function getMarket(prices: ProofPrices, { recordsProof }: ProofSubmissionCost): TipMarket {
+export function getMarket(prices: ProofPrices, { recordsProof }: ProofSubmissionCost): TipMarket {
   return recordsProof ? prices : { ...prices, tips: [] };
 }
 

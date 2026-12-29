@@ -10,7 +10,7 @@ import type { RelayRequestChanges, RelayRequestStore } from './request-store.js'
 import { type RelayRequest, isIncluded, mayBeExecutedByRelayer } from './request.js';
 
 /** The executor that every vault has. It never keeps the vault from settling a request. */
-const DEFAULT_EXECUTION_AUTHORITY_ID = 0;
+export const DEFAULT_EXECUTION_AUTHORITY_ID = 0;
 
 /** What a request pays to the prover that first proves its checkpoint, if the vault sees that in time. */
 export type LatencyTip = Readonly<{

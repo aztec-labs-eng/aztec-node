@@ -71,6 +71,7 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.settlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.settlementMaxGasPriceGwei` | | Most to pay per gas for that, with the priority fee, however long it takes. 20 by default. It also waits for a [low base fee](#when-it-settles) |
 | `RELAYER_PROVER_IDS` | `--relayer.proverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
+| `RELAYER_PARTIAL_PROOFS_EXITS` | `--relayer.partialProofsExits` | | `measure` to count the executions that more such proofs would make possible, with the mode `both`. It never starts one. `off` by default. See [Exits that a proof would make possible](#exits-that-a-proof-would-make-possible) |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei. `0` by default, which does not count the work of the prover. An empty value is an error |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.partialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
@@ -1219,6 +1220,31 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, given up because of the `tips` or the `gas`, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
 | `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH. **It is a projection**: the prover may win fewer of them, and the vault pays nothing until someone settles their requests |
 | `aztec.relayer.proof_recording_count` | Proofs of the node that L1 accepted, also those of whole epochs, by how the vault got to know about them in `aztec.status`: `forwarded`, `failed` if the forwarder could not record the proof, or `bypassed` if it was sent somewhere else, such as straight to the rollup. The vault only pays latency tips for the first ones. A failed one is also in the log of the prover |
+
+#### Exits that a proof would make possible
+
+Some requests can only be executed once their own block is proven. A proof that latency tips do not pay for could pay with those executions, but the relayer never counts them, since nothing makes sure that it gets paid for them once it sends the proof. With `RELAYER_PARTIAL_PROOFS_EXITS=measure`, it says how often that would matter. **It only counts**: the proofs that it asks for, and all that it signs and reserves, are the same as without it. It only does something with the mode `both`, and adds some reads of L1 per block.
+
+At each L1 block, `ExitMeasurement` leaves out the checkpoints of the proofs that are coming, and of those that latency tips alone pay for. Then it looks at the proofs that end at each checkpoint with a tip or an exit. An exit counts if:
+
+- Its request needs the proof of its own block, waits for it, and names the executor with ID 0. No other part of the relayer has it.
+- A proof that starts now would land before its deadline, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`.
+- It does not lose money by itself. It pays for all the gas that its transaction is signed with, at the fees of now, and earns the most that its request pays, within its limits. It also pays for its settlement, unless its latency tip does.
+
+It counts exits whose arguments the relayer still has to look up, and does not look at how many accounts are free or if a builder would take them. So the numbers are the most that there could be.
+
+Each exit is one of two kinds. It **would expire** if its deadline is before the end of its epoch plus the proving time, and otherwise it **can wait** for the proof of the epoch. That is an estimate, so the relayer follows each exit and also counts what became of it.
+
+| Metric | What it says |
+|---|---|
+| `aztec.relayer.proof_exit.found_count` | Exits that a proof would make possible, by `aztec.reason`: `would_expire` or `can_wait` |
+| `aztec.relayer.proof_exit.ended_count` | What became of them without that proof, by the same reason and by `aztec.status`: `earned` if the relayer executed it later for the same or more, `earned_less` if it was for less, `others` if someone else did, `expired`, or `dropped` if a reorg removed the request |
+| `aztec.relayer.proof_exit.ended_value` | What those were worth when they were found, in ETH |
+| `aztec.relayer.proof_exit.proof_count` | Proofs that would start if exits could pay for them, up to 8 for each one. `aztec.reason` is `all` with all the exits, and `would_expire` with only those |
+
+The exits that would expire and end as `expired` or `others` are what the operator loses today. If many of them end as `earned`, the estimate is too strict. If those that can wait end as `others`, waiting has a price that it does not see. `earned` and `earned_less` compare the same estimate at the prices of both moments, and not what the transaction paid.
+
+The log has each exit and each of those proofs, with what the proof lacks in `needed` and what its exits add in `income`. That is without what it would cost to make sure that they are paid. The relayer follows up to 1000 exits at once, and only in memory, so after a restart it counts again those that still wait.
 
 ### Collecting on request
 

@@ -100,6 +100,8 @@ export type RelayerSettings = RelayerAccounts & {
   provesNextCheckpoint?: boolean;
   /** Unset if the relayer does not ask for proofs. */
   partialProofs?: PartialProofsConfig;
+  /** Whether to measure the exits that more of those proofs would make possible. */
+  measuresExits?: boolean;
   /** Names of the settings that the operator changed, and that do nothing with this mode. */
   inactive: EnvVar[];
 };
@@ -151,6 +153,7 @@ export function resolveRelayerSettings(
     partialProofs: provesForTips
       ? resolvePartialProofsConfig(config, resolveTipApps(config), settlement.proverIds, prover)
       : undefined,
+    measuresExits: executes && provesForTips && config.relayerPartialProofsExits === 'measure',
     inactive: getInactiveSettings(config),
   };
 }

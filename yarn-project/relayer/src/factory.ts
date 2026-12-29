@@ -38,6 +38,7 @@ import type { RelayerAccountSourceConfig, RelayerAccountsConfig, RelayerProverCo
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { ExitMeasurement } from './exit-measurement.js';
 import { RelayExitPlanner } from './exit-planner.js';
 import { openInFlightLedger } from './in-flight-ledger.js';
 import { InFlightTracker } from './in-flight-tracker.js';
@@ -48,6 +49,7 @@ import {
   AccountingMetrics,
   InFlightMetrics,
   PartialProofMetrics,
+  ProofExitMetrics,
   ProofLatencyMetrics,
   RelaySenderMetrics,
   RelayerInfoMetrics,
@@ -451,6 +453,24 @@ export async function createRelayer(
     log: log.createChild('settlement-worker'),
   });
 
+  const exitMeasurement =
+    settings.measuresExits && settings.partialProofs && worker && prover
+      ? new ExitMeasurement({
+          tracker: requestTracker,
+          worker,
+          reservations,
+          inFlight,
+          prover,
+          pool: publisherPool,
+          baseFees,
+          maxSettlementGasPrice: maxGasPrice,
+          isOurs: settlements.isOurs,
+          blockSource,
+          config: settings.partialProofs,
+          metrics: new ProofExitMetrics(telemetry),
+          log: log.createChild('exit-measurement'),
+        })
+      : undefined;
   const partialProofs: PartialProofs | undefined =
     settings.partialProofs && provingJobs && prover
       ? new PartialProofs({
@@ -470,6 +490,7 @@ export async function createRelayer(
           getL1State,
           config: settings.partialProofs,
           metrics: new PartialProofMetrics(telemetry),
+          observer: exitMeasurement,
           dateProvider,
           log: log.createChild('partial-proofs'),
         })
@@ -495,7 +516,7 @@ export async function createRelayer(
     follower,
     ...compactArray([execution?.pending, execution?.worker, execution?.earlyLookups, execution?.exitPlanner]),
     settlementWorker,
-    ...compactArray([partialProofs]),
+    ...compactArray([exitMeasurement, partialProofs]),
   ];
 
   const verifyDeployment = async () => {

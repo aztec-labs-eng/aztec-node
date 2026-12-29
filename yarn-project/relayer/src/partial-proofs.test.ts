@@ -9,12 +9,14 @@ import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
 import { AllowedApps } from './allowed-apps.js';
-import { PartialProofMetrics } from './metrics.js';
+import { ExitMeasurement } from './exit-measurement.js';
+import { PartialProofMetrics, ProofExitMetrics } from './metrics.js';
 import { PartialProofs, type PartialProofsL1State } from './partial-proofs.js';
 import { ProofPricer } from './proof-pricer.js';
 import { ProvableCheckpoints } from './provable-checkpoints.js';
 import type { RelayRequest } from './request.js';
 import { ANY_BASE_FEE } from './test/base_fees.js';
+import { TestExits } from './test/exits.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { makeIncludedRequest } from './test/requests.js';
@@ -30,7 +32,7 @@ const PROOF_GAS = 3_000_000n;
 const EPOCH = EpochNumber(3);
 
 /** AZTEC and ETH are worth the same here, and there is no fee for the protocol. */
-describe('PartialProofs', () => {
+describe.each([false, true])('PartialProofs, if it measures the exits of others: %s', isMeasuring => {
   const deployment: RelayDeployment = {
     l1ChainId: 31337,
     rollupVersion: 7,
@@ -47,6 +49,7 @@ describe('PartialProofs', () => {
   let prover: TestProverJobs;
   let metrics: InMemoryMetrics;
   let partialProofs: PartialProofs;
+  let exitMeasurement: ExitMeasurement;
   let restart: (allowedApps: AllowedApps, provesNextCheckpoint?: boolean) => Promise<void>;
   let firstOfNextEpoch: number;
   /** Whether the store has no room for more tips. */
@@ -95,6 +98,26 @@ describe('PartialProofs', () => {
       },
       unselectTips: (ids: Fr[]) => Promise.resolve(setSelected(ids, false)),
     };
+    const pool = {
+      getFeeMarket: () =>
+        Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
+    };
+    const maxGasPrice = 1000n * GWEI;
+    // Worth more than any proof costs, and in all the checkpoints.
+    const exits = new TestExits(deployment);
+    times(chain.length, i => exits.add(i + 1, ETH, GWEI, { deadline: BigInt(START_S + 24 * 3600) }));
+    exitMeasurement = new ExitMeasurement({
+      ...exits,
+      prover,
+      pool,
+      baseFees: ANY_BASE_FEE,
+      maxSettlementGasPrice: maxGasPrice,
+      isOurs: () => false,
+      blockSource: chain,
+      config: { minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S },
+      metrics: new ProofExitMetrics(metrics),
+    });
+    await exitMeasurement.start();
     const create = (allowedApps: AllowedApps, provesNextCheckpoint: boolean) =>
       new PartialProofs({
         tracker: { requests },
@@ -104,11 +127,8 @@ describe('PartialProofs', () => {
         pricer: new ProofPricer({
           proverId,
           isOurs: () => false,
-          maxGasPrice: 1000n * GWEI,
-          pool: {
-            getFeeMarket: () =>
-              Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
-          },
+          maxGasPrice,
+          pool,
           baseFees: ANY_BASE_FEE,
         }),
         blockSource: chain,
@@ -125,6 +145,7 @@ describe('PartialProofs', () => {
         getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
         config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S, allowedApps },
         metrics: new PartialProofMetrics(metrics),
+        observer: isMeasuring ? exitMeasurement : undefined,
         dateProvider,
         pollIntervalMs: 3600_000,
       });
@@ -139,6 +160,7 @@ describe('PartialProofs', () => {
 
   afterEach(async () => {
     await partialProofs.stop();
+    await exitMeasurement.stop();
     await metrics.stop();
   });
 
@@ -223,6 +245,15 @@ describe('PartialProofs', () => {
     );
   };
   const getMetric = async (name: string) => (await metrics.collect())[`aztec.relayer.partial_proof.${name}`]?.[0].value;
+
+  it('starts nothing for exits, whatever they are worth', async () => {
+    await mine(2);
+    await exitMeasurement.sync();
+    const { 'aztec.relayer.proof_exit.proof_count': counted } = await metrics.collect();
+    expect(counted.some(({ value }) => value !== 0)).toBe(isMeasuring);
+    expect(getAsked()).toEqual([]);
+    expect(getSelected()).toEqual([]);
+  });
 
   describe('starts', () => {
     it('the prefix that pays the most', async () => {

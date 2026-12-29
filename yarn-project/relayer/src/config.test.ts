@@ -685,6 +685,17 @@ describe('relayer configuration', () => {
       expect(() => resolve(enabled, key)).toThrow(/PROVER_PUBLISHER_PRIVATE_KEYS.*PROVER_ID/);
       expect(() => resolve(enabled, { id, publisher: [key, key] })).toThrow(/PROVER_PUBLISHER_PRIVATE_KEYS/);
     });
+
+    it('measure exits only if the operator says so, and if the relayer starts proofs and executes', () => {
+      const keyStore: KeyStore = { schemaVersion: 1, prover: makeProver(), relayer };
+      const resolveAll = (overrides: Partial<NodeConfig>) => resolveFromFiles({ ...enabled, ...overrides }, keyStore)!;
+      expect(resolveAll({ relayerMode: 'both' }).measuresExits).toBe(false);
+      for (const relayerMode of ['execute', 'prove', 'both', 'collect'] as const) {
+        const { measuresExits, inactive } = resolveAll({ relayerMode, relayerPartialProofsExits: 'measure' });
+        expect(measuresExits).toBe(relayerMode === 'both');
+        expect(inactive.includes('RELAYER_PARTIAL_PROOFS_EXITS')).toBe(relayerMode !== 'both');
+      }
+    });
   });
 
   describe('bundles with a proof and an exit', () => {

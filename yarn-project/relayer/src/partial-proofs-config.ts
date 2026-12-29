@@ -20,6 +20,9 @@ export type PartialProofsConfig = {
 /** The prover in the accounts of the node. */
 export type NodeProver = { id: EthAddress; publishers: EthAddress[] };
 
+/** What the relayer does about the exits that more of those proofs would make possible. */
+export type PartialProofsExits = 'off' | 'measure';
+
 export const DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S = 1800;
 
 /** One proves the parts of an epoch, and the other stays free for the proofs of whole epochs. */

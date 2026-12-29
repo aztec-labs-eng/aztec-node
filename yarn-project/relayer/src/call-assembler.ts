@@ -305,7 +305,11 @@ export function subtractTipFee(tip: bigint, feeBps: number): bigint {
   return tip - (tip * BigInt(feeBps)) / MAX_BPS;
 }
 
-function computeGasLimit({ maxArgsLen, maxTotalGasLimit }: RelayTerms, payload: ExecutionPayload): bigint {
+/**
+ * Returns the gas limit of the transaction that executes a request.
+ * @throws RelayCodecError if none can execute it.
+ */
+export function computeGasLimit({ maxArgsLen, maxTotalGasLimit }: RelayTerms, payload: ExecutionPayload): bigint {
   const { fixedArgs, flags, messages } = payload;
   const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
   const gasLimit = computeRequiredGasLimit(params, maxTotalGasLimit);

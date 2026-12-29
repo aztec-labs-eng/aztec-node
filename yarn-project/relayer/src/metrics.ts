@@ -669,6 +669,62 @@ export class PartialProofMetrics {
   }
 }
 
+export const EXIT_SCOPES = ['all', 'would_expire'] as const;
+const MEASURED_EXIT_OUTCOMES = ['earned', 'earned_less', 'others', 'expired', 'dropped'] as const;
+
+/** Which exits can pay for a proof: all of them, or only those that would expire before the proof of their epoch. */
+export type ExitScope = (typeof EXIT_SCOPES)[number];
+
+/**
+ * What became of an exit without the proof that would have made it possible before:
+ * - `earned`: the relayer executed it later, for the same or more.
+ * - `earned_less`: the relayer executed it later, for less.
+ * - `others`: someone else executed it.
+ * - `expired`: nobody executed it in time.
+ * - `dropped`: a reorg removed its request.
+ */
+export type MeasuredExitOutcome = (typeof MEASURED_EXIT_OUTCOMES)[number];
+
+/** Telemetry of the exits that a proof could have made possible. */
+export class ProofExitMetrics {
+  private readonly found: UpDownCounter;
+  private readonly ended: UpDownCounter;
+  private readonly value: UpDownCounter;
+  private readonly proofs: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    const meter = client.getMeter('Relayer');
+    const byReason = { [Attributes.REASON]: ['would_expire', 'can_wait'] };
+    const byOutcome = { ...byReason, [Attributes.STATUS]: [...MEASURED_EXIT_OUTCOMES] };
+    this.found = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_EXIT_FOUND_COUNT, byReason);
+    this.ended = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_EXIT_ENDED_COUNT, byOutcome);
+    this.value = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_EXIT_ENDED_VALUE, byOutcome);
+    this.proofs = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_EXIT_PROOF_COUNT, {
+      [Attributes.REASON]: [...EXIT_SCOPES],
+    });
+  }
+
+  public recordFound(wouldExpire: boolean): void {
+    this.found.add(1, { [Attributes.REASON]: toReason(wouldExpire) });
+  }
+
+  /** @param value - What it was worth when it was found, in wei. */
+  public recordEnded(outcome: MeasuredExitOutcome, wouldExpire: boolean, value: bigint): void {
+    const attributes = { [Attributes.STATUS]: outcome, [Attributes.REASON]: toReason(wouldExpire) };
+    this.ended.add(1, attributes);
+    this.value.add(toEth(value), attributes);
+  }
+
+  /** Records a proof that would have started if the exits of a scope could pay for it. */
+  public recordProof(scope: ExitScope): void {
+    this.proofs.add(1, { [Attributes.REASON]: scope });
+  }
+}
+
+function toReason(wouldExpire: boolean): string {
+  return wouldExpire ? 'would_expire' : 'can_wait';
+}
+
 /** @param amount - In base units. */
 function toAztec(amount: bigint): number {
   return parseFloat(formatUnits(amount, 18));

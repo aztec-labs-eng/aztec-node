@@ -20,7 +20,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_MAX_IN_FLIGHT_WEI } from './in-flight-config.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
-import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
+import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S, type PartialProofsExits } from './partial-proofs-config.js';
 import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS } from './proof-bundles-config.js';
 import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
 import {
@@ -120,6 +120,8 @@ export type RelayerConfig = {
   relayerProverIds?: EthAddress[];
   /** Least that the operator has to earn with a proof of part of an epoch that latency tips pay for, in wei. */
   relayerPartialProofsMinProfitWei: bigint;
+  /** Whether to measure the exits that more of those proofs would make possible. */
+  relayerPartialProofsExits: PartialProofsExits;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
   /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
@@ -423,6 +425,14 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node, if it ' +
       'has one.',
     parseEnv: (val: string) => val.split(',').map((address, i) => parseAddress('RELAYER_PROVER_IDS', address, i)),
+  },
+  relayerPartialProofsExits: {
+    env: 'RELAYER_PARTIAL_PROOFS_EXITS',
+    description:
+      "With 'measure', the relayer logs and counts the exits that more proofs of part of an epoch would make possible, and " +
+      "what became of them. It never starts a proof for them. 'off' by default. Has no effect unless RELAYER_MODE is " +
+      "'both'.",
+    ...enumConfigHelper<PartialProofsExits>(['off', 'measure'], 'off'),
   },
   relayerPartialProofsMinProfitWei: {
     env: 'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',

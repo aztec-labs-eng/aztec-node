@@ -159,6 +159,23 @@ function priceSorted(
 }
 
 /**
+ * Returns what a proof pays after others have landed, whether or not that is enough, and the last checkpoint that is
+ * proven by then. Returns undefined if it cannot follow them, or if it proves nothing new.
+ */
+export function landAfter(
+  proof: PlannedProof,
+  earlier: readonly PlannedProof[],
+  market: TipMarket,
+): { offer: ProofOffer; provenBefore: CheckpointNumber } | undefined {
+  const sorted = sortTips(market);
+  const progress = startAt(sorted);
+  earlier.forEach(other => land(other, progress, sorted));
+  const { provenTip: provenBefore } = progress;
+  const offer = land(proof, progress, sorted);
+  return progress.provenTip === provenBefore ? undefined : { offer, provenBefore };
+}
+
+/**
  * Returns the proofs that land before another one in any case. A shorter one that the prover has to make wins its tips
  * without any other transaction, so they do not count for a longer one, even if that one is done before.
  */

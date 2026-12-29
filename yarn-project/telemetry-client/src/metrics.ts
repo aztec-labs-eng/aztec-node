@@ -2381,6 +2381,31 @@ export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_PROOF_EXIT_FOUND_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.proof_exit.found_count',
+  description:
+    'Relay requests that another proof of part of an epoch would make possible, by whether they would expire before the ' +
+    'proof of their epoch. Only if the relayer measures them',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PROOF_EXIT_ENDED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.proof_exit.ended_count',
+  description: 'The same ones, once L1 shows what became of them without that proof',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PROOF_EXIT_ENDED_VALUE: MetricDefinition = {
+  name: 'aztec.relayer.proof_exit.ended_value',
+  description: 'What those were worth to the relayer when it found them, in ETH',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_PROOF_EXIT_PROOF_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.proof_exit.proof_count',
+  description:
+    'Proofs of part of an epoch that would start if exits could pay for them, with all the exits and with only those ' +
+    'that would expire',
+  valueType: ValueType.INT,
+};
 export const RELAYER_ACCOUNT_FREE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.account.free_count',
   description: 'L1 accounts of the relayer that can sign a transaction now, whether or not they can afford it',

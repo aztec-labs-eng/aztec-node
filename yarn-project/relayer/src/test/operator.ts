@@ -38,6 +38,7 @@ import { RelayCallAssembler } from '../call-assembler.js';
 import { type RelayCallScreener, RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
+import { ExitMeasurement } from '../exit-measurement.js';
 import { RelayExitPlanner } from '../exit-planner.js';
 import { createScreening } from '../factory.js';
 import { openInFlightLedger } from '../in-flight-ledger.js';
@@ -48,6 +49,7 @@ import { MessageWitnessFinder } from '../message-witnesses.js';
 import {
   InFlightMetrics,
   PartialProofMetrics,
+  ProofExitMetrics,
   ProofLatencyMetrics,
   RelaySenderMetrics,
   SettlementMetrics,
@@ -116,6 +118,8 @@ export type TestOperatorOptions = {
   provingJobs?: EpochProvingJobSource;
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
+  /** Where to record the exits that more of those proofs would make possible. They are not measured without it. */
+  exitTelemetry?: TelemetryClient;
   /** Whether its prover can offer a proof in the same block as the proposal of its last checkpoint. */
   provesNextCheckpoint?: boolean;
   /** When it executes requests, unless its rules say something else. By default, once a block has them. */
@@ -160,6 +164,7 @@ type RunningRelayer = {
   earlyLookups: EarlyLookups | undefined;
   exitPlanner: RelayExitPlanner | undefined;
   settlementWorker: SettlementWorker;
+  exitMeasurement: ExitMeasurement | undefined;
   partialProofs: PartialProofs | undefined;
   accounting: AccountingTracker;
   components: RelayerComponent[];
@@ -334,8 +339,8 @@ export class TestOperator {
 
   /** Lets the relayer act on the last blocks of L1 and L2. */
   public async act(): Promise<void> {
-    const { tracker, pool, follower, inFlight, pending, worker, earlyLookups, settlementWorker, partialProofs } =
-      this.getRelayer();
+    const { tracker, pool, follower, inFlight, pending, worker, earlyLookups, settlementWorker } = this.getRelayer();
+    const { partialProofs, exitMeasurement } = this.getRelayer();
     const { number } = await this.network.l1.publicClient.getBlock();
     await retryFastUntil(() => (pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
     await tracker.sync();
@@ -348,6 +353,7 @@ export class TestOperator {
     await settlementWorker.sync();
     await settlementWorker.sync();
     await partialProofs?.sync();
+    await exitMeasurement?.sync();
   }
 
   /** Returns the transactions of each simulation that it asked its L1 RPC for, in order. */
@@ -669,6 +675,25 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
+    const { exitTelemetry } = this.options;
+    const exitMeasurement =
+      exitTelemetry && partial && worker
+        ? new ExitMeasurement({
+            tracker,
+            worker,
+            reservations,
+            inFlight,
+            prover: partial.prover,
+            pool,
+            baseFees: ANY_BASE_FEE,
+            maxSettlementGasPrice: maxGasPrice,
+            isOurs: settlements.isOurs,
+            blockSource,
+            config: partial.config,
+            metrics: new ProofExitMetrics(exitTelemetry),
+            log,
+          })
+        : undefined;
     const partialProofs: PartialProofs | undefined =
       partial && provingJobs
         ? new PartialProofs({
@@ -688,13 +713,14 @@ export class TestOperator {
             getL1State,
             config: partial.config,
             metrics: new PartialProofMetrics(telemetry),
+            observer: exitMeasurement,
             dateProvider,
             log,
             pollIntervalMs,
           })
         : undefined;
     const execute = [pending, worker, earlyLookups, exitPlanner];
-    const settle = [settlementWorker, partialProofs];
+    const settle = [settlementWorker, exitMeasurement, partialProofs];
     const sent = { name: 'sent', start: () => Promise.resolve(), stop: () => sentTransactions.stop() };
     const components = compactArray([sent, tracker, pool, accounting, inFlight, follower, ...execute, ...settle]);
     return {
@@ -707,6 +733,7 @@ export class TestOperator {
       earlyLookups,
       exitPlanner,
       settlementWorker,
+      exitMeasurement,
       partialProofs,
       accounting,
       components,

@@ -7,6 +7,7 @@ import { RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { RelayFlag, buildRelayCall, encodeExecuteCalldata } from '@aztec-labs/relay-lib';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -41,14 +42,16 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await host?.stop();
   });
 
-  beforeEach(async () => {
+  const setUp = async (options: Parameters<TestRelayNetwork['addOperator']>[1] = {}) => {
     network = await host.createNetwork();
     prover = network.addParty('prover');
     proverNode = new TestProverJobs(network.chain);
     const { baseFeePerGas } = await network.l1.publicClient.getBlock();
     proverNode.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: true };
-    alice = await addProver('alice');
-  });
+    alice = await addProver('alice', options);
+  };
+
+  beforeEach(() => setUp());
 
   afterEach(async () => {
     await host.reset();
@@ -206,6 +209,54 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     expect(new Set(newActions)).toEqual(new Set(['settle', 'collect']));
     const { payment } = await network.getTotalShares([executed, mined]);
     expect((await network.getBalances()).earned).toMatchObject({ alice: payment, prover: splitTip(TIP).net });
+  });
+
+  it('sends the same whether or not it measures the exits that other proofs would make possible', async () => {
+    const run = async (exitTelemetry?: InMemoryMetrics) => {
+      await host.reset();
+      await setUp({ exitTelemetry });
+      const makeExit = () => network.makeRequest('execution', { relayTip: TIP }, { flags: RelayFlag.REQUIRE_PROVEN });
+      const exits = await network.addBlock([makeExit(), makeExit()]);
+      await network.checkpoint();
+      await network.mine(2);
+      const before = { asked: proverNode.requests.length, attempts: alice.getAttempts().length };
+
+      await addTip();
+      exits.push(...(await network.addBlock([makeExit()])));
+      await network.checkpoint();
+      await network.mine();
+      proverNode.update(proverNode.requests[0].jobId, 'publishing-proof');
+      const approval = await approve();
+      await network.proveWithForwarder(prover);
+      proverNode.end(proverNode.requests[0].jobId);
+      for (const request of exits) {
+        await network.mineUntil(() => network.isSettled(request), 'the settlement');
+      }
+      const sent = await alice.getSent();
+      const { earned } = await network.getBalances();
+      return {
+        before,
+        approval,
+        asked: proverNode.requests.map(({ epochNumber, toCheckpoint }) => ({ epochNumber, toCheckpoint })),
+        sent: sent.map(({ action, from, nonce }) => ({ action, from, nonce })),
+        earned: { prover: earned.prover, protocol: earned.protocol },
+      };
+    };
+
+    const metrics = new InMemoryMetrics();
+    try {
+      const measured = await run(metrics);
+      expect(measured).toEqual(await run());
+      expect(measured.before).toEqual({ asked: 0, attempts: 0 });
+      expect(measured.sent.filter(({ action }) => action === 'execute')).toHaveLength(3);
+      const collected = await metrics.collect();
+      const getTotal = (name: string) =>
+        collected[`aztec.relayer.proof_exit.${name}`].reduce((total, { value }) => total + Number(value), 0);
+      // The last exit is in a checkpoint after the one of the tip, so it would need a proof of its own.
+      expect(['found_count', 'proof_count', 'ended_count'].map(getTotal)).toEqual([3, 2, 3]);
+    } finally {
+      await metrics.stop();
+    }
   });
 
   describe('with a list of addresses that the operator does not pay', () => {
