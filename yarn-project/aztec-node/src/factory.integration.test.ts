@@ -576,7 +576,7 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     });
 
     const relayer = () => ({
-      relayerMode: 'execute',
+      relayerMode: 'execute' as const,
       relayerExecutionRoute: 'public' as const,
       relayerMinProfitWei: 0n,
       relayerPayeeAddress: EthAddress.random(),
