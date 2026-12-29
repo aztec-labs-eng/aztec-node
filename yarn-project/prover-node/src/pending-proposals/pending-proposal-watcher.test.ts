@@ -1,11 +1,12 @@
 import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import { Blob, getBlobsPerL1Block, getPrefixedEthBlobCommitments } from '@aztec-labs/blob-lib';
+import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { computeSignedTransactionHash, serializeSignedTransaction } from '@aztec-labs/ethereum/blob-tx';
-import { MULTI_CALL_3_ADDRESS } from '@aztec-labs/ethereum/contracts';
+import { MULTI_CALL_3_ADDRESS, type ViemHeader } from '@aztec-labs/ethereum/contracts';
 import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Secp256k1Signer } from '@aztec-labs/foundation/crypto/secp256k1-signer';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -36,6 +37,7 @@ describe('pending proposals', () => {
   let checkpoint: Checkpoint;
   let watcher: PendingProposalWatcher;
   let found: (Hex | undefined)[];
+  let getCommittee: EpochCache['getCommitteeForEpoch'];
   /** What the L1 node answers instead of the truth, by method. */
   let lies: Record<string, (answer: any) => unknown>;
   let requests: string[];
@@ -50,8 +52,15 @@ describe('pending proposals', () => {
 
   beforeEach(async () => {
     [lies, requests, found] = [{}, [], []];
-    proposer = privateKeyToAccount(generatePrivateKey());
-    await cheatCodes.setBalance(proposer.address, 10n ** 20n);
+    getCommittee = () =>
+      Promise.resolve({
+        state: 'members',
+        committee: committee.map(({ address }) => address),
+        epoch: EpochNumber(0),
+        seed: 0n,
+        isEscapeHatchOpen: false,
+      });
+    await useNewProposer();
     checkpoint = await Checkpoint.random(CheckpointNumber(7));
     await setParent(checkpoint.header.lastArchiveRoot);
     watcher = makeWatcher();
@@ -62,6 +71,11 @@ describe('pending proposals', () => {
     // Those of other tests would fill the pending block with their blobs.
     await cheatCodes.rpcCall('anvil_dropAllTransactions', []);
   });
+
+  const useNewProposer = async () => {
+    proposer = privateKeyToAccount(generatePrivateKey());
+    await cheatCodes.setBalance(proposer.address, 10n ** 20n);
+  };
 
   const setParent = (archive: Fr) => cheatCodes.store(rollup, 0n, archive.toBigInt());
 
@@ -83,16 +97,7 @@ describe('pending proposals', () => {
       rollup,
       l1ChainId: foundry.id,
       epochDuration: 32,
-      epochCache: {
-        getCommitteeForEpoch: () =>
-          Promise.resolve({
-            state: 'members',
-            committee: committee.map(({ address }) => address),
-            epoch: EpochNumber(0),
-            seed: 0n,
-            isEscapeHatchOpen: false,
-          }),
-      },
+      epochCache: { getCommitteeForEpoch: epoch => getCommittee(epoch) },
       onChange: proposal => found.push(proposal?.hash),
       pollIntervalMs: 20,
     });
@@ -121,16 +126,22 @@ describe('pending proposals', () => {
     blobsOf?: Checkpoint;
     fee?: bigint;
     chainId?: number;
+    header?: ViemHeader;
     wrap?: (data: Hex) => { to: Hex; data: Hex };
   };
 
-  const encodePropose = async ({ of = checkpoint, archive = of.archive.root, signers = committee }: ProposalOptions) =>
+  const encodePropose = async ({
+    of = checkpoint,
+    archive = of.archive.root,
+    header = of.header.toViem(),
+    signers = committee,
+  }: ProposalOptions) =>
     encodeFunctionData({
       abi: RollupAbi,
       functionName: 'propose',
       args: [
         {
-          header: of.header.toViem(),
+          header,
           archive: archive.toString(),
           oracleInput: { feeAssetPriceModifier: of.feeAssetPriceModifier },
           bucketHint: 0n,
@@ -287,11 +298,34 @@ describe('pending proposals', () => {
       const callData = await encodePropose({});
       await send({ wrap: wrapIn({ target: rollup.toString(), callData }) });
       await expectNoneAfterReadingIt();
-      proposer = privateKeyToAccount(generatePrivateKey());
-      await cheatCodes.setBalance(proposer.address, 10n ** 20n);
+      await useNewProposer();
       await send({ wrap: data => ({ to: EthAddress.random().toString(), data }) });
       await expectNone();
     });
+  });
+
+  it('finds one behind others whose header has values that the node cannot read', async () => {
+    const header = { ...checkpoint.header.toViem(), blockHeadersHash: toHex(2n ** 256n - 1n) };
+    // With higher fees, so that they are first in the block.
+    await timesAsync(3, async () => {
+      await useNewProposer();
+      await send({ header, fee: 5n * 10n ** 10n });
+    });
+    await useNewProposer();
+    const { hash } = await send();
+    watcher.start();
+    await waitForProposal(hash);
+    expect(found).toEqual([hash]);
+  });
+
+  it('reads one again if it did not know the committee', async () => {
+    const getActualCommittee = getCommittee;
+    getCommittee = () => Promise.reject(new Error('L1 is down'));
+    const { hash } = await send();
+    watcher.start();
+    await expect(watcher.refresh()).resolves.toBeUndefined();
+    getCommittee = getActualCommittee;
+    await waitForProposal(hash);
   });
 
   describe('with an L1 node that does not give all of it', () => {

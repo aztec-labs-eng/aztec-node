@@ -100,61 +100,65 @@ export async function readPendingProposal(
   expected: ExpectedProposal,
   context: PendingProposalContext,
 ): Promise<PendingProposal> {
-  const { transaction, sender } = await decode(serializedTransaction);
+  const { proposal, feeAssetPriceModifier } = await decodeProposal(
+    hash,
+    serializedTransaction,
+    expected,
+    context,
+  ).catch(err => {
+    // Without the cause, since the errors of viem have the signed bytes.
+    throw err instanceof PendingProposalRejectedError ? err : new PendingProposalRejectedError('it cannot be decoded');
+  });
+  await checkAttestations(proposal.attestations, feeAssetPriceModifier, expected, context);
+  return proposal;
+}
+
+/** Does all the checks that need nothing but the signed bytes. An error of any type means that they are wrong. */
+async function decodeProposal(
+  hash: Hex,
+  serializedTransaction: Hex,
+  { checkpoint, blobs, blobHashes, blobInput }: ExpectedProposal,
+  { l1ChainId, rollup }: PendingProposalContext,
+): Promise<{ proposal: PendingProposal; feeAssetPriceModifier: bigint }> {
+  const sender = EthAddress.fromString(await recoverSignedTransactionAddress(serializedTransaction));
+  const transaction = parseSignedTransaction(serializedTransaction);
   const { type, chainId, to, value = 0n, data = '0x', nonce = 0, blobVersionedHashes = [] } = transaction;
   const { maxFeePerGas = 0n, maxPriorityFeePerGas = 0n } = transaction;
   check(computeSignedTransactionHash(serializedTransaction) === hash, 'it has another hash');
-  check(type === 'eip4844' && chainId === context.l1ChainId && value === 0n, 'it is another kind of transaction');
-  check(isSameList(blobVersionedHashes, expected.blobHashes), 'it has other blob hashes');
+  check(type === 'eip4844' && chainId === l1ChainId && value === 0n, 'it is another kind of transaction');
+  check(isSameList(blobVersionedHashes, blobHashes), 'it has other blob hashes');
   const wrappedHashes = getWrappedBlobHashes(serializedTransaction);
   check(wrappedHashes !== undefined, 'the L1 node gave it without its blobs');
   check(
-    isSameList(wrappedHashes, expected.blobHashes) &&
-      isSameList(getWrappedBlobs(serializedTransaction) ?? [], expected.blobs),
+    isSameList(wrappedHashes, blobHashes) && isSameList(getWrappedBlobs(serializedTransaction) ?? [], blobs),
     'it has other blobs',
   );
-  const attestations = await readAttestations(to ?? undefined, data, expected, context);
-  return {
-    hash,
-    serializedTransaction,
-    sender,
-    nonce,
-    maxFeePerGas,
-    maxPriorityFeePerGas,
-    attestations,
-  };
-}
-
-async function decode(serializedTransaction: Hex) {
-  try {
-    const sender = EthAddress.fromString(await recoverSignedTransactionAddress(serializedTransaction));
-    return { transaction: parseSignedTransaction(serializedTransaction), sender };
-  } catch {
-    // Without the cause, since the errors of viem have the signed bytes.
-    throw new PendingProposalRejectedError('it is not a signed transaction');
-  }
-}
-
-/** Checks the call to `propose` against the checkpoint, and returns its attestations if the committee signed them. */
-async function readAttestations(
-  to: Hex | undefined,
-  data: Hex,
-  { checkpoint, blobInput }: ExpectedProposal,
-  { l1ChainId, rollup, epochCache, epochDuration }: PendingProposalContext,
-): Promise<ViemCommitteeAttestations> {
   const calls = to ? getProposeCalls(to, data, rollup) : [];
   check(calls.length === 1, `it has ${calls.length} calls to propose, directly or in a Multicall3`);
   const [{ archive, header, oracleInput }, attestations, , , input] = decodePropose(calls[0]);
   check(archive.toLowerCase() === checkpoint.archive.root.toString(), 'it has another archive');
   check(CheckpointHeader.fromViem(header).equals(checkpoint.header), 'it has another header');
   check(input.toLowerCase() === blobInput, 'it has other blob commitments');
+  return {
+    proposal: { hash, serializedTransaction, sender, nonce, maxFeePerGas, maxPriorityFeePerGas, attestations },
+    feeAssetPriceModifier: oracleInput.feeAssetPriceModifier,
+  };
+}
+
+/** Checks that the committee signed the proposal. Any other error than a rejection is from the read of the committee. */
+async function checkAttestations(
+  attestations: ViemCommitteeAttestations,
+  feeAssetPriceModifier: bigint,
+  { checkpoint }: ExpectedProposal,
+  { l1ChainId, rollup, epochCache, epochDuration }: PendingProposalContext,
+): Promise<void> {
   try {
     const { validationResult } = await resolveCheckpointAttestationsFromCalldata(
       {
         checkpointNumber: checkpoint.number,
         archiveRoot: checkpoint.archive.root,
         header: checkpoint.header,
-        feeAssetPriceModifier: oracleInput.feeAssetPriceModifier,
+        feeAssetPriceModifier,
         verbatimAttestations: attestations,
       },
       epochCache,
@@ -167,7 +171,6 @@ async function readAttestations(
       ? new PendingProposalRejectedError('its attestations cannot be decoded')
       : err;
   }
-  return attestations;
 }
 
 /** Returns the calldata of the calls to `propose`. Any other wrapper than Multicall3 is unknown, and has none. */
@@ -177,26 +180,18 @@ function getProposeCalls(to: Hex, data: Hex, rollup: EthAddress): Hex[] {
   if (!isAddressEqual(to, MULTI_CALL_3_ADDRESS)) {
     return isPropose(to, data) ? [data] : [];
   }
-  try {
-    const { functionName, args } = decodeFunctionData({ abi: multicall3Abi, data });
-    return functionName === 'aggregate3'
-      ? args[0].filter(({ target, callData }) => isPropose(target, callData)).map(({ callData }) => callData)
-      : [];
-  } catch {
-    return [];
-  }
+  const { functionName, args } = decodeFunctionData({ abi: multicall3Abi, data });
+  return functionName === 'aggregate3'
+    ? args[0].filter(({ target, callData }) => isPropose(target, callData)).map(({ callData }) => callData)
+    : [];
 }
 
 function decodePropose(data: Hex) {
-  try {
-    const { functionName, args } = decodeFunctionData({ abi: RollupAbi, data });
-    if (functionName === 'propose') {
-      return args;
-    }
-  } catch {
-    // Without the cause, for the same reason as above.
+  const { functionName, args } = decodeFunctionData({ abi: RollupAbi, data });
+  if (functionName !== 'propose') {
+    throw new PendingProposalRejectedError('it has a call to another function');
   }
-  throw new PendingProposalRejectedError('its call to propose cannot be decoded');
+  return args;
 }
 
 function isSameList(a: readonly Hex[], b: readonly Hex[]): boolean {
