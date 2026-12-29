@@ -23,7 +23,14 @@ The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how
 | `withdrawal_record` | What to keep of a withdrawal, and the call that finalizes it |
 | `settlement`, `credits` | The calls to the vault that settle requests and send credits, and the credits that it sent |
 | `abi` | Interfaces of the L1 executor, with its metadata, and of the vault, resolver and proof forwarder |
-| `client/withdrawal_status` | How a withdrawal is, from L1 and a node. Only in `@aztec-labs/relay-lib/client` |
+| `offers` | What to offer for a request with the prices on L1, and what it costs |
+| `record`, `deposit_record`, `withdrawal_record` | What to save of each request, deposit and withdrawal, as JSON |
+| `client/withdrawal_status`, `client/request_status` | How a withdrawal or a request is, from L1 and a node |
+| `client/find_requests` | The requests of an L2 transaction, or a request by its ID. Not to be there is different from a node that does not keep it |
+| `client/app_balance` | Where the AZTEC of an app is, and which credits nobody delivered |
+| `client/market` | The prices on L1 that decide what relaying costs |
+
+The modules in `client` are only in `@aztec-labs/relay-lib/client`. They only read.
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 
@@ -98,13 +105,24 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | How much does the app get back? | `computeCost(terms, { gasPayment, isLatencyTipEarned })`, as the vault splits it |
 | How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
 
+`computeRequestCosts(request, market)` gives the first two together, with the prices of `readRelayMarket`. **Before there is a request**, `quoteExecution(market, { targetGas, fixedArgsLength })` gives the same from the size of the call, with the offer, the gas limit and the prices that it assumes.
+
+### What to offer
+
+`suggestOffer(market)` chooses the terms that the caller does not give. They are suggestions: each relayer decides what it takes.
+
+| Term | Default | Why |
+|---|---|---|
+| `maxAztecPerGas`, `maxPriorityAztecPerGas` | `DEFAULT_PRICE_MARGIN`, twice the current price | The base fee can double in about six full L1 blocks. That is only for the base fee: the priority fee can grow by any amount. A higher cap lets the request wait for longer in a busy market, but locks more of the balance until the settlement. The app only pays the actual price |
+| `relayTip` | What is left of it after the protocol fee is the gas to settle just this request, at the current price: `ceil(gas × 10000 / (10000 - fee))`, with the fee at the execution deadline | The gas payment does not cover the settlement, and a request can be the only one in its batch. If the fee is 100%, no tip pays a relayer, and it fails |
+
 **The relay tip has to pay for the settlement too**, since the gas payment only pays for the execution. Relayers of this repo only execute a request if what it earns them also covers 200,000 gas to settle it, at the low L1 gas price that they wait for.
 
 `computeMaxSettlementGas` assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 
 ## Getting the money back
 
-What an app does not spend goes back to its balance in the ledger, but only once someone settles the request. Relayers settle the requests that pay them, and **have no reason to settle one that expired without paying anyone**. Its app or its wallet has to be able to do it. Anyone can send the transactions. Save a record of each request before sending its L2 transaction:
+What an app does not spend goes back to its balance in the ledger, but only once someone settles the request. Relayers settle the requests that pay them, and **have no reason to settle one that expired without paying anyone**. Its app or its wallet has to be able to do it. Anyone can send the transactions. Save a record of each request before sending its L2 transaction. If the hash is not known yet, `serializeRelayRequestRecord` also takes a record without it, which `parseRelayRequestDraft` reads:
 
 ```typescript
 const text = serializeRelayRequestRecord(createRelayRequestRecord(deployment, request, txHash));
