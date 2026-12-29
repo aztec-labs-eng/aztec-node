@@ -137,7 +137,9 @@ describeWithAnvil('the accounting of an operator', () => {
   it('counts each exit of a bundle once, although an earlier bundle with the same ones was in no block', async () => {
     const { contracts, cheatCodes, publicClient } = network.l1;
     const alice = await addOperator('alice', { provingJobs: new TestProverJobs(network.chain) });
-    await network.addBlock(times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN })));
+    const requests = await network.addBlock(
+      times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN })),
+    );
     await network.checkpoint();
     await network.act();
     // The sender of the simulated proof.
@@ -153,10 +155,14 @@ describeWithAnvil('the accounting of an operator', () => {
     await network.mineOnly();
     const receipts = await asyncMap(hashes, hash => publicClient.getTransactionReceipt({ hash }));
     expect(receipts.map(({ status }) => status)).toEqual(['success', 'success']);
+    for (const request of requests) {
+      await network.mineUntil(() => network.isSettled(request), 'the settlement');
+    }
 
     const totals = await getTotals(alice);
     const cost = sumBigint(receipts.map(({ gasUsed, effectiveGasPrice }) => gasUsed * effectiveGasPrice));
     expect(totals.getFees('execution', 'bundle', 'success')).toBe(cost);
+    expect(totals.getFees('settle', 'ordinary', 'success')).toBeGreaterThan(0n);
     expect(getAllFees(totals)).toBe(await getSpent(alice));
   });
 
