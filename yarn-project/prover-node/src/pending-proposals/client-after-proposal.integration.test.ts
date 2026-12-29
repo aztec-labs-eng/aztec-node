@@ -3,16 +3,20 @@ import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import { L1TxNotApprovedError, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import { FakeBundleBuilder, signBundleTransaction } from '@aztec-labs/ethereum/test';
+import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { getNestedErrorData } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
+import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
-import { type Hex, parseEther } from 'viem';
+import { type Hex, decodeErrorResult, parseEther } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { getProverNodeConfigFromEnv } from '../config.js';
+import { FORWARDER_RESERVED_GAS } from '../gas_constants.js';
 import { ProverNodePublisher } from '../prover-node-publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
 import { createClientAfterProposal } from './client-after-proposal.js';
@@ -20,6 +24,8 @@ import type { PendingProposal } from './pending-proposal.js';
 
 /** Code that returns zero, as a verifier does with a wrong proof. */
 const RETURN_FALSE = '0x60206000f3';
+/** Code that returns whether it has more than 8M gas. */
+const NEEDS_MUCH_GAS = '0x5a627a12001060005260206000f3';
 const SLOT_SECONDS = 12n;
 
 jest.setTimeout(180_000);
@@ -32,6 +38,7 @@ describe('a proof after a proposal that L1 does not have', () => {
   let forwarder: EthAddress;
   let snapshot: Hex;
   let publisher: ProverNodePublisher;
+  let l1Client: ExtendedViemWalletClient;
   let proposal: PendingProposal;
   let forget: () => void;
   let target: BundleTarget;
@@ -45,9 +52,10 @@ describe('a proof after a proposal that L1 does not have', () => {
       TEST_RELEASE,
     ));
     await chain.cheatCodes.setBalance(EthAddress.fromString(account.address), parseEther('10'));
+    l1Client = createExtendedL1Client([chain.rpcUrl], key, foundry);
     publisher = new ProverNodePublisher(getProverNodeConfigFromEnv(), {
       rollupContract: chain.rollup,
-      l1TxUtils: createL1TxUtils(createExtendedL1Client([chain.rpcUrl], key, foundry), chain),
+      l1TxUtils: createL1TxUtils(l1Client, chain),
       relayProofForwarder: { check: () => Promise.resolve({ forwarder }) },
     });
   });
@@ -96,6 +104,36 @@ describe('a proof after a proposal that L1 does not have', () => {
     ]);
     await builder.stop();
     await expect(rollup.getProvenCheckpointNumber()).resolves.toEqual(CheckpointNumber(3));
+  });
+
+  it('has a gas limit with all that the forwarder keeps, after two simulations of the proof', async () => {
+    const request = jest.spyOn(l1Client, 'request');
+    const prepared = await prepare();
+    const simulated = request.mock.calls
+      .map(call => JSON.stringify(call))
+      .filter(call => call.includes('eth_simulateV1') && call.includes(`"to":"${forwarder}"`));
+    request.mockRestore();
+    expect(simulated).toHaveLength(2);
+    if (prepared === 'already-submitted') {
+      throw new Error('There is no proof yet');
+    }
+
+    const { to, data } = prepared;
+    const after = createClientAfterProposal(chain.client, proposal, target);
+    const tooLittle = after.call({ account: account.address, to, data, gas: FORWARDER_RESERVED_GAS });
+    const error = await tooLittle.then(
+      () => undefined,
+      err => decodeErrorResult({ abi: RELAY_PROOF_FORWARDER_ABI, data: getNestedErrorData(err)! }),
+    );
+    expect(error).toMatchObject({
+      errorName: 'RelayProofForwarder__NotEnoughGas',
+      args: [expect.anything(), FORWARDER_RESERVED_GAS],
+    });
+  });
+
+  it('is not prepared if it needs a higher limit than that', async () => {
+    await chain.cheatCodes.etch(await chain.getVerifier(), NEEDS_MUCH_GAS);
+    await expect(prepare()).rejects.toThrow(L1TxNotApprovedError);
   });
 
   it('cannot be prepared without the proposal', async () => {

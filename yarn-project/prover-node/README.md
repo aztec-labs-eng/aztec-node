@@ -521,8 +521,8 @@ experimental, and `off` by default. Then nothing here runs, and such a proof is 
 1. Once the proof is ready, its session starts a `PendingProposalWatcher`. It asks the L1 RPC for its pending block, and for
    the signed transaction that proposes the last checkpoint. That has to match the checkpoint and its committee.
 2. The publisher prepares the proof over the state that the proposal leaves, by simulating both in the target block, in that
-   order. The gas that the proof uses is not enough as its limit, since the forwarder wants a reserve, so the estimate raises
-   the limit until the simulation works.
+   order. The limit of the proof is the gas that it uses there, with what the forwarder keeps for the vault and the usual
+   margin. A second simulation confirms it. If that one fails, the proof is not offered with the proposal.
 3. The attempt asks for the proposal again right before it signs. If it is not pending any more, nothing is signed.
 4. The bundle has the proposal as its proposer signed it, and then the proof. The proposal is only kept in memory.
 

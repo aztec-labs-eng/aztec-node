@@ -10,6 +10,12 @@ import type { ReferenceSend } from '@aztec-labs/ethereum/publisher-manager';
  */
 export const SUBMIT_EPOCH_PROOF_GAS = 3_500_000n;
 
+/**
+ * Gas that a relay proof forwarder keeps from the rollup to record the proof, as its `RESERVED_GAS`. It mostly does not
+ * use it, but a transaction needs a limit with all of it on top of what it uses.
+ */
+export const FORWARDER_RESERVED_GAS = (350_000n * 64n) / 63n + 15_000n;
+
 /** Affordability requirement of an epoch proof submission, which carries no blobs. */
 export const SUBMIT_EPOCH_PROOF_REQUIREMENT: SendCostRequirement = { gasLimit: SUBMIT_EPOCH_PROOF_GAS, blobCount: 0 };
 

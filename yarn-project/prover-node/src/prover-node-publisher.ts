@@ -18,6 +18,7 @@ import {
 } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import { describeErrorWithoutUrls, getNestedErrorData, tryDecodeRevertReason } from '@aztec-labs/ethereum/utils';
+import { minBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { areArraysEqual, pick } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -49,6 +50,7 @@ import {
   parseEventLogs,
 } from 'viem';
 
+import { FORWARDER_RESERVED_GAS } from './gas_constants.js';
 import {
   type CalldataStats,
   type EstimatedSubmitProofStats,
@@ -351,8 +353,14 @@ export class ProverNodePublisher {
     const account = this.getSenderAddress().toString();
     return {
       rollupContract: new RollupContract(client, this.rollupContract.address),
-      estimateGas: async ({ to, data }) =>
-        this.l1TxUtils.bumpGasLimit(await client.estimateGas({ account, to, data, gas: MAX_L1_TX_LIMIT })),
+      // A search for the limit would take too long for the next block. Only the forwarder wants more than it uses, and a
+      // discretionary proof always goes through it.
+      estimateGas: async ({ to, data }) => {
+        const used = await client.estimateGas({ account, to, data, gas: MAX_L1_TX_LIMIT });
+        const gas = minBigint(this.l1TxUtils.bumpGasLimit(used + FORWARDER_RESERVED_GAS), MAX_L1_TX_LIMIT);
+        await client.call({ account, to, data, gas });
+        return gas;
+      },
     };
   }
 

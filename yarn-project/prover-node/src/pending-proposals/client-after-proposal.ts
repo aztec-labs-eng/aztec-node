@@ -1,4 +1,3 @@
-import { MAX_L1_TX_LIMIT } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { type Hex, type HttpTransport, RpcRequestError, createPublicClient, custom, fallback, numberToHex } from 'viem';
@@ -20,9 +19,10 @@ type Call = { from?: Hex; to?: Hex; data?: Hex; gas?: Hex };
 
 /**
  * Returns a client for the state that L1 would have right after a proposal, in the target block of a bundle that starts
- * with it. Only makes calls and estimates gas. Each of them simulates the proposal again, without its blobs. Any other
- * request fails, so that nobody mixes the two states. If the proposal does not work there, so does every request, with
- * a {@link ProposalNotApplicableError} as the cause.
+ * with it. Only makes calls and estimates gas. Each of them simulates the proposal again, without its blobs. An estimate
+ * is only what the call uses, and a contract can want a higher limit than that. Any other request fails, so that nobody
+ * mixes the two states. If the proposal does not work there, so does every request, with a
+ * {@link ProposalNotApplicableError} as the cause.
  */
 export function createClientAfterProposal(
   client: Pick<ViemPublicClient, 'request' | 'chain'>,
@@ -60,21 +60,9 @@ export function createClientAfterProposal(
     return result;
   };
 
-  /** Raises the limit from what the call uses until it works, since a contract can want more gas than it uses. */
-  const estimateGas = async (call: Call) => {
+  const getGasUsed = async (call: Call) => {
     const { gasUsed, maxUsedGas = gasUsed } = await simulate(call);
-    const max = call.gas ? BigInt(call.gas) : MAX_L1_TX_LIMIT;
-    for (let gas = (BigInt(maxUsedGas) * 64n) / 63n; gas < max; gas += gas / 10n) {
-      try {
-        await simulate({ ...call, gas: numberToHex(gas) });
-        return numberToHex(gas);
-      } catch (err) {
-        if (!(err instanceof RpcRequestError) || err.code !== REVERT_CODE) {
-          throw err;
-        }
-      }
-    }
-    return numberToHex(max);
+    return maxUsedGas;
   };
 
   const request = async ({ method, params }: { method: string; params: [Call, (Hex | string)?] }) => {
@@ -87,7 +75,7 @@ export function createClientAfterProposal(
       case 'eth_call':
         return (await simulate(call)).returnData;
       case 'eth_estimateGas':
-        return await estimateGas(call);
+        return await getGasUsed(call);
       default:
         throw new Error(`Cannot use ${method} after a pending proposal`);
     }
