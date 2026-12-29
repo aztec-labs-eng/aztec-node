@@ -18,7 +18,7 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import { RelayFlag, type RelayTerms, relayTermsToNoir } from '@aztec-labs/relay-lib';
-import { getEpochAtTimestamp, getTimestampForSlot } from '@aztec-labs/stdlib/epoch-helpers';
+import { getEpochNumberAtTimestamp, getTimestampForSlot } from '@aztec-labs/stdlib/epoch-helpers';
 import { jest } from '@jest/globals';
 import { type Hex, getAddress } from 'viem';
 
@@ -119,7 +119,7 @@ describe('single-node/relayer/realtime_exits', () => {
   /** Lets the sequencer propose until L1 has a checkpoint of an epoch, and pauses it. */
   const waitForFirstCheckpoint = async (epoch: EpochNumber) => {
     await t.sequencer.start();
-    const hasCheckpoint = async () => getEpochAtTimestamp(await t.getAnchorTimestamp(), t.constants) === epoch;
+    const hasCheckpoint = async () => getEpochNumberAtTimestamp(await t.getAnchorTimestamp(), t.constants) === epoch;
     await retryUntil(hasCheckpoint, `L1 has a checkpoint of epoch ${epoch}`, 180, 0.25);
     // Without the last block, the node of the relayer would not take the transactions.
     await t.pauseSequencer([relayerNode]);
