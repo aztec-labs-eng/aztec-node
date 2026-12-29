@@ -15,7 +15,12 @@ import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
-import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
+import {
+  Attributes,
+  type TelemetryClient,
+  TelemetryClientWithAttributes,
+  getTelemetryClient,
+} from '@aztec-labs/telemetry-client';
 import { join } from 'path';
 
 import { AccountClaims } from './account-claims.js';
@@ -40,6 +45,7 @@ import {
   PartialProofMetrics,
   ProofLatencyMetrics,
   RelaySenderMetrics,
+  RelayerInfoMetrics,
   SettlementMetrics,
 } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
@@ -53,6 +59,7 @@ import { ProofPricer } from './proof-pricer.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
+import { computeRelayerId, getRelayerRole } from './relayer-identity.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
@@ -124,13 +131,16 @@ export function createRelayer(
     provingJobs,
     prover,
     waitForInitialSync,
-    telemetry = getTelemetryClient(),
+    telemetry: nodeTelemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
     openAttemptStore = () => createL1AttemptStore(config, log.getBindings()),
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
+  const { proverIds, maxGasPrice } = settings.settlement;
+  const id = settings.id ?? computeRelayerId(node, { ...settings, proverIds });
+  const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
 
   const senderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(publisherPool));
   const publisherPool: RelayPublisherPool = new RelayPublisherPool({
@@ -140,7 +150,7 @@ export function createRelayer(
     config: publisherConfig,
     openAttemptStore,
     openTxStore,
-    metrics: new L1TxMetrics(telemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),
+    metrics: new L1TxMetrics(nodeTelemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),
     balanceMetrics: senderMetrics,
     dateProvider,
     log: log.createChild('publisher-pool'),
@@ -151,7 +161,7 @@ export function createRelayer(
     openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
     limits: getRelayRequestLimits(config),
     payee: settings.payee,
-    proverIds: settings.settlement.proverIds,
+    proverIds,
     onChange: changes => {
       worker?.onRequestsChanged(changes);
       settlementWorker.onRequestsChanged(changes);
@@ -260,7 +270,7 @@ export function createRelayer(
           ? { maxBlocks: senderConfig.route.maxBlocks, slotDurationS: publisherConfig.ethereumSlotDuration }
           : undefined,
       minProfitWei: senderConfig.minProfitWei,
-      maxSettlementGasPrice: settings.settlement.maxGasPrice,
+      maxSettlementGasPrice: maxGasPrice,
       baseFees,
       metrics: senderMetrics,
       dateProvider,
@@ -319,7 +329,6 @@ export function createRelayer(
   const execution = settings.sender && createWorker(settings.sender);
   const worker: RelayWorker | undefined = execution?.worker;
 
-  const { maxGasPrice } = settings.settlement;
   const { executionAuthorityIds } = settings.worker;
   const { vault } = settings;
   const vaultSender = new VaultSender({
@@ -379,6 +388,14 @@ export function createRelayer(
           log: log.createChild('partial-proofs'),
         })
       : undefined;
+
+  new RelayerInfoMetrics(
+    telemetry,
+    { role: getRelayerRole(settings), rollupVersion: node.rollupVersion, maxSettlementGasPrice: maxGasPrice },
+    () => ({ head: settlementWorker.getHead(), lowBaseFee: baseFees.getRecent() }),
+    dateProvider,
+  );
+  log.info(`The metrics of the relayer have the name ${id}`, { id });
 
   // Stopped in reverse, so that each one stops before what it uses.
   const components: RelayerComponent[] = [

@@ -622,7 +622,7 @@ describe('prover-node-publisher', () => {
       publisher = new ProverNodePublisher(config, {
         rollupContract: rollup,
         l1TxUtils: l1Utils,
-        getClaimRecorder: () => ({ recordProof: proof => recordProof(proof) }),
+        getClaimRecorder: () => ({ recordProof: proof => recordProof(proof), countPublished: () => {} }),
       });
       l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
       l1Utils.estimateGas.mockImplementation(() => {
@@ -667,7 +667,7 @@ describe('prover-node-publisher', () => {
         rollupContract: rollup,
         l1TxUtils: l1Utils,
         relayProofForwarder: useForwarder(EthAddress.random()),
-        getClaimRecorder: () => ({ recordProof: proof => recordProof(proof) }),
+        getClaimRecorder: () => ({ recordProof: proof => recordProof(proof), countPublished: () => {} }),
       });
       l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 5n, maxPriorityFeePerGas: 1n });
       l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);

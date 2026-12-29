@@ -1,6 +1,12 @@
 import type { IPublisherManagerMetrics, PublisherBalanceSnapshot } from '@aztec-labs/ethereum/publisher-manager';
+import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { StoreSize } from '@aztec-labs/kv-store';
-import { type RelayerState, RelayerStates } from '@aztec-labs/stdlib/interfaces/server';
+import {
+  type ProofRecordingStatus,
+  ProofRecordingStatuses,
+  type RelayerState,
+  RelayerStates,
+} from '@aztec-labs/stdlib/interfaces/server';
 import {
   Attributes,
   type BatchObservableResult,
@@ -13,10 +19,13 @@ import {
   type UpDownCounter,
   createUpDownCounterWithDefault,
 } from '@aztec-labs/telemetry-client';
-import { formatEther } from 'viem';
+import { formatEther, formatUnits } from 'viem';
 
 import { RELEASE_REASONS, type ReleaseReason } from './in-flight-ledger.js';
+import type { CanonicalL1State } from './l1-state.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
+import { RELAY_REJECTION_CODES, type RelayRejectionCode } from './rejection.js';
+import type { RelayerRole } from './relayer-identity.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
 
 /** Telemetry of the relayer. Reads the state when metrics are exported. */
@@ -36,6 +45,60 @@ export class RelayerMetrics {
   };
 }
 
+/** What does not change while a relayer runs. */
+export type RelayerInfo = {
+  role: RelayerRole;
+  rollupVersion: number;
+  /** Most that it pays per gas to settle and collect, in wei. */
+  maxSettlementGasPrice: bigint;
+};
+
+/** The L1 prices that the relayer goes by. Each is unset while it is not known, or is old. */
+export type L1Prices = {
+  /** The last L1 block. */
+  head?: Pick<CanonicalL1State, 'nextBlock' | 'ethPerFeeAsset'>;
+  /** Base fee that only the cheapest blocks were below, in wei. */
+  lowBaseFee?: bigint;
+};
+
+/** Telemetry of what the relayer is, and of the L1 prices that it goes by. */
+export class RelayerInfoMetrics {
+  constructor(
+    client: TelemetryClient,
+    { role, rollupVersion, maxSettlementGasPrice }: RelayerInfo,
+    getPrices: () => L1Prices,
+    dateProvider: DateProvider,
+  ) {
+    const meter = client.getMeter('Relayer');
+    const info = meter.createObservableGauge(Metrics.RELAYER_INFO);
+    const exportedAt = meter.createObservableGauge(Metrics.RELAYER_EXPORTED_AT);
+    const ethPerAztec = meter.createObservableGauge(Metrics.RELAYER_ETH_PER_AZTEC);
+    const nextBaseFee = meter.createObservableGauge(Metrics.RELAYER_NEXT_BASE_FEE);
+    const lowBaseFee = meter.createObservableGauge(Metrics.RELAYER_LOW_BASE_FEE);
+    const maxGasPrice = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_MAX_GAS_PRICE);
+    const isValid = meter.createObservableGauge(Metrics.RELAYER_SNAPSHOT_VALID);
+    meter.addBatchObservableCallback(
+      observer => {
+        const { head, lowBaseFee: low } = getPrices();
+        observer.observe(info, 1, { [Attributes.ROLE]: role, [Attributes.AZTEC_ROLLUP_VERSION]: rollupVersion });
+        observer.observe(exportedAt, dateProvider.now() / 1000);
+        observer.observe(maxGasPrice, Number(maxSettlementGasPrice));
+        // A gauge that is not observed goes on with its last value, so these have to say when the others are not known.
+        observer.observe(isValid, head ? 1 : 0, { [Attributes.SOURCE]: 'head' });
+        observer.observe(isValid, low === undefined ? 0 : 1, { [Attributes.SOURCE]: 'history' });
+        if (head) {
+          observer.observe(ethPerAztec, parseFloat(formatUnits(head.ethPerFeeAsset, 12)));
+          observer.observe(nextBaseFee, Number(head.nextBlock.baseFee));
+        }
+        if (low !== undefined) {
+          observer.observe(lowBaseFee, Number(low));
+        }
+      },
+      [info, exportedAt, ethPerAztec, nextBaseFee, lowBaseFee, maxGasPrice, isValid],
+    );
+  }
+}
+
 /** What the store of requests takes. */
 export type RequestStoreSize = {
   requests: number;
@@ -50,6 +113,7 @@ export class RequestTrackerMetrics {
   private readonly found: UpDownCounter;
   private readonly withoutPayload: UpDownCounter;
   private readonly rejected: UpDownCounter;
+  private readonly publishedProofs: UpDownCounter;
   private readonly storedRequests: ObservableGauge;
   private readonly storedPayloads: ObservableGauge;
   private readonly retainedRatio: ObservableGauge;
@@ -63,6 +127,9 @@ export class RequestTrackerMetrics {
     this.found = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_FOUND_COUNT);
     this.withoutPayload = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_WITHOUT_PAYLOAD_COUNT, []);
     this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_REJECTED_COUNT, []);
+    this.publishedProofs = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_RECORDING_COUNT, {
+      [Attributes.STATUS]: [...ProofRecordingStatuses],
+    });
     this.storedRequests = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_COUNT);
     this.storedPayloads = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_PAYLOAD_SIZE);
     this.retainedRatio = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_RETAINED_RATIO);
@@ -87,6 +154,11 @@ export class RequestTrackerMetrics {
     this.rejected.add(1, { [Attributes.ERROR_TYPE]: reason });
   }
 
+  /** @param status - Whether the vault got to know about a proof that L1 accepted. */
+  public recordPublishedProof(status: ProofRecordingStatus): void {
+    this.publishedProofs.add(1, { [Attributes.STATUS]: status });
+  }
+
   private observeSize = async (observer: BatchObservableResult): Promise<void> => {
     const size = await this.getSize();
     if (size) {
@@ -109,7 +181,9 @@ export class RelayWorkerMetrics {
 
   constructor(client: TelemetryClient, getQueueSize: () => number) {
     const meter = client.getMeter('Relayer');
-    this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXECUTION_REJECTED_COUNT, []);
+    this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXECUTION_REJECTED_COUNT, {
+      [Attributes.ERROR_TYPE]: [...RELAY_REJECTION_CODES],
+    });
     this.lookupsAtProof = createUpDownCounterWithDefault(meter, Metrics.RELAYER_LOOKUP_AT_PROOF_COUNT, {
       [Attributes.STATUS]: [...EARLY_LOOKUP_STATUSES],
     });
@@ -124,7 +198,7 @@ export class RelayWorkerMetrics {
   }
 
   /** @param code - Why the request could not be executed. */
-  public recordRejected(code: string): void {
+  public recordRejected(code: RelayRejectionCode): void {
     this.rejected.add(1, { [Attributes.ERROR_TYPE]: code });
   }
 }
@@ -231,12 +305,16 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
     const unresolvedAge = meter.createObservableGauge(Metrics.RELAYER_ACCOUNT_UNRESOLVED_AGE);
     const balance = meter.createObservableGauge(Metrics.L1_PUBLISHER_BALANCE);
     const sendsAffordable = meter.createObservableGauge(Metrics.L1_PUBLISHER_SENDS_AFFORDABLE);
+    const requiredBalance = meter.createObservableGauge(Metrics.L1_PUBLISHER_REQUIRED_BALANCE);
     meter.addBatchObservableCallback(
       observer => {
         const accounts = getAccounts();
         if (accounts) {
           observer.observe(freeAccounts, accounts.freeAccounts);
           observer.observe(unresolvedAge, accounts.unresolvedAge);
+        }
+        if (this.balances?.required !== undefined) {
+          observer.observe(requiredBalance, toEth(this.balances.required), { [Attributes.L1_TX_SCOPE]: 'relayer' });
         }
         for (const publisher of this.balances?.publishers ?? []) {
           const attributes = {
@@ -249,7 +327,7 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
           }
         }
       },
-      [freeAccounts, unresolvedAge, balance, sendsAffordable],
+      [freeAccounts, unresolvedAge, balance, sendsAffordable, requiredBalance],
     );
   }
 
@@ -357,12 +435,41 @@ export type OwedSummary = {
   oldestAge: number;
   /** Whether nothing is owed, and no L1 reorg can change that. */
   isDone: boolean;
+  /** Whether the relayer could check all that it knows about. */
+  isComplete: boolean;
+  /** What the vault pays to the operator for the requests that can be settled now, at any cost, in AZTEC base units. */
+  ready: bigint;
+  /** The balances of the operator in the vault, in AZTEC base units. */
+  claimable: bigint;
+  /** Seconds since the vault has the oldest of those balances, or 0 if there is none. */
+  collectibleAge: number;
+  /** Latency tips that are not in any amount. */
+  tips: Record<TipStatus, number>;
 };
+
+const TIP_STATUSES = ['awaiting_finality', 'won_deferred', 'won_missing'] as const;
+
+/**
+ * Why a latency tip is not in the amounts that the vault owes:
+ * - `awaiting_finality`: a prover of the operator may win it, and no final L1 block has decided that. It may win nothing.
+ * - `won_deferred`: it won it, but the store has no room for it. Counts the L2 blocks with such tips.
+ * - `won_missing`: the same, but the node does not have the L2 block.
+ */
+export type TipStatus = (typeof TIP_STATUSES)[number];
+
+const DEFERRAL_REASONS = ['not-low', 'expensive', 'busy'] as const;
+
+/**
+ * Why a transaction to the vault cannot be sent now: the base fee is not as low as in the cheapest blocks, gas costs more
+ * than the limit, or it waits for an account or for its last transaction.
+ */
+export type DeferralReason = (typeof DEFERRAL_REASONS)[number];
 
 /** Telemetry of how the relayer gets paid. */
 export class SettlementMetrics {
   private readonly outcomes: UpDownCounter;
   private readonly cost: UpDownCounter;
+  private readonly deferrals: UpDownCounter;
 
   /** @param getOwed - Returns undefined while it is not known. */
   constructor(client: TelemetryClient, getOwed: () => OwedSummary | undefined) {
@@ -374,24 +481,38 @@ export class SettlementMetrics {
     this.cost = createUpDownCounterWithDefault(meter, Metrics.RELAYER_SETTLEMENT_COST, {
       [Attributes.L1_TX_TYPE]: [...VAULT_ACTIONS],
     });
+    this.deferrals = createUpDownCounterWithDefault(meter, Metrics.RELAYER_SETTLEMENT_DEFERRED_COUNT, {
+      [Attributes.L1_TX_TYPE]: [...VAULT_ACTIONS],
+      [Attributes.REASON]: [...DEFERRAL_REASONS],
+    });
     const isDone = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_IS_DONE);
     const open = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OPEN_COUNT);
-    const ready = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_PENDING_COUNT);
+    const pending = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_PENDING_COUNT);
     const amount = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OWED);
     const oldestAge = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_OLDEST_AGE);
+    const ready = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_READY);
+    const claimable = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_CLAIMABLE);
+    const collectibleAge = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_COLLECTIBLE_AGE);
+    const tips = meter.createObservableGauge(Metrics.RELAYER_SETTLEMENT_TIP_COUNT);
+    const isValid = meter.createObservableGauge(Metrics.RELAYER_SNAPSHOT_VALID);
     meter.addBatchObservableCallback(
       observer => {
         const owed = getOwed();
-        // A gauge that is not observed goes on with its last value, so this one has to say when it is not known.
+        // A gauge that is not observed goes on with its last value, so these have to say when it is not known.
         observer.observe(isDone, owed?.isDone ? 1 : 0);
+        observer.observe(isValid, owed?.isComplete ? 1 : 0, { [Attributes.SOURCE]: 'settlement' });
         if (owed) {
           observer.observe(open, owed.openRequests);
-          observer.observe(ready, owed.readyRequests);
+          observer.observe(pending, owed.readyRequests);
           observer.observe(amount, toEth(owed.amount));
           observer.observe(oldestAge, owed.oldestAge);
+          observer.observe(ready, toAztec(owed.ready));
+          observer.observe(claimable, toAztec(owed.claimable));
+          observer.observe(collectibleAge, owed.collectibleAge);
+          TIP_STATUSES.forEach(status => observer.observe(tips, owed.tips[status], { [Attributes.STATUS]: status }));
         }
       },
-      [isDone, open, ready, amount, oldestAge],
+      [isDone, open, pending, amount, oldestAge, ready, claimable, collectibleAge, tips, isValid],
     );
   }
 
@@ -399,6 +520,11 @@ export class SettlementMetrics {
   public recordOutcome(action: VaultAction, outcome: VaultTransactionOutcome, cost: bigint): void {
     this.outcomes.add(1, { [Attributes.L1_TX_TYPE]: action, [Attributes.STATUS]: outcome });
     this.cost.add(toEth(cost), { [Attributes.L1_TX_TYPE]: action });
+  }
+
+  /** Records that a transaction to the vault has to wait. */
+  public recordDeferred(action: VaultAction, reason: DeferralReason): void {
+    this.deferrals.add(1, { [Attributes.L1_TX_TYPE]: action, [Attributes.REASON]: reason });
   }
 }
 
@@ -420,7 +546,6 @@ export class PartialProofMetrics {
   private readonly started: UpDownCounter;
   private readonly ended: UpDownCounter;
   private readonly expectedIncome: UpDownCounter;
-  private readonly income: UpDownCounter;
 
   constructor(client: TelemetryClient) {
     const meter = client.getMeter('Relayer');
@@ -429,7 +554,6 @@ export class PartialProofMetrics {
       [Attributes.STATUS]: [...PARTIAL_PROOF_OUTCOMES],
     });
     this.expectedIncome = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_EXPECTED_INCOME);
-    this.income = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_INCOME);
   }
 
   public recordStarted(): void {
@@ -441,11 +565,11 @@ export class PartialProofMetrics {
     this.ended.add(1, { [Attributes.STATUS]: outcome });
     this.expectedIncome.add(toEth(expectedIncome));
   }
+}
 
-  /** @param income - What the tips that a published proof won are worth, in wei. */
-  public recordIncome(income: bigint): void {
-    this.income.add(toEth(income));
-  }
+/** @param amount - In base units. */
+function toAztec(amount: bigint): number {
+  return parseFloat(formatUnits(amount, 18));
 }
 
 function toEth(wei: bigint): number {

@@ -190,6 +190,12 @@ describe('relayer configuration', () => {
     expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
   });
 
+  it('checks the name of the relayer', () => {
+    const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
+    expect(resolveFromEnv({ ...config, relayerId: 'my-relayer.1' })!.id).toEqual('my-relayer.1');
+    expect(() => resolveFromEnv({ ...config, relayerId: 'my relayer' })).toThrow(/RELAYER_ID/);
+  });
+
   it('needs a data directory', () => {
     const config = makeConfig({
       dataDirectory: undefined,

@@ -560,27 +560,6 @@ describe('PartialProofs', () => {
         expect(prover.requests.map(({ isReleased }) => isReleased).slice(0, 2)).toEqual([false, true]);
         expect(await getEnded()).toEqual({ replaced: 1 });
       });
-
-      it('counts a tip once in the income, although an L1 reorg makes both of them win it', async () => {
-        const send = async (i: number, provers: EthAddress[]) => {
-          makeReady(i);
-          await expect(approve(i)).resolves.toBeDefined();
-          prover.end(prover.requests[i].jobId);
-          await mine();
-          l1.provers.push(...provers);
-          await mine();
-        };
-        await send(0, [proverId, proverId]);
-        expect(await getMetric('income')).toBe(1);
-        l1.provers = times(5, () => other);
-        await mine();
-        await send(
-          1,
-          times(5, () => proverId),
-        );
-        expect(await getEnded()).toEqual({ published: 2 });
-        expect(await getMetric('income')).toBe(1.5);
-      });
     });
 
     it('of two epochs, and keeps both once they are ready', async () => {
@@ -636,7 +615,7 @@ describe('PartialProofs', () => {
     });
   });
 
-  it('measures what it expected and what it won, and goes on after the proof', async () => {
+  it('measures what it expected, and goes on after the proof', async () => {
     addTip(1, ETH);
     addTip(3, 2n * ETH);
     await mine();
@@ -647,13 +626,11 @@ describe('PartialProofs', () => {
     await mine();
     expect(await getEnded()).toEqual({ published: 1 });
     expect(await getMetric('expected_income')).toBe(3);
-    expect(await getMetric('income')).toBe(0);
 
     // Someone else had proven the first checkpoint right before.
     l1.provers = [other, proverId, proverId];
     addTip(5, ETH);
     await mine();
-    expect(await getMetric('income')).toBe(2);
     expect(getAsked()).toEqual([3, 5]);
     expect(await getMetric('started_count')).toBe(2);
   });

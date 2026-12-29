@@ -16,6 +16,29 @@ const MAX_MESSAGE_LENGTH = 500;
  */
 export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
 
+export const RELAY_REJECTION_CODES = [
+  'invalid-request',
+  'app-not-allowed',
+  'expired',
+  'already-executed',
+  'unknown-executor',
+  'message-not-found',
+  'not-proven',
+  'root-mismatch',
+  'lookup-failed',
+  'fee-cap-too-low',
+  'insufficient-funds',
+  'target-reverted',
+  'executor-reverted',
+  'screened-out',
+  'screening-failed',
+  'unprofitable',
+  'spend-limit',
+  'stale',
+  'simulation-unsupported',
+  'unavailable',
+] as const;
+
 /**
  * Why a request cannot be executed now:
  * - `invalid-request`: no call can be built from it. `reason` has the details.
@@ -40,27 +63,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
  * - `simulation-unsupported`: the L1 RPC cannot simulate the call as it would be mined.
  * - `unavailable`: L1 or the node did not answer.
  */
-export type RelayRejectionCode =
-  | 'invalid-request'
-  | 'app-not-allowed'
-  | 'expired'
-  | 'already-executed'
-  | 'unknown-executor'
-  | 'message-not-found'
-  | 'not-proven'
-  | 'root-mismatch'
-  | 'lookup-failed'
-  | 'fee-cap-too-low'
-  | 'insufficient-funds'
-  | 'target-reverted'
-  | 'executor-reverted'
-  | 'screened-out'
-  | 'screening-failed'
-  | 'unprofitable'
-  | 'spend-limit'
-  | 'stale'
-  | 'simulation-unsupported'
-  | 'unavailable';
+export type RelayRejectionCode = (typeof RELAY_REJECTION_CODES)[number];
 
 type RejectionDetails = {
   reason?: RelayErrorReason;

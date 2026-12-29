@@ -1525,7 +1525,7 @@ describe('aztec node', () => {
           { name: 'working', start: () => Promise.resolve(), stop: recordStop('relayer') },
           { name: 'hanging', start: () => Promise.resolve(), stop: () => new Promise(() => {}) },
         ],
-        claimRecorder: { recordProof: () => Promise.resolve() },
+        claimRecorder: { recordProof: () => Promise.resolve(), countPublished: () => {} },
         collector: {
           getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
           collectPending: () => Promise.reject(new Error('Not running')),

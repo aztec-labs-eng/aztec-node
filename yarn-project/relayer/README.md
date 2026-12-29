@@ -16,6 +16,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 |---|---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | | `false` by default |
 | `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | | Required. See [Which vault](#which-vault) |
+| `RELAYER_ID` | `--relayer.relayerId` | | Name of the relayer in its metrics. By default, one that depends on the rollup, the vault, the payee and the provers. See [Its name in the metrics](#its-name-in-the-metrics) |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
@@ -759,7 +760,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.execution.sent_count` | Transactions sent, with what the endpoint said in `aztec.status`: `accepted`, `refused` or `unknown` |
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
-| `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH |
+| `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH at the price of AZTEC when they were final on L1. **It is a projection**: the vault pays nothing until the requests are proven and settled, and some may never be |
 | `aztec.relayer.in_flight.enabled` | 1 if there is a [limit](#what-the-relayer-has-in-flight) on what is in flight, 0 if not |
 | `aztec.relayer.in_flight.committed` | ETH that [counts](#what-counts) as in flight, with or without a limit. It can be over the limit |
 | `aztec.relayer.in_flight.limit`, `aztec.relayer.in_flight.available` | The limit and what is left of it, in ETH. Absent without a limit. With `available` near 0, requests wait |
@@ -770,6 +771,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.account.free_count` | Accounts that can sign now |
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
+| `aztec.l1_publisher.required_balance` | ETH that an account needs for a transaction of 1,000,000 gas now, with the same scope |
 
 The first three only have values in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
 
@@ -960,8 +962,8 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 |---|---|
 | `aztec.relayer.partial_proof.started_count` | Proofs that the relayer asked for |
 | `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, given up because of the `tips` or the `gas`, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
-| `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH |
-| `aztec.relayer.partial_proof.income` | What those that the prover was the first to prove are worth, in ETH. Lower than the previous one if others were faster. **It is not what you collected**: that depends on the settlement of each request, and the [settlement metrics](#settlement-metrics) have it |
+| `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH. **It is a projection**: the prover may win fewer of them, and the vault pays nothing until someone settles their requests |
+| `aztec.relayer.proof_recording_count` | Proofs of the node that L1 accepted, also those of whole epochs, by how the vault got to know about them in `aztec.status`: `forwarded`, `failed` if the forwarder could not record the proof, or `bypassed` if it was sent somewhere else, such as straight to the rollup. The vault only pays latency tips for the first ones. A failed one is also in the log of the prover |
 
 ### Collecting on request
 
@@ -1041,11 +1043,19 @@ If it cannot find out, it is `unknown`. **It only knows about the requests in it
 | `aztec.relayer.settlement.open_count` | Requests that may still owe something, until a final L1 block says that they do not. Includes those that are not proven, and those that the vault does not settle yet |
 | `aztec.relayer.settlement.pending_count` | Those of them that could be settled now |
 | `aztec.relayer.settlement.owed` | What the vault owes for the ones that could be settled now, and as balances to collect, in ETH. **It can be 0 while others are not proven** |
+| `aztec.relayer.settlement.ready_aztec` | AZTEC that the operator gets if it settles now everything that it can. Unlike `owed`, it includes the tips that are worth less than their gas, and it has no balances |
+| `aztec.relayer.settlement.claimable_aztec` | AZTEC that the vault already has as balances of the payees and provers of the operator |
+| `aztec.relayer.settlement.collectible_age` | Seconds since the vault has the oldest of those balances, or 0 if there is none |
+| `aztec.relayer.settlement.tip_count` | Latency tips that are in none of the amounts, by `aztec.status`: `awaiting_finality` if a prover of the operator may win them once a proof is final, `won_deferred` for L2 blocks whose tips the store [has no room for](#more-latency-tips-than-the-store-has-room-for), and `won_missing` for the same if the node does not have the block. Above 0, the operator may be owed more than the amounts say |
 | `aztec.relayer.settlement.oldest_age` | Seconds since the L2 block of the oldest open request. An alert well above `RELAYER_SETTLEMENT_MAX_AGE_S` finds a request that is not proven or a relayer that cannot settle |
 | `aztec.relayer.settlement.outcome_count` | Final outcomes in `aztec.status`: `included`, `reverted` or `missed`, by what the transaction does in `aztec.l1.tx_type`: `settle` or `collect` |
 | `aztec.relayer.settlement.cost` | ETH paid in fees, by what the transaction does |
+| `aztec.relayer.settlement.deferred_count` | Times that there was something to settle or collect and it had to wait, by `aztec.l1.tx_type` and `aztec.reason`: `not-low` if the base fee is above that of the cheapest blocks, `expensive` if gas costs more than the limit, or `busy` if it waits for an account or for its last transaction. It counts once per L1 block or so, not once per request |
+| `aztec.relayer.settlement.max_gas_price` | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`, in wei |
 
-While the relayer cannot read L1 or the store, all of them except `is_done` keep their last value.
+While the relayer cannot read L1 or the store, the gauges about what is owed keep their last value, except `is_done`. **Check `aztec.relayer.snapshot_valid` with `settlement` in `aztec.source`**: if it is 0, they are old, or something is missing in them.
+
+`ready_aztec` and `claimable_aztec` do not overlap: what is settled goes from the first to the second. Neither is what the relayer earned, since what it already collected is in none of them.
 
 ### How to retire a relayer
 
@@ -1054,6 +1064,41 @@ While the relayer cannot read L1 or the store, all of them except `is_done` keep
 3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
 
 By itself, the relayer does not settle or collect what costs more gas than it is worth, nor what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. `relayer_collectPending` gets the first, at a loss. If you stop before that, you give up what `relayer_getPendingCollection` has in `collectible` and `waiting`.
+
+## Its name in the metrics
+
+All the metrics that start with `aztec.relayer.` have the name of the relayer in the attribute `aztec.relayer.id`. By default, the relayer makes one up from the L1 chain, the rollup, the vault, the payee and `RELAYER_PROVER_IDS`, and logs it when it starts. So it is the same after a restart or in another machine, and it does not say who the operator is. **It changes if the payee or a prover does**, and dashboards then show a new relayer that starts from zero. Set `RELAYER_ID` to keep the name, or to pick one that you recognize. It can have up to 64 letters, digits, dots, hyphens and underscores.
+
+Two nodes of an operator, such as one that executes and another one that proves, have the same name only if all of that is the same in both, or if both have the same `RELAYER_ID`. `aztec.relayer.info` says what each one does in `aztec.role`:
+
+| `aztec.role` | Settings | Metrics that are 0 or absent |
+|---|---|---|
+| `executor` | A route to execute with | `aztec.relayer.partial_proof.*` |
+| `fast_prover` | The route `none`, with `RELAYER_PARTIAL_PROOFS_ENABLED` | `aztec.relayer.execution.*` |
+| `combined` | Both | |
+| `settler` | The route `none`, without it | Either of them |
+
+With any role, the relayer settles and collects what it is owed. These metrics say how it sees L1:
+
+| Metric | What it says |
+|---|---|
+| `aztec.relayer.info` | Always 1. Has the role, and the version of the rollup in `aztec.rollup_version` |
+| `aztec.relayer.exported_at` | Unix time of the node when it read the metrics. If it stops, so did the node or its exporter |
+| `aztec.relayer.eth_per_aztec` | ETH for one AZTEC on the last L1 block, at the price that the rollup has. The relayer decides with it what is worth it |
+| `aztec.relayer.next_base_fee` | Base fee of the next L1 block, in wei |
+| `aztec.relayer.low_base_fee` | Base fee that the relayer waits for to [settle and collect](#when-it-settles), in wei |
+| `aztec.relayer.snapshot_valid` | 1 if the metrics of each `aztec.source` are up to date, 0 if they are old or not known |
+
+**A gauge that the relayer cannot update keeps its last value**, so check its source in `aztec.relayer.snapshot_valid` before you use it:
+
+| `aztec.source` | Metrics |
+|---|---|
+| `head` | `aztec.relayer.eth_per_aztec` and `aztec.relayer.next_base_fee`. 0 if the relayer has not read L1 for a minute |
+| `history` | `aztec.relayer.low_base_fee`. 0 without a recent `eth_feeHistory` |
+| `settlement` | The [gauges of what is owed](#settlement-metrics) |
+| `in_flight` | The [amounts in flight](#metrics-and-alerts) |
+
+The counters start at 0 when the node starts.
 
 ## Adding components
 

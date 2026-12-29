@@ -1,6 +1,6 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { LruMap, LruSet, compactArray, unique } from '@aztec-labs/foundation/collection';
+import { LruMap, compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -54,8 +54,6 @@ const EXPENSIVE_BLOCKS = 5n;
 const MAX_RESULT_WAIT_MS = 10 * 60_000;
 /** Jobs and proofs to remember. */
 const MAX_RECORDS = 256;
-/** Tips to remember after a proof won them. */
-const MAX_WON_TIPS = 4096;
 
 /** The state of L1 that decides which proofs to ask for. */
 export type PartialProofsL1State = ProofPricingState &
@@ -106,7 +104,7 @@ export type PartialProofsDeps = {
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<PartialProofsL1State>;
   config: PartialProofsConfig;
-  metrics: Pick<PartialProofMetrics, 'recordStarted' | 'recordEnded' | 'recordIncome'>;
+  metrics: Pick<PartialProofMetrics, 'recordStarted' | 'recordEnded'>;
   dateProvider?: DateProvider;
   log?: Logger;
   pollIntervalMs?: number;
@@ -131,8 +129,6 @@ export class PartialProofs implements RelayerComponent {
   private readonly jobs = new LruMap<string, Pick<EpochProvingJob, 'status' | 'isHeld'>>(MAX_RECORDS);
   /** The proofs that did not get to L1 the last time, by their key. */
   private readonly failures = new LruMap<string, Failure>(MAX_RECORDS);
-  /** Requests whose tips were counted as won, so that two proofs do not win the same one. */
-  private readonly wonTips = new LruSet<string>(MAX_WON_TIPS);
   /** Proofs that were sent, until L1 shows which tips they won. */
   private published: { offer: ProofOffer; publishedAtMs: number }[] = [];
   private readonly wanted = new Map<string, WantedProof>();
@@ -516,7 +512,7 @@ export class PartialProofs implements RelayerComponent {
 
   /** Finds which tips the proofs that were sent won. */
   private async checkResults(proven: CheckpointNumber, state: PartialProofsL1State): Promise<void> {
-    const { config, metrics } = this.deps;
+    const { config } = this.deps;
     const now = this.dateProvider.now();
     const pending: typeof this.published = [];
     for (const item of this.published) {
@@ -527,13 +523,10 @@ export class PartialProofs implements RelayerComponent {
         continue;
       }
       const provers = await Promise.all(tips.map(({ checkpoint }) => state.getFirstProver(checkpoint)));
-      const won = tips.filter(({ id }, i) => provers[i]?.equals(config.proverId) && !this.wonTips.has(id));
-      won.forEach(({ id }) => this.wonTips.add(id));
-      const wonIncome = sumBigint(won.map(tip => tip.income));
-      metrics.recordIncome(wonIncome);
+      const won = tips.filter((_, i) => provers[i]?.equals(config.proverId));
       this.log.info(`A proof up to checkpoint ${toCheckpoint} won ${won.length} latency tips out of ${tips.length}`, {
         toCheckpoint,
-        won: wonIncome,
+        won: sumBigint(won.map(tip => tip.income)),
         expected: income,
       });
     }

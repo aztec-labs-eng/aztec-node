@@ -11,6 +11,8 @@ import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
+import { Attributes } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -52,8 +54,10 @@ describe('relayer deployment', () => {
   let l1Client: ViemPublicClient;
   let relayer: RelayerService | undefined;
   let dataDirectory: string;
+  let metrics: InMemoryMetrics;
 
   beforeEach(async () => {
+    metrics = new InMemoryMetrics();
     ledger = await AztecAddress.random();
     bindings = {
       ROLLUP: padHex(node.rollupAddress.toString()),
@@ -74,7 +78,7 @@ describe('relayer deployment', () => {
   afterEach(async () => {
     await relayer?.stop();
     relayer = undefined;
-    await Promise.all([l1.stop(), signer.stop()]);
+    await Promise.all([l1.stop(), signer.stop(), metrics.stop()]);
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
@@ -108,6 +112,7 @@ describe('relayer deployment', () => {
       },
       txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
       waitForInitialSync: () => Promise.resolve(),
+      telemetry: metrics,
       log,
     });
     relayer.start();
@@ -133,6 +138,23 @@ describe('relayer deployment', () => {
       publishers: [publisher],
       payee,
     });
+  });
+
+  it('exports its name in all its metrics, what it does, and which of them are up to date', async () => {
+    l1.setContract(vault, bindings);
+    await waitForState(startRelayer({ id: 'my-relayer' }), 'running');
+    const exported = Object.entries(await metrics.collect()).filter(([name]) => name.startsWith('aztec.relayer.'));
+    const points = exported.flatMap(([, points]) => points);
+    expect(new Set(points.map(({ attributes }) => attributes[Attributes.RELAYER_ID]))).toEqual(new Set(['my-relayer']));
+    const { 'aztec.relayer.info': info, 'aztec.relayer.snapshot_valid': valid } = Object.fromEntries(exported);
+    expect(info).toMatchObject([
+      {
+        value: 1,
+        attributes: { [Attributes.ROLE]: 'executor', [Attributes.AZTEC_ROLLUP_VERSION]: node.rollupVersion },
+      },
+    ]);
+    const sources = valid.map(({ attributes }) => attributes[Attributes.SOURCE]);
+    expect(sources.sort()).toEqual(['head', 'history', 'in_flight', 'settlement']);
   });
 
   it('runs without executing requests', async () => {

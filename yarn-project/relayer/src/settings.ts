@@ -18,6 +18,7 @@ import { resolveMaxInFlightWei } from './in-flight-config.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
 import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
@@ -45,6 +46,8 @@ export type RelayLookupConfig = {
 
 /** Settings of an enabled relayer, once checked. */
 export type RelayerSettings = RelayerAccounts & {
+  /** Name of the relayer in its metrics. Unset if the operator did not choose one. */
+  id?: string;
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
@@ -80,6 +83,7 @@ export function resolveRelayerSettings(
       'set DATA_DIRECTORY. The relayer records its L1 transactions there, so that it does not repeat them after a restart.',
     );
   }
+  const id = resolveRelayerId(config.relayerId);
   const allowedApps = AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', config.relayerAllowedApps);
   const tipApps = config.proverLatencyTipsAllowedApps
     ? AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', config.proverLatencyTipsAllowedApps)
@@ -114,7 +118,18 @@ export function resolveRelayerSettings(
   });
   const screening = resolveRelayScreeningConfig(config);
   const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined);
-  return { ...accounts, worker, sender, maxInFlightWei, screening, lookups, settlement, partialProofs, proofBundles };
+  return {
+    ...accounts,
+    id,
+    worker,
+    sender,
+    maxInFlightWei,
+    screening,
+    lookups,
+    settlement,
+    partialProofs,
+    proofBundles,
+  };
 }
 
 /** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */

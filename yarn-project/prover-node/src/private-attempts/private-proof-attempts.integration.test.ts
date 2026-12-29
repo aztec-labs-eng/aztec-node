@@ -1787,7 +1787,7 @@ describe('private attempts of proofs', () => {
           saved.push({ toCheckpoint, isDiscretionary, offers: builder.requests.length });
           return canSave ? Promise.resolve() : Promise.reject(new Error('disk full'));
         };
-        await restartNode({}, { claimRecorder: { recordProof } });
+        await restartNode({}, { claimRecorder: { recordProof, countPublished: () => {} } });
       };
 
       beforeEach(async () => {

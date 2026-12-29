@@ -52,7 +52,7 @@ describe('RelayerService', () => {
       checkKeyStore: () => {},
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
-      claimRecorder: { recordProof: () => Promise.resolve() },
+      claimRecorder: { recordProof: () => Promise.resolve(), countPublished: () => {} },
       collector: {
         getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
         collectPending: () => Promise.reject(new Error('Not running')),

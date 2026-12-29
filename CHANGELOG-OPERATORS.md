@@ -157,7 +157,7 @@ A proof that someone else beats in the last moment still pays for a transaction 
 
 With `RELAYER_SCREENING_LIST_FILE` or `RELAYER_SCREENING_URL`, the tips of requests with a call count like the others. **If an address that you refuse executes such a request, the relayer does not settle it**, so you only get the tip that paid for the proof once somebody else does.
 
-The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have two new optional fields: `isDiscretionary`, which is `true` for them, and `isHeld`, which is `true` once their proof had its only try and is not sent again.
+The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go. The jobs of `prover_getJobs` have two new optional fields: `isDiscretionary`, which is `true` for them, and `isHeld`, which is `true` once their proof had its only try and is not sent again.
 
 **Migration**: nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set. Before you set it, update the proving broker to this version.
 
@@ -211,6 +211,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 |---|---|---|
 | `RELAYER_ENABLED` | `--relayer-enabled` | Whether to run the relayer. Defaults to `false`. |
 | `RELAYER_VAULT_ADDRESS` | `--relayer.relayerVaultAddress` | L1 address of the relay vault. Required: the node never picks one, and warns if it knows others for its rollup. Check it first with `aztec relay-contracts verify`. |
+| `RELAYER_ID` | `--relayer.relayerId` | Name of the relayer in its metrics, with up to 64 letters, digits, dots, hyphens and underscores. By default, one that depends on the rollup, the vault, the payee and the prover IDs. |
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |
@@ -267,6 +268,8 @@ To settle and collect, the relayer also needs `eth_feeHistory` on `ETHEREUM_HOST
 What the vault owes does not expire. The transactions that settle and collect it go through `ETHEREUM_HOSTS`, also on mainnet, since nobody gains by copying them. They use the same accounts as the executions, so set at least two. New executions go first, and then settlements. An execution that missed its block keeps its account, but not from an overdue settlement if it cannot be in the next L1 block, or if the private endpoint had accepted its transaction: it is then tried again about 15 minutes later. A settlement that is older than `RELAYER_SETTLEMENT_MAX_AGE_S` waits for 10 more executions at most, or for 25 L1 blocks. To retire a relayer, first set `RELAYER_EXECUTION_ROUTE` to `none`, stop the prover whose tips it collects if there is one, and then leave it on until the new `aztec.relayer.settlement.is_done` metric has been 1 for an hour. Do not go by `aztec.relayer.settlement.owed`, which is 0 while the requests that it executed are not proven yet.
 
 Two new methods of the admin API help to retire a relayer. `relayer_getPendingCollection` says what the vault owes, what of that can be collected now and what the rest waits for. `relayer_collectPending` settles and collects all that can be now, once, without waiting for enough of it or for cheap gas. **It also gets what is worth less than its gas, so compare `value` and `gasCost` in the first one before you call it.** `L1_GAS_PRICE_MAX` still applies. The [README of the relayer](./yarn-project/relayer/README.md#collecting-on-request) has the details. `aztec.relayer.settlement.is_done` is 1 only if the first method says that nothing is left, however little it is worth.
+
+The metrics that start with `aztec.relayer.` say what the relayer does, what it is owed and at what prices. All of them have its name in `aztec.relayer.id`. If you do not set `RELAYER_ID`, the name changes with the payee or a prover ID, and the series in your dashboards start again. A gauge that the relayer cannot update keeps its last value, so check `aztec.relayer.snapshot_valid` too. The [README of the relayer](./yarn-project/relayer/README.md#its-name-in-the-metrics) has all of them.
 
 **The relayer does not send transactions to record proofs.** The vault only pays the latency tip of a request to the prover that proved it first if it learns of the proof before the next epoch is proven. The prover node does that when it [submits the proof](#a-prover-node-with-relayer_vault_address-records-its-proofs-in-that-relay-vault), and the relayer collects the tips later, with the rest. For the tips of a prover in another node, set `RELAYER_VAULT_ADDRESS` in that node too.
 

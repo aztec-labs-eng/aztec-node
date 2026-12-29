@@ -42,7 +42,7 @@ export class BaseFeeHistory {
     if (this.peekLowBaseFee() === undefined) {
       await this.reading;
     }
-    const lowBaseFee = this.getFresh();
+    const lowBaseFee = this.getRecent();
     if (lowBaseFee === undefined) {
       throw this.failure?.error ?? new Error('There is no history of the L1 base fee');
     }
@@ -57,10 +57,11 @@ export class BaseFeeHistory {
     if (isOld && !hasToWait) {
       this.reading ??= this.refresh().finally(() => (this.reading = undefined));
     }
-    return this.getFresh();
+    return this.getRecent();
   }
 
-  private getFresh(): bigint | undefined {
+  /** Returns the last sample, or undefined if there is none or it is too old. Never asks the RPC. */
+  public getRecent(): bigint | undefined {
     const { sample } = this;
     return sample && this.deps.dateProvider.now() - sample.readAtMs < MAX_AGE_MS ? sample.lowBaseFee : undefined;
   }

@@ -1,5 +1,5 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
-import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { minBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -50,6 +50,8 @@ const DEFAULT_POLL_INTERVAL_MS = 4000;
 const FAILED_BATCH_WAIT_BLOCKS = 25n;
 /** How old what the relayer read of L1 can be to still say what is owed. */
 const MAX_FACTS_AGE_MS = 5 * 60_000;
+/** How long ago the relayer can have seen that an L1 block is the last one to still go by it. */
+const MAX_HEAD_AGE_MS = 60_000;
 
 /** For a collection that the operator asked for. The limit of the node on what any transaction pays still applies. */
 const MANUAL_SLOT = {
@@ -58,6 +60,9 @@ const MANUAL_SLOT = {
   priority: 'overdue',
   canFollowMined: true,
 } as const;
+
+/** The part of what is owed that is calculated in the middle of a pass. */
+type OwedNow = Pick<OwedSummary, 'openRequests' | 'readyRequests' | 'amount' | 'oldestAge'>;
 
 export type SettlementWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
@@ -73,7 +78,7 @@ export type SettlementWorkerDeps = {
   getFinalL1State: () => Promise<CanonicalL1State>;
   vault: EthAddress;
   config: RelaySettlementConfig;
-  metrics: Pick<SettlementMetrics, 'recordOutcome'>;
+  metrics: Pick<SettlementMetrics, 'recordOutcome' | 'recordDeferred'>;
   dateProvider: DateProvider;
   log: Logger;
   pollIntervalMs?: number;
@@ -100,9 +105,13 @@ export class SettlementWorker implements RelayerComponent {
   private l1:
     | { state: CanonicalL1State; isDone: boolean; getObstacle: () => Promise<CollectionFacts['obstacle']> }
     | undefined;
+  /** When that block was the last one, in milliseconds. */
+  private l1SeenAt = 0;
   /** What the vault owes to each beneficiary, apart from what is not settled. */
   private balances: VaultBalance[] = [];
-  private owed: Omit<OwedSummary, 'isDone'> | undefined;
+  /** Since when the vault has the oldest of them, in seconds. */
+  private collectibleSince: bigint | undefined;
+  private owed: OwedNow | undefined;
   /** What the last pass found out about what is owed, and what follows from it. */
   private facts: CollectionFacts | undefined;
   private summary: CollectionSummary | undefined;
@@ -133,6 +142,7 @@ export class SettlementWorker implements RelayerComponent {
     this.stopping = new AbortController();
     this.l1 = undefined;
     this.balances = [];
+    this.collectibleSince = undefined;
     this.owed = undefined;
     this.facts = undefined;
     this.summary = undefined;
@@ -168,7 +178,31 @@ export class SettlementWorker implements RelayerComponent {
 
   /** Returns what the vault owes on the last L1 block, or undefined if the last try to find out failed. */
   public getOwed(): OwedSummary | undefined {
-    return this.owed && { ...this.owed, isDone: this.getPendingCollection().completion === 'done' };
+    const { l1, owed, collectibleSince } = this;
+    if (!owed || !l1) {
+      return undefined;
+    }
+    const { completion, beneficiaries = [], waiting = [] } = this.getSummary();
+    const getCount = (reason: CollectionWaitReason) => waiting.find(item => item.reason === reason)?.count ?? 0;
+    return {
+      ...owed,
+      isDone: completion === 'done',
+      isComplete: completion !== 'unknown',
+      ready: sumBigint(beneficiaries.map(({ settlements }) => settlements)),
+      claimable: sumBigint(beneficiaries.map(({ balance }) => balance)),
+      collectibleAge: collectibleSince === undefined ? 0 : Math.max(0, getAge(collectibleSince, l1.state)),
+      tips: {
+        ['awaiting_finality']: getCount('tip-undecided'),
+        ['won_deferred']: getCount('deferred'),
+        ['won_missing']: getCount('block-missing'),
+      },
+    };
+  }
+
+  /** Returns the last L1 block, or undefined if the relayer has not seen for a while that it still is. */
+  public getHead(): CanonicalL1State | undefined {
+    const isRecent = this.deps.dateProvider.now() - this.l1SeenAt < MAX_HEAD_AGE_MS;
+    return this.running && isRecent ? this.l1?.state : undefined;
   }
 
   /** Returns what the operator is owed and how its last collection goes, as of the last pass. */
@@ -368,6 +402,7 @@ export class SettlementWorker implements RelayerComponent {
     if (!isSettling) {
       await run('collect from the vault', () => this.collect(state));
     }
+    await run('find out how old the balances in the vault are', () => this.updateBalanceAge());
     this.updateSummary();
     if (isKnown) {
       this.summarizedChanges = changeCount;
@@ -540,6 +575,7 @@ export class SettlementWorker implements RelayerComponent {
       // Keeps the sample recent, since the prices of executions and proofs use it and do not wait for it.
       this.deps.baseFees.peekLowBaseFee();
     }
+    this.l1SeenAt = this.deps.dateProvider.now();
   }
 
   /** Reports the transactions to the vault with a final outcome, which nobody needs any more. */
@@ -584,6 +620,15 @@ export class SettlementWorker implements RelayerComponent {
     // If this fails, what they were before says nothing.
     this.balances = [];
     this.balances = await this.readBalancesOf(state);
+    return false;
+  }
+
+  private async updateBalanceAge(): Promise<boolean> {
+    const { requests } = this.deps.tracker;
+    const owed = this.balances.filter(({ amount }) => amount > 0n);
+    const times = await Promise.all(owed.map(({ beneficiary }) => requests.getCollectibleSince(beneficiary)));
+    const known = compactArray(times);
+    this.collectibleSince = known.length > 0 ? minBigint(...known) : undefined;
     return false;
   }
 
@@ -642,7 +687,7 @@ export class SettlementWorker implements RelayerComponent {
     return this.getPayeeStatus(item) === 'accepted' ? undefined : 'screening';
   }
 
-  private summarizeOwed(state: CanonicalL1State): Omit<OwedSummary, 'isDone'> {
+  private summarizeOwed(state: CanonicalL1State): OwedNow {
     const { settlements } = this.deps;
     const ready = settlements.getReady(state);
     const open = settlements.getOpen(state);
@@ -714,6 +759,7 @@ export class SettlementWorker implements RelayerComponent {
         };
     const opened = await sender.openSlot(SETTLEMENT_TASK, state, limits);
     if (typeof opened === 'string') {
+      this.deps.metrics.recordDeferred('settle', opened);
       if (manual) {
         manual.blockers.add(describeWait(opened));
       } else if (opened === 'expensive') {
@@ -862,6 +908,7 @@ export class SettlementWorker implements RelayerComponent {
         };
     const opened = await sender.openSlot(getCollectionTask(beneficiary), state, limits);
     if (typeof opened === 'string') {
+      this.deps.metrics.recordDeferred('collect', opened);
       manual?.blockers.add(describeWait(opened));
       return opened === 'busy';
     }

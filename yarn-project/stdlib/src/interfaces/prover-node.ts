@@ -159,6 +159,16 @@ export interface DiscretionaryProofSource {
   estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined>;
 }
 
+/**
+ * How a proof that L1 accepted got to the relay vault, which pays the latency tips:
+ * - `forwarded`: its transaction told the vault about it. That does not mean that it wins any tip.
+ * - `failed`: its transaction tried to, and the vault did not record it.
+ * - `bypassed`: it was sent somewhere else, such as to the rollup.
+ */
+export type ProofRecordingStatus = (typeof ProofRecordingStatuses)[number];
+
+export const ProofRecordingStatuses = ['forwarded', 'failed', 'bypassed'] as const;
+
 /** Keeps what it takes to get paid what a proof can earn, such as the tips for a fast one. */
 export interface ProofClaimRecorder {
   /**
@@ -173,6 +183,9 @@ export interface ProofClaimRecorder {
     toCheckpoint: CheckpointNumber;
     isDiscretionary: boolean;
   }): Promise<void>;
+
+  /** Counts a proof that L1 accepted, by whether the vault knows about it. Never throws. */
+  countPublished(status: ProofRecordingStatus): void;
 }
 
 /** JSON RPC admin interface to a prover node. */

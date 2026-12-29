@@ -17,7 +17,7 @@ import {
   type L2BlockStreamEventHandler,
   type L2BlockStreamLocalDataProvider,
 } from '@aztec-labs/stdlib/block';
-import type { ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofClaimRecorder, ProofRecordingStatus } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -163,6 +163,10 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     if (this.deps.proverIds.some(id => id.equals(prover))) {
       await this.requests.commitToProof({ prover, fromCheckpoint, toCheckpoint }, { needsRoom: isDiscretionary });
     }
+  }
+
+  public countPublished(status: ProofRecordingStatus): void {
+    this.metrics.recordPublishedProof(status);
   }
 
   /**

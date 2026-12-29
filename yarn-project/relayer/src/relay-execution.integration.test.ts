@@ -595,6 +595,16 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       );
     };
 
+    /** Returns how many times requests could not be executed, by the reasons that there were. */
+    const getRejected = async () => {
+      const { 'aztec.relayer.execution.rejected_count': points = [] } = await metrics.collect();
+      return Object.fromEntries(
+        points
+          .filter(({ value }) => value !== 0)
+          .map(({ value, attributes }) => [attributes[Attributes.ERROR_TYPE], value]),
+      );
+    };
+
     const isClosed = async ({ id }: { id: Fr }) => {
       const payload = (await stack.store.get(id))?.payload;
       return payload?.status === 'unavailable' && payload.reason === 'closed';
@@ -696,8 +706,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await expectFinished(request);
       expect(getSent()).toHaveLength(1);
       await expect(getOutcomes()).resolves.toEqual({ included: 1 });
-      const { 'aztec.relayer.execution.cost': cost, 'aztec.relayer.execution.income': income } =
-        await metrics.collect();
+      const {
+        'aztec.relayer.execution.cost': cost,
+        'aztec.relayer.execution.income': income,
+        'aztec.l1_publisher.required_balance': required,
+      } = await metrics.collect();
+      expect(required).toEqual([{ value: expect.any(Number), attributes: { [Attributes.L1_TX_SCOPE]: 'relayer' } }]);
+      expect(required[0].value).toBeGreaterThan(0);
       const paid = cost.find(({ attributes }) => attributes[Attributes.STATUS] === 'included')!.value;
       expect(paid).toBeGreaterThan(0);
       expect(income[0].value).toBeGreaterThan(paid as number);
@@ -1119,8 +1134,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         const request = await addRequest({ maxAztecPerGas, maxPriorityAztecPerGas: maxAztecPerGas, relayTip: 0n });
         await act();
         expect(recorded.size).toEqual(0);
-        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
-        expect(rejected.map(({ attributes }) => attributes[Attributes.ERROR_TYPE])).toEqual(['unprofitable']);
+        const rejected = await getRejected();
+        expect(Object.keys(rejected)).toEqual(['unprofitable']);
         await mine(3);
         expect(recorded.size).toEqual(0);
         await expectFinished(request);
@@ -1132,8 +1147,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await addRequest({ maxTotalGasLimit: 0 });
         await act();
         await mine(3);
-        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
-        expect(rejected).toMatchObject([{ value: 1, attributes: { [Attributes.ERROR_TYPE]: 'invalid-request' } }]);
+        const rejected = await getRejected();
+        expect(rejected).toEqual({ 'invalid-request': 1 });
         expect(recorded.size).toEqual(0);
       });
 
@@ -1159,8 +1174,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           const request = await addTipOnly(80n);
           await act();
           expect(recorded.size).toEqual(0);
-          const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
-          expect(rejected.map(({ attributes }) => attributes[Attributes.ERROR_TYPE])).toEqual(['unprofitable']);
+          const rejected = await getRejected();
+          expect(Object.keys(rejected)).toEqual(['unprofitable']);
           await setBaseFee(BASE_FEE / 2n);
           await act();
           expect(recorded.size).toEqual(1);
@@ -1246,9 +1261,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: 0n });
         await act();
         await mine(10);
-        const { 'aztec.relayer.execution.rejected_count': rejected } = await metrics.collect();
+        const rejected = await getRejected();
         // After 1, 2, 3 and 4 blocks.
-        expect(rejected.map(({ value }) => value)).toEqual([5]);
+        expect(rejected).toEqual({ unprofitable: 5 });
       });
 
       it('makes a transaction again if the base fee rises before it is mined', async () => {

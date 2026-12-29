@@ -51,7 +51,7 @@ import { aztecToWei } from './call-price.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
-import { SettlementMetrics } from './metrics.js';
+import { RelayerInfoMetrics, SettlementMetrics } from './metrics.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
@@ -307,6 +307,12 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       pollIntervalMs: WEEK_S * 1000,
       maxBatchItems: options.maxBatchItems,
     });
+    new RelayerInfoMetrics(
+      metrics,
+      { role: 'settler', rollupVersion: deployment.rollupVersion, maxSettlementGasPrice: options.maxGasPrice },
+      () => ({ head: worker.getHead() }),
+      dateProvider,
+    );
     await pool.start(deployment);
     await worker.start(deployment);
     // The first pass would otherwise see some of what the test does next, depending on how fast it is.
@@ -764,6 +770,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         await mine();
       }
       expect(recorded.size).toEqual(0);
+      const { 'aztec.relayer.settlement.deferred_count': deferrals } = await metrics.collect();
+      const counted = deferrals.filter(({ value }) => value !== 0).map(({ attributes }) => attributes);
+      expect(counted).toEqual([{ [Attributes.L1_TX_TYPE]: 'settle', [Attributes.REASON]: 'expensive' }]);
       await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
       await mine(2);
       await expect(isSettled(request)).resolves.toBe(true);
@@ -1164,8 +1173,70 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         ready: get('pending_count'),
         age: get('oldest_age'),
         isDone: get('is_done') === 1,
+        isKnown: isValid(points, 'settlement'),
       };
     };
+
+    const isValid = (points: Awaited<ReturnType<InMemoryMetrics['collect']>>, source: string) =>
+      points['aztec.relayer.snapshot_valid'].find(({ attributes }) => attributes[Attributes.SOURCE] === source)!
+        .value === 1;
+
+    it('says how much AZTEC it can win, settle and collect, and for how long the vault has had it', async () => {
+      await restart({ minAmountWei: 10n ** 30n });
+      const getAmounts = async () => {
+        const points = await metrics.collect();
+        const get = (name: string) => points[`aztec.relayer.settlement.${name}`][0].value;
+        const tips = points['aztec.relayer.settlement.tip_count'];
+        return {
+          undecided: tips.find(({ attributes }) => attributes[Attributes.STATUS] === 'awaiting_finality')!.value,
+          ready: get('ready_aztec'),
+          claimable: get('claimable_aztec'),
+          age: get('collectible_age'),
+        };
+      };
+      const request = await addRequest('proof-only', { latencyTip: 250n * AZTEC });
+      await stack.store.commitToProof({
+        prover,
+        fromCheckpoint: CheckpointNumber(1),
+        toCheckpoint: CheckpointNumber(chain.length),
+      });
+      await mine();
+      await expect(getAmounts()).resolves.toEqual({ undecided: 1, ready: 0, claimable: 0, age: 0 });
+      await prove();
+      await passTime(60);
+      await passTime(60);
+      await expect(getAmounts()).resolves.toEqual({ undecided: 0, ready: 250, claimable: 0, age: 0 });
+      await settleFromOthers(request);
+      await passTime(60);
+      await passTime(HOUR_S);
+      const { age, ...amounts } = await getAmounts();
+      expect(amounts).toEqual({ undecided: 0, ready: 0, claimable: 250 });
+      expect(age).toBeGreaterThanOrEqual(HOUR_S);
+
+      await restart({ minAmountWei: 0n });
+      await act();
+      await mine();
+      await expect(getAmounts()).resolves.toEqual({ undecided: 0, ready: 0, claimable: 0, age: 0 });
+    });
+
+    it('gives the prices of the last L1 block only while it can tell that it is the last one', async () => {
+      const { ethPerFeeAsset } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+      await mine();
+      const points = await metrics.collect();
+      expect(isValid(points, 'head')).toBe(true);
+      expect(points['aztec.relayer.eth_per_aztec'][0].value).toBeCloseTo(Number(ethPerFeeAsset) / 1e12, 12);
+      expect(points['aztec.relayer.next_base_fee'][0].value).toBeGreaterThan(0);
+
+      isFailing = () => true;
+      dateProvider.setTime(dateProvider.now() + HOUR_S * 1000);
+      await stack.worker.sync();
+      expect(isValid(await metrics.collect(), 'head')).toBe(false);
+      isFailing = () => false;
+      await stack.worker.sync();
+      expect(isValid(await metrics.collect(), 'head')).toBe(true);
+      await stack.worker.stop();
+      expect(isValid(await metrics.collect(), 'head')).toBe(false);
+    });
 
     it('counts an execution that is not proven, until its settlement is final', async () => {
       const request = await addExecuted();
@@ -1187,7 +1258,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await expect(getReport()).resolves.toMatchObject({ open: 1, isDone: false });
       await passTime(60);
       await passTime(60);
-      await expect(getReport()).resolves.toEqual({ open: 0, ready: 0, age: 0, isDone: true });
+      await expect(getReport()).resolves.toEqual({ open: 0, ready: 0, age: 0, isDone: true, isKnown: true });
     });
 
     it('counts a request that the vault refuses for now', async () => {
@@ -1285,13 +1356,13 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         isFailing = ({ method, params }) => method === failing || JSON.stringify(params).includes(failing);
         await mineOnly();
         await stack.worker.sync();
-        await expect(getReport()).resolves.toMatchObject({ isDone: false });
+        await expect(getReport()).resolves.toMatchObject({ isDone: false, isKnown: false });
         isFailing = () => false;
         await mine();
-        await expect(getReport()).resolves.toMatchObject({ isDone: true });
+        await expect(getReport()).resolves.toMatchObject({ isDone: true, isKnown: true });
       }
       await stack.worker.stop();
-      await expect(getReport()).resolves.toMatchObject({ isDone: false });
+      await expect(getReport()).resolves.toMatchObject({ isDone: false, isKnown: false });
     });
   });
 
@@ -1852,6 +1923,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         const { completion, isComplete } = getCollection();
         expect({ completion, isComplete }).toEqual({ completion: 'pending', isComplete: true });
         expect(getWaiting().deferred.unknownCount).toBeGreaterThan(5);
+        const { 'aztec.relayer.settlement.tip_count': tips } = await metrics.collect();
+        const deferred = tips.find(({ attributes }) => attributes[Attributes.STATUS] === 'won_deferred')!;
+        expect(deferred.value).toEqual(getWaiting().deferred.count);
         expect(stack.store.isFull).toBe(false);
       });
 

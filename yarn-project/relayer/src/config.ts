@@ -46,6 +46,8 @@ export const RELAY_ROUTE_TYPES = ['private', 'ordinary', 'none'] as const;
 export type RelayerConfig = {
   /** Whether the node runs a relayer. */
   relayerEnabled: boolean;
+  /** Name of the relayer in its metrics. By default, one that depends on its deployment, payee and provers. */
+  relayerId?: string;
   /** L1 contract that holds the funds of relay requests. */
   relayerVaultAddress?: EthAddress;
   /** L1 address that receives what the relayer earns. */
@@ -162,6 +164,12 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_ENABLED',
     description: 'Whether to run a relayer in the node.',
     ...booleanConfigHelper(false),
+  },
+  relayerId: {
+    env: 'RELAYER_ID',
+    description:
+      'Name of the relayer in its metrics. Nodes that work for the same payee and vault can share it. By default, it ' +
+      'depends on the rollup, the vault, the payee and the prover IDs, so it changes with them.',
   },
   relayerVaultAddress: {
     env: 'RELAYER_VAULT_ADDRESS',

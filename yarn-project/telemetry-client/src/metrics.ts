@@ -862,7 +862,7 @@ export const L1_PUBLISHER_REQUIRED_BALANCE: MetricDefinition = {
   name: 'aztec.l1_publisher.required_balance',
   description:
     'ETH a publisher must hold to afford a reference send at current fees: a first-of-epoch checkpoint proposal ' +
-    'without invalidation for sequencers, an epoch proof submission for provers',
+    'without invalidation for sequencers, an epoch proof submission for provers, 1,000,000 gas for relayers',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
@@ -1989,6 +1989,36 @@ export const RELAYER_STATE: MetricDefinition = {
   description: 'State of the relayer: 1 for its current state and 0 for the others',
   valueType: ValueType.INT,
 };
+export const RELAYER_INFO: MetricDefinition = {
+  name: 'aztec.relayer.info',
+  description: 'Always 1. Its attributes say what the relayer does and for which rollup version',
+  valueType: ValueType.INT,
+};
+export const RELAYER_EXPORTED_AT: MetricDefinition = {
+  name: 'aztec.relayer.exported_at',
+  description: 'Unix time at which the node read these metrics, to know if they are old',
+  unit: 's',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_ETH_PER_AZTEC: MetricDefinition = {
+  name: 'aztec.relayer.eth_per_aztec',
+  description: 'ETH for one AZTEC on the last L1 block, at the price that the rollup has',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_NEXT_BASE_FEE: MetricDefinition = {
+  name: 'aztec.relayer.next_base_fee',
+  description: 'Base fee of the next L1 block, per gas',
+  unit: 'wei',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_LOW_BASE_FEE: MetricDefinition = {
+  name: 'aztec.relayer.low_base_fee',
+  description:
+    'Base fee that only the cheapest 10% of the L1 blocks of the last day were below, per gas. The relayer waits for ' +
+    'one as low to settle and collect',
+  unit: 'wei',
+  valueType: ValueType.DOUBLE,
+};
 export const RELAYER_REQUEST_FOUND_COUNT: MetricDefinition = {
   name: 'aztec.relayer.request.found_count',
   description: 'Relay requests found in L2 blocks. Counts a request again if another block includes it after a reorg',
@@ -2085,7 +2115,7 @@ export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
   name: 'aztec.relayer.execution.income',
   description:
     'Value in ETH of what the vault owes for executions in final blocks, at the price when the relayer saw them as ' +
-    'final. Not paid until the requests are settled',
+    'final. A projection: not paid until the requests are proven and settled',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
@@ -2134,7 +2164,9 @@ export const RELAYER_IN_FLIGHT_RELEASED_COUNT: MetricDefinition = {
 };
 export const RELAYER_SNAPSHOT_VALID: MetricDefinition = {
   name: 'aztec.relayer.snapshot_valid',
-  description: 'Whether the metrics of the relayer from a source are up to date (1), or old or not known (0)',
+  description:
+    'Whether the metrics of the relayer from a source are up to date (1), or old or not known (0). The sources are the ' +
+    'L1 head, the history of the L1 base fee, what the relayer is owed, and what it has in flight',
   valueType: ValueType.INT,
 };
 export const RELAYER_SETTLEMENT_IS_DONE: MetricDefinition = {
@@ -2184,6 +2216,51 @@ export const RELAYER_SETTLEMENT_COST: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_SETTLEMENT_READY: MetricDefinition = {
+  name: 'aztec.relayer.settlement.ready_aztec',
+  description:
+    'AZTEC that the vault would pay to the operator for the relay requests that it can settle now, at any cost. Without ' +
+    'the tips of settlement.tip_count',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_SETTLEMENT_CLAIMABLE: MetricDefinition = {
+  name: 'aztec.relayer.settlement.claimable_aztec',
+  description: 'AZTEC that the vault has as balances of the payees and provers of the operator, to collect',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_SETTLEMENT_COLLECTIBLE_AGE: MetricDefinition = {
+  name: 'aztec.relayer.settlement.collectible_age',
+  description: 'Time for which the vault has had the oldest of those balances, or 0 if there is none',
+  unit: 's',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_TIP_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.settlement.tip_count',
+  description:
+    'Latency tips whose amount is not in the other metrics, by status. Those that a prover of the operator may win, and ' +
+    'L2 blocks with tips that it won but that the store had no room for (won_deferred), or that the node lacks (won_missing)',
+  valueType: ValueType.INT,
+};
+export const RELAYER_SETTLEMENT_MAX_GAS_PRICE: MetricDefinition = {
+  name: 'aztec.relayer.settlement.max_gas_price',
+  description: 'Most that the relayer pays per gas to settle and collect, with the priority fee',
+  unit: 'wei',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_SETTLEMENT_DEFERRED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.settlement.deferred_count',
+  description:
+    'Times that the relayer could not start a transaction to the vault, by what it does and by reason: the base fee is not ' +
+    'low, gas is too expensive, or it waits for an account or for its last transaction',
+  valueType: ValueType.INT,
+};
+export const RELAYER_PROOF_RECORDING_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.proof_recording_count',
+  description:
+    'Proofs of the node that L1 accepted, by whether the vault got them for the latency tips: forwarded, failed if it did ' +
+    'not record them, or bypassed if they went to another contract',
+  valueType: ValueType.INT,
+};
 export const RELAYER_PARTIAL_PROOF_STARTED_COUNT: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.started_count',
   description: 'Proofs of part of an epoch that the relayer asked the prover for, because latency tips paid for them',
@@ -2198,13 +2275,9 @@ export const RELAYER_PARTIAL_PROOF_ENDED_COUNT: MetricDefinition = {
 };
 export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.expected_income',
-  description: 'Value in ETH of the latency tips that the published proofs of part of an epoch were sent for',
-  unit: 'eth',
-  valueType: ValueType.DOUBLE,
-};
-export const RELAYER_PARTIAL_PROOF_INCOME: MetricDefinition = {
-  name: 'aztec.relayer.partial_proof.income',
-  description: 'Value in ETH of those tips whose checkpoints the prover was the first to prove, collected or not',
+  description:
+    'Value in ETH of the latency tips that the published proofs of part of an epoch were sent for. A projection: the ' +
+    'prover may not win them',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };

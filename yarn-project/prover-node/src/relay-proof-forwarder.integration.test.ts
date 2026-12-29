@@ -14,7 +14,7 @@ import type { TestDateProvider } from '@aztec-labs/foundation/timer';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_PROOF_FORWARDER_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofRecordingStatus, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 import { formatWithOptions } from 'util';
@@ -68,6 +68,8 @@ describe('relay proof forwarder', () => {
   let sender: EthAddress;
   let l1TxUtils: L1TxUtils;
   let factory: ProverPublisherFactory | undefined;
+  /** What the relayer of the node gets to know about its proofs. */
+  let recordings: ProofRecordingStatus[];
 
   const waitFor = (hash: Hex) => chain.waitFor(hash);
   const makeProof = (length = CHECKPOINTS) => chain.makeProof(length, prover);
@@ -95,6 +97,10 @@ describe('relay proof forwarder', () => {
       proofSubmissionTarget: options.target,
       relayProofForwarder: options.forwarder,
       relayVault: options.vault,
+    });
+    factory.setClaimRecorder({
+      recordProof: () => Promise.resolve(),
+      countPublished: status => recordings.push(status),
     });
     await factory.start();
   };
@@ -179,6 +185,7 @@ describe('relay proof forwarder', () => {
     snapshot = await cheatCodes.rpcCall('evm_snapshot', []);
     startBlock = BigInt(await cheatCodes.blockNumber());
     prover = EthAddress.random();
+    recordings = [];
     const key = generatePrivateKey();
     const account = privateKeyToAccount(key);
     sender = EthAddress.fromString(account.address);
@@ -216,6 +223,7 @@ describe('relay proof forwarder', () => {
       await expectPublished(forwarder);
       await expectRecorded();
       await expect(isMarkedNotRecorded()).resolves.toBe(false);
+      expect(recordings).toEqual(['forwarded']);
       await expect(rollup.getHasSubmittedProof(EpochNumber(0), CHECKPOINTS, prover)).resolves.toBe(true);
     });
 
@@ -503,6 +511,7 @@ describe('relay proof forwarder', () => {
       await expect(isMarkedNotRecorded()).resolves.toBe(true);
       await cheatCodes.etch(vault, code);
       await expectNothingElseSent();
+      expect(recordings).toEqual(['failed']);
     });
 
     it('keeps the proof and sends nothing else if it went straight to the rollup', async () => {
@@ -510,6 +519,7 @@ describe('relay proof forwarder', () => {
       await expect(submit()).resolves.toEqual('published');
       await expectPublished(rollupAddress);
       await expectNothingElseSent();
+      expect(recordings).toEqual(['bypassed']);
     });
   });
 

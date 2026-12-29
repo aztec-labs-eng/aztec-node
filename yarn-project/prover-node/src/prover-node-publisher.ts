@@ -29,6 +29,7 @@ import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-clie
 import type {
   DiscretionaryProofRequest,
   ProofClaimRecorder,
+  ProofRecordingStatus,
   ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
@@ -345,7 +346,15 @@ export class ProverNodePublisher {
       );
       return 'without-proof';
     }
-    this.warnIfNotRecorded(receipt, route, ctx);
+    const recording = this.getRecordingStatus(receipt, route);
+    this.getClaimRecorder()?.countPublished(recording);
+    // The proof counts even if the vault does not know about it, so there is nothing to send again.
+    if (recording === 'failed') {
+      this.log.warn(`The rollup accepted the epoch proof, but the relay vault did not record it`, {
+        ...ctx,
+        txHash: transactionHash,
+      });
+    }
     const calldata = await this.readCalldataStats(transactionHash);
     const stats: PublishedProofStats = {
       gasPrice: receipt.effectiveGasPrice,
@@ -677,18 +686,14 @@ export class ProverNodePublisher {
     }
   }
 
-  /** The proof counts even if the vault does not know about it, so there is nothing to send again. */
-  private warnIfNotRecorded(receipt: TransactionReceipt, { to, recordsProof }: SubmissionRoute, ctx: object) {
+  /** Returns whether a transaction whose proof the rollup accepted also told the relay vault about it. */
+  private getRecordingStatus(receipt: TransactionReceipt, { to, recordsProof }: SubmissionRoute): ProofRecordingStatus {
     if (!recordsProof) {
-      return;
+      return 'bypassed';
     }
     const logs = receipt.logs.filter(log => isAddressEqual(log.address, to));
-    if (parseEventLogs({ abi: RELAY_PROOF_FORWARDER_ABI, eventName: 'ProofNotRecorded', logs }).length > 0) {
-      this.log.warn(`The rollup accepted the epoch proof, but the relay vault did not record it`, {
-        ...ctx,
-        txHash: receipt.transactionHash,
-      });
-    }
+    const errors = parseEventLogs({ abi: RELAY_PROOF_FORWARDER_ABI, eventName: 'ProofNotRecorded', logs });
+    return errors.length > 0 ? 'failed' : 'forwarded';
   }
 
   private async sendSubmitEpochProofTx(
