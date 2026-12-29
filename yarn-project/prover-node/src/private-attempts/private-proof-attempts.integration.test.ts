@@ -67,6 +67,12 @@ const SLOT_SECONDS = 12;
 
 jest.setTimeout(180_000);
 
+/** Answer of a builder that does not take a bundle. */
+const refuse: FakeBundleBuilder['answer'] = ({ id }) => ({
+  status: 400,
+  body: { jsonrpc: '2.0', id, error: { code: -32602 } },
+});
+
 /** The exit of a relayer that never fails to plan one, unless a test says so. */
 class TestPlanner implements ExitPlanner {
   public readonly planned: { proof: PlannedProof; bundle: PlannedBundle }[] = [];
@@ -384,7 +390,7 @@ describe('private attempts of proofs', () => {
 
     it('publishes the proof from any of them, though the others refuse it or do not answer', async () => {
       const [refusing, silent] = others;
-      refusing.answer = ({ id }) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+      refusing.answer = refuse;
       silent.answer = () => undefined;
       await startNode();
       const { outcome } = await submit();
@@ -694,7 +700,7 @@ describe('private attempts of proofs', () => {
     beforeEach(() => startNode());
 
     it('replaces the private transaction at once if the endpoint refuses the bundle', async () => {
-      builder.answer = ({ id }) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+      builder.answer = refuse;
       const { outcome } = await submit();
       const [proof] = (await waitForBundle()).txs;
       await expectReplacement();
@@ -1166,6 +1172,8 @@ describe('private attempts of proofs', () => {
       const later = await submitOfEpoch(2);
       await expectOrdinaryOf(first.candidate);
       await expectReplacement();
+      // The later one has an attempt too if the node sees the block before it chooses again.
+      builder.answer = refuse;
       await mine();
       await expect(first.outcome).resolves.toEqual('published');
       await expectNextOf(later.candidate);
