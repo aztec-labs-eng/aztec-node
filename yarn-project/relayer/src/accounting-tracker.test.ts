@@ -1,0 +1,358 @@
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { numberToHex } from 'viem';
+
+import type { AccountingWindow, FeeType } from './accounting-ledger.js';
+import { AccountingTracker, type AccountingTrackerDeps, openAccountingDatabase } from './accounting-tracker.js';
+import { SentTransactions } from './sent-transactions.js';
+import { FakeAccountingL1, type FakeBlockContent } from './test/fake_accounting_l1.js';
+
+const AZTEC = 10n ** 18n;
+const MINUTE_S = 60;
+const DAY_S = 24 * 60 * MINUTE_S;
+
+describe('AccountingTracker', () => {
+  const deployment: RelayDeployment = {
+    l1ChainId: 1,
+    rollupVersion: 6,
+    ledger: AztecAddress.fromNumberUnsafe(2),
+    vault: EthAddress.fromNumber(3),
+  };
+  const log = createLogger('relayer:test:accounting');
+  const account = EthAddress.fromNumber(4);
+  const otherAccount = EthAddress.fromNumber(5);
+  const payee = EthAddress.fromNumber(6);
+  const formerPayee = EthAddress.fromNumber(7);
+  const prover = EthAddress.fromNumber(8);
+  const stranger = EthAddress.fromNumber(9);
+
+  let dataDirectory: string;
+  let l1: FakeAccountingL1;
+  let dateProvider: ManualDateProvider;
+  let sent: SentTransactions;
+  let options: Partial<AccountingTrackerDeps>;
+  let tracker: AccountingTracker;
+
+  beforeEach(async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), 'accounting-tracker-'));
+    l1 = new FakeAccountingL1(deployment.vault, 1_800_000_000);
+    dateProvider = new ManualDateProvider();
+    options = {};
+    await start();
+  });
+
+  afterEach(async () => {
+    await tracker.stop();
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  const start = async () => {
+    const accounts = options.accounts ?? [account, otherAccount];
+    sent = new SentTransactions(accounts, log);
+    tracker = new AccountingTracker({
+      client: l1.client,
+      vault: deployment.vault,
+      rollup: EthAddress.fromNumber(10),
+      accounts,
+      payee,
+      proverIds: [prover],
+      hasOtherProvers: false,
+      tracker: { requests: { getPayees: () => Promise.resolve([formerPayee]), getProvers: () => Promise.resolve([]) } },
+      sent,
+      openDatabase: (): Promise<AztecAsyncKVStore> =>
+        openAccountingDatabase({ dataDirectory, dataStoreMapSizeKb: 10_000 }),
+      dateProvider,
+      log,
+      pollIntervalMs: 3_600_000,
+      ...options,
+    });
+    await tracker.start(deployment);
+    await tracker.sync();
+  };
+
+  const restart = async () => {
+    await tracker.stop();
+    await start();
+  };
+
+  /** Adds a final block, and lets the tracker see it. */
+  const mine = async (content?: FakeBlockContent, seconds = 12) => {
+    const block = l1.mine(seconds, content);
+    await tracker.sync();
+    return block;
+  };
+
+  /** Signs a transaction, and returns it to be mined. */
+  const send = async (
+    nonce: number,
+    cost: bigint,
+    { purpose = 'mandatory_proof', sender = account, isReverted = false, isPrivate = false } = {},
+  ) => {
+    const hash = numberToHex(BigInt(sender.toString()) * 1000n + BigInt(nonce), { size: 32 });
+    await sent.onSigned({ sender, nonce, hash, isPrivate, purpose });
+    return { sender, nonce, hash, isReverted, cost };
+  };
+
+  const getWindow = (wanted: AccountingWindow = '7d') =>
+    tracker.getSnapshot()!.windows.find(({ window }) => window === wanted)!;
+
+  const getFees = (type: FeeType, wanted?: AccountingWindow) =>
+    getWindow(wanted).totals.getFees(type, 'ordinary', 'success');
+
+  it('adds up what the vault says that the operator earned and collected, at the price of each block', async () => {
+    await mine({
+      logs: [
+        l1.makeSettled(payee, 100n * AZTEC, 20n * AZTEC),
+        l1.makeSettled(stranger, 100n * AZTEC, 20n * AZTEC),
+        l1.makeTipAccrued(prover, 7n * AZTEC),
+        l1.makeTipAccrued(stranger, 7n * AZTEC),
+      ],
+      ethPerFeeAsset: 10n ** 9n,
+    });
+    await mine({
+      logs: [
+        l1.makeSettled(formerPayee, 10n * AZTEC, 0n),
+        l1.makeCollected(payee, 50n * AZTEC),
+        l1.makeCollected(prover, 7n * AZTEC),
+        l1.makeCollected(stranger, 7n * AZTEC),
+      ],
+      ethPerFeeAsset: 2n * 10n ** 9n,
+    });
+
+    const { earned, collected } = getWindow().totals;
+    expect(earned).toEqual({
+      // 100 AZTEC at 0.001 ETH, and 10 AZTEC at 0.002 ETH.
+      ['gas_reimbursement']: { aztec: 110n * AZTEC, wei: (12n * AZTEC) / 100n },
+      ['execution_tip']: { aztec: 20n * AZTEC, wei: (2n * AZTEC) / 100n },
+      ['latency_tip']: { aztec: 7n * AZTEC, wei: (7n * AZTEC) / 1000n },
+    });
+    expect(collected).toEqual({ aztec: 57n * AZTEC, wei: (114n * AZTEC) / 1000n });
+  });
+
+  it('adds up what the transactions of its accounts cost, by what they were for', async () => {
+    await mine({
+      transactions: [
+        await send(0, 10n),
+        await send(1, 20n, { purpose: 'discretionary_proof', isReverted: true, isPrivate: true }),
+        await send(0, 40n, { sender: otherAccount }),
+      ],
+    });
+    await mine({ transactions: [await send(2, 80n)] });
+
+    const { totals } = getWindow();
+    expect(totals.getFees('mandatory_proof', 'ordinary', 'success')).toBe(130n);
+    expect(totals.getFees('discretionary_proof', 'bundle', 'reverted')).toBe(20n);
+  });
+
+  it('counts the transaction that was mined among those with the same nonce', async () => {
+    const [first, hash] = [await send(0, 10n), numberToHex(77, { size: 32 })];
+    await sent.onSigned({ sender: account, nonce: 0, hash, isPrivate: false, replaces: first.hash });
+    await mine({ transactions: [{ ...first, hash, cost: 25n }] });
+    expect(getFees('mandatory_proof')).toBe(25n);
+  });
+
+  it('is complete once a window has only blocks that it has read', async () => {
+    expect(getWindow()).toMatchObject({ isComplete: false });
+    await mine({}, 7 * DAY_S - 1);
+    expect(getWindow()).toMatchObject({ isComplete: false });
+    await mine({}, 1);
+    expect(getWindow('7d')).toMatchObject({ isComplete: true });
+    expect(getWindow('30d')).toMatchObject({ isComplete: false });
+    await mine({}, 23 * DAY_S);
+    expect(getWindow('30d')).toMatchObject({ isComplete: true });
+  });
+
+  it('takes away what leaves a window, although nothing happens', async () => {
+    await mine({ transactions: [await send(0, 10n)] });
+    await mine({}, 7 * DAY_S);
+    expect(getFees('mandatory_proof', '7d')).toBe(0n);
+    expect(getFees('mandatory_proof', '30d')).toBe(10n);
+  });
+
+  it('stays complete if another role sends something from an account of the prover', async () => {
+    await mine({}, 7 * DAY_S);
+    await mine({ transactions: [await send(0, 10n, { purpose: 'something else' })] });
+    expect(getWindow()).toMatchObject({ isComplete: true });
+    expect(getFees('mandatory_proof')).toBe(0n);
+  });
+
+  it('is not complete for a window after a transaction that the node did not sign', async () => {
+    await mine({}, 7 * DAY_S);
+    const hash = numberToHex(77, { size: 32 });
+    await mine({ transactions: [{ sender: account, nonce: 0, hash, cost: 10n }, await send(1, 20n)] });
+    expect(getWindow()).toMatchObject({ isComplete: false });
+    expect(getFees('mandatory_proof')).toBe(20n);
+    await mine({}, 7 * DAY_S - 1);
+    expect(getWindow()).toMatchObject({ isComplete: false });
+    await mine({}, 1);
+    expect(getWindow()).toMatchObject({ isComplete: true });
+  });
+
+  it('is never complete if the operator has a prover in another node', async () => {
+    options = { hasOtherProvers: true };
+    await restart();
+    await mine({}, 30 * DAY_S);
+    await mine({}, DAY_S);
+    expect(getWindow()).toMatchObject({ isComplete: false });
+  });
+
+  it('catches up after a restart, and counts nothing twice', async () => {
+    await mine({ logs: [l1.makeSettled(payee, 100n, 0n)], transactions: [await send(0, 10n)] });
+    const pending = await send(1, 20n);
+    await tracker.stop();
+    l1.mine(12, { logs: [l1.makeSettled(payee, 50n, 0n)], transactions: [pending] });
+    await start();
+    await tracker.sync();
+    expect(getFees('mandatory_proof')).toBe(30n);
+    expect(getWindow().totals.earned.gas_reimbursement.aztec).toBe(150n);
+  });
+
+  it('keeps what is signed while it is not running', async () => {
+    await tracker.stop();
+    const transaction = await send(0, 10n);
+    await tracker.start(deployment);
+    await tracker.sync();
+    await mine({ transactions: [transaction] });
+    expect(getFees('mandatory_proof')).toBe(10n);
+  });
+
+  describe('when the L1 RPC does not have something', () => {
+    beforeEach(() => mine({}, 7 * DAY_S));
+
+    it('waits for a receipt, and then goes on without a gap', async () => {
+      const { last } = l1;
+      const transaction = await send(0, 10n);
+      l1.forgottenReceipts.add(transaction.hash);
+      await mine({ transactions: [transaction] });
+      expect(tracker.getSnapshot()?.asOf).toBe(BigInt(last.timestamp));
+      expect(getWindow()).toMatchObject({ isComplete: false });
+
+      l1.forgottenReceipts.clear();
+      await tracker.sync();
+      expect(getWindow()).toMatchObject({ isComplete: true });
+      expect(getFees('mandatory_proof')).toBe(10n);
+    });
+
+    it('gives up on receipts and prices after a while, all at once, and is not complete', async () => {
+      const [lost, found] = [await send(0, 10n), await send(1, 20n)];
+      l1.forgottenReceipts.add(lost.hash);
+      l1.firstBlockWithState = l1.last.number + 2;
+      await mine({ transactions: [lost, found], logs: [l1.makeSettled(payee, 100n * AZTEC, 0n)] });
+      const { timestamp } = await mine();
+      dateProvider.advanceTime(11 * MINUTE_S);
+      await tracker.sync();
+      expect(tracker.getSnapshot()?.asOf).toBe(BigInt(timestamp));
+      expect(getWindow()).toMatchObject({ isComplete: false });
+      expect(getFees('mandatory_proof')).toBe(20n);
+      expect(getWindow().totals.earned.gas_reimbursement).toEqual({ aztec: 100n * AZTEC, wei: 0n });
+    });
+
+    it('waits for as long as it takes if it does not answer', async () => {
+      const transaction = await send(0, 10n);
+      l1.isDown = true;
+      await mine({ transactions: [transaction] });
+      expect(getWindow()).toMatchObject({ isComplete: false });
+      dateProvider.advanceTime(DAY_S);
+      await tracker.sync();
+      l1.isDown = false;
+      await tracker.sync();
+      expect(getWindow()).toMatchObject({ isComplete: true });
+      expect(getFees('mandatory_proof')).toBe(10n);
+    });
+
+    it('does not take a price of zero', async () => {
+      await mine({ logs: [l1.makeSettled(payee, 100n * AZTEC, 0n)], ethPerFeeAsset: 0n });
+      expect(getWindow().totals.earned.gas_reimbursement.aztec).toBe(0n);
+      dateProvider.advanceTime(11 * MINUTE_S);
+      await tracker.sync();
+      expect(getWindow()).toMatchObject({ isComplete: false });
+    });
+  });
+
+  describe('when L1 replaces a final block', () => {
+    it('reads the later blocks again', async () => {
+      await mine({ transactions: [await send(0, 10n)] });
+      const replaced = await send(1, 20n);
+      const { number } = await mine({ transactions: [replaced] });
+      l1.removeFrom(number);
+      l1.mine(12);
+      await mine({ transactions: [{ ...replaced, cost: 50n }] });
+      expect(getFees('mandatory_proof')).toBe(60n);
+    });
+
+    it('starts again if it has none of the blocks', async () => {
+      await mine({ transactions: [await send(0, 10n)] }, 7 * DAY_S);
+      l1.removeFrom(1);
+      await mine({}, 7 * DAY_S + 12);
+      expect(getFees('mandatory_proof')).toBe(0n);
+      expect(getWindow()).toMatchObject({ isComplete: false });
+    });
+  });
+
+  describe('when the accounts change', () => {
+    beforeEach(() => mine({}, 7 * DAY_S));
+
+    it('follows a former account until its last transaction is mined', async () => {
+      const pending = await send(0, 10n);
+      options = { accounts: [otherAccount] };
+      await restart();
+      await mine({ transactions: [pending] });
+      expect(getFees('mandatory_proof')).toBe(10n);
+
+      await mine({ transactions: [{ sender: account, nonce: 1, hash: numberToHex(77, { size: 32 }), cost: 5n }] });
+      expect(getFees('mandatory_proof')).toBe(10n);
+      expect(getWindow()).toMatchObject({ isComplete: true });
+    });
+
+    it('follows a new account from where it is', async () => {
+      const newAccount = EthAddress.fromNumber(0xaa);
+      await mine({ transactions: [{ sender: newAccount, nonce: 0, hash: numberToHex(77, { size: 32 }), cost: 5n }] });
+      options = { accounts: [account, newAccount] };
+      await restart();
+      await mine({ transactions: [await send(1, 20n, { sender: newAccount })] });
+      expect(getFees('mandatory_proof')).toBe(20n);
+      expect(getWindow()).toMatchObject({ isComplete: true });
+    });
+  });
+
+  describe('with executions that nothing pays for', () => {
+    const execution = { purpose: 'execution' };
+
+    it('counts each one once, when that is known, and leaves out those that reverted', async () => {
+      const [unpaid, reverted] = [
+        await send(0, 10n, execution),
+        await send(1, 20n, { ...execution, isReverted: true }),
+      ];
+      await tracker.addUnpaid([unpaid, reverted]);
+      await mine();
+      expect(getWindow().totals.unpaid).toEqual({ count: 0, cost: 0n });
+
+      await mine({ transactions: [unpaid, reverted] });
+      expect(getWindow().totals.unpaid).toEqual({ count: 1, cost: 10n });
+      await tracker.addUnpaid([unpaid, reverted]);
+      await restart();
+      await tracker.addUnpaid([unpaid]);
+      await mine();
+      expect(getWindow().totals.unpaid).toEqual({ count: 1, cost: 10n });
+      expect(getFees('execution')).toBe(10n);
+    });
+
+    it('dates it when it is known, and not when it was mined', async () => {
+      const unpaid = await send(0, 10n, execution);
+      await mine({ transactions: [unpaid] });
+      await mine({}, 5 * DAY_S);
+      await tracker.addUnpaid([unpaid]);
+      await mine();
+      await mine({}, 3 * DAY_S);
+      expect(getFees('execution')).toBe(0n);
+      expect(getWindow().totals.unpaid).toEqual({ count: 1, cost: 10n });
+    });
+  });
+});

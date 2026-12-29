@@ -64,6 +64,8 @@ describe('InFlightTracker', () => {
   /** The root that each L1 block has for the epoch of the requests, by the hash of the block. */
   let roots: Map<Hex, Fr>;
   let finalRoot: Fr;
+  /** The nonces of the executions that it said that nothing can pay for. */
+  let unpayable: Set<number>;
   let requests: Map<string, RelayRequest>;
   let finalTimestamp: bigint;
   let provenBlock: number;
@@ -85,6 +87,7 @@ describe('InFlightTracker', () => {
     limit = LIMIT;
     l1ChainId = deployment.l1ChainId;
     releases = [];
+    unpayable = new Set();
     dateProvider = new ManualDateProvider();
     attempts = [];
     nonce = 0;
@@ -164,6 +167,10 @@ describe('InFlightTracker', () => {
       getFinalL1View: () =>
         readRoot({ getOutboxRoot: () => readRoot(finalRoot), getTransactionCount: () => readL1(finalNonce) }),
       isSigning: id => signing.has(id.toString()),
+      onUnpayable: executions => {
+        executions.forEach(({ nonce }) => unpayable.add(nonce));
+        return Promise.resolve();
+      },
       metrics: {
         recordBlocked: () => inFlightMetrics.recordBlocked(),
         recordReleased: reason => {
@@ -400,6 +407,14 @@ describe('InFlightTracker', () => {
       expect(await step()).toEqual(COST);
       expect(await step(passLastInclusion)).toEqual(0n);
       expect(releases).toEqual(['impossible']);
+      // An L1 reorg can still undo the transaction.
+      expect([...unpayable]).toEqual([]);
+
+      setStates(mined({ status: 'reverted', irreversible: true }));
+      await forgetAttempts();
+      expect(await step()).toEqual(0n);
+      expect([...unpayable]).toEqual([nonce]);
+      expect(tracker.has(request.id)).toBe(false);
     });
 
     it('goes on if an L2 reorg removes the request', async () => {

@@ -1,4 +1,5 @@
 import type { IPublisherManagerMetrics, PublisherBalanceSnapshot } from '@aztec-labs/ethereum/publisher-manager';
+import { getKeys } from '@aztec-labs/foundation/collection';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { StoreSize } from '@aztec-labs/kv-store';
 import {
@@ -21,6 +22,15 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { formatEther, formatUnits } from 'viem';
 
+import {
+  ACCOUNTING_WINDOWS,
+  EARNED_COMPONENTS,
+  FEE_STATUSES,
+  FEE_TYPES,
+  type FeeRoute,
+  type FeeType,
+} from './accounting-ledger.js';
+import type { AccountingSnapshot } from './accounting-tracker.js';
 import { RELEASE_REASONS, type ReleaseReason } from './in-flight-ledger.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
@@ -95,6 +105,69 @@ export class RelayerInfoMetrics {
         }
       },
       [info, exportedAt, ethPerAztec, nextBaseFee, lowBaseFee, maxGasPrice, isValid],
+    );
+  }
+}
+
+/** How the relayer and the prover send each kind of transaction. The fees of any of them are there from the start, as 0. */
+const ROUTES_BY_FEE_TYPE: Record<FeeType, FeeRoute[]> = {
+  ['execution']: ['ordinary', 'private', 'bundle'],
+  ['settle']: ['ordinary'],
+  ['collect']: ['ordinary'],
+  ['discretionary_proof']: ['ordinary', 'bundle'],
+  ['mandatory_proof']: ['ordinary', 'bundle'],
+};
+
+/** Telemetry of what the operator earned and paid. Only a relayer that does the accounting has it. */
+export class AccountingMetrics {
+  /** @param getSnapshot - Returns undefined while nothing is known. */
+  constructor(client: TelemetryClient, getSnapshot: () => AccountingSnapshot | undefined) {
+    const meter = client.getMeter('Relayer');
+    const asOf = meter.createObservableGauge(Metrics.RELAYER_ACCOUNTING_AS_OF);
+    const complete = meter.createObservableGauge(Metrics.RELAYER_WINDOW_COMPLETE);
+    const earnedAztec = meter.createObservableGauge(Metrics.RELAYER_WINDOW_EARNED_AZTEC);
+    const earnedEth = meter.createObservableGauge(Metrics.RELAYER_WINDOW_EARNED_ETH);
+    const collectedAztec = meter.createObservableGauge(Metrics.RELAYER_WINDOW_COLLECTED_AZTEC);
+    const collectedEth = meter.createObservableGauge(Metrics.RELAYER_WINDOW_COLLECTED_ETH);
+    const fees = meter.createObservableGauge(Metrics.RELAYER_WINDOW_FEES);
+    const unpaid = meter.createObservableGauge(Metrics.RELAYER_WINDOW_UNPAID);
+    const unpaidCount = meter.createObservableGauge(Metrics.RELAYER_WINDOW_UNPAID_COUNT);
+    meter.addBatchObservableCallback(
+      observer => {
+        const snapshot = getSnapshot();
+        if (!snapshot) {
+          // A gauge that is not observed goes on with its last value, so this has to say that the others are not known.
+          getKeys(ACCOUNTING_WINDOWS).forEach(window => observer.observe(complete, 0, { [Attributes.WINDOW]: window }));
+          return;
+        }
+        observer.observe(asOf, Number(snapshot.asOf));
+        for (const { window, isComplete, totals } of snapshot.windows) {
+          const attributes = { [Attributes.WINDOW]: window };
+          observer.observe(complete, isComplete ? 1 : 0, attributes);
+          for (const component of EARNED_COMPONENTS) {
+            const { aztec, wei } = totals.earned[component];
+            observer.observe(earnedAztec, toAztec(aztec), { ...attributes, [Attributes.COMPONENT]: component });
+            observer.observe(earnedEth, toEth(wei), { ...attributes, [Attributes.COMPONENT]: component });
+          }
+          observer.observe(collectedAztec, toAztec(totals.collected.aztec), attributes);
+          observer.observe(collectedEth, toEth(totals.collected.wei), attributes);
+          for (const type of FEE_TYPES) {
+            for (const route of ROUTES_BY_FEE_TYPE[type]) {
+              for (const status of FEE_STATUSES) {
+                observer.observe(fees, toEth(totals.getFees(type, route, status)), {
+                  ...attributes,
+                  [Attributes.L1_TX_TYPE]: type,
+                  [Attributes.ROUTE]: route,
+                  [Attributes.STATUS]: status,
+                });
+              }
+            }
+          }
+          observer.observe(unpaid, toEth(totals.unpaid.cost), attributes);
+          observer.observe(unpaidCount, totals.unpaid.count, attributes);
+        }
+      },
+      [asOf, complete, earnedAztec, earnedEth, collectedAztec, collectedEth, fees, unpaid, unpaidCount],
     );
   }
 }

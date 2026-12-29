@@ -24,6 +24,7 @@ import {
 import { join } from 'path';
 
 import { AccountClaims } from './account-claims.js';
+import { AccountingTracker, openAccountingDatabase } from './accounting-tracker.js';
 import { createArgsLookups } from './args-lookups.js';
 import { BaseFeeHistory } from './base-fee-history.js';
 import { RelayCallAssembler } from './call-assembler.js';
@@ -41,6 +42,7 @@ import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State, L1BlockView } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import {
+  AccountingMetrics,
   InFlightMetrics,
   PartialProofMetrics,
   ProofLatencyMetrics,
@@ -67,6 +69,7 @@ import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import { ScreeningService } from './screening-service.js';
 import { type RelaySenderConfig, describeRelayRoute } from './sender-config.js';
+import { SentTransactions } from './sent-transactions.js';
 import { type RelayerSettings, resolveRelayerAccounts } from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
@@ -108,6 +111,11 @@ export type RelayerDeps = {
   openAttemptStore?: () => Promise<IL1AttemptStore>;
   /** Opens the store of the ordinary L1 transactions. Defaults to one in the data directory. */
   openTxStore?: () => Promise<IL1TxStore>;
+  /**
+   * What the other roles of the node send, for the accounting. If they send from its accounts and it is not told, the
+   * accounting is not complete. Not used if the settings turn the accounting off.
+   */
+  sentTransactions?: SentTransactions;
 };
 
 /**
@@ -134,13 +142,21 @@ export function createRelayer(
     telemetry: nodeTelemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
-    openAttemptStore = () => createL1AttemptStore(config, log.getBindings()),
+    openAttemptStore: openJournalStore = () => createL1AttemptStore(config, log.getBindings()),
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
   const { proverIds, maxGasPrice } = settings.settlement;
   const id = settings.id ?? computeRelayerId(node, { ...settings, proverIds });
   const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
+
+  const sentTransactions =
+    settings.accounting &&
+    (deps.sentTransactions ?? new SentTransactions(settings.accounting.accounts, log.createChild('sent-transactions')));
+  const openAttemptStore = async () => {
+    const store = await openJournalStore();
+    return sentTransactions?.observe(store) ?? store;
+  };
 
   const senderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(publisherPool));
   const publisherPool: RelayPublisherPool = new RelayPublisherPool({
@@ -171,6 +187,33 @@ export function createRelayer(
     dateProvider,
     log: log.createChild('request-tracker'),
   });
+  const accounting =
+    settings.accounting &&
+    sentTransactions &&
+    new AccountingTracker({
+      client: l1Client,
+      vault: settings.vault,
+      rollup: node.rollupAddress,
+      ...settings.accounting,
+      payee: settings.payee,
+      proverIds,
+      tracker: requestTracker,
+      sent: sentTransactions,
+      openDatabase: () => openAccountingDatabase(config, log.getBindings()),
+      dateProvider,
+      log: log.createChild('accounting'),
+    });
+  if (accounting) {
+    new AccountingMetrics(telemetry, () => accounting.getSnapshot());
+  }
+  if (settings.accounting?.hasOtherProvers) {
+    log.warn(
+      'The relayer earns the tips of a prover of another node, and cannot know what its proofs cost. Its metrics never ' +
+        'say that its accounting is complete',
+      { proverIds },
+    );
+  }
+
   const contracts = { vault: settings.vault, rollup: node.rollupAddress, outbox: node.outboxAddress };
   const getL1State = () => CanonicalL1State.latest(l1Client, contracts, publisherConfig.ethereumSlotDuration);
   const getFinalL1State = () => CanonicalL1State.finalized(l1Client, contracts, publisherConfig.ethereumSlotDuration);
@@ -193,6 +236,7 @@ export function createRelayer(
     getL1View: block => new L1BlockView(l1Client, contracts.outbox, block),
     getFinalL1View: () => L1BlockView.finalized(l1Client, contracts.outbox),
     isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+    onUnpayable: executions => accounting?.addUnpaid(executions) ?? Promise.resolve(),
     metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
     dateProvider,
     log: log.createChild('in-flight-tracker'),
@@ -400,6 +444,7 @@ export function createRelayer(
   // Stopped in reverse, so that each one stops before what it uses.
   const components: RelayerComponent[] = [
     requestTracker,
+    ...compactArray([accounting]),
     publisherPool,
     ...compactArray([identity]),
     inFlight,

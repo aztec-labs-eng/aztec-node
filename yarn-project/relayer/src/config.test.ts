@@ -396,6 +396,42 @@ describe('relayer configuration', () => {
     });
   });
 
+  describe('accounting', () => {
+    const [publisher, proverKey] = [randomKey(), randomKey()];
+    const [id, otherId] = [EthAddress.random(), EthAddress.random()];
+    const [relayerAccount, proverAccount] = [addressOf(publisher), addressOf(proverKey)];
+    const prover = { id, publisher: proverKey };
+    const proving = { enableProverNode: true };
+
+    it.each<[string, Partial<NodeConfig>, Partial<KeyStore>, EthAddress[], boolean]>([
+      ['only the relayer without a prover', {}, {}, [relayerAccount], false],
+      ['also the prover of the node', proving, { prover }, [relayerAccount, proverAccount], false],
+      ['only the relayer if another node proves with those accounts', {}, { prover }, [relayerAccount], true],
+      ['only the relayer if another node proves', { relayerProverIds: [id] }, {}, [relayerAccount], true],
+      [
+        'the prover of the node if there are more',
+        { ...proving, relayerProverIds: [id, otherId] },
+        { prover },
+        [relayerAccount, proverAccount],
+        true,
+      ],
+    ])('follows %s', (_, overrides, keyStore, accounts, hasOtherProvers) => {
+      const { accounting } = resolveFromFiles(overrides, {
+        schemaVersion: 1,
+        ...keyStore,
+        relayer: { payee, publisher },
+      })!;
+      expect(accounting!.accounts.map(String)).toEqual(accounts.map(String));
+      expect(accounting!.hasOtherProvers).toBe(hasOtherProvers);
+    });
+
+    it('is off if the operator says so', () => {
+      const relayer = { payee, publisher };
+      const settings = resolveFromFiles({ relayerAccountingEnabled: false }, { schemaVersion: 1, relayer })!;
+      expect(settings.accounting).toBeUndefined();
+    });
+  });
+
   describe('proofs of part of an epoch', () => {
     const relayer = { payee, publisher: randomKey() };
     const [id, otherId] = [EthAddress.random(), EthAddress.random()];

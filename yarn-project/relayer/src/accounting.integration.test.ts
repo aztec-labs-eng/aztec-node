@@ -1,0 +1,154 @@
+import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { sumBigint } from '@aztec-labs/foundation/bigint';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { jest } from '@jest/globals';
+
+import { type AccountingTotals, FEE_ROUTES, FEE_STATUSES, FEE_TYPES } from './accounting-ledger.js';
+import type { TestOperator } from './test/operator.js';
+import { TestNetworkL1, type TestRelayNetwork, splitTip } from './test/relay_network.js';
+
+const AZTEC = 10n ** 18n;
+const DAY_S = 24 * 3600;
+
+describeWithAnvil('the accounting of an operator', () => {
+  jest.setTimeout(120_000);
+
+  let host: TestNetworkL1;
+  let network: TestRelayNetwork;
+  /** What the accounts of each operator had when it started, in wei, by its payee. */
+  let initialFunds: Map<string, bigint>;
+
+  beforeAll(async () => {
+    host = await TestNetworkL1.start();
+  });
+
+  afterAll(async () => {
+    await host?.stop();
+  });
+
+  beforeEach(async () => {
+    network = await host.createNetwork();
+    initialFunds = new Map();
+  });
+
+  afterEach(async () => {
+    await host.reset();
+  });
+
+  const addOperator = async (...args: Parameters<TestRelayNetwork['addOperator']>) => {
+    const operator = await network.addOperator(...args);
+    initialFunds.set(operator.payee.toString(), await getFunds(operator));
+    return operator;
+  };
+
+  const getFunds = async ({ accounts }: TestOperator) =>
+    sumBigint(
+      await Promise.all(accounts.map(account => network.l1.publicClient.getBalance({ address: account.toString() }))),
+    );
+
+  /** Returns what the accounts of an operator spent since it started, according to their balances. */
+  const getSpent = async (operator: TestOperator) =>
+    initialFunds.get(operator.payee.toString())! - (await getFunds(operator));
+
+  /** Returns the sums of the last days, once all the L1 blocks until now are final. */
+  const getTotals = async (operator: TestOperator): Promise<AccountingTotals> => {
+    await network.mine(3);
+    return (await operator.getAccounting()).windows.find(({ window }) => window === '7d')!.totals;
+  };
+
+  const getAllFees = (totals: AccountingTotals) =>
+    sumBigint(
+      FEE_TYPES.flatMap(type =>
+        FEE_ROUTES.flatMap(route => FEE_STATUSES.map(status => totals.getFees(type, route, status))),
+      ),
+    );
+
+  const getEarned = ({ earned }: AccountingTotals) => sumBigint(Object.values(earned).map(({ aztec }) => aztec));
+
+  const getTotalBalance = async (...names: string[]) => {
+    const { earned } = await network.getBalances();
+    return sumBigint(names.map(name => earned[name] ?? 0n));
+  };
+
+  it('matches the balances of an operator that executes, proves, settles and collects, also after a restart', async () => {
+    const latencyTip = 500n * AZTEC;
+    const prover: EthAddress = network.addParty('prover');
+    const alice = await addOperator('alice', { settlement: { proverIds: [prover] } });
+    const request = await network.addRequest('execution', { latencyTip });
+    await network.act();
+    await network.mine(6);
+    const [{ gasPayment }] = await network.getExecutions(request);
+    await network.proveWithForwarder(prover);
+    await network.mineUntil(() => network.isSettled(request), 'the settlement');
+    await alice.restart();
+    await network.mineUntil(async () => (await network.getClaimable(prover)) === 0n, 'the collection of the tip');
+
+    const totals = await getTotals(alice);
+    const { relayTip } = unpackRelayTerms(request.core);
+    expect(totals.earned.gas_reimbursement.aztec).toBe(gasPayment);
+    expect(totals.earned.execution_tip.aztec).toBe(splitTip(relayTip).net);
+    expect(totals.earned.latency_tip.aztec).toBe(splitTip(latencyTip).net);
+    expect(getEarned(totals)).toBe(await getTotalBalance('alice', 'prover'));
+    // The settlement pays the rest right away.
+    expect(totals.collected.aztec).toBe(splitTip(latencyTip).net);
+    expect(totals.earned.latency_tip.wei).toBeGreaterThan(0n);
+
+    expect(getAllFees(totals)).toBe(await getSpent(alice));
+    for (const type of ['execution', 'settle', 'collect'] as const) {
+      expect(totals.getFees(type, 'ordinary', 'success')).toBeGreaterThan(0n);
+    }
+  });
+
+  it('counts what it earns when someone else settles, before it collects anything', async () => {
+    const alice = await addOperator('alice', { settlement: { maxAgeS: 30 * DAY_S, minAmountWei: 10n ** 30n } });
+    const request = await network.addRequest('execution');
+    await network.act();
+    await network.mine(6);
+    await network.prove(network.addParty('prover'));
+    await expect(network.settle(request)).resolves.toBe(true);
+
+    const totals = await getTotals(alice);
+    expect(getEarned(totals)).toBe((await network.getShares(request)).payment);
+    expect(totals.collected.aztec).toBe(0n);
+    expect(totals.getFees('settle', 'ordinary', 'success')).toBe(0n);
+    expect(getAllFees(totals)).toBe(await getSpent(alice));
+  });
+
+  it('counts what each operator pays when several try to execute the same request', async () => {
+    const operators = [await addOperator('alice'), await addOperator('bob')];
+    const request = await network.addRequest('execution');
+    await network.act();
+    await network.mine(6);
+    await network.prove(network.addParty('prover'));
+    await network.mineUntil(() => network.isSettled(request), 'the settlement');
+
+    const { payment } = await network.getShares(request);
+    const totals = [await getTotals(operators[0]), await getTotals(operators[1])];
+    expect(totals.map(getEarned).toSorted()).toEqual([0n, payment]);
+    for (const [i, operator] of operators.entries()) {
+      expect(getAllFees(totals[i])).toBe(await getSpent(operator));
+    }
+  });
+
+  it('counts an execution that nothing pays for once no L2 block can have its request', async () => {
+    const alice = await addOperator('alice', { timing: 'mempool', maxInFlightWei: AZTEC });
+    const request = await network.addPendingRequest('execution');
+    await network.act();
+    await network.mine(6);
+    await expect(network.isExecuted(request)).resolves.toBe(true);
+    network.pendingTxs.clear();
+    expect((await getTotals(alice)).unpaid).toEqual({ count: 0, cost: 0n });
+
+    await network.passTime(2 * DAY_S);
+    await network.addBlock([network.makeRequest('proof-only')]);
+    await network.prove(network.addParty('prover'));
+    network.finalize();
+    await network.mine(3);
+    const totals = await getTotals(alice);
+    const spent = await getSpent(alice);
+    expect(totals.unpaid).toEqual({ count: 1, cost: spent });
+    expect(totals.getFees('execution', 'ordinary', 'success')).toBe(spent);
+    expect(getEarned(totals)).toBe(0n);
+  });
+});

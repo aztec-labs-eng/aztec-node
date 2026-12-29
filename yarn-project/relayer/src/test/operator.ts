@@ -2,7 +2,7 @@ import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { ManualDateProvider } from '@aztec-labs/foundation/timer';
@@ -25,8 +25,10 @@ import {
   parseTransaction,
   recoverTransactionAddress,
 } from 'viem';
+import { privateKeyToAddress } from 'viem/accounts';
 
 import { AccountClaims } from '../account-claims.js';
+import { type AccountingSnapshot, AccountingTracker, openAccountingDatabase } from '../accounting-tracker.js';
 import { AllowedApps } from '../allowed-apps.js';
 import { AllowedHosts } from '../allowed-hosts.js';
 import { createArgsLookups } from '../args-lookups.js';
@@ -64,6 +66,7 @@ import { RequestReservations } from '../request-reservations.js';
 import { type RelayRequestLimits, getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
 import { RelayRequestTracker } from '../request-tracker.js';
 import type { RelayScreeningConfig } from '../screening-config.js';
+import { SentTransactions } from '../sent-transactions.js';
 import type { RelaySettlementConfig } from '../settlement-config.js';
 import { SettlementTracker } from '../settlement-tracker.js';
 import { SettlementWorker } from '../settlement-worker.js';
@@ -134,6 +137,7 @@ type RunningRelayer = {
   exitPlanner: RelayExitPlanner | undefined;
   settlementWorker: SettlementWorker;
   partialProofs: PartialProofs | undefined;
+  accounting: AccountingTracker;
   components: RelayerComponent[];
 };
 
@@ -223,6 +227,18 @@ export class TestOperator {
   /** The transactions in the journal of the relayer, whose outcome is not final. */
   public getAttempts() {
     return this.getRelayer().pool.attempts.getAttempts();
+  }
+
+  /** What it earned and paid until the last final L1 block. */
+  public async getAccounting(): Promise<AccountingSnapshot> {
+    const { accounting } = this.getRelayer();
+    await accounting.sync();
+    return accounting.getSnapshot()!;
+  }
+
+  /** The L1 accounts that send its transactions. */
+  public get accounts(): EthAddress[] {
+    return this.options.accounts.map(key => EthAddress.fromString(privateKeyToAddress(key)));
   }
 
   /** Prepares the exits that go right after a proof. */
@@ -342,6 +358,9 @@ export class TestOperator {
     const { signers } = keyStore.createRelayerSigners()!;
     const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
 
+    const publishers = signers.map(({ address }) => address);
+    const sentTransactions = new SentTransactions(publishers, log);
+
     const telemetry = getTelemetryClient();
     const senderMetrics: RelaySenderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(pool));
     const pool: RelayPublisherPool = new RelayPublisherPool({
@@ -349,7 +368,7 @@ export class TestOperator {
       signers,
       payee,
       config: { ethereumSlotDuration: SLOT_S },
-      openAttemptStore: () => createL1AttemptStore(storeConfig),
+      openAttemptStore: async () => sentTransactions.observe(await createL1AttemptStore(storeConfig)),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       balanceMetrics: senderMetrics,
       dateProvider,
@@ -374,6 +393,21 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
+    const accounting = new AccountingTracker({
+      client,
+      vault,
+      rollup: contracts.rollup,
+      accounts: publishers,
+      payee,
+      proverIds: settlementConfig.proverIds,
+      hasOtherProvers: false,
+      tracker,
+      sent: sentTransactions,
+      openDatabase: () => openAccountingDatabase(storeConfig),
+      dateProvider,
+      log,
+      pollIntervalMs,
+    });
     const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
     const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
     const reservations = new RequestReservations(tracker, pool);
@@ -390,6 +424,7 @@ export class TestOperator {
       getL1View: block => new L1BlockView(client, contracts.outbox, block),
       getFinalL1View: () => L1BlockView.finalized(client, contracts.outbox),
       isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
+      onUnpayable: executions => accounting.addUnpaid(executions),
       metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
       dateProvider,
       log,
@@ -515,7 +550,7 @@ export class TestOperator {
     const vaultSender = new VaultSender({
       pool,
       claims,
-      accounts: signers.map(({ address }) => address),
+      accounts: publishers,
       transport: new MempoolTransport(client),
       vault,
       executions: worker,
@@ -571,7 +606,8 @@ export class TestOperator {
           })
         : undefined;
     const execute = [pending, worker, earlyLookups, exitPlanner];
-    const components = compactArray([tracker, pool, inFlight, follower, ...execute, settlementWorker, partialProofs]);
+    const settle = [settlementWorker, partialProofs];
+    const components = compactArray([tracker, accounting, pool, inFlight, follower, ...execute, ...settle]);
     return {
       tracker,
       pool,
@@ -583,6 +619,7 @@ export class TestOperator {
       exitPlanner,
       settlementWorker,
       partialProofs,
+      accounting,
       components,
     };
   }

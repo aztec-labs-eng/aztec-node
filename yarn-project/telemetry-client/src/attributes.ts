@@ -217,3 +217,12 @@ export const RELAYER_ID = 'aztec.relayer.id';
 
 /** What a node does in some role, with a value of a small set */
 export const ROLE = 'aztec.role';
+
+/** The time that a sum is over, up to some moment, such as `7d` */
+export const WINDOW = 'aztec.window';
+
+/** A part of an amount */
+export const COMPONENT = 'aztec.component';
+
+/** How something is sent */
+export const ROUTE = 'aztec.route';

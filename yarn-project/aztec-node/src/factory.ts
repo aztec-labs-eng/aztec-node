@@ -20,7 +20,13 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
-import { type PendingTxSource, type RelayerService, createRelayer, resolveRelayerSettings } from '@aztec-labs/relayer';
+import {
+  type PendingTxSource,
+  type RelayerService,
+  SentTransactions,
+  createRelayer,
+  resolveRelayerSettings,
+} from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
 import {
   type CheckpointProposalJobTestHooks,
@@ -171,6 +177,9 @@ export async function createAztecNodeService(
         dateProvider,
       })
     : undefined;
+  const sentTransactions =
+    relayerSettings?.accounting &&
+    new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
 
   await keyStoreManager?.validateSigners();
 
@@ -614,19 +623,26 @@ export async function createAztecNodeService(
     }
 
     if (!config.disableValidator && validatorClient) {
+      const l1TxUtilsDeps = {
+        telemetry,
+        logger: log.createChild('l1-tx-utils'),
+        dateProvider,
+        kzg: Blob.getViemKzgInstance(),
+        observer: sentTransactions,
+      };
       const l1TxUtils = config.sequencerPublisherForwarderAddress
         ? await createForwarderL1TxUtilsFromSigners(
             publicClient,
             keyStoreManager!.createAllValidatorPublisherSigners(),
             config.sequencerPublisherForwarderAddress,
             { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
+            l1TxUtilsDeps,
           )
         : await createL1TxUtilsFromSigners(
             publicClient,
             keyStoreManager!.createAllValidatorPublisherSigners(),
             { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
+            l1TxUtilsDeps,
           );
 
       // Create a funder L1TxUtils from the keystore funding account (if configured)
@@ -637,7 +653,12 @@ export async function createAztecNodeService(
           publicClient,
           [fundingSigner],
           { ...config, scope: 'sequencer' },
-          { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider },
+          {
+            telemetry,
+            logger: log.createChild('l1-tx-utils:funder'),
+            dateProvider,
+            observer: sentTransactions,
+          },
         );
         funderL1TxUtils = funder;
       }
@@ -738,6 +759,7 @@ export async function createAztecNodeService(
         keyStoreManager,
         avmSimulator,
         proofOffers,
+        l1TxObserver: sentTransactions,
       });
 
       if (!options.dontStartProverNode) {
@@ -793,6 +815,7 @@ export async function createAztecNodeService(
           provingJobs: proverNode,
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),
+          sentTransactions,
           telemetry,
           dateProvider,
           log: log.createChild('relayer'),

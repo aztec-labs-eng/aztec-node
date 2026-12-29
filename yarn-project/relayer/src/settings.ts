@@ -44,10 +44,20 @@ export type RelayLookupConfig = {
   oxide?: OxideLookupConfig;
 };
 
+/** Whose transactions the relayer adds up, to know what the operator pays. */
+export type RelayAccountingConfig = {
+  /** L1 accounts of the relayer and, if the node proves, of its prover. */
+  accounts: EthAddress[];
+  /** Whether the relayer earns the tips of a prover that is not in the node, so it cannot know what its proofs cost. */
+  hasOtherProvers: boolean;
+};
+
 /** Settings of an enabled relayer, once checked. */
 export type RelayerSettings = RelayerAccounts & {
   /** Name of the relayer in its metrics. Unset if the operator did not choose one. */
   id?: string;
+  /** Unset if the relayer does not add up what the operator earns and pays. */
+  accounting?: RelayAccountingConfig;
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
@@ -121,6 +131,9 @@ export function resolveRelayerSettings(
   return {
     ...accounts,
     id,
+    accounting: config.relayerAccountingEnabled
+      ? resolveAccounting(config, accounts, settlement.proverIds, keyStoreManager)
+      : undefined,
     worker,
     sender,
     maxInFlightWei,
@@ -129,6 +142,22 @@ export function resolveRelayerSettings(
     settlement,
     partialProofs,
     proofBundles,
+  };
+}
+
+function resolveAccounting(
+  { enableProverNode: isProving, proverId }: RelayerProverConfig,
+  { publishers }: RelayerAccounts,
+  proverIds: EthAddress[],
+  keyStoreManager: KeystoreManager | undefined,
+): RelayAccountingConfig {
+  const signers = isProving
+    ? createSigners('prover', () => keyStoreManager?.createProverSigners())?.signers
+    : undefined;
+  const ownProverId = isProving ? getNodeProverId(proverId, keyStoreManager) : undefined;
+  return {
+    accounts: [...publishers, ...(signers ?? []).map(({ address }) => address)],
+    hasOtherProvers: proverIds.some(id => !ownProverId?.equals(id)),
   };
 }
 

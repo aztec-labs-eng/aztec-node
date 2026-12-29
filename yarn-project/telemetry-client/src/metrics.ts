@@ -2000,6 +2000,58 @@ export const RELAYER_EXPORTED_AT: MetricDefinition = {
   unit: 's',
   valueType: ValueType.DOUBLE,
 };
+export const RELAYER_ACCOUNTING_AS_OF: MetricDefinition = {
+  name: 'aztec.relayer.accounting.as_of',
+  description: 'Unix time of the last final L1 block in the accounting of the relayer, at which its windows end',
+  unit: 's',
+  valueType: ValueType.INT,
+};
+export const RELAYER_WINDOW_COMPLETE: MetricDefinition = {
+  name: 'aztec.relayer.window.complete',
+  description: '1 if the relayer knows all that it earned and paid in a window, 0 if something can be missing',
+  valueType: ValueType.INT,
+};
+export const RELAYER_WINDOW_EARNED_AZTEC: MetricDefinition = {
+  name: 'aztec.relayer.window.earned_aztec',
+  description: 'AZTEC that the relay vault said in a window that it owes to the operator, by what it is for',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_EARNED_ETH: MetricDefinition = {
+  name: 'aztec.relayer.window.earned',
+  description: 'The same in ETH, each amount at the price that the rollup had in its L1 block',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_COLLECTED_AZTEC: MetricDefinition = {
+  name: 'aztec.relayer.window.collected_aztec',
+  description:
+    'AZTEC that the relay vault paid in a window to collections of the operator, who earned it then or before. The ' +
+    'settlements pay the executions at once, so those are not here',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_COLLECTED_ETH: MetricDefinition = {
+  name: 'aztec.relayer.window.collected',
+  description: 'The same in ETH, each amount at the price that the rollup had in its L1 block',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_FEES: MetricDefinition = {
+  name: 'aztec.relayer.window.fees',
+  description: 'ETH that the transactions of the relayer and the proofs of the node paid in L1 fees in a window',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_UNPAID: MetricDefinition = {
+  name: 'aztec.relayer.window.unpaid',
+  description: 'ETH of the fees that went to executions that turned out in a window to be impossible to get paid for',
+  unit: 'eth',
+  valueType: ValueType.DOUBLE,
+};
+export const RELAYER_WINDOW_UNPAID_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.window.unpaid_count',
+  description: 'Executions that turned out in a window to be impossible to get paid for',
+  valueType: ValueType.INT,
+};
 export const RELAYER_ETH_PER_AZTEC: MetricDefinition = {
   name: 'aztec.relayer.eth_per_aztec',
   description: 'ETH for one AZTEC on the last L1 block, at the price that the rollup has',

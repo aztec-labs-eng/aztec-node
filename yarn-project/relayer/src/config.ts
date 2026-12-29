@@ -48,6 +48,8 @@ export type RelayerConfig = {
   relayerEnabled: boolean;
   /** Name of the relayer in its metrics. By default, one that depends on its deployment, payee and provers. */
   relayerId?: string;
+  /** Whether to add up what the operator earns and pays. */
+  relayerAccountingEnabled: boolean;
   /** L1 contract that holds the funds of relay requests. */
   relayerVaultAddress?: EthAddress;
   /** L1 address that receives what the relayer earns. */
@@ -170,6 +172,13 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'Name of the relayer in its metrics. Nodes that work for the same payee and vault can share it. By default, it ' +
       'depends on the rollup, the vault, the payee and the prover IDs, so it changes with them.',
+  },
+  relayerAccountingEnabled: {
+    env: 'RELAYER_ACCOUNTING_ENABLED',
+    description:
+      'Whether to add up what the operator earned and paid in the last 7 and 30 days, for the metrics. Turn it off in all ' +
+      'but one of the nodes that have the same payee or prover ID, since each one would count the same earnings.',
+    ...booleanConfigHelper(true),
   },
   relayerVaultAddress: {
     env: 'RELAYER_VAULT_ADDRESS',

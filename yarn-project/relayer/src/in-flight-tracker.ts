@@ -61,6 +61,8 @@ export type InFlightTrackerDeps = {
   getFinalL1View: () => Promise<Pick<L1BlockView, 'getOutboxRoot' | 'getTransactionCount'>>;
   /** Whether a signer works on a transaction for a request, even if the relayer gave up on it. */
   isSigning: (id: Fr) => boolean;
+  /** Is told of the executions with a final transaction whose requests no L2 block can have any more. Never throws. */
+  onUnpayable?: (executions: Pick<InFlightReservation, 'sender' | 'nonce'>[]) => Promise<void>;
   metrics: Pick<InFlightMetrics, 'recordReleased' | 'recordBlocked'>;
   dateProvider: DateProvider;
   log: Logger;
@@ -370,6 +372,7 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     // What was reserved again in the meantime counts in full, so it can wait for the next comparison.
     const applied = await ledger.update(changes);
     applied.forEach(change => this.report(change));
+    await this.reportUnpayable(applied);
     return { head, isComplete: comparison.isComplete };
   }
 
@@ -402,6 +405,18 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     } else if (!isCounted(from) && !reason) {
       log.warn(`An L1 reorg undid what released the reservation for relay request ${id}, which counts again`, context);
     }
+  }
+
+  /**
+   * Reports the executions that nothing can pay for any more, also those that are deleted now. One is reported again and
+   * again until it is deleted, so that none is missed after a restart.
+   */
+  private async reportUnpayable(changes: ReservationChange[]): Promise<void> {
+    const deleted = changes.filter(({ to }) => !to).map(({ from }) => from);
+    const unpayable = [...this.getLedger().getAll(), ...deleted].filter(
+      ({ released, spend }) => released === 'impossible' && !('isFinal' in spend && !spend.isFinal),
+    );
+    await this.deps.onUnpayable?.(unpayable.map(({ sender, nonce }) => ({ sender, nonce })));
   }
 
   private reportOverLimit(): void {
