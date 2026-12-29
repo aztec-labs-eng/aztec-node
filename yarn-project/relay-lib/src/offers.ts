@@ -23,9 +23,9 @@ export type RelayMarket = {
 export type RelayOffer = Pick<RelayTerms, 'maxAztecPerGas' | 'maxPriorityAztecPerGas' | 'relayTip'>;
 
 /**
- * How many times the current gas price an offer can pay by default. The base fee can double in about six full L1 blocks,
- * and the priority fee has no such limit. A higher cap lets the request wait for longer in a busy market, but locks more of the balance until the settlement. The
- * app only pays the actual price.
+ * How many times the current gas price an offer can pay by default. The base fee can double in about six full L1
+ * blocks, and the priority fee has no such limit. A higher cap lets the request wait for longer in a busy market, but
+ * locks more of the balance until the settlement. The app only pays the actual price.
  */
 export const DEFAULT_PRICE_MARGIN = 2n;
 
