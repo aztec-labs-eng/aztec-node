@@ -9,7 +9,9 @@ import {
 import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, sum, times } from '@aztec-labs/foundation/collection';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
@@ -403,22 +405,25 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
 
     it('signs no exit whose screening expired while another one was screened', async () => {
       let slowMs = 2000;
-      let count = 0;
+      let expiring: Fr | undefined;
+      const accepted = promiseWithResolvers<void>();
       const screener: RelayCallScreener = {
         maxSimulatedAddresses: 100,
-        screen: async () => {
-          const expiresAtMs = network.dateProvider.now() + 1000;
-          if (++count % 2 === 1) {
-            return { status: 'accepted', expiresAtMs };
+        screen: async ({ request }) => {
+          if (request.id.equals(expiring!)) {
+            accepted.resolve();
+            return { status: 'accepted', expiresAtMs: network.dateProvider.now() + 1000 };
           }
-          // Lets the answer about the first one arrive before.
+          // The other answer arrives before.
+          await accepted.promise;
           await sleep(10);
           network.dateProvider.advanceTimeMs(slowMs);
-          return { status: 'accepted', expiresAtMs: expiresAtMs + slowMs };
+          return { status: 'accepted', expiresAtMs: network.dateProvider.now() + 1000 };
         },
       };
       await useOperator(2, { screener });
       const requests = await addExits({ relayTip: 3000n * AZTEC }, { relayTip: 2000n * AZTEC });
+      expiring = requests[0].id;
       expect(getPlanned(await plan(), requests)).toEqual([1]);
       expect(operator.getAttempts()).toHaveLength(1);
       slowMs = 0;
