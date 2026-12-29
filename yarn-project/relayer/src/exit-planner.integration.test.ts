@@ -58,14 +58,15 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     return added;
   };
 
-  const getBundle = async (blocksAhead = 1): Promise<PlannedBundle> => {
+  /** Returns a bundle for the next block, after some slots without one. */
+  const getBundle = async (missedSlots = 0): Promise<PlannedBundle> => {
     const { number, hash, timestamp } = await network.l1.publicClient.getBlock();
     return {
       id: `bundle-${++bundleCount}`,
       endpointIds: ['TEST'],
       target: {
-        number: number + BigInt(blocksAhead),
-        timestamp: timestamp + BigInt(blocksAhead * SLOT_S),
+        number: number + 1n,
+        timestamp: timestamp + BigInt((missedSlots + 1) * SLOT_S),
         parent: { number, hash },
       },
     };
@@ -271,23 +272,22 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     it.each(['number', 'timestamp'] as const)('is simulated with the %s of the block of the bundle', async opcode => {
       const { number, timestamp } = await network.l1.publicClient.getBlock();
       // The checkpoint takes an L1 block.
-      const value = opcode === 'number' ? number + 3n : timestamp + 3n * BigInt(SLOT_S);
+      const value = opcode === 'number' ? number + 2n : timestamp + 2n * BigInt(SLOT_S);
       await addExitThatNeeds(opcode, value);
-      const near = await getBundle(1);
-      const far = await getBundle(2);
-      expect(far.target[opcode]).toEqual(value);
-      await expect(plan(makeProof(), near)).resolves.toEqual([]);
-      await expect(plan(makeProof(), far)).resolves.toHaveLength(1);
-      expect(operator.getAttempts()).toMatchObject([{ target: { blockNumber: far.target.number } }]);
+      const { target } = await getBundle();
+      expect(target[opcode]).toEqual(value);
+      await expect(plan()).resolves.toHaveLength(1);
+      const { number: blockNumber, parent } = target;
+      expect(operator.getAttempts()).toMatchObject([{ target: { blockNumber, parentHash: parent.hash } }]);
     });
 
     it('is simulated at the time of the next block if L1 missed slots', async () => {
       const { timestamp } = await network.l1.publicClient.getBlock();
       const value = timestamp + 4n * BigInt(SLOT_S);
       await addExitThatNeeds('timestamp', value);
-      await expect(plan(makeProof(), await getBundle(1))).resolves.toEqual([]);
-      const bundle = await getBundle(1);
-      const late = { ...bundle, target: { ...bundle.target, timestamp: value } };
+      await expect(plan()).resolves.toEqual([]);
+      const late = await getBundle(2);
+      expect(late.target.timestamp).toEqual(value);
       await expect(plan(makeProof(), late)).resolves.toHaveLength(1);
     });
   });
@@ -312,8 +312,8 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       // The checkpoint takes an L1 block.
       const deadline = BigInt(network.getTime() + 2 * SLOT_S + SLOT_S / 2);
       await addExits({ deadline });
-      await expectNothing(plan(makeProof(), await getBundle(2)));
-      await expect(plan(makeProof(), await getBundle(1))).resolves.toHaveLength(1);
+      await expectNothing(plan(makeProof(), await getBundle(1)));
+      await expect(plan()).resolves.toHaveLength(1);
     });
 
     it('if the proof fails, or has another archive', async () => {
@@ -322,7 +322,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       await expectNothing(plan(makeProof({ endArchiveRoot: network.chain.getArchiveRoot(0) })));
     });
 
-    it('if it would lose at the highest base fee that its block can have, although not at the next one', async () => {
+    it('if it would lose in the next block once its settlement is paid, or if it uses all of its gas', async () => {
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
       const onlyTip = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n };
       const [{ core }] = await addExits({ ...onlyTip, relayTip: 10n ** 6n * AZTEC });
@@ -346,11 +346,10 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
         { ...onlyTip, relayTip: getTip(gasUsed + settlementGas) },
         { ...onlyTip, relayTip: getTip(BigInt(maxTotalGasLimit)) },
       );
-      await expectNothing(plan(makeProof(), await getBundle(1)));
+      await expectNothing(plan());
       await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
       await addExits({ ...onlyTip, relayTip });
-      await expectNothing(plan(makeProof(), await getBundle(5)));
-      await expect(plan(makeProof(), await getBundle(1))).resolves.toHaveLength(1);
+      await expect(plan()).resolves.toHaveLength(1);
     });
 
     it('if the proof offers no priority fee, since the exit could then go first', async () => {
@@ -358,10 +357,13 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       await expectNothing(plan(makeProof({ maxPriorityFeePerGas: 0n })));
     });
 
-    it('if its target block has passed or is of another chain, or nobody waits for it any more', async () => {
+    it('if its target block has passed, is of another chain or is not the next one, or nobody waits for it', async () => {
       await addExits({});
-      await expectNothing(plan(makeProof(), await getBundle(0)));
+      const old = await getBundle();
+      await network.mine(1);
+      await expectNothing(plan(makeProof(), old));
       const { target, ...bundle } = await getBundle();
+      await expectNothing(plan(makeProof(), { ...bundle, target: { ...target, number: target.number + 1n } }));
       const parent = { ...target.parent, hash: numberToHex(1, { size: 32 }) };
       await expectNothing(plan(makeProof(), { ...bundle, target: { ...target, parent } }));
       await expectNothing(plan(makeProof(), undefined, AbortSignal.abort()));
@@ -379,17 +381,16 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     });
   });
 
-  it('can pay for the block after the next one, whatever its base fee is', async () => {
-    await addExits({});
-    const near = await plan(makeProof(), await getBundle(1));
+  it('is made again for the next block after a miss, with the fees of that one', async () => {
+    await addExits({ relayTip: 10n ** 6n * AZTEC });
+    const [missed] = await plan();
+    await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('50'));
     await network.mine(1);
-    const { baseFeePerGas } = await network.l1.publicClient.getBlock();
-    const [far] = await plan(makeProof(), await getBundle(2));
-    expect(near).toHaveLength(1);
-    const { maxFeePerGas = 0n } = parseTransaction(far.serializedTransaction);
-    // Two blocks that are full.
-    expect(maxFeePerGas).toBeGreaterThan((baseFeePerGas! * 81n) / 64n);
-    expect(maxFeePerGas).toBeLessThan(parseGwei('100'));
+    const [next] = await plan();
+    const [before, after] = [missed, next].map(exit => parseTransaction(exit.serializedTransaction));
+    expect(after.nonce).toEqual(before.nonce);
+    expect(after.maxFeePerGas!).toBeGreaterThan(before.maxFeePerGas!);
+    await expect(mineWithProof([next])).resolves.toMatchObject([{ status: 'success' }]);
   });
 
   it('looks at a few requests at most, however many wait for the proof', async () => {

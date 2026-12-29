@@ -20,12 +20,12 @@ export type PlannedProof = {
   maxPriorityFeePerGas: bigint;
 };
 
-/** The L1 block that a bundle is for, which does not exist yet. */
+/** The L1 block that a bundle is for, which is the one after its parent and does not exist yet. */
 export type BundleTarget = {
   number: bigint;
-  /** Earliest time that it can have, in seconds. */
+  /** Earliest time that it can have, in seconds. Several slots after its parent if those in between had no block. */
   timestamp: bigint;
-  /** The last L1 block when it was chosen. There can be others between the two, which nobody knows yet. */
+  /** The last L1 block. Everything about the bundle is worked out from its state. */
   parent: { number: bigint; hash: Hex };
 };
 

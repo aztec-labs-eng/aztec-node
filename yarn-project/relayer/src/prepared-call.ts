@@ -97,12 +97,7 @@ export class PreparedBundledCall {
     return toRelayResult(async () => {
       const tx = await getCurrentTransaction(this.projected.call, this.#tx, sender, requests);
       const { block, nextBlock } = this.projected.call.state;
-      const isNext = nextBlock.number === block.number + 1n;
-      return {
-        ...tx,
-        value: 0n,
-        target: { blockNumber: nextBlock.number, ...(isNext ? { parentHash: block.hash } : {}) },
-      };
+      return { ...tx, value: 0n, target: { blockNumber: nextBlock.number, parentHash: block.hash } };
     });
   }
 }

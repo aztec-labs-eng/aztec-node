@@ -2,7 +2,12 @@ import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import { computeNextBaseFee } from './l1-state.js';
-import { computeFeesAfterProof, computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
+import {
+  computeFeesAfterProof,
+  computeHighestBaseFee,
+  computeRelayFees,
+  getReplaceableAttempts,
+} from './relay-fees.js';
 
 describe('computeRelayFees', () => {
   const makeMarket = (maxFeePerGas = 1_000_000n) => ({
@@ -44,27 +49,25 @@ describe('computeFeesAfterProof', () => {
   const market = { fees: { maxFeePerGas: 500_000n, maxPriorityFeePerGas: 1000n }, maxFeePerGas: 1_000_000n };
 
   it.each([1n, 500n, 1000n, 5000n])('always offers less than a proof with a priority fee of %s', proofFee => {
-    const { maxPriorityFeePerGas } = computeFeesAfterProof(market, 20_000n, 0, { maxPriorityFeePerGas: proofFee }, []);
+    const { maxPriorityFeePerGas } = computeFeesAfterProof(market, 20_000n, { maxPriorityFeePerGas: proofFee }, []);
     expect(maxPriorityFeePerGas).toBeLessThan(proofFee);
     expect(maxPriorityFeePerGas).toBeLessThanOrEqual(market.fees.maxPriorityFeePerGas);
   });
 
   it('cannot follow a proof that offers nothing, nor replace a transaction that offered as much as the proof', () => {
-    expect(() => computeFeesAfterProof(market, 20_000n, 0, { maxPriorityFeePerGas: 0n }, [])).toThrow(/priority/);
+    expect(() => computeFeesAfterProof(market, 20_000n, { maxPriorityFeePerGas: 0n }, [])).toThrow(/priority/);
     const replaced = [{ maxFeePerGas: 21_000n, maxPriorityFeePerGas: 1000n }];
-    expect(() => computeFeesAfterProof(market, 20_000n, 0, { maxPriorityFeePerGas: 1000n }, replaced)).toThrow(
-      /priority/,
-    );
+    expect(() => computeFeesAfterProof(market, 20_000n, { maxPriorityFeePerGas: 1000n }, replaced)).toThrow(/priority/);
   });
+});
 
-  it('can pay the highest base fee that a later block can have', () => {
-    const proof = { maxPriorityFeePerGas: 2000n };
+describe('computeHighestBaseFee', () => {
+  it('is enough for a block after others that are full', () => {
     const block = { gasLimit: 60_000_000n, gasUsed: 60_000_000n };
     for (const baseFee of [7n, 20_001n, 333_333n]) {
-      const { maxFeePerGas, maxPriorityFeePerGas } = computeFeesAfterProof(market, baseFee, 2, proof, []);
       const next = computeNextBaseFee({ ...block, baseFeePerGas: baseFee });
       const last = computeNextBaseFee({ ...block, baseFeePerGas: next });
-      expect(maxFeePerGas).toBeGreaterThanOrEqual(last + maxPriorityFeePerGas);
+      expect(computeHighestBaseFee(baseFee, 2)).toBeGreaterThanOrEqual(last);
     }
   });
 });

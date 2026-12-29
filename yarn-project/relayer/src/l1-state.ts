@@ -5,7 +5,7 @@ import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { times, unique } from '@aztec-labs/foundation/collection';
+import { unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
@@ -92,8 +92,6 @@ export class CanonicalL1State {
     public readonly nextBlock: Readonly<NextL1Block>,
     /** Price of the fee asset in ETH that executors use, with 12 decimals. */
     public readonly ethPerFeeAsset: bigint,
-    /** Times of the empty blocks between the two, if they are not one after the other. */
-    private readonly gapTimestamps: readonly bigint[] = [],
     private readonly cache = createCache(),
   ) {}
 
@@ -143,16 +141,13 @@ export class CanonicalL1State {
   }
 
   /**
-   * Returns this same state, with what was read of it, for transactions that go in a given block, which can be after
-   * the next one. Nobody knows the blocks in between, so they are simulated empty, and the base fee is still that of
-   * the next one.
-   * @throws RelayRejectedError if this state is older than the parent of the target, or from another chain.
+   * Returns this same state, with what was read of it, for the block of a bundle, which can be later than the next slot if
+   * L1 missed some.
+   * @throws RelayRejectedError if the block of this state is not the parent of that one.
    */
   public forTarget({ number, timestamp, parent }: BundleTarget): CanonicalL1State {
     const { block, nextBlock } = this;
-    const isOnParent = block.number > parent.number || (block.number === parent.number && block.hash === parent.hash);
-    const gaps = Number(number - nextBlock.number);
-    if (!isOnParent || gaps < 0) {
+    if (block.number !== parent.number || block.hash !== parent.hash || number !== nextBlock.number) {
       throw new RelayRejectedError(
         'stale',
         'new-state',
@@ -163,15 +158,8 @@ export class CanonicalL1State {
       this.client,
       this.contracts,
       block,
-      Object.freeze({
-        number,
-        // The blocks since the parent can be later than expected.
-        timestamp: maxBigint(timestamp, nextBlock.timestamp + BigInt(gaps)),
-        baseFee: nextBlock.baseFee,
-      }),
+      Object.freeze({ ...nextBlock, timestamp: maxBigint(timestamp, nextBlock.timestamp) }),
       this.ethPerFeeAsset,
-      // Any increasing times between the two are valid.
-      times(gaps, i => nextBlock.timestamp + BigInt(i)),
       this.cache,
     );
   }
@@ -458,24 +446,22 @@ export class CanonicalL1State {
     { traceTransfers = false, stateOverrides }: { traceTransfers?: boolean; stateOverrides?: StateOverride } = {},
   ): Promise<SimulatedTransaction[]> {
     const { number, timestamp, baseFee } = this.nextBlock;
-    const gaps = this.gapTimestamps.map(time => ({ blockOverrides: { time, baseFeePerGas: baseFee }, calls: [] }));
-    const blocks = await this.client
+    const [block] = await this.client
       .simulateBlocks({
         blockNumber: this.block.number,
         // Validation would also check the nonce, which is not known until the transaction is signed.
         validation: false,
         ...(traceTransfers ? { traceTransfers } : {}),
-        blocks: [...gaps, { blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, stateOverrides, calls }],
+        blocks: [{ blockOverrides: { time: timestamp, baseFeePerGas: baseFee }, stateOverrides, calls }],
       })
       .catch(err => {
         throw toSimulationError(err);
       });
 
     // The request can only name the block by its number, and a reorg can put another one there.
-    if (blocks[0]?.parentHash !== this.block.hash) {
+    if (block?.parentHash !== this.block.hash) {
       throw new RelayRejectedError('stale', 'new-state', `L1 block ${this.block.number} was replaced`);
     }
-    const block = blocks[blocks.length - 1];
     if (block.number !== number || block.timestamp !== timestamp || block.baseFeePerGas !== baseFee) {
       throw new RelayRejectedError(
         'simulation-unsupported',

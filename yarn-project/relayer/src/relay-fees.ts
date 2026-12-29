@@ -79,25 +79,21 @@ export function computeRelayFees(
 }
 
 /**
- * Computes what a transaction that goes right after a proof in the same block has to offer. It can pay the highest base
- * fee that its block can have. It always offers less per gas than the proof, so that a builder that orders the two by what
- * they pay also puts the proof first.
+ * Computes what a transaction that goes after a proof in the next block has to offer. It always offers less per gas than
+ * the proof, so that a builder that orders the two by what they pay also puts the proof first.
  * @param baseFee - The one of the next block.
- * @param blocksAhead - How many blocks after the next one the target is.
  * @throws RelayRejectedError if the operator does not accept the fees, or if they cannot be under those of the proof.
  */
 export function computeFeesAfterProof(
   market: L1FeeMarket,
   baseFee: bigint,
-  blocksAhead: number,
   proof: Pick<L1Fees, 'maxPriorityFeePerGas'>,
   replaced: L1Fees[],
 ): L1Fees {
-  const maxBaseFee = computeHighestBaseFee(baseFee, blocksAhead);
   const limit = proof.maxPriorityFeePerGas - 1n;
   const priorityFee = minBigint(market.fees.maxPriorityFeePerGas, limit);
   const fees = { ...market.fees, maxPriorityFeePerGas: maxBigint(priorityFee, 0n) };
-  const result = computeRelayFees({ ...market, fees }, maxBaseFee, replaced);
+  const result = computeRelayFees({ ...market, fees }, baseFee, replaced);
   if (result.maxPriorityFeePerGas > limit) {
     throw new RelayRejectedError(
       'fee-cap-too-low',

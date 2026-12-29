@@ -151,32 +151,29 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return [];
     }
     const exits: SignedBundleTransaction[] = [];
-    let state = await this.getStateForBundle(bundle);
-    let wasRefreshed = false;
-    for (let i = 0; i < candidates.length && exits.length < MAX_EXITS; ) {
-      if (!state || signal.aborted || plan.simulations >= MAX_SIMULATIONS) {
+    const state = await this.getStateForBundle(bundle);
+    if (!state) {
+      return [];
+    }
+    for (const candidate of candidates) {
+      if (signal.aborted || exits.length >= MAX_EXITS || plan.simulations >= MAX_SIMULATIONS) {
         break;
       }
-      const result = await this.tryExit(candidates[i], state, plan);
+      const result = await this.tryExit(candidate, state, plan);
       if (result.status === 'ok') {
         exits.push(result.value);
-      } else {
-        this.logRejection(candidates[i], result.rejection);
-        if (result.rejection.code === 'stale' && !wasRefreshed) {
-          const { hash } = state.block;
-          state = await this.getStateForBundle(bundle);
-          wasRefreshed = state?.block.hash !== hash;
-          if (wasRefreshed) {
-            continue;
-          }
-        }
+        continue;
       }
-      i++;
+      this.logRejection(candidate, result.rejection);
+      if (result.rejection.code === 'stale' && !(await state.isLatest())) {
+        // Whoever asked for the exits needs others for the new block.
+        break;
+      }
     }
     return exits;
   }
 
-  /** Returns the state of the last L1 block for the target of a bundle, or undefined if that cannot come after it. */
+  /** Returns the state of the last L1 block for a bundle, or undefined if it is not the parent of its target. */
   private async getStateForBundle({ id, target }: PlannedBundle): Promise<CanonicalL1State | undefined> {
     const state = await this.deps.getL1State();
     const result = await toRelayResult(() => Promise.resolve(state.forTarget(target)));

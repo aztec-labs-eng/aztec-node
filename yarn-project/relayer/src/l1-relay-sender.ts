@@ -224,23 +224,19 @@ export class L1RelaySender implements RelaySender {
       return undefined;
     }
     const { block, nextBlock } = call.state;
-    const blocksAhead = Number(nextBlock.number - block.number) - 1;
     const market = await this.getMarket(block.hash);
     const getFees = (sender: EthAddress) =>
-      computeFeesAfterProof(market, nextBlock.baseFee, blocksAhead, proof, this.getReplaced(sender, block.number));
+      computeFeesAfterProof(market, nextBlock.baseFee, proof, this.getReplaced(sender, block.number));
     const lease = await this.tryLease(call, [getFees], account);
     if (!lease) {
       return undefined;
     }
     try {
       const fees = getFees(lease.address);
-      // The last base fee that the transaction can pay, which leaves the least of what the request pays.
-      const lastBaseFee = fees.maxFeePerGas - fees.maxPriorityFeePerGas;
       const settlement = this.estimateSettlement(market, nextBlock.baseFee);
-      this.assertCanEarnEnough(withBaseFee(call, lastBaseFee), fees, settlement);
+      this.assertCanEarnEnough(call, fees, settlement);
       this.checkSpend(call, lease.address, fees);
-      const assertWorthIt = (price: RelayPrice) =>
-        this.assertProfit({ ...price, gasPrice: fees.maxFeePerGas }, call.state, settlement);
+      const assertWorthIt = (price: RelayPrice) => this.assertProfit(price, call.state, settlement);
       return {
         account: lease.address,
         fees,
@@ -248,7 +244,7 @@ export class L1RelaySender implements RelaySender {
         sign: (prepared, signal) =>
           toRelayResult(async () => {
             assertWorthIt(prepared.price);
-            this.assertCanEarnEnough(withBaseFee(prepared.projected.call, lastBaseFee), fees, settlement);
+            this.assertCanEarnEnough(prepared.projected.call, fees, settlement);
             return await this.signForBundle(lease, prepared, bundle, signal);
           }),
         [Symbol.dispose]: () => lease[Symbol.dispose](),
