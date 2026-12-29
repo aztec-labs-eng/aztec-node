@@ -1,14 +1,26 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { compactArray } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
+import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
+import { buildRelayCall, encodeExecuteCalldata } from '@aztec-labs/relay-lib';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { AllowedApps } from './allowed-apps.js';
-import type { TestOperator } from './test/operator.js';
+import { AllowedHosts } from './allowed-hosts.js';
+import { createRelayer } from './factory.js';
+import type { TestOperator, TestOperatorOptions } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
+import { resolveRelayWorkerConfig } from './worker-config.js';
 
 const AZTEC = 10n ** 18n;
 const TIP = 10_000n * AZTEC;
@@ -36,19 +48,23 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     proverNode = new TestProverJobs(network.chain);
     const { baseFeePerGas } = await network.l1.publicClient.getBlock();
     proverNode.cost = { gasLimit: 3_000_000n, maxFeePerGas: baseFeePerGas!, recordsProof: true };
-    alice = await network.addOperator('alice', {
+    alice = await addProver('alice');
+  });
+
+  afterEach(async () => {
+    await host.reset();
+  });
+
+  const addProver = (name: string, options: Partial<TestOperatorOptions> = {}) =>
+    network.addOperator(name, {
       settlement: { proverIds: [prover] },
       provingJobs: proverNode,
       partialProofs: {
         prover: proverNode,
         config: { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL },
       },
+      ...options,
     });
-  });
-
-  afterEach(async () => {
-    await host.reset();
-  });
 
   /** Adds a request that only rewards a proof, in a checkpoint of its own that is on L1. */
   const addTip = async (): Promise<TestRequest> => {
@@ -107,5 +123,111 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await network.act();
     expect(proverNode.requests[1].isReleased).toBe(true);
     await expect(alice.getActions()).resolves.toHaveLength(2);
+  });
+
+  describe('with a list of addresses that the operator does not pay', () => {
+    const refused = EthAddress.random();
+    const screening = { maxAddresses: 20, denylist: new Set([refused.toString()]) };
+
+    it('counts the tip of a call, and only collects it once others settle what a refused address executed', async () => {
+      await alice.stop();
+      const bob = await addProver('bob', { screening, isExecuting: false });
+      const request = await network.addRequest('execution', { latencyTip: TIP });
+      await network.checkpoint();
+      await network.act();
+      expect(proverNode.requests.map(({ toCheckpoint }) => toCheckpoint)).toEqual([1]);
+      proverNode.update(proverNode.requests[0].jobId, 'publishing-proof');
+      await expect(approve()).resolves.toBeDefined();
+      await network.proveWithForwarder(prover);
+      proverNode.end(proverNode.requests[0].jobId);
+
+      const call = buildRelayCall(request.core, request.payload!, { witnesses: [] });
+      const executor = EthAddress.fromString(network.l1.executor);
+      await expect(network.sendFromOthers(executor, encodeExecuteCalldata(call, refused))).resolves.toBe(true);
+      await network.mine(10);
+      await expect(network.isSettled(request)).resolves.toBe(false);
+      await expect(bob.getActions()).resolves.toEqual([]);
+
+      await expect(network.settle(request)).resolves.toBe(true);
+      const { net } = splitTip(TIP);
+      await expect(network.getClaimable(prover)).resolves.toBe(net);
+      await network.mineUntil(async () => (await network.getClaimable(prover)) === 0n, 'the collection');
+      expect((await network.getBalances()).earned).toMatchObject({ prover: net });
+      await expect(bob.getActions()).resolves.toEqual(['collect']);
+    });
+
+    it('counts the tip of a call in the relayer of a node', async () => {
+      const { l1, chain, blockSource, txs } = network;
+      const { publicClient, deployment, contracts } = l1;
+      await alice.stop();
+      const read = (functionName: 'INBOX' | 'AZTEC' | 'GOVERNANCE') =>
+        publicClient.readContract({ address: contracts.vault.toString(), abi: RelayVaultAbi, functionName });
+      const [inbox, feeAsset, governance] = await Promise.all((['INBOX', 'AZTEC', 'GOVERNANCE'] as const).map(read));
+      const payee = EthAddress.random();
+      const publisher = generatePrivateKey() as EthPrivateKey;
+      const dataDirectory = await mkdtemp(join(tmpdir(), 'relayer-test-'));
+      jest.spyOn(blockSource, 'getCheckpointsData').mockImplementation(async query => {
+        const checkpoints = 'epoch' in query ? await chain.getCheckpointsData(query) : [];
+        const numbers = checkpoints.map(({ checkpointNumber }) => checkpointNumber);
+        return compactArray(await Promise.all(numbers.map(number => chain.getCheckpointData({ number }))));
+      });
+      const relayer = createRelayer(
+        {
+          relayerEnabled: true,
+          relayerVaultAddress: contracts.vault,
+          keyStoreDirectory: undefined,
+          dataDirectory,
+          dataStoreMapSizeKb: 10_000,
+          ethereumSlotDuration: 12,
+        },
+        {
+          vault: contracts.vault,
+          payee,
+          publishers: [EthAddress.fromString(privateKeyToAddress(publisher))],
+          worker: resolveRelayWorkerConfig(),
+          lookups: { l1Resolvers: false, appServers: false, allowedHosts: AllowedHosts.ALL },
+          settlement: { maxGasPrice: 10n ** 11n, maxAgeS: 0, minAmountWei: 0n, proverIds: [prover] },
+          screening,
+          partialProofs: { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL },
+        },
+        {
+          l1ChainId: deployment.l1ChainId,
+          rollupVersion: deployment.rollupVersion,
+          rollupAddress: contracts.rollup,
+          outboxAddress: contracts.outbox,
+          inboxAddress: EthAddress.fromString(inbox),
+          feeJuiceAddress: EthAddress.fromString(feeAsset),
+          governanceAddress: EthAddress.fromString(governance),
+        },
+        {
+          l1Client: publicClient,
+          keyStoreManager: new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher } }),
+          blockSource,
+          messageSource: { getL1ToL2MessagesBetweenLeafCounts: () => Promise.resolve([]) },
+          worldState: {
+            getBlockHashMembershipWitnessAtArchive: () => Promise.resolve(undefined),
+            getL1ToL2MessageMembershipWitness: () => Promise.resolve(undefined),
+          },
+          txSource: {
+            getTxByHashFromPool: txHash => Promise.resolve(txs.get(txHash.toString())),
+            hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
+          },
+          provingJobs: proverNode,
+          prover: proverNode,
+          waitForInitialSync: () => Promise.resolve(),
+          dateProvider: network.dateProvider,
+        },
+      );
+      try {
+        await network.addRequest('execution', { latencyTip: TIP });
+        await network.checkpoint();
+        relayer.start();
+        await retryFastUntil(() => proverNode.requests.length > 0, 'the relayer to ask for a proof', 30);
+        expect(proverNode.requests[0].toCheckpoint).toBe(1);
+      } finally {
+        await relayer.stop();
+        await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+      }
+    });
   });
 });

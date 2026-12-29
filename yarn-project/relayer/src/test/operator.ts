@@ -35,6 +35,7 @@ import { RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { RelayExitPlanner } from '../exit-planner.js';
+import { createScreening } from '../factory.js';
 import { openInFlightDatabase } from '../in-flight-ledger.js';
 import { InFlightTracker } from '../in-flight-tracker.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
@@ -62,6 +63,7 @@ import type { RelayerComponent } from '../relayer-service.js';
 import { RequestReservations } from '../request-reservations.js';
 import { type RelayRequestLimits, getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
 import { RelayRequestTracker } from '../request-tracker.js';
+import type { RelayScreeningConfig } from '../screening-config.js';
 import type { RelaySettlementConfig } from '../settlement-config.js';
 import { SettlementTracker } from '../settlement-tracker.js';
 import { SettlementWorker } from '../settlement-worker.js';
@@ -110,6 +112,8 @@ export type TestOperatorOptions = {
   allowedApps?: AllowedApps;
   /** What its sender allows, if not the same as the rest of it. */
   senderAllowedApps?: AllowedApps;
+  /** The addresses that it does not call or pay. None by default. */
+  screening?: RelayScreeningConfig;
   /** The servers of apps that it sends requests to. All of them by default. */
   allowedHosts?: AllowedHosts;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
@@ -413,6 +417,7 @@ export class TestOperator {
     });
     const { timing = 'l2-block', allowedApps = AllowedApps.ALL, senderAllowedApps = allowedApps } = this.options;
     const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
+    const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
       const { allowedHosts = AllowedHosts.ALL } = this.options;
@@ -451,7 +456,7 @@ export class TestOperator {
         dateProvider,
         log,
       });
-      const simulator = new RelayCallSimulator();
+      const simulator = new RelayCallSimulator(screening?.calls);
       const worker = new RelayWorker({
         tracker,
         reservations,
@@ -530,6 +535,7 @@ export class TestOperator {
       }),
       sender: vaultSender,
       baseFees: ANY_BASE_FEE,
+      payeeScreener: screening?.payees,
       pool,
       getL1State,
       getFinalL1State,
