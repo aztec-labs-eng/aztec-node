@@ -1,11 +1,5 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import {
-  type ExecutionPayload,
-  type RelayDeployment,
-  RelayFlag,
-  type RelayTerms,
-  computeRequiredGasLimit,
-} from '@aztec-labs/relay-lib';
+import { type ExecutionPayload, type RelayDeployment, RelayFlag, type RelayTerms } from '@aztec-labs/relay-lib';
 
 import type { ExitMeasurementDeps } from '../exit-measurement.js';
 import type { RelayCandidate } from '../request.js';
@@ -60,7 +54,7 @@ export class TestExits implements Pick<ExitMeasurementDeps, 'tracker' | 'worker'
 
   /**
    * Adds a request, if AZTEC and ETH are worth the same and there is no priority fee. Returns its ID.
-   * @param value - What it earns after its settlement if it uses all the gas that it is signed with, in wei.
+   * @param value - What it earns after its settlement if its request pays for all of its gas, in wei.
    */
   public add(
     checkpoint: number,
@@ -69,14 +63,10 @@ export class TestExits implements Pick<ExitMeasurementDeps, 'tracker' | 'worker'
     { payload: overrides, ...terms }: Partial<RelayTerms> & { payload?: Partial<ExecutionPayload> } = {},
   ): string {
     const payload = { ...makeExecutionPayload(), flags: RelayFlag.REQUIRE_PROVEN, ...overrides };
-    const { fixedArgs, flags, messages } = payload;
-    const params = { ...GAS_TERMS, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
-    const gasLimit = computeRequiredGasLimit(params, GAS_TERMS.maxTotalGasLimit);
-    const unpaidGas = gasLimit - BigInt(GAS_TERMS.maxTotalGasLimit) + VAULT_GAS.settle.marginal;
     const prices = { maxAztecPerGas: 2n * gasPrice, maxPriorityAztecPerGas: gasPrice };
     const { id, core, messageHash, txHash } = makeCapturedRequest(this.deployment, {
       payload,
-      terms: { ...GAS_TERMS, ...prices, relayTip: value + unpaidGas * gasPrice, ...terms },
+      terms: { ...GAS_TERMS, ...prices, relayTip: value + VAULT_GAS.settle.marginal * gasPrice, ...terms },
     });
     const inclusion = { checkpointNumber: CheckpointNumber(checkpoint), blockHash: '0x' };
     const request = { id, core, messageHash, txHash, inclusion } as RelayCandidate['request'];

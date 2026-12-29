@@ -82,8 +82,8 @@ export type GuardedSimulation = {
   /** Gas that the transactions with the proof and with the check used. */
   proofGasUsed: bigint;
   checkGasUsed: bigint;
-  /** What the executor charged for the gas of each call, in AZTEC base units. Unset for those that failed. */
-  gasPayments: (bigint | undefined)[];
+  /** What each call paid and cost, with the gas that it used. Unset for those that failed. */
+  prices: (RelayPrice | undefined)[];
 };
 
 /** Runs assembled calls as they would be mined, and returns the ones that can be sent. */
@@ -170,8 +170,10 @@ export class RelayCallSimulator {
   ): Promise<RelayResult<GuardedSimulation>> {
     return toRelayResult(async () => {
       const { executions, gasUsed } = await this.runAfterProof(calls, proof, { check });
-      const gasPayments = executions.map(result => (result.status === 'ok' ? result.value.gasPayment : undefined));
-      return { proofGasUsed: gasUsed.proof, checkGasUsed: gasUsed.check, gasPayments };
+      const prices = executions.map((result, i) =>
+        result.status === 'ok' ? priceRelayCall(calls[i].projected.call, calls[i].fees, result.value) : undefined,
+      );
+      return { proofGasUsed: gasUsed.proof, checkGasUsed: gasUsed.check, prices };
     });
   }
 

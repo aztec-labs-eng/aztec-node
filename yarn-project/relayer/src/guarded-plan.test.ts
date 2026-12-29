@@ -1,20 +1,9 @@
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
-import { MIN_ETH_PER_FEE_ASSET } from '@aztec-labs/stdlib/gas';
 
-import {
-  type ExitIncome,
-  type GuardedTerms,
-  computeLowestPrice,
-  computeNeeded,
-  fitExits,
-  sumWeights,
-  weighExits,
-} from './guarded-plan.js';
+import { type ExitIncome, type GuardedTerms, computeNeeded, fitExits, sumWeights, weighExits } from './guarded-plan.js';
 import type { CollectibleTip } from './proof-plan.js';
 
-/** With this price, AZTEC and ETH are worth the same. */
-const PRICE = 10n ** 12n;
 const DEADLINE = 1000n;
 /** All that a proof costs, with what the operator wants to earn. */
 const GAS = { proof: 6n, check: 2n, maxFeePerGas: 1n };
@@ -41,7 +30,6 @@ describe('what exits have to add for a proof to pay', () => {
   /** A proof that costs 10 with its profit, and whose latency tips are worth 6. */
   const makeTerms = (overrides: Partial<GuardedTerms> = {}): GuardedTerms => ({
     provenBefore: CheckpointNumber(0),
-    ethPerFeeAsset: PRICE,
     offer: makeOffer(makeTip()),
     funds: 1000n,
     collectionCost: 1n,
@@ -49,7 +37,6 @@ describe('what exits have to add for a proof to pay', () => {
     minProfit: 1n,
     minExitProfit: 0n,
     lastDeadline: 10n * DEADLINE,
-    getOtherProofTime: () => DEADLINE + 1n,
     ...overrides,
   });
 
@@ -58,9 +45,7 @@ describe('what exits have to add for a proof to pay', () => {
     checkpoint: CheckpointNumber(1),
     deadline: DEADLINE,
     owed: 10n,
-    minGasPayment: 5n,
-    netRelayTip: 5n,
-    maxCost: 10n - weight,
+    earnings: weight,
     ...overrides,
   });
 
@@ -101,24 +86,12 @@ describe('what exits have to add for a proof to pay', () => {
     expect(getWeights([{ ...exit, id: 'other' }], makeTerms({ settlementCost: 1n }))).toEqual([3n]);
   });
 
-  describe('for exits that would not be lost', () => {
-    it.each([
-      ['that another proof is in time for', { getOtherProofTime: () => DEADLINE }],
-      ['that are proven already', { provenBefore: CheckpointNumber(1) }],
-      ['whose fee can still change', { lastDeadline: DEADLINE - 1n }],
-    ])('does not count those %s', (_, overrides) => {
-      expect(getWeights([makeExit(4n)], makeTerms(overrides))).toEqual([]);
-    });
-
-    it('does not count those that the proof does not have', () => {
-      expect(getWeights([makeExit(4n, { checkpoint: CheckpointNumber(3) })], makeTerms())).toEqual([]);
-    });
-
-    it('looks at the checkpoint of each one', () => {
-      const exits = [makeExit(4n), makeExit(3n, { checkpoint: CheckpointNumber(2) })];
-      const getOtherProofTime = (checkpoint: number) => (checkpoint === 1 ? DEADLINE : DEADLINE + 1n);
-      expect(getWeights(exits, makeTerms({ getOtherProofTime }))).toEqual([3n]);
-    });
+  it('only counts the exits that the proof makes possible, and whose fee cannot change any more', () => {
+    const exits = [makeExit(4n), makeExit(3n, { checkpoint: CheckpointNumber(2), deadline: DEADLINE + 1n })];
+    expect(getWeights(exits, makeTerms())).toEqual([4n, 3n]);
+    expect(getWeights(exits, makeTerms({ provenBefore: CheckpointNumber(1) }))).toEqual([3n]);
+    expect(getWeights(exits, makeTerms({ lastDeadline: DEADLINE }))).toEqual([4n]);
+    expect(getWeights([makeExit(4n, { checkpoint: CheckpointNumber(3) })], makeTerms())).toEqual([]);
   });
 
   it('leaves out what the vault cannot pay, those that earn less first', () => {
@@ -143,11 +116,5 @@ describe('what exits have to add for a proof to pay', () => {
     await expect(getFitted(4n, 1)).resolves.toEqual([4n]);
     await expect(getFitted(5n, 1)).resolves.toBeUndefined();
     expect(sumWeights(exits)).toEqual(8n);
-  });
-
-  it('prices with what the next proposal can lower the price to, rounded as the rollup does', () => {
-    expect(computeLowestPrice(1_000_000n)).toEqual(990_000n);
-    expect(computeLowestPrice(1_000_001n)).toEqual(990_000n);
-    expect(computeLowestPrice(MIN_ETH_PER_FEE_ASSET)).toEqual(MIN_ETH_PER_FEE_ASSET);
   });
 });

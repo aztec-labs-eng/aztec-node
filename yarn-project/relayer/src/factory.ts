@@ -503,12 +503,10 @@ export async function createRelayer(
           waiting: new WaitingExits({ tracker: requestTracker, worker, reservations, inFlight }),
           pool: publisherPool,
           baseFees,
-          blockSource,
           proverId: settings.partialProofs.proverId,
           minProfitWei: settings.partialProofs.minProfitWei,
           minExitProfitWei: settings.execution.sender.minProfitWei,
           maxSettlementGasPrice: maxGasPrice,
-          provingTimeS: settings.partialProofs.provingTimeS,
           accountCount: settings.publishers.length,
           share: settings.exitShare,
         })

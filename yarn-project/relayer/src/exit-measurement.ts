@@ -9,8 +9,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import type { DiscretionaryProofSource, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import { subtractTipFee } from './call-assembler.js';
-import { computeProfit, estimateRelayPrice } from './call-price.js';
+import { computeProfit } from './call-price.js';
 import { describeError } from './errors.js';
 import type { L1Fees } from './l1-state.js';
 import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
@@ -24,7 +23,7 @@ import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestStore } from './request-store.js';
 import { isIncluded } from './request.js';
 import { estimateSettlementCost } from './vault-costs.js';
-import { type WaitingExit, WaitingExits, type WaitingExitsDeps } from './waiting-exits.js';
+import { type WaitingExit, WaitingExits, type WaitingExitsDeps, estimateExitPrice } from './waiting-exits.js';
 
 /** Most exits to follow until something becomes of them. The others wait for one of these to end. */
 const MAX_FOLLOWED = 1000;
@@ -331,17 +330,7 @@ function getShorter(others: readonly PlannedProof[], { toCheckpoint }: PlannedPr
   return sortByEnd(others.filter(other => other.toCheckpoint < toCheckpoint));
 }
 
-/**
- * Returns what an exit earns in the next L1 block before its settlement, in wei, if its transaction uses all the gas that
- * it is signed with. The executor never pays for more than the request says, so with less gas it earns the same or more.
- */
-function getEarnings(
-  { terms, gasLimit }: WaitingExit,
-  tipFeeBps: number,
-  state: ProofOutlook['state'],
-  fees: L1Fees,
-): bigint {
-  const netRelayTip = subtractTipFee(terms.relayTip, tipFeeBps);
-  const price = estimateRelayPrice({ terms, netRelayTip, state }, fees);
-  return computeProfit({ ...price, gasUsed: gasLimit }, { cost: 0n });
+/** Returns what an exit earns in the next L1 block before its settlement, in wei. */
+function getEarnings(exit: WaitingExit, tipFeeBps: number, state: ProofOutlook['state'], fees: L1Fees): bigint {
+  return computeProfit(estimateExitPrice(exit, tipFeeBps, state, fees), { cost: 0n });
 }

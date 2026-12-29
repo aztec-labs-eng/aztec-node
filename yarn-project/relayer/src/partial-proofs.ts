@@ -400,7 +400,14 @@ export class PartialProofs implements RelayerComponent {
     const cost = prices.getFixedCost(submission);
     const landsAt = this.getLandingTime(state) + this.getProvingTime();
     const schedule = this.getSchedule(cost, state);
-    const ends = [...exits, ...prices.tips].map(({ checkpoint }) => checkpoint);
+    // The proofs that are being made already make these possible, and started before.
+    const isComing = (checkpoint: CheckpointNumber) =>
+      schedule.optional.some(other => other.fromCheckpoint <= checkpoint && checkpoint <= other.toCheckpoint);
+    const open = exits.filter(({ checkpoint }) => !isComing(checkpoint));
+    if (open.length === 0) {
+      return;
+    }
+    const ends = [...open, ...prices.tips].map(({ checkpoint }) => checkpoint);
     const prefixes = await this.findPrefixes(ends, state);
     const candidates: PlannedProof[] = [];
     for (const prefix of prefixes.values()) {
@@ -408,8 +415,8 @@ export class PartialProofs implements RelayerComponent {
         continue;
       }
       const proof = { ...prefix, landsAt, cost };
-      const terms = await proofExits.getTerms(proof, getEarlier(schedule, proof), schedule, prices, state);
-      const contribution = terms ? proofExits.getContribution(exits, proof, terms, maxFeePerGas) : 0n;
+      const terms = await proofExits.getTerms(proof, getEarlier(schedule, proof), prices, state);
+      const contribution = terms ? proofExits.getContribution(open, proof, terms, maxFeePerGas) : 0n;
       const counted = proofExits.discount(contribution, maxFeePerGas);
       if (terms && counted > 0n) {
         candidates.push({ ...proof, cost: cost - counted });
@@ -481,9 +488,8 @@ export class PartialProofs implements RelayerComponent {
     return (
       proof &&
       (await this.deps.exits?.getTerms(
-        { ...proof, epoch: wanted.epoch, landsAt: state.nextBlock.timestamp },
+        { ...proof, landsAt: state.nextBlock.timestamp },
         this.getAllEarlier(schedule, proof),
-        schedule,
         prices,
         state,
       ))

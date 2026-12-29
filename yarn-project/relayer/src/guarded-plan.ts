@@ -1,12 +1,10 @@
-import { MAX_FEE_ASSET_PRICE_MODIFIER_BPS, type SUBMISSION_GUARD_ABI } from '@aztec-labs/ethereum/contracts';
+import type { SUBMISSION_GUARD_ABI } from '@aztec-labs/ethereum/contracts';
 import { MAX_BUNDLE_EXITS } from '@aztec-labs/ethereum/private-bundles';
-import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
+import { sumBigint } from '@aztec-labs/foundation/bigint';
 import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { maxBy } from '@aztec-labs/foundation/collection';
-import { MIN_ETH_PER_FEE_ASSET } from '@aztec-labs/stdlib/gas';
 import type { ContractFunctionArgs } from 'viem';
 
-import { aztecToWei } from './call-price.js';
 import type { ProofOffer } from './proof-plan.js';
 
 /** What the submission guard takes, for the proof and for its check. */
@@ -21,35 +19,32 @@ export const FEE_NOTICE_S = 7n * 24n * 3600n;
 /** Gas that a plan adds to a proof, for the guard and for the check, before a simulation says how much it is. */
 export const GUARD_GAS = 350_000n;
 
-/** The executor can pay a little less in the block than in the simulation, if the price of AZTEC goes up in between. */
+/**
+ * The executor can charge a little less in the block than in the simulation, if the price of AZTEC goes up or the call
+ * takes less gas. The execution then earns the same in ETH.
+ */
 const PAYMENT_MARGIN_BPS = 1000n;
 
 const BPS = 10_000n;
 
-/** What an execution earns at least, and costs at most. */
+/** What an execution would earn. */
 export type ExitIncome = Readonly<{
   /** ID of its request. */
   id: string;
   checkpoint: CheckpointNumber;
   /** In seconds. */
   deadline: bigint;
-  /** What the vault pays for it at most, in AZTEC base units. */
+  /** What the vault pays for it, with the fee of the protocol, in AZTEC base units. */
   owed: bigint;
-  /** What the executor has to charge for the gas at least, in AZTEC base units. */
-  minGasPayment: bigint;
-  /** What is left of the relay tip after the fee of the protocol, in AZTEC base units. */
-  netRelayTip: bigint;
-  /** All the gas of its transaction, at the highest price that it can have, in wei. */
-  maxCost: bigint;
+  /** What it earns before its settlement, in wei. The payment for the gas and the cost are for the same gas. */
+  earnings: bigint;
 }>;
 
 /** What decides whether some exits pay for a proof, as of an L1 block. Amounts are in wei unless they say otherwise. */
 export type GuardedTerms = Readonly<{
   /** Last checkpoint that is proven before this proof. */
   provenBefore: CheckpointNumber;
-  /** The lowest price of AZTEC that the block can have, with which all is priced. */
-  ethPerFeeAsset: bigint;
-  /** The latency tips that the proof wins without any exit, at that price. */
+  /** The latency tips that the proof wins without any exit. */
   offer: ProofOffer;
   /** What the vault has for the exits, in AZTEC base units. */
   funds: bigint;
@@ -63,8 +58,6 @@ export type GuardedTerms = Readonly<{
   minExitProfit: bigint;
   /** The last deadline that an exit or a tip can have. */
   lastDeadline: bigint;
-  /** Returns when the earliest other proof that covers a checkpoint is expected on L1, in seconds. */
-  getOtherProofTime: (checkpoint: CheckpointNumber) => bigint;
 }>;
 
 /** The gas limits and the price of the two transactions of the prover. */
@@ -73,40 +66,38 @@ export type GuardedProofGas = { proof: bigint; check: bigint; maxFeePerGas: bigi
 /** An execution, and how much of what it earns can pay for the proof, in wei. */
 export type WeighedExit<T extends ExitIncome = ExitIncome> = {
   exit: T;
-  /** What it earns at least, once it is settled. */
+  /** What it earns once it is settled. */
   income: bigint;
   weight: bigint;
 };
-
-/** Returns the lowest price of AZTEC that an L1 block can have after another, which takes one checkpoint proposal. */
-export function computeLowestPrice(ethPerFeeAsset: bigint): bigint {
-  return maxBigint((ethPerFeeAsset * (BPS - MAX_FEE_ASSET_PRICE_MODIFIER_BPS)) / BPS, MIN_ETH_PER_FEE_ASSET);
-}
 
 /** Returns the least that an execution has to be paid in the block for some payment in a simulation. */
 export function computeMinGasPayment(gasPayment: bigint): bigint {
   return (gasPayment * (BPS - PAYMENT_MARGIN_BPS)) / BPS;
 }
 
+/** Returns whether a proof makes an exit possible that was not before, and the fee of its tip is known. */
+export function canPayForProof(
+  { checkpoint, deadline }: Pick<ExitIncome, 'checkpoint' | 'deadline'>,
+  { provenBefore, offer, lastDeadline }: GuardedTerms,
+): boolean {
+  return checkpoint > provenBefore && checkpoint <= offer.toCheckpoint && deadline <= lastDeadline;
+}
+
 /**
  * Returns the exits that can pay for a proof, the ones with the highest weights first, and no more than fit in a plan. Those
- * are the ones that earn enough by themselves, and that would be lost without this proof: their deadlines are before any
- * other proof of their checkpoint. What the operator wants to earn with each one does not count for the proof.
+ * are the ones that this proof is the first to make possible and that earn enough by themselves, also if they could wait
+ * for a later proof. What the operator wants to earn with each one does not count for the proof.
  */
 export function weighExits<T extends ExitIncome>(exits: readonly T[], terms: GuardedTerms): WeighedExit<T>[] {
-  const { provenBefore, offer, ethPerFeeAsset, settlementCost, minExitProfit, lastDeadline, getOtherProofTime } = terms;
+  const { offer, settlementCost, minExitProfit } = terms;
   // Their settlement is in the offer.
   const settled = new Set(offer.tips.map(({ id }) => id));
   let { funds } = terms;
   return exits
-    .filter(({ checkpoint, deadline }) => {
-      const isNew = checkpoint > provenBefore && checkpoint <= offer.toCheckpoint;
-      return isNew && deadline <= lastDeadline && deadline < getOtherProofTime(checkpoint);
-    })
+    .filter(exit => canPayForProof(exit, terms))
     .map(exit => {
-      const { id, minGasPayment, netRelayTip, maxCost } = exit;
-      const paid = aztecToWei(minGasPayment, ethPerFeeAsset) + aztecToWei(netRelayTip, ethPerFeeAsset);
-      const income = paid - maxCost - (settled.has(id) ? 0n : settlementCost);
+      const income = exit.earnings - (settled.has(exit.id) ? 0n : settlementCost);
       return { exit, income, weight: income - minExitProfit };
     })
     .filter(({ weight }) => weight > 0n)

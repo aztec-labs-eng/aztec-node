@@ -10,7 +10,6 @@ import { RollupWithCheckpoints } from '@aztec-labs/prover-node/test';
 import { deployProofForwarder, deploySubmissionGuard } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE } from '@aztec-labs/relay-deployment/test';
 import { RelayFlag, type RelayTerms } from '@aztec-labs/relay-lib';
-import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import {
@@ -37,10 +36,10 @@ const HOUR_S = 3600;
 const BASE_FEE = parseGwei('1');
 const PROOF_FEES = { maxFeePerGas: parseGwei('2'), maxPriorityFeePerGas: parseGwei('1') };
 /** What the transaction with the proof has without the guard. */
-const PROOF_GAS = 2_000_000n;
+const PROOF_GAS = 4_000_000n;
 const PROOF_COST = PROOF_GAS * PROOF_FEES.maxFeePerGas;
 /** So that three exits pay for a proof with its check, and two do not. */
-const EXIT_VALUE = (PROOF_COST * 56n) / 100n;
+const EXIT_VALUE = (PROOF_COST * 55n) / 100n;
 const MIN_PROFIT = 10n ** 12n;
 
 type Plan = ContractFunctionArgs<typeof SubmissionGuardAbi, 'view', 'assertTips'>[0];
@@ -111,10 +110,10 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
   /** What some ETH is worth in AZTEC, before the fee of the protocol. */
   const toAztec = (wei: bigint) => (wei * 10n ** 12n) / ethPerFeeAsset;
 
-  /** Adds a request with an exit that needs a proof and expires before that of the epoch, in a checkpoint of its own. */
+  /** Adds a request with an exit that needs a proof, in a checkpoint of its own. */
   const addExit = async (value = EXIT_VALUE, terms: Partial<RelayTerms> = {}, exitTarget = target) => {
     const deadline = BigInt(network.getTime() + HOUR_S);
-    const relayTip = toAztec((value * 13n) / 10n);
+    const relayTip = toAztec(value);
     const request = await network.addRequest(
       'execution',
       { deadline, relayTip, ...terms },
@@ -129,10 +128,6 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
   };
 
   const addOperator = async (options: Parameters<TestRelayNetwork['addOperator']>[1] = {}) => {
-    const l1Constants = {
-      ...EmptyL1RollupConstants,
-      l1GenesisTime: BigInt(network.getTime() + 12 * HOUR_S),
-    };
     operator = await network.addOperator('alice', {
       accountCount: 4,
       settlement: { proverIds: [proverAddress] },
@@ -141,7 +136,7 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
         prover: jobs,
         config: { proverId: proverAddress, minProfitWei: MIN_PROFIT, provingTimeS: 600, allowedApps: AllowedApps.ALL },
       },
-      guarded: { guard, forwarder, share: 1, blockSource: { getL1Constants: () => Promise.resolve(l1Constants) } },
+      guarded: { guard, forwarder, share: 1 },
       ...options,
     });
     await l1.cheatCodes.setAutomine(false, { silent: true });
@@ -265,9 +260,9 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
     await expect(verify()).rejects.toMatchObject({ ...missing, message: expect.stringContaining(other.toString()) });
   });
 
-  it('are only those that would be lost, and the others go after the proof as always', async () => {
-    const later = await addExit(EXIT_VALUE, { deadline: BigInt(network.getTime() + 24 * HOUR_S) });
-    await addExit();
+  it('are also those that can wait, but not those whose fee can still change, which go after the proof', async () => {
+    const later = await addExit(EXIT_VALUE, { deadline: BigInt(network.getTime() + 30 * 24 * HOUR_S) });
+    await addExit(EXIT_VALUE, { deadline: BigInt(network.getTime() + 48 * HOUR_S) });
     await addExit();
     await addExit();
     await addOperator();

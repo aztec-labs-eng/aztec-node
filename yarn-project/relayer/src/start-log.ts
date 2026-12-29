@@ -28,7 +28,7 @@ export function describeRelayerSettings(settings: RelayerSettings, vault: Relaye
   if (exitShare !== undefined) {
     lines.push({
       message:
-        'Exits that would expire otherwise can pay for a proof, which then only goes in a bundle with them, to the ' +
+        'Exits can pay for the proof that makes them possible, which then only goes in a bundle with them, to the ' +
         `builders with the use guarded. ${exitShare} of what they are worth counts to start one`,
       context: { exitShare },
     });

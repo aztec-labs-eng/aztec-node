@@ -25,6 +25,7 @@ import { type ContractFunctionArgs, type Hex, decodeFunctionData, encodeFunction
 
 import type { ArgsLookups } from './args-lookups.js';
 import { type ProjectedRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
+import { type RelayPrice, computeProfit } from './call-price.js';
 import type { CallAfterProof, RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import { type ExpectedProof, createExpectedProof } from './expected-proofs.js';
@@ -34,6 +35,7 @@ import {
   type GuardedTerms,
   type SubmissionPlan,
   type WeighedExit,
+  canPayForProof,
   computeMinGasPayment,
   computeNeeded,
   fitExits,
@@ -137,8 +139,12 @@ type ReadyExit = {
 /** One that nobody else can execute meanwhile, with the account that would sign it. */
 type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBundleSlot };
 
-/** One of those with what it earns, for a proof that needs exits. */
-type PayingExit = ExitIncome & { reserved: ReservedExit };
+/** One of those with what it earned in a simulation, for a proof that needs exits. */
+type PayingExit = ExitIncome & {
+  reserved: ReservedExit;
+  /** What the executor has to charge for the gas at least, in AZTEC base units. */
+  minGasPayment: bigint;
+};
 
 /**
  * Prepares the exits that go in the same block as the proof that they wait for. Only takes requests that the worker would
@@ -151,9 +157,9 @@ type PayingExit = ExitIncome & { reserved: ReservedExit };
  * something else in the block. The planner accepts that instead of running every combination, as the contracts check
  * each execution on their own.
  *
- * For a proof that does not pay by itself, it only takes the exits that would be lost without it, and all of them together
- * have to pay for the proof. A first simulation says what each one pays, and a second one runs exactly what is signed, with
- * a check that goes last and fails if they do not pay enough.
+ * For a proof that does not pay by itself, it only takes the exits that need the proof of their own block, and all of them
+ * together have to pay for the proof. A first simulation says what each one earns, and a second one runs exactly what is
+ * signed, with a check that goes last and fails if they do not pay enough.
  *
  * Never sends anything. What it signs is only valid for the bundle, and the journal ties each request to the account and
  * nonce that signed it. If the bundle misses its block, the worker executes the requests after the proof, as any other.
@@ -203,7 +209,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
 
   /**
    * Never throws. Returns nothing while the relayer does not run, or if exits cannot pay for proofs. The exits are only
-   * those that would be lost without the proof. The others can go after it, as any other.
+   * those that this proof makes possible. The others can go after it, as any other.
    */
   public async planGuardedProof(
     proof: PlannedProof & { nonce: number },
@@ -316,7 +322,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const plan = { ...base, state };
     const estimate = { proof: proof.gasLimit + GUARD_SIMULATION_GAS, check: GUARD_SIMULATION_GAS };
     const maxGas = this.getGasForExits({ ...proof, gasLimit: estimate.proof + estimate.check }, bundle, state);
-    const items = maxGas === undefined ? [] : await this.findLostItems(terms, signal);
+    const items = maxGas === undefined ? [] : await this.findPayingItems(terms, signal);
     if (maxGas === undefined || items.length === 0) {
       return undefined;
     }
@@ -340,10 +346,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       const getSpends = (exits: readonly WeighedExit<PayingExit>[]): NonceSpend[] => [
         { sender: proof.sender, nonce, maxSpend: gas.proof * maxFeePerGas },
         { sender: proof.sender, nonce: nonce + 1, maxSpend: gas.check * maxFeePerGas },
-        ...exits.map(({ exit: { maxCost, reserved } }) => ({
+        ...exits.map(({ exit: { reserved } }) => ({
           sender: reserved.slot.account,
           nonce: reserved.slot.nonce,
-          maxSpend: maxCost,
+          maxSpend: reserved.projected.call.gasLimit * reserved.slot.fees.maxFeePerGas,
         })),
       ];
       const weighed = weighExits(paying.exits, current);
@@ -365,7 +371,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       using stack = new DisposableStack();
       stack.use(fitted.result);
 
-      const submission = makeSubmission(guarded, args, fitted.exits, needed, current, plan);
+      const guardedExits = fitted.exits.map(({ exit, weight }) => ({ ...exit, weight }));
+      const submission = makeSubmission(guarded, args, guardedExits, needed, current, plan);
       const { proofCall, checkCall } = encodeSubmission(guarded, submission, args, gas);
       // In the same order as before, since an exit can depend on another one.
       const exits = fitted.exits.toSorted(
@@ -429,7 +436,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /**
-   * Runs some exits after a proof that needs next to nothing from them, to know what each one pays and how much gas the
+   * Runs some exits after a proof that needs next to nothing from them, to know what each one earns and how much gas the
    * proof and its check take. Its plan does not leave this function, so that nobody can sign it.
    */
   private async estimate(
@@ -440,8 +447,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     terms: GuardedTerms,
     plan: Plan,
   ): Promise<{ exits: PayingExit[]; gas: Pick<GuardedProofGas, 'proof' | 'check'> } | undefined> {
-    const incomes = reserved.map(exit => toPayingExit(exit, 0n));
-    const all = incomes.map(exit => ({ exit, income: 0n, weight: 1n }));
+    const all = reserved.map(exit => ({ reserved: exit, minGasPayment: 0n, weight: 1n }));
     const submission = makeSubmission(guarded, args, all, 1n, terms, plan);
     const { proofCall, checkCall } = encodeSubmission(guarded, submission, args, gas);
     const { proof } = plan;
@@ -454,11 +460,11 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       this.logRejected(result.rejection, plan);
       return undefined;
     }
-    const { proofGasUsed, checkGasUsed, gasPayments } = result.value;
+    const { proofGasUsed, checkGasUsed, prices } = result.value;
     return {
       exits: reserved.flatMap((exit, i) => {
-        const gasPayment = gasPayments[i];
-        return gasPayment === undefined ? [] : [toPayingExit(exit, gasPayment)];
+        const price = prices[i];
+        return price ? [toPayingExit(exit, price)] : [];
       }),
       gas: { proof: withMargin(proofGasUsed + FORWARDER_RESERVED_GAS), check: withMargin(checkGasUsed) },
     };
@@ -469,9 +475,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     this.log.verbose(`There are no exits that pay for the proof of epoch ${proof.epoch}: ${message}`, context);
   }
 
-  /** Returns the requests that need the proof of their own block and that would be lost without it, up to a limit. */
-  private async findLostItems(terms: GuardedTerms, signal: AbortSignal): Promise<Readonly<WorkItem>[]> {
-    const { provenBefore, offer, lastDeadline, getOtherProofTime } = terms;
+  /** Returns the requests that need the proof of their own block and can pay for it, up to a limit. */
+  private async findPayingItems(terms: GuardedTerms, signal: AbortSignal): Promise<Readonly<WorkItem>[]> {
     const waiting = this.deps.worker
       .getWaitingForProof()
       .filter(({ id }) => this.canTake(id))
@@ -487,11 +492,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       }
       const { core, inclusion } = candidate.request;
       const { deadline, executionAuthorityId } = unpackRelayTerms(core);
-      const { checkpointNumber: checkpoint } = inclusion;
-      const isNew = checkpoint > provenBefore && checkpoint <= offer.toCheckpoint;
-      const isLost = deadline <= lastDeadline && deadline < getOtherProofTime(checkpoint);
+      const canPay = canPayForProof({ checkpoint: inclusion.checkpointNumber, deadline }, terms);
       // The guard only looks at the receipts of the first executor.
-      if (isNew && isLost && executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID) {
+      if (canPay && executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID) {
         items.push(item);
       }
     }
@@ -828,7 +831,7 @@ function readProofArgs({ forwarder }: GuardedProofDeps, { to, data }: PlannedPro
 function makeSubmission(
   { payee }: GuardedProofDeps,
   args: ProofArgs,
-  exits: readonly WeighedExit<PayingExit>[],
+  exits: readonly { reserved: ReservedExit; minGasPayment: bigint; weight: bigint }[],
   needed: bigint,
   { offer, provenBefore }: GuardedTerms,
   { proof, bundle: { target } }: Plan,
@@ -844,7 +847,7 @@ function makeSubmission(
     tipDeadline: deadlines.length > 0 ? Number(minBigint(...deadlines)) : 0,
     needed,
     exits: exits
-      .map(({ exit: { reserved, minGasPayment }, weight }) => ({
+      .map(({ reserved, minGasPayment, weight }) => ({
         requestId: reserved.item.id.toString(),
         minGasPayment,
         weight,
@@ -884,17 +887,17 @@ function isEnough(
   return exits.every(({ exit, weight }) => current.some(other => other.exit === exit && other.weight >= weight));
 }
 
-function toPayingExit(reserved: ReservedExit, gasPayment: bigint): PayingExit {
-  const { item, candidate, projected, slot } = reserved;
-  const { terms, netRelayTip, gasLimit } = projected.call;
+function toPayingExit(reserved: ReservedExit, price: RelayPrice): PayingExit {
+  const { item, candidate, projected } = reserved;
+  const { terms } = projected.call;
+  const { aztec: gasPayment } = price.gasPayment;
   return {
     id: item.id.toString(),
     checkpoint: candidate.request.inclusion.checkpointNumber,
     deadline: terms.deadline,
     owed: gasPayment + terms.relayTip,
+    earnings: computeProfit(price, { cost: 0n }),
     minGasPayment: computeMinGasPayment(gasPayment),
-    netRelayTip,
-    maxCost: gasLimit * slot.fees.maxFeePerGas,
     reserved,
   };
 }

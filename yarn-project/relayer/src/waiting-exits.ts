@@ -3,7 +3,9 @@ import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
-import { computeGasLimit } from './call-assembler.js';
+import { computeGasLimit, subtractTipFee } from './call-assembler.js';
+import { type RelayPayment, type RelayPrice, estimateRelayPrice } from './call-price.js';
+import type { L1Fees } from './l1-state.js';
 import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { toRelayResult } from './rejection.js';
 import type { RelayWorker } from './relay-worker.js';
@@ -15,8 +17,6 @@ import { type WorkItem, getInclusionKey } from './work-queue.js';
 export type WaitingExit = Readonly<{
   id: Fr;
   terms: RelayTerms;
-  /** What its transaction is signed with. */
-  gasLimit: bigint;
   checkpoint: CheckpointNumber;
 }>;
 
@@ -28,6 +28,16 @@ export type WaitingExitsDeps = {
   reservations: Pick<RequestReservations, 'isReserved' | 'getHistories'>;
   inFlight: { wasFromMempool(id: Fr): boolean };
 };
+
+/** Prices an exit in the next L1 block as any other execution, before anything can run it. */
+export function estimateExitPrice(
+  { terms }: WaitingExit,
+  tipFeeBps: number,
+  state: RelayPayment['state'],
+  fees: L1Fees,
+): RelayPrice {
+  return estimateRelayPrice({ terms, netRelayTip: subtractTipFee(terms.relayTip, tipFeeBps), state }, fees);
+}
 
 /** Finds the requests that the relayer could execute if their own block was proven. */
 export class WaitingExits {
@@ -80,7 +90,7 @@ export class WaitingExits {
     const terms = unpackRelayTerms(core);
     const gasLimit = await toRelayResult(() => Promise.resolve(computeGasLimit(terms, candidate.payload)));
     return gasLimit.status === 'ok' && terms.executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID
-      ? { id, terms, gasLimit: gasLimit.value, checkpoint: inclusion.checkpointNumber }
+      ? { id, terms, checkpoint: inclusion.checkpointNumber }
       : undefined;
   }
 }

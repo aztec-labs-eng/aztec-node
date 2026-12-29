@@ -435,8 +435,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PARTIAL_PROOFS_EXITS',
     description:
       "With 'measure', the relayer logs and counts the exits that more proofs of part of an epoch would make possible, and " +
-      "what became of them. It never starts a proof for them. With 'guarded', exits that would expire otherwise can also " +
-      'pay for a proof, which then only goes in a private bundle with them, to builders with the use guarded. That needs ' +
+      "what became of them. It never starts a proof for them. With 'guarded', the exits that a proof makes possible can also " +
+      'pay for it, and it then only goes in a private bundle with them, to builders with the use guarded. That needs ' +
       "the submission guard on L1 and RELAYER_PARTIAL_PROOFS_EXIT_SHARE. 'off' by default. Has no effect unless " +
       "RELAYER_MODE is 'both'.",
     ...enumConfigHelper<PartialProofsExits>([...PARTIAL_PROOFS_EXITS], 'off'),

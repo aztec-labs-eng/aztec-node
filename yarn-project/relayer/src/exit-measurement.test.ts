@@ -3,6 +3,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { RelayFlag, computeRequiredGasLimit } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { EmptyL1RollupConstants, getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
@@ -259,6 +260,18 @@ describe('ExitMeasurement', () => {
       await measure();
       await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
       await expect(getCounts('proof_count')).resolves.toEqual({ all: 1 });
+    });
+
+    it('for an exit without a tip, if its request pays for more gas than its transaction can use', async () => {
+      const flags = RelayFlag.WITNESSES | RelayFlag.RESOLVED_ARGS | RelayFlag.EXPOSE_CONTEXT | RelayFlag.REQUIRE_PROVEN;
+      const messages = times(8, () => ({ hash: new Fr(7n) }));
+      const [maxArgsLen, maxTotalGasLimit] = [16_384, 1_367_784];
+      expect(
+        computeRequiredGasLimit({ maxArgsLen, fixedArgsLength: 32, flags, messageCount: 8 }, maxTotalGasLimit),
+      ).toBeLessThan(BigInt(maxTotalGasLimit) - VAULT_GAS.settle.marginal);
+      addExit(1, 0, { relayTip: 0n, maxArgsLen, maxTotalGasLimit, payload: { flags, messages } });
+      await measure();
+      await expect(getCounts('found_count')).resolves.toEqual({});
     });
 
     it('for an exit whose request does not pay for the price of gas', async () => {

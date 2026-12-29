@@ -121,7 +121,7 @@ export type TestOperatorOptions = {
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
   /** Lets exits pay for those proofs too, through some guard. */
-  guarded?: Pick<GuardedProofDeps, 'guard' | 'forwarder'> & Pick<ProofExitsDeps, 'share' | 'blockSource'>;
+  guarded?: Pick<GuardedProofDeps, 'guard' | 'forwarder'> & Pick<ProofExitsDeps, 'share'>;
   /** Where to record the exits that more of those proofs would make possible. They are not measured without it. */
   exitTelemetry?: TelemetryClient;
   /** Whether its prover can offer a proof in the same block as the proposal of its last checkpoint. */
@@ -741,7 +741,6 @@ export class TestOperator {
                 minProfitWei: partial.config.minProfitWei,
                 minExitProfitWei: 0n,
                 maxSettlementGasPrice: maxGasPrice,
-                provingTimeS: partial.config.provingTimeS,
                 accountCount: accounts.length,
               }),
             observer: exitMeasurement,
