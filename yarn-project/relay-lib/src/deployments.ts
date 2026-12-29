@@ -34,6 +34,61 @@ export type RelayRollup = {
   rollupVersion: number;
 };
 
+/** The vault that relayers use for a rollup if their operator does not choose one. */
+export type RelayDefault = RelayRollup & { vault: EthAddress };
+
+/**
+ * Which of the known deployments is the default of each rollup. A deployment is never the default for being the newest
+ * one, or the only one: relayers spend ETH that only its vault pays back, so somebody has to choose it here. Changing the
+ * default of a rollup moves the relayers that do not name their vault, which then leave what the other one owes them.
+ */
+const DEFAULTS: RelayDefault[] = [];
+
+/** The default deployments, one at most for each rollup. */
+export const RELAY_DEFAULT_DEPLOYMENTS: readonly RelayManifest[] = readDefaultDeployments(DEFAULTS, RELAY_DEPLOYMENTS);
+
+/**
+ * Finds the deployments that a list of defaults names. Rejects a default that is not a known deployment, that is for
+ * another rollup than its deployment, or that is not the only one of its rollup.
+ */
+export function readDefaultDeployments(
+  defaults: readonly RelayDefault[],
+  deployments: readonly RelayManifest[],
+): RelayManifest[] {
+  return defaults.map((entry, index) => {
+    if (defaults.findIndex(other => isSameRollup(other, entry)) !== index) {
+      throw invalidDefault(entry, 'there is another default for that rollup');
+    }
+    const matches = deployments.filter(
+      ({ l1ChainId, vault }) => l1ChainId === entry.l1ChainId && vault.equals(entry.vault),
+    );
+    if (matches.length !== 1) {
+      throw invalidDefault(entry, `there are ${matches.length} known deployments with that vault`);
+    }
+    const [deployment] = matches;
+    if (!isSameRollup(deployment, entry)) {
+      throw invalidDefault(entry, `its deployment is for ${describeRollup(deployment)}`);
+    }
+    if (!deployment.transaction) {
+      throw invalidDefault(entry, 'its deployment does not say which transaction made it');
+    }
+    return deployment;
+  });
+}
+
+/**
+ * Returns the default deployment of a rollup, or undefined if it has none. Only for relayers: the balance of an app is in
+ * the deployment that it started with, so apps have to name theirs with `getRelayDeployment`.
+ * @param query - The exact rollup.
+ * @param defaults - Where to look, by default in those of this release.
+ */
+export function getDefaultRelayDeployment(
+  query: RelayRollup,
+  defaults: readonly RelayManifest[] = RELAY_DEFAULT_DEPLOYMENTS,
+): RelayManifest | undefined {
+  return defaults.find(deployment => isSameRollup(deployment, query));
+}
+
 /**
  * Finds the deployment of a rollup. **It never picks one of several**: the contracts cannot be replaced, so the balance
  * of an app stays in the deployment that it started with, and a newer one is not a substitute.
@@ -88,10 +143,22 @@ export function getRelayDeployments(
   return matches.sort((a, b) => getBlockNumber(b) - getBlockNumber(a));
 }
 
+function isSameRollup(a: RelayRollup, b: RelayRollup): boolean {
+  return a.l1ChainId === b.l1ChainId && a.rollupVersion === b.rollupVersion && a.rollup.equals(b.rollup);
+}
+
+function invalidDefault(entry: RelayDefault, message: string): RelayCodecError {
+  return new RelayCodecError(
+    'invalid_default_deployment',
+    `The vault ${entry.vault} cannot be the default of ${describeRollup(entry)}: ${message}`,
+  );
+}
+
 function getBlockNumber({ transaction, preparedAtBlock }: RelayManifest): number {
   return transaction?.blockNumber ?? preparedAtBlock;
 }
 
-function describeRollup({ l1ChainId, rollup, rollupVersion }: RelayRollup): string {
+/** Describes a rollup for a message. */
+export function describeRollup({ l1ChainId, rollup, rollupVersion }: RelayRollup): string {
   return `rollup ${rollup} with version ${rollupVersion} on L1 chain ${l1ChainId}`;
 }

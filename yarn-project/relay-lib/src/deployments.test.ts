@@ -1,6 +1,15 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 
-import { RELAY_DEPLOYMENTS, getRelayDeployment, getRelayDeployments, readKnownDeployments } from './deployments.js';
+import {
+  RELAY_DEFAULT_DEPLOYMENTS,
+  RELAY_DEPLOYMENTS,
+  type RelayDefault,
+  getDefaultRelayDeployment,
+  getRelayDeployment,
+  getRelayDeployments,
+  readDefaultDeployments,
+  readKnownDeployments,
+} from './deployments.js';
 import { type RelayManifest, parseRelayManifest, serializeRelayManifest } from './manifest.js';
 import { makeRelayManifest } from './test/manifests.js';
 
@@ -91,5 +100,70 @@ describe('relay deployments', () => {
     expect(new Set(RELAY_DEPLOYMENTS.map(({ l1ChainId, vault }) => `${l1ChainId}:${vault}`)).size).toEqual(
       RELAY_DEPLOYMENTS.length,
     );
+  });
+
+  describe('defaults', () => {
+    const query = { l1ChainId: 1, rollup, rollupVersion: 6 };
+
+    const toDefault = ({ l1ChainId, rollup, rollupVersion, vault }: RelayManifest): RelayDefault => ({
+      l1ChainId,
+      rollup,
+      rollupVersion,
+      vault,
+    });
+
+    it('are the ones that were chosen, in any order of the deployments and of the defaults', () => {
+      for (const chosen of [old, current]) {
+        const defaults = [chosen, ofOtherRollup, ofOtherChain].map(toDefault);
+        for (const deployments of [table, table.toReversed()]) {
+          for (const list of [defaults, defaults.toReversed()]) {
+            const found = readDefaultDeployments(list, deployments);
+            expect(getDefaultRelayDeployment(query, found)).toBe(chosen);
+            expect(getDefaultRelayDeployment(ofOtherRollup, found)).toBe(ofOtherRollup);
+            expect(getDefaultRelayDeployment(ofOtherChain, found)).toBe(ofOtherChain);
+          }
+        }
+      }
+    });
+
+    it('are none for a rollup whose only deployment, or whose newest one, nobody chose', () => {
+      expect(getDefaultRelayDeployment(query, readDefaultDeployments([], [current]))).toBeUndefined();
+      const defaults = readDefaultDeployments([toDefault(ofOtherChain)], table);
+      expect(getDefaultRelayDeployment(query, defaults)).toBeUndefined();
+      expect(getDefaultRelayDeployment(query, [])).toBeUndefined();
+    });
+
+    it.each([
+      ['another chain', { l1ChainId: 11155111 }],
+      ['another rollup', { rollup: EthAddress.random() }],
+      ['another rollup version', { rollupVersion: 7 }],
+    ])('are not for %s', (_name, change) => {
+      const defaults = readDefaultDeployments([toDefault(current)], table);
+      expect(getDefaultRelayDeployment({ ...query, ...change }, defaults)).toBeUndefined();
+    });
+
+    it.each<[string, () => RelayDefault[], () => RelayManifest[]]>([
+      ['is not known', () => [{ ...query, vault: EthAddress.random() }], () => table],
+      ['is only known on another chain', () => [{ ...toDefault(current), l1ChainId: 5 }], () => table],
+      ['is of another rollup', () => [{ ...toDefault(current), rollup: otherRollup }], () => table],
+      ['is of another rollup version', () => [{ ...toDefault(current), rollupVersion: 7 }], () => table],
+      ['is known twice', () => [toDefault(current)], () => [...table, current]],
+      ['was not deployed', () => [toDefault(current)], () => [{ ...current, transaction: undefined }]],
+      ['is one of two for its rollup', () => [toDefault(old), toDefault(current)], () => table],
+      ['is repeated', () => [toDefault(current), toDefault(current)], () => table],
+    ])('cannot have a vault that %s', (_name, getDefaults, getDeployments) => {
+      expect(() => readDefaultDeployments(getDefaults(), getDeployments())).toThrow(
+        expect.objectContaining({ reason: 'invalid_default_deployment' }),
+      );
+    });
+
+    it('of this release are known deployments, one for each rollup', () => {
+      expect(readDefaultDeployments(RELAY_DEFAULT_DEPLOYMENTS.map(toDefault), RELAY_DEPLOYMENTS)).toEqual(
+        RELAY_DEFAULT_DEPLOYMENTS,
+      );
+      for (const deployment of RELAY_DEFAULT_DEPLOYMENTS) {
+        expect(getDefaultRelayDeployment(deployment)).toBe(deployment);
+      }
+    });
   });
 });

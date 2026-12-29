@@ -76,6 +76,7 @@ export const RELAY_ERROR_REASONS = [
   'rollup_version_mismatch',
   'ambiguous_deployment',
   'wrong_deployment',
+  'invalid_default_deployment',
   // Gas
   'total_gas_limit_too_low',
   'outer_gas_limit_too_high',

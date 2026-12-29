@@ -46,6 +46,14 @@ const ledger = getLedgerInstance(manifest); // What a wallet registers, with the
 
 To add a deployment of the `production` factory, append its manifest to the table in `src/deployments.ts`, with its transaction, and run the tests of this package with `AZTEC_GENERATE_TEST_DATA=1`. That updates the constants for Noir, and any other run fails if they are out of date.
 
+### The default deployment of a rollup
+
+`getDefaultRelayDeployment` returns the deployment that **relayers** use for a rollup if their operator does not set a vault, or `undefined` if there is none. Apps have to name theirs, with `getRelayDeployment`.
+
+- Somebody has to choose it, in `DEFAULTS` of `src/deployments.ts`, by L1 chain, rollup address and rollup version. It is never the newest deployment, or the only one, by itself. Adding a deployment does not change it.
+- The package does not load if a default is not in the table of deployments, is for another rollup than its deployment, or is not the only one of its rollup.
+- **Changing it moves relayers with the next release.** Those that do not set a vault go to the new one, and no longer settle or collect what the old one owes them. Do it only once apps use the new one, and say it in the operator changelog.
+
 ## Making a request
 
 There is a builder for each kind of request. It returns the core, the payload and the ID, or rejects what the ledger would not accept and what no relayer would execute, since a request that cannot be executed locks the funds of the app until its deadline.

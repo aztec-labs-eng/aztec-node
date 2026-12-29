@@ -81,7 +81,7 @@ The sources of the protocol contracts, OpenZeppelin and forge-std come from the 
    aztec relay-contracts deploy-ledger --l1-rpc-urls <urls> --node-url <url> --registry-address <address> --manifest relay.json
    ```
 
-7. Go through the list of the ledger before anyone deposits real funds. Then add the manifest to the table of `@aztec-labs/relay-lib`, where apps find it.
+7. Go through the list of the ledger before anyone deposits real funds. Then add the manifest to the table of `@aztec-labs/relay-lib`, where apps find it. That does not make it [the default of relayers](../yarn-project/relay-lib/README.md#the-default-deployment-of-a-rollup), which is a separate decision.
 
 Anyone can check a deployment, with its manifest or only with the address of its vault, using the release that deployed it:
 
