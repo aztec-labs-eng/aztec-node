@@ -20,7 +20,7 @@ accounts:
   b:
     # 0. Signs nothing on L1, needs no funds
     proverId: ""
-    # 1 and 2
+    # 1, 2 and 3
     proverPublishers: []
     # 20
     payee: ""

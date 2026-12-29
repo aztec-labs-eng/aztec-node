@@ -61,7 +61,7 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 - On mainnet, executions are private, and only one operator executes.
 - Only the prover node of `bundled` has a builder, which is `BUILDERNET`, only for bundles with a proof and an exit.
 - Proofs go through the L1 RPC, also after a bundle that misses.
-- B makes real proofs of parts of epochs, with two publishers or more.
+- B makes real proofs of parts of epochs, with three publishers or more: one for a proof, one that stays free, and one in case that a bundle that missed keeps another.
 - All the accounts and payees are declared, and different.
 - Settlements happen soon enough for the run to finish.
 - Nothing can start the agents again after the stop time, there is one HTTPS service, and nothing else is reachable from outside.

@@ -57,7 +57,7 @@ Nothing here is live, other than creating the secrets.
    | Payer of the ledger, on L2 | Its own key | | The ledger | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with route `none` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
    | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
-   | Prover publishers of B | B | 1, 2 | Proofs | Nothing | ETH, after step 5 |
+   | Prover publishers of B, in all the profiles | B | 1, 2, 3 | Proofs | Nothing | ETH, after step 5 |
    | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
    | Payee of B | B | 20 | Sending back what it holds | AZTEC of its executions | ETH, only at the end |
    | Prover ID of B | B | 0 | Sending back what it holds | **AZTEC of the tips for proofs**, and rewards of the rollup | ETH, only at the end |
@@ -226,7 +226,7 @@ All of these, or the publishers get no funds:
 - [ ] The volumes exist: `kubectl -n $NS get pvc` has one for each of `operator-a`, `operator-b-node` and `operator-b-broker`.
 - [ ] The dashboard of the relayers has data of both.
 
-**LIVE (network, budget): fund** the two relayer publishers of each operator and the two prover publishers of B, with ETH, up to the budget and no more. An operator that does not execute also needs it, to settle and collect. Include what the payees and the prover ID need at the end, but do not send it to them now. Write down the balances and the L1 block. With those of step 2, they are the start of the accounts at the end.
+**LIVE (network, budget): fund** the two relayer publishers of each operator and the three prover publishers of B, with ETH, up to the budget and no more. Each prover publisher has to be able to pay for a proof, or B does not count it as free. An operator that does not execute also needs it, to settle and collect. Include what the payees and the prover ID need at the end, but do not send it to them now. Write down the balances and the L1 block. With those of step 2, they are the start of the accounts at the end.
 
 **LIVE (window, budget): start the agents**, with a plan and an apply as before with `-var AGENTS=<n>`. Only the agents may change. Start with 4, and look at how long the blocks of an epoch take to prove. If they fall behind, the partial proofs miss the deadline of their tips.
 
@@ -239,7 +239,7 @@ Each request is **LIVE (network, window, budget)**, with the scope of the approv
 ```json
 {
   "a": { "accounts": ["0x..", "0x.."], "payee": "0x.." },
-  "b": { "accounts": ["0x..", "0x..", "0x..", "0x.."], "payee": "0x..", "proverId": "0x.." }
+  "b": { "accounts": ["0x..", "0x..", "0x..", "0x..", "0x.."], "payee": "0x..", "proverId": "0x.." }
 }
 ```
 
@@ -316,7 +316,9 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 
    After a miss, B sends the proof through its L1 RPC, if it still pays, with the same account and nonce. Then it executes the exit.
 
-   **If nobody needs the proof any more after a miss, such as because another prover won, B stops sending proofs.** It does not replace that one, and its account sends no other until something uses the nonce. B needs its two accounts for each proof, and a restart changes nothing. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof. To go on, send a transaction with no value from that prover publisher to itself, with that nonce, which is **LIVE (network, budget)**. Send no requests meanwhile.
+   **If nobody needs the proof any more after a miss, such as because another prover won, B loses the use of one account.** It does not replace that proof, and the account sends no other until something uses the nonce. A restart changes nothing. B needs two free accounts for each proof, and has three. So it goes on after the first such miss, and **stops sending proofs after a second one**. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof.
+
+   To free an account, send a transaction with no value from that prover publisher to itself, with that nonce, which is **LIVE (network, budget)**. Do it after the first such miss, so that the next one does not stop B. If B has stopped, send no requests until it is done.
 
 ### Stop at once if
 
@@ -351,7 +353,7 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
    1. If the prover ID has rewards in the rollup, claim them. Any account can pay for that, such as a prover publisher.
    2. From a relayer publisher of each operator, send ETH for one token transfer and one ETH transfer to its payee. From a prover publisher of B, to the prover ID.
    3. From both payees, the prover ID and the requester, send all the AZTEC.
-   4. From every account, the ETH that is left: the deployer, the requester, the six publishers, both payees and the prover ID. On mainnet, also the signer of the bundles, if it got refunds.
+   4. From every account, the ETH that is left: the deployer, the requester, the seven publishers, both payees and the prover ID. On mainnet, also the signer of the bundles, if it got refunds.
 
    The Fee Juice that is left on L2 cannot come back, so bridge little.
 9. **Stop the nodes. LIVE:** `kubectl -n $NS scale statefulset/operator-a statefulset/operator-b-node statefulset/operator-b-broker --replicas=0`. The volumes stay. To start them again, scale them to 1.

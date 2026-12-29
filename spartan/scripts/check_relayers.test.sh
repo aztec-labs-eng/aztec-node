@@ -61,7 +61,7 @@ fill_in() {
   edit "$values/operator-b-execution.yaml" '.node.node.relayer.env.RELAYER_MAX_IN_FLIGHT_WEI = "1000"'
   edit "$values/relay-testing.yaml" ".accounts.a = { \"payee\": \"$(address 10)\", \"relayerPublishers\": [\"$(address 11)\", \"$(address 12)\"] } |
     .accounts.b = { \"payee\": \"$(address 20)\", \"relayerPublishers\": [\"$(address 21)\", \"$(address 22)\"],
-      \"proverId\": \"$(address 23)\", \"proverPublishers\": [\"$(address 24)\", \"$(address 25)\"] } |
+      \"proverId\": \"$(address 23)\", \"proverPublishers\": [\"$(address 24)\", \"$(address 25)\", \"$(address 26)\"] } |
     .accounts.others.deployer = \"$(address 30)\" | .accounts.others.requester = \"$(address 31)\""
   [ "$1" = sepolia ] || edit "$values/relay-testing.yaml" ".accounts.others.bundleSigner = \"$(address 32)\""
 }
@@ -181,7 +181,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
     reject "false proofs in the $part" "operator-b-$part: PROVER_REAL_PROOFS is not true" "$b" ".$part.node.proverRealProofs = false"
   done
   reject "one publisher of the prover" "PUBLISHERS_PER_PROVER" "$b" "$b_env.PUBLISHERS_PER_PROVER = \"1\""
-  reject "one declared publisher of the prover" "the prover needs two publishers" "$testing" ".accounts.b.proverPublishers = [\"$(address 24)\"]"
+  reject "two declared publishers of the prover" "the prover needs three publishers" "$testing" ".accounts.b.proverPublishers = [\"$(address 24)\", \"$(address 25)\"]"
   reject "proofs that are not sent" "PROVER_NODE_DISABLE_PROOF_PUBLISH" "$b" "$b_env.PROVER_NODE_DISABLE_PROOF_PUBLISH = \"true\""
   reject "other target of the proofs" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS" "$b" "$b_env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS = \"$(address 98)\""
   reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
@@ -366,7 +366,7 @@ render_nodes() { check "$work/nodes" rehearsal --output "$work/rendered" > /dev/
 
 set_payees "$(account_a 20)" "$(account_b 20)"
 edit "$work/nodes/$testing" ".accounts.a.relayerPublishers = [\"$(account_a 11)\", \"$(account_a 10)\"] | .accounts.b.relayerPublishers = [\"$(account_b 11)\", \"$(account_b 10)\"] |
-  .accounts.b.proverId = \"$(account_b 0)\" | .accounts.b.proverPublishers = [\"$(account_b 1)\", \"$(account_b 2)\"]"
+  .accounts.b.proverId = \"$(account_b 0)\" | .accounts.b.proverPublishers = [\"$(account_b 1)\", \"$(account_b 2)\", \"$(account_b 3)\"]"
 render_nodes
 expect_start "A starts with the declared accounts" operator-a operator-a
 expect_start "B starts with the declared accounts" operator-b operator-b-node

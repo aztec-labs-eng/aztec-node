@@ -38,7 +38,8 @@ node:
       PROVER_AGENT_COUNT: "0"
       KEY_INDEX_START: "0"
       PUBLISHER_KEY_INDEX_START: "1"
-      PUBLISHERS_PER_PROVER: "2"
+      # A proof needs two free accounts. The third one is for when a bundle that missed keeps an account.
+      PUBLISHERS_PER_PROVER: "3"
       PROVER_NODE_DISABLE_FULL_EPOCH_PROVING: "true"
       PROVER_NODE_DISABLE_PROOF_PUBLISH: "false"
       # Proofs go through the L1 RPC. Only the bundles offer one to somebody else first.

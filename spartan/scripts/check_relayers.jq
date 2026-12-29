@@ -139,7 +139,7 @@ def check_prover:
   need($env.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI.value | is_integer; "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI must be set"),
   need(($env.PROVER_LATENCY_TIPS_ALLOWED_APPS.value // "" | split_list) | length > 0 and all(is_app) and (has_duplicates | not);
     "PROVER_LATENCY_TIPS_ALLOWED_APPS must be a list of L2 addresses, and not empty"),
-  need($accounts.b.proverPublishers | length >= 2; "the prover needs two publishers, since one stays free"),
+  need($accounts.b.proverPublishers | length >= 3; "the prover needs three publishers: one for a proof, one that stays free, and one in case that a bundle that missed keeps another"),
   need($env.PUBLISHERS_PER_PROVER.value == ($accounts.b.proverPublishers | length | tostring); "PUBLISHERS_PER_PROVER is not the number of declared publishers of the prover"),
   need($env.PROVER_NODE_DISABLE_PROOF_PUBLISH.value == "false"; "PROVER_NODE_DISABLE_PROOF_PUBLISH must be false"),
   (["PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS", "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS"][] | select($env[.]) |
