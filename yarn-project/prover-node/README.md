@@ -469,7 +469,8 @@ epoch can have an attempt of its own in the meantime, which takes the place of t
 - The transaction that replaces them, such as the next mandatory proof, starts with fees that are enough for all of
   them.
 
-One that is not longer waits until the nonce is used.
+One that is not longer waits until the nonce is used. With only two accounts, so do the discretionary proofs of the next
+epoch, since the other account is kept for the mandatory ones.
 
 ### Timing
 

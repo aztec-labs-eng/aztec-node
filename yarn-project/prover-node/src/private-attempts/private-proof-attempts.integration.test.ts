@@ -1965,11 +1965,80 @@ describe('private attempts of proofs', () => {
           expect(getNonces()).toEqual([0, 0]);
         });
 
-        it('does not offer one that is not longer', async () => {
-          await miss(2);
-          await submitDiscretionary(1, 'shorter');
+        it('does not offer one that is not longer than all of them', async () => {
+          await miss(1);
+          await submitDiscretionary(CHECKPOINTS, 'longest');
+          await waitForBundles(2);
+          await mine();
+          await submitDiscretionary(2, 'between');
           await expectNothingSent();
+          expect(builder.bundles).toHaveLength(2);
+        });
+
+        it('follows both after a crash before that one is sent, and L1 only mines one of them', async () => {
+          const { transaction } = await miss();
+          const openBundleStore = async (): Promise<IL1BundleStore> => {
+            const store = await createL1BundleStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+            const save = store.saveBundles.bind(store);
+            store.saveBundles = async (...args) => {
+              await save(...args);
+              if (planner.planned.length === 2) {
+                throw new Error('Crash');
+              }
+            };
+            return store;
+          };
+          await restartNode({ openBundleStore });
+          await submitDiscretionary(2, 'longer');
+          await retryFastUntil(() => planner.planned.length === 2, 'the exit to be asked for');
+          await waitForEndOfAttempt();
+          await restartNode();
           expect(builder.bundles).toHaveLength(1);
+          expect(node!.attempts.getPending().map(({ nonce }) => nonce)).toEqual([0, 0]);
+          expect(unique(getSenders())).toHaveLength(1);
+          await submitDiscretionary(2, 'longer');
+          await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+          await waitForNoPending();
+          await expect(getProven()).resolves.toEqual(1);
+          await expectNothingSent();
+        });
+
+        it('sends neither of them again if an L1 reorg puts the first one in the place of the longer one', async () => {
+          const { transaction } = await miss();
+          const longer = await submitDiscretionary(2, 'longer');
+          await waitForBundles(2);
+          await builder.mineHonestly(builder.bundles[1]);
+          await expect(longer.outcome).resolves.toEqual('published');
+          await waitForNoPending();
+          await chain.cheatCodes.reorgWithReplacement(1, [[transaction]]);
+          await expect(getStatus(transaction)).resolves.toEqual('success');
+          await expect(getProven()).resolves.toEqual(1);
+          await expectNothingSent();
+          expect(node!.attempts.getPending()).toEqual([]);
+          expect(builder.bundles).toHaveLength(2);
+        });
+
+        it('does not offer it if two that can still be mined have different nonces', async () => {
+          const { transaction } = await miss();
+          await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+          await waitForNoPending();
+          await submitDiscretionary(2, 'longer');
+          await waitForBundles(2);
+          await mine();
+          await waitForEndOfAttempt();
+          await chain.cheatCodes.reorgWithReplacement(2);
+          await chain.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
+          await mine();
+          await retryFastUntil(() => node!.attempts.getPending().length === 2, 'the reorg');
+          expect(getNonces()).toEqual([0, 1]);
+
+          await submitDiscretionary(CHECKPOINTS, 'longest');
+          await expectNothingSent();
+          expect(builder.bundles).toHaveLength(2);
+          // Once the first one is mined again, there is only one to replace.
+          await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+          await waitForBundles(3);
+          expect(getNonces()).toEqual([0, 1, 1]);
         });
 
         it('does not send it to the pool without an exit for it, also after a change of the fallback', async () => {
@@ -1987,8 +2056,15 @@ describe('private attempts of proofs', () => {
           await expectNothingSent();
         });
 
-        it('asks for its cost again, and uses the next nonce, if the first one lands while it is prepared', async () => {
+        it('signs nothing if the first one lands while it is prepared, and later uses the next nonce', async () => {
           const { transaction } = await miss();
+          const account = getPlannedAccount();
+          const sign: SigningCallback = Reflect.get(account, 'signer');
+          const signed: (number | undefined)[] = [];
+          Reflect.set(account, 'signer', (tx: TransactionSerializable, address: EthAddress) => {
+            signed.push(tx.nonce);
+            return sign(tx, address);
+          });
           const { promise, resolve } = promiseWithResolvers<void>();
           planner.before = () => promise;
           const longer = await submitDiscretionary(2, 'longer');
@@ -2001,6 +2077,7 @@ describe('private attempts of proofs', () => {
           await builder.mineHonestly(builder.bundles[1]);
           await expect(longer.outcome).resolves.toEqual('published');
           expect(getNonces()).toEqual([0, 1]);
+          expect(signed).toEqual([1]);
         });
 
         it.each([

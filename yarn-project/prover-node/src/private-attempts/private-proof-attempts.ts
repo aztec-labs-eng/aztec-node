@@ -488,7 +488,8 @@ export class PrivateProofAttempts {
           return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
         }
       }
-      if (signal.aborted) {
+      // If the proof that this one replaces has landed by now, the nonce is used.
+      if (signal.aborted || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
         return undefined;
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
