@@ -358,7 +358,7 @@ ${requests.map(renderRequestVector).join('')}}
 /// Requests from the TypeScript builders, whose payloads the constructors of the library have to create too.
 mod built_requests {
     use crate::{
-        payload::{MessageReference, RelayPayload},
+        payload::{EXPOSE_CONTEXT_FLAG, MessageReference, RelayPayload, REQUIRE_PROVEN_FLAG},
         request::RelayDeployment,
         terms::RelayTerms,
         test::{check_built_request, RequestVector},

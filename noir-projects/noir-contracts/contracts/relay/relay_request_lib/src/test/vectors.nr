@@ -451,7 +451,7 @@ pub mod requests {
 /// Requests from the TypeScript builders, whose payloads the constructors of the library have to create too.
 mod built_requests {
     use crate::{
-        payload::{MessageReference, RelayPayload},
+        payload::{EXPOSE_CONTEXT_FLAG, MessageReference, RelayPayload, REQUIRE_PROVEN_FLAG},
         request::RelayDeployment,
         terms::RelayTerms,
         test::{check_built_request, RequestVector},
@@ -482,6 +482,31 @@ mod built_requests {
         // noir-fmt:ignore
         let payload = RelayPayload::vanilla(EthAddress::from_field(0x0000000000000000000000000000000000005678), 0xb7535bc8, (0x0000000000000000000000000000000000000000000000000000001234567890 as Field).to_be_bytes::<32>().concat((1267650600228229401496703205376 as Field).to_be_bytes::<32>()));
         check_built_request(payload, vanilla());
+    }
+
+    fn proven_call_with_context() -> RequestVector<64, 0, 0> {
+        // noir-fmt:ignore
+        RequestVector {
+            deployment: RelayDeployment { l1_chain_id: 11155111, rollup_version: 4000000001, ledger: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000001111), vault: EthAddress::from_field(0x0000000000000000000000000000000000002222) },
+            app: AztecAddress::from_field(0x0000000000000000000000000000000000000000000000000000000000003333),
+            salt: 0x0000000000000000000000000000000000000000000000000000000000004444,
+            terms: RelayTerms { max_total_gas_limit: 464454, execution_authority_id: 0, max_args_len: 8192, max_aztec_per_gas: 1000000007, max_priority_aztec_per_gas: 1000003, relay_tip: 12345678901234567, deadline: 1900003600, latency_tip: 7654321, latency_deadline: 1900001800 },
+            payload: Option::some(RelayPayload { payload_type: 0x1, target: EthAddress::from_field(0x0000000000000000000000000000000000005678), selector: 0xb7535bc8, flags: 0xc, fixed_args: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x34, 0x56, 0x78, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00], messages: [], handler_data: [] }),
+            domain: 0x005e7c02974de30ad758c6f99b677f673291cf4e033e815cfd8a911c1260945f,
+            a: 340283387768039244725509200392385823100048966,
+            b: 3053185176580561189712223961154312923106226686754382614504267561257863,
+            reservation: 12810132912140066,
+            payload_hash: 0x00805596404fa3e7355d9ef2994d02583285a3542348af86f21066303df75d3f,
+            request_id: 0x007eab7da784d1a76c23f7e11acf8bdba140f68645b5c6003d087f4c00a21b7c,
+            leaf: 0x009dfceacd84f463934ff44878c619b64ca3b8d76773d69ab51b7ebf4cf7209c,
+        }
+    }
+
+    #[test]
+    unconstrained fn creates_proven_call_with_context() {
+        // noir-fmt:ignore
+        let payload = { let mut payload = RelayPayload::vanilla(EthAddress::from_field(0x0000000000000000000000000000000000005678), 0xb7535bc8, (0x0000000000000000000000000000000000000000000000000000001234567890 as Field).to_be_bytes::<32>().concat((1267650600228229401496703205376 as Field).to_be_bytes::<32>())); payload.flags |= REQUIRE_PROVEN_FLAG | EXPOSE_CONTEXT_FLAG; payload };
+        check_built_request(payload, proven_call_with_context());
     }
 
     fn exit() -> RequestVector<64, 1, 0> {

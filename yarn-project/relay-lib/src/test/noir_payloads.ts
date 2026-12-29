@@ -84,6 +84,7 @@ const [FIRST_MESSAGE, SECOND_MESSAGE] = CONTENTS.map(
 
 const word = WORD.toString();
 const wordBytes = `(${word} as Field).to_be_bytes::<32>()`;
+const sweepBytes = `${wordBytes}.concat((${MINIMUM} as Field).to_be_bytes::<32>())`;
 const noirCall = (abi: (typeof ABI)[number]) => `EthAddress::from_field(${TARGET}), ${toFunctionSelector(abi)}`;
 
 const sweepCall = { target: TARGET, calldata: encodeFunctionData({ abi: [SWEEP_ABI], args: [word, MINIMUM] }) };
@@ -100,7 +101,14 @@ export const NOIR_PAYLOADS: { name: string; request: BuiltRelayRequest; expressi
   {
     name: 'vanilla',
     request: buildVanillaRequest(CONTEXT, sweepCall, TERMS),
-    expression: `RelayPayload::vanilla(${noirCall(SWEEP_ABI)}, ${wordBytes}.concat((${MINIMUM} as Field).to_be_bytes::<32>()))`,
+    expression: `RelayPayload::vanilla(${noirCall(SWEEP_ABI)}, ${sweepBytes})`,
+  },
+  {
+    name: 'proven_call_with_context',
+    request: buildVanillaRequest(CONTEXT, { ...sweepCall, requireProven: true, exposeContext: true }, TERMS),
+    expression:
+      `{ let mut payload = RelayPayload::vanilla(${noirCall(SWEEP_ABI)}, ${sweepBytes}); ` +
+      `payload.flags |= REQUIRE_PROVEN_FLAG | EXPOSE_CONTEXT_FLAG; payload }`,
   },
   {
     name: 'exit',
