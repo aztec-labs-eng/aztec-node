@@ -392,13 +392,19 @@ describe('private attempts of proofs', () => {
     }
   };
 
-  /** Deploys the contracts that record proofs, which the nodes that start after it use. */
-  const deployForwarder = async (): Promise<EthAddress> => {
+  /**
+   * Deploys the contracts that record proofs, which the nodes that start after it use, and the guard for those that need
+   * their exits if a test wants it. Each contract takes an L1 block.
+   */
+  const deployForwarder = async ({ withGuard = false } = {}): Promise<EthAddress> => {
     await chain.cheatCodes.setAutomine(true, { silent: true });
     const relay = await deployRelayForTests(chain.client, { rollup: chain.rollupAddress });
     const manifest = await deployProofForwarder(chain.client, relay, TEST_RELEASE);
-    const { proofForwarder, submissionGuard } = await deploySubmissionGuard(chain.client, manifest, TEST_RELEASE);
-    planner.guarded = { guard: submissionGuard!, executor: manifest.executors[0].address };
+    const { proofForwarder } = manifest;
+    if (withGuard) {
+      const { submissionGuard } = await deploySubmissionGuard(chain.client, manifest, TEST_RELEASE);
+      planner.guarded = { guard: submissionGuard!, executor: manifest.executors[0].address };
+    }
     await chain.cheatCodes.setAutomine(false, { silent: true });
     chain.dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
     deadline = new Date(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS);
@@ -2213,7 +2219,7 @@ describe('private attempts of proofs', () => {
     beforeEach(async () => {
       approval = { needsExits: true };
       builders = [builder.getSettings({ uses: ['proof', 'joint', 'guarded'] })];
-      await deployForwarder();
+      await deployForwarder({ withGuard: true });
       await chain.cheatCodes.etch(planner.guarded!.executor, SINGLE_REQUEST_EXECUTOR);
       keys.push(generatePrivateKey());
       await fund();

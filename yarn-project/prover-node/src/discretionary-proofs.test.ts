@@ -499,6 +499,7 @@ describe('Discretionary proofs', () => {
       const attempts = mock<PrivateAttemptsLike>();
       let isPublished = false;
       attempts.getPending.mockReturnValue([]);
+      attempts.getStrandedAccounts.mockReturnValue([]);
       attempts.getNextStep.mockResolvedValue('offer');
       attempts.wasPublished.mockImplementation(({ toCheckpoint }) => isPublished && toCheckpoint === 2);
       attempts.offer.mockImplementation(async ({ submission }) => {
