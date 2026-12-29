@@ -165,6 +165,14 @@ export class WorkQueue {
     return item !== undefined && nextTimestamp <= item.endsAt && item.wait?.until !== 'new-inclusion';
   }
 
+  /**
+   * Returns whether a request missed all the blocks of a transaction that a private endpoint accepted. It is tried again
+   * without any delay, so it gives way to the calls to the vault that cannot wait, as those that were never tried do.
+   */
+  public hasMissed(id: string): boolean {
+    return (this.items.get(id)?.misses ?? 0) > 0;
+  }
+
   /** Returns whether nothing that is known now keeps a request from being tried, on L2 or on an L1 block. */
   public canTry(id: string, view: L2View & L1View): boolean {
     const item = this.items.get(id);

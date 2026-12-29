@@ -586,7 +586,7 @@ A restart tries again as soon as the last block passes, whatever the endpoint sa
 
 **More blocks need fewer simulations, signatures and requests, but they have a cost:**
 
-- **Each account is busy for longer**, up to the last block. Nothing takes a signed transaction back, so this is so even if someone else executes the request in the first block. The transaction of the relayer can also still be mined after that. It then reverts, and costs gas if the endpoint includes transactions that revert. With many requests at once, add accounts or use fewer blocks.
+- **Each account is busy for longer**, up to the last block. Nothing takes a signed transaction back, so this is so even if someone else executes the request in the first block. The transaction of the relayer can also still be mined after that. It then reverts, and costs gas if the endpoint includes transactions that revert. With many requests at once, add accounts or use fewer blocks. With one account and 25 blocks, the relayer can warn that no account has been free for 5 minutes although nothing is wrong, since that is how long those blocks take.
 - **Prices, L2 and the target have more time to change** after the only simulation. The relayer does not simulate again until the last block passes.
 - **Each transaction takes more of `RELAYER_MAX_IN_FLIGHT_WEI`** until it is mined, since it counts at its highest price.
 
@@ -835,11 +835,11 @@ The executions and the calls to the vault use the same accounts. With one that i
 
 | | Work | When it gets the account |
 |---|---|---|
-| 1 | An execution that missed its block | If it is the one that it used and the execution can go in the next L1 block. It can only be tried again with the same account and nonce |
+| 1 | An execution that missed its block | If it is the one that it used and the execution can go in the next L1 block. It can only be tried again with the same account and nonce. What is overdue can go before it, as below |
 | 2 | New executions | Whenever they are due |
 | 3 | Settlements and collections | When no execution can use the account |
 
-**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their last block, so each of these can take that much longer.
+**What is older than `RELAYER_SETTLEMENT_MAX_AGE_S` does not wait forever.** Once a settlement or a collection is that old and has to wait for an account, it waits for 10 more executions, or for 25 L1 blocks if there are fewer. After that it goes before the new ones, once. It also goes before an execution that would be tried again at once because a private endpoint accepted its transaction and [none of its blocks had it](#several-blocks-for-each-transaction). After that call, the next turn is for the executions again. If it cannot be sent then for another reason, such as an error of the L1 RPC, it waits as long again. Those that were already sent keep their account until their last block, so each of these can take that much longer.
 
 With two accounts or more, settlements and collections never take the last one that is free, unless the relayer does not execute requests or it is their turn as above. An execution prefers an account without a settlement in the mempool, and otherwise pays more than it. Have at least two accounts: with a single one, a settlement that missed its block can still be mined instead of the execution that uses its nonce. The execution is then tried again.
 

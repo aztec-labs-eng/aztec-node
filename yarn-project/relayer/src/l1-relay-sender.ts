@@ -34,7 +34,7 @@ import {
   computeRelayFees,
   getReplaceableAttempts,
 } from './relay-fees.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender, SendOutcome } from './relay-sender.js';
+import type { RelaySendResult, RelaySendSlot, RelaySender, ReserveOptions, SendOutcome } from './relay-sender.js';
 import type { Delivery, RelayTransport } from './relay-transport.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayRequestInclusion } from './request.js';
@@ -172,6 +172,12 @@ export class L1RelaySender implements RelaySender {
     return free.some(account => this.deps.claims.canExecuteWith(account, free));
   }
 
+  public canUseAccount(account: EthAddress): boolean {
+    // When a lease asks for it, the account may not be free any more.
+    const others = this.getFreeAccounts().filter(other => !other.equals(account));
+    return this.deps.claims.canExecuteWith(account, [...others, account]);
+  }
+
   public checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>> {
     return toRelayResult(async () => {
       const { fees, settlement } = await this.getCosts(payment.state, account);
@@ -181,10 +187,9 @@ export class L1RelaySender implements RelaySender {
 
   public async tryReserve(
     call: AssembledRelayCall,
-    account?: EthAddress,
-    endsAt?: bigint,
+    opts: ReserveOptions = {},
   ): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }> {
-    const result = await toRelayResult(() => this.reserve(call, account, endsAt));
+    const result = await toRelayResult(() => this.reserve(call, opts));
     if (result.status === 'rejected') {
       return result;
     }
@@ -278,8 +283,7 @@ export class L1RelaySender implements RelaySender {
 
   private async reserve(
     call: AssembledRelayCall,
-    account?: EthAddress,
-    endsAt?: bigint,
+    { account, endsAt, givesWay }: ReserveOptions,
   ): Promise<RelaySendSlot | undefined> {
     if (this.isSigning(call.request.id)) {
       return undefined;
@@ -289,7 +293,7 @@ export class L1RelaySender implements RelaySender {
     const getWindow = (sender: EthAddress, blocks: number) => this.getWindow(market, call.state, sender, blocks);
     // From the longest window to the next block alone.
     const options = times(maxBlocks, i => (sender: EthAddress) => getWindow(sender, maxBlocks - i).fees);
-    const lease = await this.tryLease(call, options, account);
+    const lease = await this.tryLease(call, options, account, givesWay);
     if (!lease) {
       return undefined;
     }
@@ -408,14 +412,15 @@ export class L1RelaySender implements RelaySender {
    * Leases an account. If possible, one whose nonce has nothing in the mempool that could be mined instead of the
    * execution. But if only the limit of what is in flight allows it, one that replaces something that already counts.
    * @param options - Each returns what an account has to pay per gas, or throws if it cannot. The first ones are better.
-   * @param account - The only one to use, which no other work can take.
+   * @param account - The only one to use, which no other work can take unless the call gives way.
    */
   private async tryLease(
     call: RelayCall,
     options: ((sender: EthAddress) => L1Fees)[],
     account?: EthAddress,
+    givesWay = false,
   ): Promise<RelayPublisherLease | undefined> {
-    const { pool, claims, spendLimit } = this.deps;
+    const { pool, spendLimit } = this.deps;
     await spendLimit.refresh(call.state);
     const tryAcquire = (filter: (address: EthAddress) => boolean) =>
       pool.tryAcquireLease({
@@ -424,11 +429,9 @@ export class L1RelaySender implements RelaySender {
         filter,
       });
     if (account) {
-      return tryAcquire(address => address.equals(account));
+      return tryAcquire(address => address.equals(account) && (!givesWay || this.canUseAccount(address)));
     }
-    // The one to lease may not be free any more by the time that this is asked.
-    const isUnclaimed = (address: EthAddress) =>
-      claims.canExecuteWith(address, [...pool.getFreeAccounts().filter(other => !other.equals(address)), address]);
+    const isUnclaimed = (address: EthAddress) => this.canUseAccount(address);
     const isClean = (address: EthAddress) => this.getReplaced(address, call.state.block.number).length === 0;
     const hasRoom = (address: EthAddress, getFees: (sender: EthAddress) => L1Fees) => {
       try {

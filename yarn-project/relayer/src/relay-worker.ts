@@ -193,7 +193,8 @@ export class RelayWorker implements RelayerComponent {
    * Returns the accounts whose next nonce has a transaction for a request that missed its block. The request can only be
    * tried again with that account and nonce, so using them for anything else would delay it until that is final.
    * @param opts.onlyForNextBlock - Leaves out the accounts of requests that cannot be executed in the next L1 block, as
-   *   far as it is known. They would keep the account for as long as their authors want.
+   *   far as it is known. They would keep the account for as long as their authors want. Also those of requests that are
+   *   tried again at once after each miss, which would never leave it.
    */
   public getHeldAccounts(
     state: Pick<CanonicalL1State, 'block' | 'nextBlock'>,
@@ -205,7 +206,7 @@ export class RelayWorker implements RelayerComponent {
         account &&
         // The queue does not know yet what changed.
         (!this.isLoaded || this.changed.has(id) || this.queue.canRetry(id, state.nextBlock.timestamp)) &&
-        (!onlyForNextBlock || this.canTryForNextBlock(id, state))
+        (!onlyForNextBlock || (!this.queue.hasMissed(id) && this.canTryForNextBlock(id, state)))
           ? account
           : undefined,
       ),
@@ -431,7 +432,9 @@ export class RelayWorker implements RelayerComponent {
     }
 
     const canStartNew = sender.canUseAnyAccount();
-    const ready = this.getTriable(this.l2, accounts, canStartNew);
+    const ready = this.getTriable(this.l2, accounts, account =>
+      account ? sender.canUseAccount(account) : canStartNew,
+    );
     if (ready.length === 0) {
       return;
     }
@@ -461,19 +464,21 @@ export class RelayWorker implements RelayerComponent {
 
   /**
    * Returns the requests that L2 does not hold back and that one of some accounts can execute.
-   * @param canStartNew - Whether to include those that no account tried yet.
+   * @param canUse - Whether those that give way can use an account, or any of them for those that no account tried yet.
    */
   private getTriable(
     l2: Pick<L2View, 'provenBlock' | 'lastBlock'>,
     accounts: EthAddress[],
-    canStartNew = true,
+    canUse: (account?: EthAddress) => boolean = () => true,
   ): WorkItem[] {
     const { reservations } = this.deps;
     const histories = reservations.getHistories();
     return this.queue.getReady({ nowMs: this.dateProvider.now(), ...l2 }).filter(item => {
-      const { id } = item;
+      const { id, misses } = item;
       const { isPending = false, account } = histories.get(id.toString()) ?? {};
-      const hasAccount = account ? accounts.some(free => free.equals(account)) : canStartNew;
+      const hasAccount = account
+        ? accounts.some(free => free.equals(account)) && (misses === 0 || canUse(account))
+        : canUse();
       return !isPending && hasAccount && !reservations.isReserved(id) && this.hasRoomFor(item, histories);
     });
   }
@@ -576,10 +581,11 @@ export class RelayWorker implements RelayerComponent {
     if (!(await this.checkBeforeAssembly(item, candidate, request.attempted, history, state))) {
       return undefined;
     }
-    const assembled = needsLookup
-      ? await this.assembleWithLookup(item, candidate, state)
-      : await assembler.assemble(candidate, state);
-    return assembled && this.reserveSlot(item, assembled, state, history, { hasArgs: needsLookup });
+    if (!needsLookup) {
+      return this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
+    }
+    const result = await this.assembleWithLookup(item, candidate, state);
+    return result && this.reserveSlot(item, result.assembled, state, history, result.argsEndAtMs);
   }
 
   /** Does the same for a request whose transaction is in the mempool. */
@@ -635,14 +641,14 @@ export class RelayWorker implements RelayerComponent {
 
   /**
    * Reserves an account for the call of a request.
-   * @param opts.hasArgs - Whether it has arguments that the relayer looked up, which get old.
+   * @param argsEndAtMs - When the arguments that the relayer looked up get too old, if it has any.
    */
   private async reserveSlot(
     item: WorkItem,
     assembled: RelayResult<AssembledRelayCall>,
     state: CanonicalL1State,
     history: ExecutionHistory | undefined,
-    { hasArgs = false } = {},
+    argsEndAtMs?: number,
   ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
     const { queue } = this;
     if (assembled.status === 'rejected') {
@@ -654,10 +660,12 @@ export class RelayWorker implements RelayerComponent {
     }
 
     const call = assembled.value;
-    const { sender, lookups } = this.deps;
-    const argsExpiry = hasArgs ? lookups.getArgsExpiry(item.id) : undefined;
-    const argsEnd = argsExpiry === undefined ? item.endsAt : BigInt(Math.floor(argsExpiry / 1000));
-    const reserved = await sender.tryReserve(call, history?.account, minBigint(item.endsAt, argsEnd));
+    const argsEnd = argsEndAtMs === undefined ? item.endsAt : BigInt(Math.floor(argsEndAtMs / 1000));
+    const reserved = await this.deps.sender.tryReserve(call, {
+      account: history?.account,
+      endsAt: minBigint(item.endsAt, argsEnd),
+      givesWay: item.misses > 0,
+    });
     if (reserved.status === 'busy') {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
@@ -676,11 +684,11 @@ export class RelayWorker implements RelayerComponent {
     item: WorkItem,
     candidate: RelayCandidate,
     state: CanonicalL1State,
-  ): Promise<RelayResult<AssembledRelayCall> | undefined> {
+  ): Promise<{ assembled: RelayResult<AssembledRelayCall>; argsEndAtMs?: number } | undefined> {
     const { assembler, lookups } = this.deps;
     const prepared = await assembler.prepareLookup(candidate, state);
     if (prepared.status === 'rejected') {
-      return prepared;
+      return { assembled: prepared };
     }
     const { inputs, assemble } = prepared.value;
     const status = lookups.getEarlyStatus(item.id, inputs);
@@ -691,10 +699,15 @@ export class RelayWorker implements RelayerComponent {
     }
     item.waitedForProof = false;
     if (args.status === 'rejected') {
-      return args;
+      return { assembled: args };
     }
     if (args.value) {
-      return assemble(args.value);
+      const { endsAtMs } = args.value;
+      const assembled = await assemble(args.value.args);
+      // The reads of L1 can take a while. If they got too old, they are looked up again.
+      if (assembled.status === 'rejected' || this.dateProvider.now() < endsAtMs) {
+        return { assembled, argsEndAtMs: endsAtMs };
+      }
     }
     if (!lookups.canRun(item.id, inputs)) {
       this.queue.waitUntil(item, this.dateProvider.now() + LOOKUP_WAIT_MS);

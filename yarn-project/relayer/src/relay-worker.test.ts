@@ -930,6 +930,7 @@ describe('RelayWorker', () => {
     it('does not keep the account from what cannot wait if the request cannot be in the next block', async () => {
       const payload = makePayload();
       sender.behavior = 'misses';
+      sender.outcome = 'public';
       await addRequest({}, payload);
       await mineAndPoll();
       l1.mine();
@@ -946,6 +947,15 @@ describe('RelayWorker', () => {
       l1.mine();
       l1.mine();
       await expect(getHeld({ onlyForNextBlock: true })).resolves.toHaveLength(1);
+    });
+
+    it('does not keep the account from what cannot wait if a private endpoint accepted the transaction', async () => {
+      sender.behavior = 'misses';
+      await addRequest();
+      await mineAndPoll();
+      await mineAndPoll();
+      await expect(getHeld()).resolves.toHaveLength(1);
+      await expect(getHeld({ onlyForNextBlock: true })).resolves.toEqual([]);
     });
 
     it('does not keep the account of a request once it is too late to execute it', async () => {
@@ -1341,6 +1351,23 @@ describe('RelayWorker', () => {
       expect(worker.getHealth()).toEqual({ isWorking: true });
     });
 
+    it('asks again if the arguments get too old while it prepares the call', async () => {
+      let isSlow = true;
+      argsHandler.isValidOn = () => {
+        dateProvider.advanceTime(isSlow ? 60 : 0);
+        isSlow = false;
+        return Promise.resolve(true);
+      };
+      const request = await addLookup();
+      await mine();
+      await finishLookups();
+      expect(isSlow).toBe(false);
+      expect(getSends(request)).toEqual([]);
+      expect(argsHandler.lookups).toHaveLength(2);
+      await finishLookups();
+      expect(getSends(request)).toHaveLength(1);
+    });
+
     it('waits at least as long as the server asks for', async () => {
       failLookups('after-error', 600_000);
       const request = await addLookup();
@@ -1483,10 +1510,11 @@ class FakeArgsHandler implements ArgsHandler {
   public limits?: ArgsHandlerLimits;
   public readonly lookups: ArgsLookup[] = [];
   public respond: () => Promise<Buffer> = () => Promise.resolve(Buffer.alloc(0));
+  public isValidOn?: FoundArgs['isValidOn'];
 
   public async lookUp(lookup: ArgsLookup): Promise<FoundArgs> {
     this.lookups.push(lookup);
-    return { args: await this.respond() };
+    return { args: await this.respond(), isValidOn: this.isValidOn };
   }
 }
 

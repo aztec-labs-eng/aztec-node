@@ -12,8 +12,9 @@ export type AccountClaim = {
 };
 
 /**
- * Lets the calls to the vault that cannot wait have the next free account before new executions. An execution that missed
- * its block does not look at this, since it can only be tried again with its account and its nonce.
+ * Lets the calls to the vault that cannot wait have the next free account before new executions, and before those that are
+ * tried again at once each time that a private endpoint accepts their transaction and no block has it. Others that missed
+ * their block do not look at this, since they can only be tried again with their account and their nonce.
  */
 export class AccountClaims {
   private readonly claims = new Map<VaultTask, AccountClaim>();
@@ -37,7 +38,7 @@ export class AccountClaims {
   }
 
   /**
-   * Whether a new execution can use an account, without leaving a task that claims one with none.
+   * Whether an execution that gives way can use an account, without leaving a task that claims one with none.
    * @param free - The accounts that can sign now.
    */
   public canExecuteWith(account: EthAddress, free: EthAddress[]): boolean {

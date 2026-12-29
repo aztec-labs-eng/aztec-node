@@ -57,6 +57,19 @@ export interface RelaySendSlot extends Disposable {
   send(call: PreparedRelayCall, signal: AbortSignal): Promise<RelaySendResult>;
 }
 
+/** How to reserve an account for a call. */
+export type ReserveOptions = {
+  /** The only account to use, because an earlier transaction for the same request can still be mined. */
+  account?: EthAddress;
+  /**
+   * Time after which nothing should be executed any more, in seconds. The transaction can be in the next L1 block in any
+   * case, but not in later ones that are expected after this time.
+   */
+  endsAt?: bigint;
+  /** Whether that account can only be used if {@link RelaySender.canUseAccount} says so. */
+  givesWay?: boolean;
+};
+
 /** Sends the calls that the worker prepares, and follows their transactions until their outcome is final. */
 export interface RelaySender {
   /** Returns the accounts that can sign a transaction now. It is called often, so it must not read L1. */
@@ -68,6 +81,9 @@ export interface RelaySender {
    */
   canUseAnyAccount(): boolean;
 
+  /** The same for one of the free accounts, and a request that gives way to what cannot wait. */
+  canUseAccount(account: EthAddress): boolean;
+
   /**
    * Rejects a payment that is not worth it whatever the call does. This does not count as work of the worker, so what it
    * reads from L1 has to be the same for all the requests of a block.
@@ -78,13 +94,6 @@ export interface RelaySender {
   /**
    * Reserves an account for a call that was not simulated yet, without waiting for one. Rejects calls that are not worth
    * a simulation from that account. Returns `busy` if no account can send it now.
-   * @param account - The only account to use, because an earlier transaction for the same request can still be mined.
-   * @param endsAt - Time after which nothing should be executed any more, in seconds. The transaction can be in the next L1
-   *   block in any case, but not in later ones that are expected after this time.
    */
-  tryReserve(
-    call: AssembledRelayCall,
-    account?: EthAddress,
-    endsAt?: bigint,
-  ): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }>;
+  tryReserve(call: AssembledRelayCall, opts?: ReserveOptions): Promise<RelayResult<RelaySendSlot> | { status: 'busy' }>;
 }

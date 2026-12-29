@@ -201,7 +201,7 @@ describe('EarlyLookups', () => {
       throw new Error(prepared.rejection.message);
     }
     const args = await lookups.getArgs(candidate.request.id, prepared.value.inputs, state);
-    return args.status === 'ok' ? args.value : undefined;
+    return args.status === 'ok' ? args.value?.args : undefined;
   };
 
   it('has the arguments of a request when its proof lands, and the worker cannot use them before', async () => {

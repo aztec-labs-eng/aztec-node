@@ -28,6 +28,7 @@ import {
   RelayResolverMockBytecode,
   RelayTargetMockAbi,
   RelayTargetMockBytecode,
+  RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
@@ -56,6 +57,7 @@ import {
   bytesToBigInt,
   bytesToHex,
   decodeAbiParameters,
+  encodeFunctionData,
   keccak256,
   numberToHex,
   parseAbiParameters,
@@ -64,7 +66,7 @@ import {
   parseTransaction,
   recoverTransactionAddress,
 } from 'viem';
-import { mnemonicToAccount } from 'viem/accounts';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
 import { AccountClaims } from './account-claims.js';
@@ -84,7 +86,7 @@ import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { OxideHandler } from './oxide-handler.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError } from './rejection.js';
-import { type RelayTransport, createRelayTransport } from './relay-transport.js';
+import { MempoolTransport, type RelayTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
 import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
@@ -97,6 +99,7 @@ import { TestL2Chain } from './test/l2_chain.js';
 import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
+import { VaultSender } from './vault-sender.js';
 import { SETTLEMENT_TASK, getExecutionWorkKey } from './work-keys.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
@@ -136,6 +139,8 @@ type Stack = {
   pool: RelayPublisherPool;
   follower: ExecutionFollower;
   worker: RelayWorker;
+  /** Sends to the vault with the same accounts, but not through the RPC that is recorded. */
+  vaultSender: VaultSender;
   stop: () => Promise<void>;
 };
 
@@ -167,6 +172,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     let bundles: { tx: Hex; maxBlockNumber: bigint }[];
     /** How many of the next blocks are of other builders. */
     let otherBlocks: number;
+    /** Base fee of all the blocks, if they have the same. */
+    let fixedBaseFee: bigint | undefined;
     let publicBehavior: Behavior;
     let publicAnswer: PromiseWithResolvers<void>;
     let publicReceived: PromiseWithResolvers<void>;
@@ -198,6 +205,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     };
     /** All that was signed, even if it was not sent. */
     let recorded: Map<Hex, L1Attempt>;
+    /** The same as it was first saved, once for each time that it was signed, since that can give the same transaction. */
+    let signed: L1Attempt[];
     /** Holds the answers of the signer. */
     let signerGate: Promise<void> | undefined;
     /** Number of transactions that the signer was asked for. */
@@ -232,6 +241,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       dateProvider.setTime(Number((await l1.publicClient.getBlock()).timestamp) * 1000);
       bundles = [];
       otherBlocks = 0;
+      fixedBaseFee = undefined;
       endpoint = await FakePrivateEndpoint.start(tx => {
         const { maxBlockNumber } = endpoint.requests.at(-1)!.params[0];
         bundles.push({ tx, maxBlockNumber: BigInt(maxBlockNumber) });
@@ -250,6 +260,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       metrics = new InMemoryMetrics();
       options = { accounts: 2, minProfitWei: 0n, maxBlocks: 1 };
       recorded = new Map();
+      signed = [];
       onSimulated = undefined;
       extraGas = 0n;
       onSave = undefined;
@@ -346,9 +357,23 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         client,
       );
       const blockSource = { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) };
+      const claims = new AccountClaims();
+      const vaultSender = new VaultSender({
+        pool,
+        claims,
+        accounts: keys.slice(0, options.accounts).map(key => EthAddress.fromString(privateKeyToAccount(key).address)),
+        transport: new MempoolTransport(l1.publicClient),
+        vault: contracts.vault,
+        executions: {
+          isWaitingForAccount: state => worker.isWaitingForAccount(state),
+          getHeldAccounts: (state, options) => worker.getHeldAccounts(state, options),
+        },
+        log,
+      });
+      vaultSender.start(deployment);
       const sender = new L1RelaySender({
         pool,
-        claims: new AccountClaims(),
+        claims,
         tracker,
         allowedApps: AllowedApps.ALL,
         checkpoints: blockSource,
@@ -416,7 +441,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await pool.stop();
         await database.close();
       };
-      return { database, store, pool, follower, worker, stop };
+      return { database, store, pool, follower, worker, vaultSender, stop };
     };
 
     const restart = async () => {
@@ -441,6 +466,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       saveAttempts: async attempts => {
         const save = async () => {
           await store.saveAttempts(attempts);
+          signed.push(...attempts.filter(({ hash, generation }) => recorded.get(hash)?.generation !== generation));
           attempts.forEach(attempt => recorded.set(attempt.hash, attempt));
         };
         await (onSave ? onSave(attempts, save) : save());
@@ -513,6 +539,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           await l1.publicClient.sendRawTransaction({ serializedTransaction: tx }).catch(() => {});
         }
         otherBlocks = Math.max(0, otherBlocks - 1);
+      }
+      if (fixedBaseFee !== undefined) {
+        await l1.cheatCodes.setNextBlockBaseFeePerGas(fixedBaseFee);
       }
       await l1.cheatCodes.evmMine();
       if (route === 'private') {
@@ -593,8 +622,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         expect(rpc.methods.filter(method => /send|bundle/i.test(method))).toEqual([]);
         for (const { method, params } of endpoint.requests) {
           expect(method).toEqual('eth_sendPrivateTransaction');
-          const { target } = recorded.get(keccak256(params[0].tx))!;
-          expect(BigInt(params[0].maxBlockNumber)).toEqual(target.blockNumber);
+          const targets = getTargets(keccak256(params[0].tx));
+          expect(targets).toContain(BigInt(params[0].maxBlockNumber));
         }
       } else {
         expect(endpoint.requests).toEqual([]);
@@ -618,10 +647,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           `"maxfeepergas":"0x${maxFeePerGas!.toString(16)}"`,
           `"maxpriorityfeepergas":"0x${maxPriorityFeePerGas!.toString(16)}"`,
         ];
-        const suffixes = times(options.maxBlocks, i => {
-          const parent = attempt.target.blockNumber - 1n - BigInt(i);
-          return `"0x${parent.toString(16)}"]`;
-        });
+        const suffixes = getTargets(hash).flatMap(target =>
+          times(options.maxBlocks, i => `"0x${(target - 1n - BigInt(i)).toString(16)}"]`),
+        );
         expect(
           simulations.some(s => suffixes.some(suffix => s.endsWith(suffix)) && parts.every(part => s.includes(part))),
         ).toBe(true);
@@ -635,23 +663,25 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       expect([...nonces.values()].filter(({ size }) => size > 1)).toEqual([]);
     });
 
+    /** Returns the last block of each time that a transaction was signed. */
+    const getTargets = (hash: Hex) =>
+      signed.filter(attempt => attempt.hash === hash).map(({ target }) => target.blockNumber);
+
     const getHead = () => l1.publicClient.getBlockNumber({ cacheTime: 0 });
 
-    /** Acts on this L1 block and on some more, and returns the last block of each transaction sent, counted from this one. */
+    /** Acts on this L1 block and on some more, and returns the last block in each request sent, counted from this one. */
     const getTargetsOf = async (blocks: number): Promise<number[]> => {
       const start = await getHead();
-      const count = getSent().length;
+      const count = endpoint.requests.length;
       await act();
       await mine(blocks);
-      const sent = getSent().slice(count);
-      return sent.map(tx => Number(recorded.get(keccak256(tx))!.target.blockNumber - start));
+      return endpoint.requests.slice(count).map(({ params }) => Number(BigInt(params[0].maxBlockNumber) - start));
     };
 
     /** Checks that at most one of the transactions could have been mined, whatever anyone did with them. */
     const expectSameNonce = (count: number) => {
-      const attempts = [...recorded.values()];
-      expect(attempts).toHaveLength(count);
-      expect(new Set(attempts.map(({ sender, nonce }) => `${sender}:${nonce}`)).size).toEqual(1);
+      expect(signed).toHaveLength(count);
+      expect(new Set(signed.map(({ sender, nonce }) => `${sender}:${nonce}`)).size).toEqual(1);
     };
 
     it('executes a request once and reports what it cost and earned', async () => {
@@ -1647,6 +1677,67 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           expectSameNonce(getSent().length);
         });
 
+        it('offers the same transaction for each window if the fees do not change', async () => {
+          fixedBaseFee = parseGwei('1');
+          await mineOnly();
+          setBehavior('drops');
+          const request = await addRequest();
+          await expect(getTargetsOf(9)).resolves.toEqual([3, 6, 9, 12]);
+          expect(new Set(getSent()).size).toEqual(1);
+          setBehavior('includes');
+          await expectFinished(request);
+          expectSameNonce(5);
+        });
+
+        it.each([1, 3])(
+          'lets an overdue call to the vault have the only account after a window of %d, and then goes on',
+          async maxBlocks => {
+            options.maxBlocks = maxBlocks;
+            await restart();
+            setBehavior('drops');
+            await addRequest();
+            await act();
+            /** Tries to call the vault as the worker that settles does, after the executions had their chance. */
+            const callVault = async (): Promise<boolean> => {
+              const { vaultSender } = stack;
+              const state = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
+              const maxGasPrice = parseGwei('1000');
+              const slot = await vaultSender.openSlot(SETTLEMENT_TASK, state, {
+                maxGasPrice,
+                maxBaseFee: maxGasPrice,
+                priority: 'overdue',
+              });
+              vaultSender.endPass();
+              if (typeof slot === 'string') {
+                return false;
+              }
+              using _ = slot;
+              const call = await vaultSender.simulate(
+                slot,
+                encodeFunctionData({ abi: RelayVaultAbi, functionName: 'AZTEC' }),
+              );
+              return vaultSender.send(slot, call!, new AbortController().signal);
+            };
+            let blocks = 0;
+            while (!(await callVault()) && blocks < 40) {
+              await mine();
+              blocks++;
+            }
+            // It waits for 10 executions or for 25 blocks, and for the end of the window.
+            expect(blocks).toBeLessThanOrEqual(25 + maxBlocks);
+            const calls = endpoint.requests.length;
+            expect(calls).toBeGreaterThanOrEqual(Math.floor(blocks / maxBlocks));
+
+            setBehavior('includes');
+            const next = await addRequest();
+            await mine();
+            expect(endpoint.requests).toHaveLength(calls + 1);
+            await expect(callVault()).resolves.toBe(false);
+            await mine();
+            await expect(getExecutions(next)).resolves.toHaveLength(1);
+          },
+        );
+
         it.each<Behavior>(['refuses', 'fails'])(
           'keeps the account for the whole window if the endpoint %s, and then waits longer each time',
           async behavior => {
@@ -1663,9 +1754,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
             expect(getSent()).toHaveLength(2);
             const { number } = await l1.publicClient.getBlock();
             await mine(10);
-            const blocks = [...recorded.values()]
-              .map(({ target }) => Number(target.blockNumber - number))
-              .sort((a, b) => a - b);
+            const blocks = signed.map(({ target }) => Number(target.blockNumber - number));
             expect(blocks).toEqual([0, 3, 6, 10]);
             setBehavior('includes');
             await expectFinished(request);
@@ -1912,7 +2001,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           await mine(5);
           await actUntilSent(3);
           // They hold for a minute, which is five blocks.
-          const targets = [...recorded.values()].map(({ target }) => Number(target.blockNumber - start));
+          const targets = signed.map(({ target }) => Number(target.blockNumber - start));
           expect(targets).toEqual([3, 5, 8]);
         });
 
@@ -1942,7 +2031,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
               const start = await getHead();
               await mine();
               expect(getSent()).toHaveLength(1);
-              expect([...recorded.values()].at(-1)!.target.blockNumber).toBeLessThanOrEqual(start + 4n);
+              expect(signed.at(-1)!.target.blockNumber).toBeLessThanOrEqual(start + 4n);
               await mine();
               await expect(getExecutions(request)).resolves.toHaveLength(1);
               await expectFinished(request);

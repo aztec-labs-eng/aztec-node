@@ -28,6 +28,9 @@ const MAX_RESULTS = 128;
 /** How many of those results can be of early lookups, if there are any. */
 const MAX_EARLY_RESULTS = 32;
 
+/** Arguments that can be used until some time, when they get too old. */
+export type CurrentArgs = { args: Buffer; endsAtMs: number };
+
 type RunningLookup = { controller: AbortController; limits: ArgsHandlerLimits };
 
 type RunningEarlyLookup = RunningLookup & {
@@ -125,7 +128,7 @@ export class ArgsLookups {
    * Returns the arguments of a request if they were asked for with the same inputs not long ago, and they can still be
    * used on an L1 state. Never throws.
    */
-  public getArgs(id: Fr, inputs: LookupInputs, state: CanonicalL1State): Promise<RelayResult<Buffer | undefined>> {
+  public getArgs(id: Fr, inputs: LookupInputs, state: CanonicalL1State): Promise<RelayResult<CurrentArgs | undefined>> {
     return toRelayResult(async () => {
       const key = id.toString();
       const inputsHash = hashInputs(inputs);
@@ -139,14 +142,10 @@ export class ArgsLookups {
       if (outcome?.inputsHash !== inputsHash) {
         return undefined;
       }
-      const { args, isValidOn } = outcome.found;
-      return !isValidOn || (await isValidOn(state)) ? args : undefined;
+      const { found, endsAt } = outcome;
+      const { args, isValidOn } = found;
+      return !isValidOn || (await isValidOn(state)) ? { args, endsAtMs: endsAt } : undefined;
     });
-  }
-
-  /** Returns when the arguments that {@link getArgs} returned for a request get too old, or undefined if it has none. */
-  public getArgsExpiry(id: Fr): number | undefined {
-    return this.getCurrent(this.outcomes, id)?.endsAt;
   }
 
   /** Returns whether there are arguments for a request, whatever the inputs that they were found with. */

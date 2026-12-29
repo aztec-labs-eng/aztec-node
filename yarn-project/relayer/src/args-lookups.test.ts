@@ -86,7 +86,7 @@ describe('ArgsLookups', () => {
 
   const getArgs = async (id: Fr, inputs: LookupInputs) => {
     const result = await lookups.getArgs(id, inputs, state);
-    return result.status === 'ok' ? result.value : result.rejection;
+    return result.status === 'ok' ? result.value?.args : result.rejection;
   };
 
   it('only returns arguments for the inputs that they were asked with', async () => {

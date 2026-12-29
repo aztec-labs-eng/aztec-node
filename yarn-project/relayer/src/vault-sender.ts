@@ -91,9 +91,9 @@ export type VaultSenderDeps = {
  * gains anything by copying them.
  *
  * Their priority says if they wait for the executions. They leave alone an account that an execution has to use again,
- * unless they go before new executions and that one cannot be in the next L1 block. Each transaction is only for the next
- * L1 block. If it is not mined there, the account is free again and the caller starts over, with another simulation and
- * higher fees.
+ * unless they go before new executions and that one cannot be in the next L1 block, or is one that gives way too. Each
+ * transaction is only for the next L1 block. If it is not mined there, the account is free again and the caller starts
+ * over, with another simulation and higher fees.
  */
 export class VaultSender {
   private readonly dispatcher: TransactionDispatcher;

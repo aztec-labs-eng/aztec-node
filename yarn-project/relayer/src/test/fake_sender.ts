@@ -8,7 +8,7 @@ import type { AssembledRelayCall } from '../call-assembler.js';
 import type { RelayPayment } from '../call-price.js';
 import type { PreparedRelayCall } from '../prepared-call.js';
 import type { RelayRejection } from '../rejection.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender, SendOutcome } from '../relay-sender.js';
+import type { RelaySendResult, RelaySendSlot, RelaySender, ReserveOptions, SendOutcome } from '../relay-sender.js';
 import { getExecutionWorkKey } from '../request-reservations.js';
 import type { RelayRequestStore } from '../request-store.js';
 import type { FakeL1 } from './fake_l1.js';
@@ -86,6 +86,10 @@ export class FakeSender implements RelaySender {
     return this.getFreeAccounts().length > 0;
   }
 
+  public canUseAccount(): boolean {
+    return true;
+  }
+
   public checkPayment({ netRelayTip }: RelayPayment): ReturnType<RelaySender['checkPayment']> {
     const rejection: RelayRejection = { code: 'unprofitable', retry: 'new-state', message: 'The tip is too low' };
     return Promise.resolve(
@@ -93,7 +97,10 @@ export class FakeSender implements RelaySender {
     );
   }
 
-  public tryReserve(_call: AssembledRelayCall, only?: EthAddress): ReturnType<RelaySender['tryReserve']> {
+  public tryReserve(
+    _call: AssembledRelayCall,
+    { account: only }: ReserveOptions = {},
+  ): ReturnType<RelaySender['tryReserve']> {
     if (this.rejection) {
       return Promise.resolve({ status: 'rejected', rejection: this.rejection });
     }
