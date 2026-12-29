@@ -61,6 +61,8 @@ export type OfferShape = {
   type: 'proof' | 'exit';
   hasExits?: boolean;
   hasProposal?: boolean;
+  /** Whether it ends with a check, so that the proof must not land without its exits. */
+  isGuarded?: boolean;
   /** Length of its calldata, as far as it is known. */
   dataBytes: number;
 };

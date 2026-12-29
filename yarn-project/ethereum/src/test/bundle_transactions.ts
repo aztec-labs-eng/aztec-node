@@ -4,12 +4,14 @@ import type { PrivateKeyAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
-import { SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
+import { CHECK_GUARDED_PLAN_SELECTOR, SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
 
-/** Calldata that starts as that of an epoch proof does, without and with a minimum of new checkpoints. */
-export const [TEST_PROOF_DATA, TEST_GUARDED_PROOF_DATA] = SUBMIT_PROOF_SELECTORS.map(selector =>
-  concat([selector, '0x0123']),
+/** Calldata that starts as that of an epoch proof does: alone, with a minimum of new checkpoints, and with a plan. */
+export const [TEST_PROOF_DATA, TEST_GUARDED_PROOF_DATA, TEST_PLANNED_PROOF_DATA] = SUBMIT_PROOF_SELECTORS.map(
+  selector => concat([selector, '0x0123']),
 );
+/** Calldata that starts as that of the check of a plan does. */
+export const TEST_CHECK_DATA = concat([CHECK_GUARDED_PLAN_SELECTOR, '0x0123']);
 export const TEST_EXIT_DATA: Hex = '0xabcdef01';
 
 /** Signs a transaction for a bundle. */

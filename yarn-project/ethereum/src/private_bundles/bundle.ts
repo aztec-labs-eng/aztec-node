@@ -22,8 +22,11 @@ export type BundledTransactionState =
 
 /** A signed transaction of a bundle. Has no signed bytes, since whoever reads them could send the transaction. */
 export type BundledTransaction = {
-  /** The bundle is not valid without its proof, and can leave out any exit. */
-  role: 'proof' | 'exit';
+  /**
+   * The bundle is not valid without its proof, and can leave out any exit. The `check` goes last, from the account of the
+   * proof and with the nonce after it. It fails if the exits do not pay for the proof, and cannot be left out either.
+   */
+  role: 'proof' | 'exit' | 'check';
   hash: Hex;
   sender: EthAddress;
   nonce: number;
@@ -41,7 +44,10 @@ export type BundledTransaction = {
  */
 export type BundledProposal = { hash: Hex; sender: EthAddress; nonce: number; blobVersionedHashes: Hex[] };
 
-/** A proof and the exits that need it, signed by different accounts to be mined together in one block. */
+/**
+ * A proof and the exits that need it, signed by different accounts to be mined together in one block. With a check, the
+ * proof needs the exits too.
+ */
 export type L1Bundle = {
   id: string;
   l1ChainId: number;
@@ -56,6 +62,11 @@ export type L1Bundle = {
   /** Those of the node, in the order in which they have to be mined, so the proof is first. */
   transactions: BundledTransaction[];
 };
+
+/** Returns whether the proof of a bundle depends on its exits, so that the last transaction checks them. */
+export function isGuardedBundle({ transactions }: Pick<L1Bundle, 'transactions'>): boolean {
+  return transactions.some(({ role }) => role === 'check');
+}
 
 /** Returns whether the nonces of all the transactions of a bundle were used for good, so none can be mined any more. */
 export function isSettledBundle({ transactions }: L1Bundle): boolean {
@@ -78,7 +89,7 @@ export const L1BundleSchema: ZodFor<L1Bundle> = z.object({
   ),
   transactions: z.array(
     z.object({
-      role: z.enum(['proof', 'exit']),
+      role: z.enum(['proof', 'exit', 'check']),
       hash: L1HashSchema,
       sender: schemas.EthAddress,
       nonce: z.number().int().nonnegative(),

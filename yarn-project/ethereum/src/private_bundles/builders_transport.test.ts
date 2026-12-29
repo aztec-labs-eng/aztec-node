@@ -449,6 +449,18 @@ describe('BuildersTransport', () => {
     builder.bundles.forEach(bundle => expect(bundle).not.toHaveProperty('revertingTxHashes'));
   });
 
+  it('never lets a builder drop the check of a proof that depends on its exits', async () => {
+    transport = makeTransport(builder.getSettings({ uses: ['guarded'] }));
+    const { transactions } = makeOffer().offer;
+    const roles = ['proof', 'exit', 'check'] as const;
+    const offer = makeOffer({ transactions: transactions.map((tx, i) => ({ ...tx, role: roles[i] })) });
+    await expect(transport.submit(offer, { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+      status: 'accepted',
+    });
+    expect(builder.bundles[0].droppingTxHashes).toEqual([signed[1].hash]);
+    expect(builder.bundles[0]).not.toHaveProperty('revertingTxHashes');
+  });
+
   describe('choosing the endpoints', () => {
     const proof: OfferShape = { type: 'proof', dataBytes: 100 };
 
@@ -456,6 +468,7 @@ describe('BuildersTransport', () => {
       ['a proof', {}, ['PROOF', 'ALL', 'NO_BLOBS']],
       ['an exit', { type: 'exit' }, ['EXIT', 'ALL', 'NO_BLOBS']],
       ['a proof with exits', { hasExits: true }, ['JOINT', 'ALL', 'NO_BLOBS']],
+      ['a proof that depends on its exits', { hasExits: true, isGuarded: true }, ['GUARDED']],
       ['a proposal with a proof', { hasProposal: true }, ['ALL']],
       ['a proposal with a proof and exits', { hasProposal: true, hasExits: true }, ['ALL']],
       ['a proof that is too large', { dataBytes: 520_000 }, []],
@@ -467,6 +480,7 @@ describe('BuildersTransport', () => {
         make('EXIT', { uses: ['exit'], droppingTxHashes: false }),
         make('JOINT', { uses: ['joint'] }),
         make('ALL'),
+        make('GUARDED', { uses: ['guarded'] }),
         make('CANNOT_DROP', { uses: ['joint', 'proposal'], droppingTxHashes: false }),
         make('NO_BLOBS', { blobs: false }),
       );

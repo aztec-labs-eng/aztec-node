@@ -7,8 +7,10 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import {
+  TEST_CHECK_DATA,
   TEST_EXIT_DATA,
   TEST_GUARDED_PROOF_DATA,
+  TEST_PLANNED_PROOF_DATA,
   TEST_PROOF_DATA,
   signBundleTransaction,
   signProposal,
@@ -204,6 +206,79 @@ describe('L1BundleJournal', () => {
       await expectRejection(makeBundle('a', { exits }), 'too-many-exits');
       const { offer } = await journal.record(makeBundle('a', { exits: exits.slice(1) }));
       expect(offer.transactions.map(({ hash }) => hash)).toEqual([proof, ...exits.slice(1)].map(({ hash }) => hash));
+    });
+  });
+
+  describe('with a proof that depends on its exits', () => {
+    const sign = (data: Hex, nonce: number, overrides = {}) =>
+      signBundleTransaction(prover, { data, nonce, ...overrides });
+
+    /** Builds a bundle whose proof has a plan, with a check at the end unless it is told to have none. */
+    const makeGuarded = async (id: string, { check, ...overrides }: { check?: Signed; exits?: Signed[] } = {}) => {
+      const planned = await sign(TEST_PLANNED_PROOF_DATA, 5);
+      const last = check ?? (await sign(TEST_CHECK_DATA, 6));
+      const bundle = makeBundle(id, { proof: planned, ...overrides });
+      recordInAccount(last, id, bundle.targetBlockNumber);
+      return { bundle: { ...bundle, check: toEntry(last) }, planned, check: last };
+    };
+
+    it('has the check last, and follows it as the others', async () => {
+      const { bundle, planned, check } = await makeGuarded('a');
+      const recorded = await journal.record(bundle);
+      expect(recorded.offer.transactions.map(({ role }) => role)).toEqual(['proof', 'exit', 'check']);
+      expect(recorded.takeSignedTransactions()).toEqual([planned, exit, check].map(tx => tx.serializedTransaction));
+
+      l1.mine({ hash: planned.hash, sender: proverAddress, nonce: 5 });
+      await reconcile();
+      await restart();
+      expect(getStates('a')).toEqual(['mined', 'pending', 'pending']);
+      l1.finalize();
+      await reconcile();
+      await expect(journal.forget(['a'])).rejects.toThrow(/could still be mined/);
+    });
+
+    it('rejects the proof without its check, and a check for another proof', async () => {
+      const { bundle } = await makeGuarded('a');
+      await expectRejection({ ...bundle, check: undefined }, 'check-misplaced');
+      await expectRejection({ ...makeBundle('a'), check: bundle.check }, 'check-misplaced');
+    });
+
+    it('rejects a bundle where the check would not go with the proof and the exits', async () => {
+      const other = '0x00000000000000000000000000000000000000bb';
+      const fromRelayer = await signBundleTransaction(relayer, { data: TEST_CHECK_DATA, nonce: 9 });
+      const checks = await Promise.all([
+        sign(TEST_CHECK_DATA, 7),
+        sign(TEST_CHECK_DATA, 6, { to: other }),
+        sign(TEST_EXIT_DATA, 6),
+      ]);
+      for (const check of [...checks, fromRelayer]) {
+        await expectRejection((await makeGuarded('a', { check })).bundle, 'check-misplaced');
+      }
+      await expectRejection((await makeGuarded('a', { exits: [] })).bundle, 'check-misplaced');
+      await expectRejection(
+        (await makeGuarded('a', { exits: [await sign(TEST_CHECK_DATA, 6)] })).bundle,
+        'check-misplaced',
+      );
+      const { bundle } = await makeGuarded('a');
+      accountJournals.delete(`${(await sign(TEST_CHECK_DATA, 6)).hash}-a-${bundle.targetBlockNumber}`);
+      await expectRejection(bundle, 'not-recorded');
+    });
+
+    it('accepts only one of them for each block', async () => {
+      await journal.record((await makeGuarded('a')).bundle);
+      const [otherAddress, target] = [EthAddress.fromString(other.address), l1.head.number + 1n];
+      l1.setTransactionCount(otherAddress, 0);
+      const [planned, check] = await Promise.all([
+        signBundleTransaction(other, { data: TEST_PLANNED_PROOF_DATA, nonce: 0 }),
+        signBundleTransaction(other, { data: TEST_CHECK_DATA, nonce: 1 }),
+      ]);
+      const account = privateKeyToAccount(generatePrivateKey());
+      const otherExit = await signBundleTransaction(account, { data: TEST_EXIT_DATA, nonce: 0 });
+      const bundle = makeBundle('b', { proof: planned, exits: [otherExit] });
+      recordInAccount(check, 'b', target);
+      await expectRejection({ ...bundle, check: toEntry(check) }, 'second-check');
+      const plain = await signBundleTransaction(other, { data: TEST_PROOF_DATA, nonce: 0 });
+      await expect(journal.record(makeBundle('c', { proof: plain, exits: [otherExit] }))).resolves.toBeDefined();
     });
   });
 

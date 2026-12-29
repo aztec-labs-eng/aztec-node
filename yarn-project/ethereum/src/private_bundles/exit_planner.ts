@@ -56,6 +56,26 @@ export type PlannedBundle = {
  */
 export const MAX_EXIT_DATA_BYTES = 256 * 1024;
 
+/** A transaction for the account of a proof to sign. */
+export type PlannedCall = { to: Hex; data: Hex; gasLimit: bigint };
+
+/** A proof that only pays with the exits after it, and the check that has to go last, with the next nonce. */
+export type GuardedProofPlan = {
+  /** In place of the transaction that the proof would have alone. Has the same fees. */
+  proof: PlannedCall;
+  /** Signed and recorded for the bundle. None can be offered in another one, nor alone. */
+  exits: SignedBundleTransaction[];
+  /** Has the fees of the proof. Fails if the exits did not pay for the proof. */
+  check: PlannedCall;
+  /** Returns whether the proof should still go now. To call with everything signed, right before it is sent. */
+  confirm: () => Promise<boolean>;
+  /**
+   * Says that the plan is over, or that the journal of bundles has it. Until then the planner counts what all of its
+   * transactions can cost as if they were sent.
+   */
+  release: () => void;
+};
+
 /** Prepares the exits that go right after a proof. It never sends anything, and nothing waits for it for long. */
 export interface ExitPlanner {
   /**
@@ -65,4 +85,16 @@ export interface ExitPlanner {
    *   comes at once. Nothing must be signed after that.
    */
   planExits(proof: PlannedProof, bundle: PlannedBundle, signal: AbortSignal): Promise<SignedBundleTransaction[]>;
+
+  /**
+   * Returns what to sign for a proof that does not pay without exits, or undefined if it cannot pay in this block. The
+   * bundle must never have the proof without the check, and nothing of it can go anywhere else.
+   * @param proof - The transaction that the proof would have alone.
+   * @param signal - Aborted when nobody waits any longer. The answer is then undefined.
+   */
+  planGuardedProof(
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    signal: AbortSignal,
+  ): Promise<GuardedProofPlan | undefined>;
 }

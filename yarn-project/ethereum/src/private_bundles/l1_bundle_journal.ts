@@ -18,7 +18,11 @@ import {
   parseSignedTransaction,
   recoverSignedTransactionAddress,
 } from '../blob_tx.js';
-import { SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
+import {
+  CHECK_GUARDED_PLAN_SELECTOR,
+  SUBMIT_GUARDED_PLAN_SELECTOR,
+  SUBMIT_PROOF_SELECTORS,
+} from '../contracts/guarded_proof.js';
 import { type L1AttemptOutcome, toL1AttemptOutcome } from '../l1_attempts/attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from '../l1_attempts/canonical_view.js';
 import {
@@ -26,6 +30,7 @@ import {
   type BundledTransaction,
   type BundledTransactionState,
   type L1Bundle,
+  isGuardedBundle,
   isSettledBundle,
 } from './bundle.js';
 import { RecordedOffer } from './offer.js';
@@ -56,6 +61,8 @@ export type NewL1Bundle = Pick<L1Bundle, 'id' | 'endpointIds' | 'targetBlockNumb
   proof: SignedBundleTransaction;
   /** What an endpoint can leave out if it fails after the proof. Can be empty. */
   exits: SignedBundleTransaction[];
+  /** Goes last, if the proof depends on the exits. From the account of the proof, with the nonce after it. */
+  check?: SignedBundleTransaction;
 };
 
 /** Why the journal did not accept a bundle, which then cannot be sent. */
@@ -65,6 +72,8 @@ export type L1BundleRejection =
   | 'no-endpoints'
   | 'too-many-exits'
   | 'proof-misplaced'
+  | 'check-misplaced'
+  | 'second-check'
   | 'shared-account'
   | 'not-reconciled'
   | 'target-passed'
@@ -95,6 +104,8 @@ export class L1BundleRejectedError extends Error {
  * A bundle that misses its target is not harmless, since whoever got it can still mine any of its transactions, alone or in
  * another order. The journal follows each one until its nonce is used in a finalized block. As in `L1AttemptJournal`,
  * only the canonical chain says what happened. This journal does not reserve nonces: that is up to those of the accounts.
+ *
+ * A proof that depends on its exits is only recorded with the check that goes after them, and a check only with its proof.
  *
  * Its owner calls {@link reconcile} at startup and on each new L1 block. Until then it does not accept bundles.
  */
@@ -155,12 +166,15 @@ export class L1BundleJournal {
    */
   public record(bundle: NewL1Bundle): Promise<RecordedOffer> {
     return this.queue.put(async () => {
-      const { id, endpointIds, targetBlockNumber, parent, proof, exits } = bundle;
-      const signed = [proof, ...exits];
+      const { id, endpointIds, targetBlockNumber, parent, proof, exits, check } = bundle;
+      const signed = compactArray([proof, ...exits, check]);
       const proposal = bundle.proposal && (await this.decodeProposal(bundle.proposal));
       const transactions = await Promise.all(
-        signed.map(({ serializedTransaction }, i) => this.decode(serializedTransaction, i === 0 ? 'proof' : 'exit')),
+        signed.map(tx =>
+          this.decode(tx.serializedTransaction, tx === proof ? 'proof' : tx === check ? 'check' : 'exit'),
+        ),
       );
+      checkGuard(bundle, transactions);
       this.checkNewBundle(bundle, transactions, proposal);
 
       const recorded = await Promise.all(
@@ -354,7 +368,11 @@ export class L1BundleJournal {
     }
     const { sender, data, nonce = 0, gas = 0n, value = 0n } = transaction;
     const { maxFeePerGas = 0n, maxPriorityFeePerGas = 0n } = transaction;
-    const isProof = SUBMIT_PROOF_SELECTORS.some(selector => data?.toLowerCase().startsWith(selector));
+    const calls = (selector: Hex) => !!data?.toLowerCase().startsWith(selector);
+    if (calls(CHECK_GUARDED_PLAN_SELECTOR) !== (role === 'check')) {
+      throw new L1BundleRejectedError('check-misplaced', `its ${role} has the wrong call for that`);
+    }
+    const isProof = SUBMIT_PROOF_SELECTORS.some(calls);
     if (isProof !== (role === 'proof')) {
       throw new L1BundleRejectedError(
         'proof-misplaced',
@@ -400,7 +418,8 @@ export class L1BundleJournal {
     if (exits.length > MAX_BUNDLE_EXITS) {
       throw new L1BundleRejectedError('too-many-exits', `it has more than ${MAX_BUNDLE_EXITS} exits`);
     }
-    const senders = transactions.map(({ sender }) => sender.toString());
+    // The check is from the account of the proof, and goes with it or not at all.
+    const senders = transactions.filter(({ role }) => role !== 'check').map(({ sender }) => sender.toString());
     const allSenders = compactArray([proposal?.sender.toString(), ...senders]);
     if (unique(allSenders).length !== allSenders.length) {
       // Leaving out one of them would leave a gap before the nonce of the next.
@@ -416,7 +435,14 @@ export class L1BundleJournal {
     if (this.bundles.has(id)) {
       throw new L1BundleRejectedError('duplicate-id', `there is already one with ID ${id}`);
     }
+    const isChecked = isGuardedBundle({ transactions });
     for (const earlier of this.getBundles()) {
+      if (isChecked && isGuardedBundle(earlier) && earlier.targetBlockNumber === targetBlockNumber) {
+        throw new L1BundleRejectedError(
+          'second-check',
+          `bundle ${earlier.id} for the same block has a proof that depends on its exits too`,
+        );
+      }
       const sameAccount = earlier.transactions.find(({ sender }) => senders.includes(sender.toString()));
       if (sameAccount && earlier.targetBlockNumber > head) {
         throw new L1BundleRejectedError(
@@ -448,6 +474,35 @@ export class L1BundleJournal {
     }
     await this.store.saveBundles(bundles);
     bundles.forEach(bundle => this.bundles.set(bundle.id, bundle));
+  }
+}
+
+/**
+ * Checks that a proof that depends on its exits goes with them and with their check, and no other proof does.
+ * @throws L1BundleRejectedError if not.
+ */
+function checkGuard({ proof, exits, check, proposal }: NewL1Bundle, transactions: BundledTransaction[]): void {
+  const [first] = transactions;
+  const last = transactions.at(-1)!;
+  const [proofCall, checkCall] = compactArray([proof, check]).map(({ serializedTransaction }) =>
+    parseTransaction(serializedTransaction as TransactionSerializedEIP1559),
+  );
+  const isGuarded = !!proofCall.data?.toLowerCase().startsWith(SUBMIT_GUARDED_PLAN_SELECTOR);
+  if (isGuarded !== (check !== undefined)) {
+    const problem = isGuarded
+      ? 'its proof depends on the exits, and nothing checks them'
+      : 'it has a check, and its proof does not depend on the exits';
+    throw new L1BundleRejectedError('check-misplaced', problem);
+  }
+  if (!check) {
+    return;
+  }
+  const isPair = last.sender.equals(first.sender) && last.nonce === first.nonce + 1 && checkCall.to === proofCall.to;
+  if (!isPair || exits.length === 0 || proposal) {
+    throw new L1BundleRejectedError(
+      'check-misplaced',
+      'its check has to go after some exits, to the contract of the proof, from the same account and with the next nonce',
+    );
   }
 }
 

@@ -12,10 +12,17 @@ import { type Hex, isHex, size } from 'viem';
 
 import { getEndpointUrlProblem, getServer } from '../private_endpoint.js';
 
-/** What a builder can get: a proof alone, an exit alone, a proof with exits, or the proposal that a proof needs. */
-const BUILDER_USES = ['proof', 'exit', 'joint', 'proposal'] as const;
+/**
+ * What a builder can get: a proof alone, an exit alone, a proof with exits, the proposal that a proof needs, or a proof that
+ * only pays with its exits. The last one needs more trust than any other: L1 does not take back the proof if the builder
+ * includes it without the check at the end of the bundle.
+ */
+const BUILDER_USES = ['proof', 'exit', 'joint', 'proposal', 'guarded'] as const;
 
 export type L1BuilderUse = (typeof BUILDER_USES)[number];
+
+/** The uses for bundles with transactions that the builder can leave out. */
+const DROPPING_USES: readonly L1BuilderUse[] = ['joint', 'proposal', 'guarded'];
 
 /** A builder that the operator trusts with private transactions, through an endpoint with the API of BuilderNet. */
 export type L1Builder = {
@@ -124,7 +131,7 @@ function getMappings(id: string): { [K in keyof BuilderVariables]: ConfigMapping
     },
     uses: {
       env: toName('USES'),
-      description: 'What the builder can get: any of proof, exit, joint and proposal.',
+      description: 'What the builder can get: any of proof, exit, joint, proposal and guarded.',
       parseEnv: value => value.split(',').map(use => parseUse(use)),
     },
     droppingTxHashes: {
@@ -168,10 +175,10 @@ function checkBuilder({ id, url, uses, droppingTxHashes, blobs }: ListedL1Builde
       `${PREFIX}_${id}_DROPPING_TX_HASHES cannot be set, since the relay of Flashbots does not have that field.`,
     );
   }
-  if (!droppingTxHashes && (uses.includes('joint') || uses.includes('proposal'))) {
+  if (!droppingTxHashes && uses.some(use => DROPPING_USES.includes(use))) {
     throw new PrivateBundleConfigError(
-      `${PREFIX}_${id}_USES needs ${PREFIX}_${id}_DROPPING_TX_HASHES for joint and proposal. Only set it if the builder ` +
-        'supports that field.',
+      `${PREFIX}_${id}_USES needs ${PREFIX}_${id}_DROPPING_TX_HASHES for ${DROPPING_USES.join(', ')}. Only set it if ` +
+        'the builder supports that field.',
     );
   }
   if (!blobs && uses.includes('proposal')) {

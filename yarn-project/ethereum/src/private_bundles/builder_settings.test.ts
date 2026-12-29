@@ -91,6 +91,11 @@ describe('getL1BuildersFromEnv', () => {
     ['a URL that is not valid', { L1_BUILDER_A_URL: API_KEY }, 'L1_BUILDER_A_URL'],
     ['a URL with a password', { L1_BUILDER_A_URL: `https://user:${API_KEY}@a.example` }, 'L1_BUILDER_A_URL'],
     ['exits for a builder that cannot drop them', { L1_BUILDER_A_DROPPING_TX_HASHES: 'false' }, 'DROPPING_TX_HASHES'],
+    [
+      'proofs that depend on exits for a builder that cannot drop them',
+      { L1_BUILDER_B_2_USES: 'guarded' },
+      'L1_BUILDER_B_2_DROPPING_TX_HASHES',
+    ],
     ['proposals for a builder without blobs', { L1_BUILDER_A_USES: 'proposal' }, 'L1_BUILDER_A_BLOBS'],
     [
       'the relay of Flashbots as if it could drop exits',

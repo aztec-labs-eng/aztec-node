@@ -5,13 +5,13 @@ import { computeSignedTransactionHash } from '../blob_tx.js';
 import type { L1Attempt } from '../l1_attempts/attempt.js';
 
 /** A transaction of an offer. */
-export type OfferedTransaction = { role: 'proposal' | 'proof' | 'exit'; hash: Hex; sender: EthAddress };
+export type OfferedTransaction = { role: 'proposal' | 'proof' | 'exit' | 'check'; hash: Hex; sender: EthAddress };
 
 /** What to offer to private endpoints, without its signed bytes, once a journal has it. */
 export type PrivateOffer = {
   /**
    * - `proof`: an epoch proof with what goes with it, which an endpoint can leave out: the proposal that it needs, before
-   *   it, and exits after it. An `L1BundleJournal` has it.
+   *   it, and exits after it. If a check goes last, it cannot be left out. An `L1BundleJournal` has it.
    * - `exit`: an exit alone, which cannot be left out. The `L1AttemptJournal` of its account has it.
    */
   type: 'proof' | 'exit';
@@ -28,12 +28,12 @@ export type PrivateOffer = {
   transactions: OfferedTransaction[];
 };
 
-/** Returns whether an endpoint can leave a transaction out of an offer. The proof never, nor an exit alone. */
+/** Returns whether an endpoint can leave a transaction out of an offer. The proof and its check never, nor an exit alone. */
 export function canBeLeftOut(
   { type }: Pick<PrivateOffer, 'type'>,
   { role }: Pick<OfferedTransaction, 'role'>,
 ): boolean {
-  return type === 'proof' && role !== 'proof';
+  return type === 'proof' && role !== 'proof' && role !== 'check';
 }
 
 /**

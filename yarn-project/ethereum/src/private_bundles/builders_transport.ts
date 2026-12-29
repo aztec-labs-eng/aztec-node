@@ -208,6 +208,7 @@ function toShape({ type, transactions }: PrivateOffer): Omit<OfferShape, 'dataBy
     type,
     hasExits: type === 'proof' && transactions.some(({ role }) => role === 'exit'),
     hasProposal: transactions.some(({ role }) => role === 'proposal'),
+    isGuarded: transactions.some(({ role }) => role === 'check'),
   };
 }
 
@@ -216,8 +217,11 @@ function getMaxRequestBytes({ hasProposal }: Pick<OfferShape, 'hasProposal'>): n
 }
 
 /** Returns whether the operator lets a builder have an offer, and says that it supports what the offer needs. */
-function canTake(builder: L1Builder, { type, hasExits, hasProposal }: Omit<OfferShape, 'dataBytes'>): boolean {
-  const main: L1BuilderUse = type === 'exit' ? 'exit' : hasExits ? 'joint' : 'proof';
+function canTake(
+  builder: L1Builder,
+  { type, hasExits, hasProposal, isGuarded }: Omit<OfferShape, 'dataBytes'>,
+): boolean {
+  const main: L1BuilderUse = type === 'exit' ? 'exit' : isGuarded ? 'guarded' : hasExits ? 'joint' : 'proof';
   const canLeaveOut = builder.droppingTxHashes || !(hasExits || hasProposal);
   const canHaveProposal = !hasProposal || (builder.blobs && builder.uses.includes('proposal'));
   return builder.uses.includes(main) && canLeaveOut && canHaveProposal;
