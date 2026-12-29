@@ -35,7 +35,7 @@ import { type WorkItem, getInclusionKey } from './work-queue.js';
 
 /** Most requests to look at for a proof. */
 const MAX_CANDIDATES = 2 * MAX_BUNDLE_EXITS;
-/** Longest wait for a signature. The exits that are signed go without the others. */
+/** Longest time to sign and record the exits after their simulation. Those that are ready go without the others. */
 const SIGN_TIMEOUT_MS = 1000;
 
 export type RelayExitPlannerDeps = {
@@ -60,6 +60,7 @@ export type RelayExitPlannerDeps = {
   getL1State: () => Promise<CanonicalL1State>;
   /** Most gas that the transactions of a simulation can have together, with the proof. */
   maxSimulationGas: bigint;
+  signTimeoutMs?: number;
   telemetry?: TelemetryClient;
   log?: Logger;
 };
@@ -380,7 +381,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return [];
     }
     const results = unwrapRelayResult(simulated);
-    const signing = { ...plan, signal: AbortSignal.any([signal, AbortSignal.timeout(SIGN_TIMEOUT_MS)]) };
+    const timeout = AbortSignal.timeout(this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
+    const signing = { ...plan, signal: AbortSignal.any([signal, timeout]) };
     const signed = await Promise.all(
       exits.map((exit, i) =>
         this.accept(exit.item, () => {
