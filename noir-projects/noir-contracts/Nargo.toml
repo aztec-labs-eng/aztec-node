@@ -72,6 +72,7 @@ members = [
     "contracts/test/public_immutable_contract",
     "contracts/test/relay_app_test_contract",
     "contracts/test/relay_scenario_app_contract",
+    "contracts/test/relay_sweep_app_contract",
     "contracts/test/relay_test_bridge_contract",
     "contracts/test/returning_tuple_contract",
     "contracts/test/scope_test_contract",

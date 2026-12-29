@@ -63,7 +63,7 @@ Suppose your Ethereum contract holds a token balance for each payment run. Anyon
 
 The recipient and payout rules live on Ethereum, so the call can safely run before an Aztec proof. The tokens in the run are separate from the AZTEC your app pays for relaying.
 
-This example adapts the SDK's `RelayScenarioApp` and `buildSweepRequest`. The Noir contract restricts spending to its owner. The TypeScript functions below form one module. Supply your wallet, node, L1 client, deployed app address and storage callbacks.
+The code of this example is compiled with the SDK, as [`SweepApp`](../../../noir-projects/noir-contracts/contracts/test/relay_sweep_app_contract/src/main.nr) and [its TypeScript](../../relay-testing/src/guide.ts). The Noir contract restricts spending to its owner. The TypeScript functions below form one module. Supply your wallet, node, L1 client, deployed app address and storage callbacks.
 
 ### 1. Authorize the sweep in Noir
 
@@ -80,11 +80,7 @@ pub contract SweepApp {
         state_vars::PublicImmutable,
     };
     use relay_ledger_contract::RelayLedger;
-    use relay_request_lib::{
-        ledger::request_relay,
-        payload::{RelayPayload, VANILLA_PAYLOAD_TYPE},
-        terms::RelayTerms,
-    };
+    use relay_request_lib::{ledger::request_relay, payload::RelayPayload, terms::RelayTerms};
 
     #[storage]
     struct Storage<Context> {
@@ -112,15 +108,9 @@ pub contract SweepApp {
         assert(self.msg_sender() == self.storage.owner.read());
         self.context.set_expiration_timestamp(terms.deadline);
         let ledger = self.storage.ledger.read();
-        let payload = RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: self.storage.sweep.read(),
-            selector: 0xb7535bc8, // sweep(bytes32,uint256)
-            flags: 0,
-            fixed_args: run_id.to_be_bytes::<32>().concat((minimum as Field).to_be_bytes::<32>()),
-            messages: [],
-            handler_data: [],
-        };
+        let args = run_id.to_be_bytes::<32>().concat((minimum as Field).to_be_bytes::<32>());
+        // sweep(bytes32,uint256)
+        let payload = RelayPayload::vanilla(self.storage.sweep.read(), 0xb7535bc8, args);
         request_relay(self.context, ledger, terms, salt, payload)
     }
 
@@ -136,7 +126,7 @@ pub contract SweepApp {
 
 Deploy with the owner's Aztec account, the ledger address, the L1 sweep contract and an L1 recovery address you control. Check that the recovery address can receive and use AZTEC and differs from the vault. The example fixes these addresses at deployment.
 
-The owner chooses the terms. For a public app, enforce your sponsorship limits **in Noir** before calling `request_relay`. A budget check in the UI only protects the person using that UI.
+The owner chooses the terms. For a public app, enforce your sponsorship limits **in Noir** before calling `request_relay`. `terms.reservation()` is the most that the request can cost. A budget check in the UI only protects the person using that UI.
 
 ### 2. Connect
 
@@ -152,10 +142,15 @@ import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import { serializeRelayDepositRecord, serializeRelayRequestRecord } from '@aztec-labs/relay-lib';
 import { encodeFunctionData, parseAbi } from 'viem';
+
 import { SweepAppContract } from './generated/SweepApp.js';
 
 export async function connect(
-  node: AztecNode, l1Client: RelayL1Wallet, wallet: Wallet, release: string, appAddress: AztecAddress,
+  node: AztecNode,
+  l1Client: RelayL1Wallet,
+  wallet: Wallet,
+  release: string,
+  appAddress: AztecAddress,
 ) {
   const relay = await RelayClient.create({ node, l1Client, wallet, release });
   const app = SweepAppContract.at(appAddress, wallet);
@@ -172,12 +167,19 @@ type App = Awaited<ReturnType<typeof connect>>;
 `fundApp` approves the AZTEC, deposits it, waits for the message on L2 and delivers the credit. The first argument is the **L2 address of your app**. A deposit for a wrong address can't be taken back.
 
 ```ts
-export async function fund({ relay, app }: App, from: AztecAddress, amount: bigint, save: (json: string) => Promise<void>) {
+export async function fund(
+  { relay, app }: App,
+  from: AztecAddress,
+  amount: bigint,
+  save: (json: string) => Promise<void>,
+) {
   const result = await relay.fundApp(app.address, amount, {
     from,
     save: record => save(serializeRelayDepositRecord(record)),
   });
-  if (result.status !== 'delivered') throw new Error(`The deposit is ${result.status}. Resume it from its record.`);
+  if (result.status !== 'delivered') {
+    throw new Error(`The deposit is ${result.status}. Resume it from its record.`);
+  }
   return result.balance;
 }
 ```
@@ -214,7 +216,12 @@ Use the same `runId` as the deposit at the sweep contract. Pass `minimum` in tha
 
 ```ts
 export async function requestSweep(
-  { relay, app }: App, owner: AztecAddress, sweep: EthAddress, runId: Fr, minimum: bigint, budget: bigint,
+  { relay, app }: App,
+  owner: AztecAddress,
+  sweep: EthAddress,
+  runId: Fr,
+  minimum: bigint,
+  budget: bigint,
   save: (id: string, json: string) => Promise<void>,
 ) {
   const calldata = encodeFunctionData({
@@ -303,7 +310,7 @@ The request ID commits to the core and its deployment domain (L1 chain ID, rollu
 | `buildFinalizeWithdrawalRequest` | A withdrawal from the relay ledger and, if earlier, its source transaction | The withdrawal witness for the vault. This is a vanilla execution. |
 | `buildProofRequest` | A positive `latencyTip` and a `latencyDeadline` | No call. The prover publishes a proof covering the request. |
 
-For an execution, call `request_relay` from Noir. If you've already assembled a typed payload in TypeScript, `buildExecutionRequest` is the general builder. Use Noir's `request_encoded_relay` only when you need the lower-level form. Derive the hash and the encoded fields from the same constrained payload inside your contract.
+For an execution, call `request_relay` from Noir. Build its payload with the constructor for that kind of call, `RelayPayload::vanilla`, `exit`, `with_resolver` or `with_server`, and the same values. They set the type and the flags. If you've already assembled a typed payload in TypeScript, `buildExecutionRequest` is the general builder. Use Noir's `request_encoded_relay` only when you need the lower-level form. Derive the hash and the encoded fields from the same constrained payload inside your contract.
 
 For proof only, call `request_proof(self.context, ledger, salt, latency_tip, latency_deadline)` in the transaction you want proven. Issuing it later moves the reward to the later transaction. To offer both rewards for one request, set both latency fields on the execution itself.
 
@@ -311,7 +318,7 @@ For proof only, call `request_proof(self.context, ledger, salt, latency_tip, lat
 
 The executor calls a contract with zero ETH. The target sees the executor as `msg.sender`. Success means the call returned without reverting. **Revert if the intended action didn't happen.** Returning `false` still counts as a successful execution.
 
-Keep all fixed arguments first. When the executor supplies data, reserve the final ABI argument for it. In TypeScript, encode an empty placeholder. In Noir, keep its offset in `fixed_args` and leave the dynamic tail for the executor.
+Keep all fixed arguments first. When the executor supplies data, reserve the final ABI argument for it. In TypeScript, encode an empty placeholder. The Noir constructors only take the arguments before it, as ABI words of 32 bytes, and add its offset themselves. If one of your own arguments has a dynamic type, such as `bytes` or an array, fill in the fields of `RelayPayload` instead: `fixed_args` then has every offset, and leaves the last tail for the executor.
 
 | Extra data | Last Solidity argument | Placeholder in viem |
 |---|---|---|
@@ -333,7 +340,7 @@ A witness contains `epoch`, `numCheckpointsInEpoch` and `leafIndex` as `uint256`
 
 `requireProven` makes the executor verify the ledger's payment message before calling the target. It leaves that message for the vault to consume at settlement. `exposeContext` alone just makes the request readable during the call. An unproven app field is no evidence of authorization.
 
-In Noir the corresponding flags are `WITNESSES_FLAG` (1), `RESOLVED_ARGS_FLAG` (2), `EXPOSE_CONTEXT_FLAG` (4) and `REQUIRE_PROVEN_FLAG` (8). Match the TypeScript builder on both sides.
+In Noir, set both on the payload of a constructor with `payload.flags |= REQUIRE_PROVEN_FLAG | EXPOSE_CONTEXT_FLAG`. The other flags, `WITNESSES_FLAG` and `RESOLVED_ARGS_FLAG`, are already right. Match the TypeScript builder on both sides.
 
 ## Price the request and set deadlines
 
@@ -379,17 +386,36 @@ Suppose a user withdraws 10 tokens to the same recipient twice. You need two dis
 **Give the withdrawal and the relay request separate identities.** A fresh relay request salt distinguishes fee offers. Only a unique message lets the portal tell two withdrawals apart.
 
 1. Generate a fresh withdrawal nonce. Bind it to the operation, token, amount and recipient in the message content. Enforce uniqueness on L2, for example by emitting a nullifier for the withdrawal ID. Apply the same encoding in the portal.
-2. Send the message to the portal once. Compute its leaf hash with `compute_l2_to_l1_message_hash` in Noir or `computeL2ToL1MessageHash` from `@aztec-labs/stdlib/hash`. Use the actual sending contract, portal, content, rollup version and chain ID. A bridge can be the sender while another contract pays for the relay.
+2. Send the message to the portal once. Reference it with `MessageReference::from_message` in Noir, and compute its leaf hash with `computeL2ToL1MessageHash` from `@aztec-labs/stdlib/hash` in TypeScript. Use the actual sending contract, portal, content, rollup version and chain ID. A bridge can be the sender while another contract pays for the relay.
 3. Reference that leaf in the request. The relayer supplies a membership proof, or **witness**, for each reference in order.
 4. Have the portal reconstruct the expected message and call `Outbox.consume` in the same transaction that releases the funds. Revert if consumption or payment fails. The executor doesn't consume your application's messages.
+
+Here's the Noir side in the SDK's `RelayScenarioApp`, whose bridge sends the message with `content`. The app that pays doesn't have to be the sender.
+
+```noir
+let message = MessageReference::from_message(
+    config.bridge,
+    config.target,
+    content,
+    self.context.version(),
+    self.context.chain_id(),
+);
+let args = salt.to_be_bytes::<32>().concat((amount as Field).to_be_bytes::<32>());
+// exit(bytes32,uint256,(uint256,uint256,uint256,bytes32[])[])
+let payload = RelayPayload::exit(config.target, 0x22befe41, args, [message]);
+```
 
 Here's the SDK side for a portal that already knows the payout details by `content`. A portal that needs the recipient, amount and nonce to reconstruct the content should take those as fixed arguments instead.
 
 ```ts
-import { buildVanillaRequest, type ExecutionTerms, type RelayRequestContext } from '@aztec-labs/relay-lib';
+import { type ExecutionTerms, type RelayRequestContext, buildVanillaRequest } from '@aztec-labs/relay-lib';
 
 export function buildExit(
-  context: RelayRequestContext, portal: EthAddress, content: Fr, messageHash: Fr, terms: ExecutionTerms,
+  context: RelayRequestContext,
+  portal: EthAddress,
+  content: Fr,
+  messageHash: Fr,
+  terms: ExecutionTerms,
 ) {
   const calldata = encodeFunctionData({
     abi: parseAbi([
@@ -403,7 +429,7 @@ export function buildExit(
 }
 ```
 
-Use `{ hash }` for a message in the request transaction and `{ hash, txHash }` for an earlier one. Supply the zero-based `index` among **all** messages of that transaction if the hash occurs more than once. The payload commits to the ordered hashes. The transaction hash and index help locate them. They cannot make identical withdrawals unique.
+Use `{ hash }` for a message in the request transaction and `{ hash, txHash }` for an earlier one. Supply the zero-based `index` among **all** messages of that transaction if the hash occurs more than once. In Noir, that's `message.in_tx(tx_hash)` and `message.at_index(index)`. The payload commits to the ordered hashes. The transaction hash and index help locate them. They cannot make identical withdrawals unique.
 
 The encoded payload must fit a ledger bucket of up to 2,048 fields. This limit applies to data you publish, independently of the final call’s argument limit. One request can reference up to eight messages. One L2 transaction can emit eight total, including one payment message per request and one message per ledger withdrawal. With a single request, at most seven other messages can originate in that transaction.
 
@@ -435,19 +461,25 @@ type Offer = {
 
 export function retryExit(originalExitJson: string, anchorTimestamp: bigint, offer: Offer) {
   const record = parseRelayRequestRecord(originalExitJson);
-  const retry = buildRetryRequest(record, { salt: Fr.random(), anchorTimestamp }, {
-    targetGas: 400_000,
-    maxAztecPerGas: offer.maxAztecPerGas,
-    maxPriorityAztecPerGas: offer.maxPriorityAztecPerGas,
-    relayTip: offer.relayTip,
-    deadline: anchorTimestamp + 86_400n,
-  });
-  if (computeMaxCost(retry.terms).total > offer.budget) throw new Error('Over budget');
+  const retry = buildRetryRequest(
+    record,
+    { salt: Fr.random(), anchorTimestamp },
+    {
+      targetGas: 400_000,
+      maxAztecPerGas: offer.maxAztecPerGas,
+      maxPriorityAztecPerGas: offer.maxPriorityAztecPerGas,
+      relayTip: offer.relayTip,
+      deadline: anchorTimestamp + 86_400n,
+    },
+  );
+  if (computeMaxCost(retry.terms).total > offer.budget) {
+    throw new Error('Over budget');
+  }
   return retry;
 }
 ```
 
-The helper only builds a new offer. Your app needs a separate Noir entry point that authorizes the new terms and references the original transaction. **Do not burn tokens or send the withdrawal message again.** Use `retry.core.salt`, `relayTermsToNoir(retry.terms)` and the references in `retry.payload.messages`, including each source transaction hash. Save a new record with the new L2 transaction hash.
+The helper only builds a new offer. Your app needs a separate Noir entry point that authorizes the new terms and references the original transaction. **Do not burn tokens or send the withdrawal message again.** Use `retry.core.salt`, `relayTermsToNoir(retry.terms)` and the references in `retry.payload.messages`, including each source transaction hash, which `in_tx` takes in Noir. Save a new record with the new L2 transaction hash.
 
 The helper keeps `maxArgsLen` unless you override it. Supply the other terms again, including any new latency offer. That offer rewards coverage of the retry transaction.
 
@@ -485,7 +517,9 @@ import { parseRelayRequestRecord } from '@aztec-labs/relay-lib';
 export async function recover({ relay, app }: App, from: AztecAddress, savedRequests: string[]) {
   const requests = savedRequests.map(parseRelayRequestRecord);
   const { estimate } = await relay.recoverFunds(app.address, { requests, dryRun: true });
-  if (!estimate || estimate.recovered === 0n) return undefined;
+  if (!estimate || estimate.recovered === 0n) {
+    return undefined;
+  }
   const { settlements, credits } = await relay.recoverFunds(app.address, { requests, from });
   return { settlements, waiting: credits.waiting, balance: credits.balance };
 }
@@ -537,12 +571,14 @@ For the sample app, use the recovery address from its constructor and a fresh `F
 
 ```ts
 import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
-import {
-  assertWithdrawal, createRelayWithdrawalRecord, serializeRelayWithdrawalRecord,
-} from '@aztec-labs/relay-lib';
+import { assertWithdrawal, createRelayWithdrawalRecord, serializeRelayWithdrawalRecord } from '@aztec-labs/relay-lib';
 
 export async function withdraw(
-  { relay: { deployment }, app }: App, owner: AztecAddress, recovery: EthAddress, amount: bigint, salt: Fr,
+  { relay: { deployment }, app }: App,
+  owner: AztecAddress,
+  recovery: EthAddress,
+  amount: bigint,
+  salt: Fr,
 ) {
   const withdrawal = { app: app.address, salt, amount, recipient: recovery };
   assertWithdrawal(withdrawal, deployment);
@@ -619,6 +655,6 @@ For a complete shutdown, stop issuing requests, settle outstanding ones, deliver
 
 ### SDK examples and interfaces
 
-The examples follow the [relay SDK](../../relay-lib/README.md) and its [request builders](../../relay-lib/src/builders.ts). For the complete sweep, see the [Noir app](../../../noir-projects/noir-contracts/contracts/test/relay_scenario_app_contract/src/main.nr), [TypeScript calls](../../relay-testing/src/requests.ts) and [Ethereum target](../../../l1-contracts/src/relay/testing/RelayTestSweep.sol).
+The examples follow the [relay SDK](../../relay-lib/README.md) and its [request builders](../../relay-lib/src/builders.ts). For the sweep and other kinds of requests, see the [Noir app](../../../noir-projects/noir-contracts/contracts/test/relay_scenario_app_contract/src/main.nr), [TypeScript calls](../../relay-testing/src/requests.ts) and [Ethereum target](../../../l1-contracts/src/relay/testing/RelayTestSweep.sol).
 
 For exits and recovery, see [the ledger](../../../noir-projects/noir-contracts/contracts/relay/relay_ledger_contract/src/main.nr), [the vault interface](../../../l1-contracts/src/relay/interfaces/IRelayVault.sol), [the execution context](../../../l1-contracts/src/relay/interfaces/IRelayExecutionContext.sol) and [lookup examples](../../relay-lib/fixtures/v1/lookups.json).
