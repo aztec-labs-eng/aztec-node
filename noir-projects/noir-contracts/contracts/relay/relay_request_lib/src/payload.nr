@@ -1,5 +1,11 @@
 use crate::request::sha256_words;
-use aztec::protocol::{address::EthAddress, hash::sha256_to_field, traits::ToField};
+use aztec::protocol::{
+    address::{AztecAddress, EthAddress},
+    hash::{compute_l2_to_l1_message_hash, sha256_to_field},
+    messaging::l2_to_l1_message::L2ToL1Message,
+    traits::ToField,
+};
+use std::static_assert;
 
 /// A call with no arguments for the relayer to resolve.
 pub global VANILLA_PAYLOAD_TYPE: u32 = 0x00000001;
@@ -27,6 +33,7 @@ pub global MIN_PAYLOAD_BUCKET: u32 = 4;
 /// Size in fields of the largest payload that the ledger takes.
 pub global MAX_PAYLOAD_BUCKET: u32 = 2048;
 
+global ABI_WORD: u32 = 32;
 global BYTES_PER_FIELD: u32 = 31;
 global DESCRIPTOR_LEN: u32 = 30;
 /// The descriptor and the lengths of the fixed arguments and of the handler data.
@@ -50,6 +57,40 @@ impl MessageReference {
         Self { hash, index: Option::none(), tx_hash: Option::none() }
     }
 
+    /// References the message that a contract sends in the transaction that makes the request.
+    ///
+    /// Use [`in_tx`](Self::in_tx) for a message of an earlier transaction, and [`at_index`](Self::at_index) if the
+    /// transaction repeats it. The app has to make sure that `sender` did send the message: without it nobody can
+    /// execute
+    /// the request.
+    ///
+    /// ## Arguments
+    /// * `sender` - The contract that sends the message, which may not be the one that pays for the request.
+    /// * `recipient` - The L1 contract that consumes it.
+    /// * `rollup_version`, `l1_chain_id` - From the context, as `self.context.version()` and `self.context.chain_id()`.
+    pub fn from_message(
+        sender: AztecAddress,
+        recipient: EthAddress,
+        content: Field,
+        rollup_version: Field,
+        l1_chain_id: Field,
+    ) -> Self {
+        let message = L2ToL1Message { recipient, content }.scope(sender);
+        Self::new(
+            compute_l2_to_l1_message_hash(message, rollup_version, l1_chain_id),
+        )
+    }
+
+    /// Returns a reference to the same message in another transaction, which has to be an earlier one.
+    pub fn in_tx(self, tx_hash: Field) -> Self {
+        Self { hash: self.hash, index: self.index, tx_hash: Option::some(tx_hash) }
+    }
+
+    /// Returns a reference to the message at an index among all the L2-to-L1 messages of its transaction.
+    pub fn at_index(self, index: u32) -> Self {
+        Self { hash: self.hash, index: Option::some(index), tx_hash: self.tx_hash }
+    }
+
     /// Packs the hash with the index and with whether a transaction hash follows.
     fn pack(self) -> Field {
         self.hash.assert_max_bit_size::<248>();
@@ -65,6 +106,11 @@ impl MessageReference {
 
 /// The L1 call that a request asks for.
 ///
+/// Create one with [`vanilla`](RelayPayload::vanilla), [`exit`](RelayPayload::exit),
+/// [`with_resolver`](RelayPayload::with_resolver) or [`with_server`](RelayPayload::with_server). They take the
+/// arguments of
+/// the call that have a fixed size, encoded as ABI words of 32 bytes. For a call with other arguments, set the fields.
+///
 /// Neither this library nor the ledger checks that a relayer can execute the call. If none can, the funds of the
 /// request are locked until its deadline.
 ///
@@ -74,6 +120,15 @@ impl MessageReference {
 /// circuit, or constrain every part of it that matters, since a relayer calls whatever `target` it names with the funds
 /// of the app. A payload hash supplied by a user proves nothing about the call that it authorizes. The app also has to
 /// constrain the [`RelayTerms`](crate::terms::RelayTerms), or a user can spend or lock all of its balance.
+/// [`reservation`](crate::terms::RelayTerms::reservation) is the most that a request can cost.
+///
+/// ## Repeated calls
+///
+/// Nothing here stops an app from requesting the same call twice, or anyone from making the call without the request.
+/// The
+/// target has to reject what must not happen again. For an exit, the app has to make each message unique, and the
+/// target
+/// has to consume it in the call.
 #[derive(Eq)]
 pub struct RelayPayload<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> {
     /// The kind of handler that the payload needs, such as [`VANILLA_PAYLOAD_TYPE`].
@@ -90,6 +145,142 @@ pub struct RelayPayload<let ArgsLen: u32, let MessageCount: u32, let HandlerData
     pub messages: [MessageReference; MessageCount],
     /// Input for the handler. Its format depends on the payload type.
     pub handler_data: [u8; HandlerDataLen],
+}
+
+impl<let ArgsLen: u32> RelayPayload<ArgsLen, 0, 0> {
+    /// Describes a call that takes only the given arguments.
+    ///
+    /// The call can run before the transaction of the request is proven, or even if it is never included. Add
+    /// [`REQUIRE_PROVEN_FLAG`] and [`EXPOSE_CONTEXT_FLAG`] to the flags for a target that has to know which app asks
+    /// for it.
+    ///
+    /// ## Examples
+    ///
+    /// ```noir
+    /// let args = run_id.to_be_bytes::<32>().concat((minimum as Field).to_be_bytes::<32>());
+    /// let payload = RelayPayload::vanilla(target, 0xb7535bc8, args); // sweep(bytes32,uint256)
+    /// ```
+    pub fn vanilla(target: EthAddress, selector: u32, args: [u8; ArgsLen]) -> Self {
+        assert_whole_words::<ArgsLen>();
+        Self {
+            payload_type: VANILLA_PAYLOAD_TYPE,
+            target,
+            selector,
+            flags: 0,
+            fixed_args: args,
+            messages: [],
+            handler_data: [],
+        }
+    }
+}
+
+impl<let ArgsLen: u32, let MessageCount: u32> RelayPayload<ArgsLen, MessageCount, 0> {
+    /// Describes a call that consumes L2-to-L1 messages, whose last argument is an `OutboxWitness[]`.
+    ///
+    /// `args` are the arguments before that one. The executor appends the witnesses, in the order of `messages`.
+    ///
+    /// ## Examples
+    ///
+    /// ```noir
+    /// self.context.message_portal(portal, content);
+    /// let message = MessageReference::from_message(
+    ///     self.address,
+    ///     portal,
+    ///     content,
+    ///     self.context.version(),
+    ///     self.context.chain_id(),
+    /// );
+    /// let payload = RelayPayload::exit(portal, FINALIZE_EXIT_SELECTOR, content.to_be_bytes::<32>(), [message]);
+    /// ```
+    pub fn exit(
+        target: EthAddress,
+        selector: u32,
+        args: [u8; ArgsLen],
+        messages: [MessageReference; MessageCount],
+    ) -> RelayPayload<ArgsLen + 32, MessageCount, 0> {
+        static_assert(MessageCount > 0, "An exit needs a message");
+        RelayPayload {
+            payload_type: VANILLA_PAYLOAD_TYPE,
+            target,
+            selector,
+            flags: WITNESSES_FLAG,
+            fixed_args: append_offset(args),
+            messages,
+            handler_data: [],
+        }
+    }
+}
+
+impl<let ArgsLen: u32, let MessageCount: u32> RelayPayload<ArgsLen, MessageCount, 20> {
+    /// Describes a call whose last argument has bytes that a view call to the `resolver` contract on L1 returns.
+    ///
+    /// That argument is a `bytes`, or a `RelayInputs` with the witnesses too if there are messages. `args` are the
+    /// arguments before it. The target has to validate the bytes, since the request does not commit to them.
+    pub fn with_resolver(
+        target: EthAddress,
+        selector: u32,
+        args: [u8; ArgsLen],
+        messages: [MessageReference; MessageCount],
+        resolver: EthAddress,
+    ) -> RelayPayload<ArgsLen + 32, MessageCount, 20> {
+        RelayPayload {
+            payload_type: L1_RESOLVER_PAYLOAD_TYPE,
+            target,
+            selector,
+            flags: resolved_flags::<MessageCount>(),
+            fixed_args: append_offset(args),
+            messages,
+            handler_data: resolver.to_be_bytes(),
+        }
+    }
+}
+
+impl<let ArgsLen: u32, let MessageCount: u32, let UrlLen: u32> RelayPayload<ArgsLen, MessageCount, UrlLen> {
+    /// Describes a call whose last argument has bytes that the server at `url` answers to a POST.
+    ///
+    /// That argument is a `bytes`, or a `RelayInputs` with the witnesses too if there are messages. `args` are the
+    /// arguments before it. The target has to validate the bytes, since the request does not commit to them.
+    ///
+    /// The URL is public. Nothing here checks that relayers take it: they need an absolute HTTPS one, with a host name
+    /// and the default port, and without a user or password.
+    pub fn with_server(
+        target: EthAddress,
+        selector: u32,
+        args: [u8; ArgsLen],
+        messages: [MessageReference; MessageCount],
+        url: [u8; UrlLen],
+    ) -> RelayPayload<ArgsLen + 32, MessageCount, UrlLen> {
+        RelayPayload {
+            payload_type: PLAIN_HTTP_PAYLOAD_TYPE,
+            target,
+            selector,
+            flags: resolved_flags::<MessageCount>(),
+            fixed_args: append_offset(args),
+            messages,
+            handler_data: url,
+        }
+    }
+}
+
+fn assert_whole_words<let ArgsLen: u32>() {
+    static_assert(
+        ArgsLen % ABI_WORD == 0,
+        "The arguments have to be whole ABI words of 32 bytes",
+    );
+}
+
+/// Appends the ABI offset of the last argument, whose contents the executor appends right after the fixed arguments.
+fn append_offset<let ArgsLen: u32>(args: [u8; ArgsLen]) -> [u8; ArgsLen + 32] {
+    assert_whole_words::<ArgsLen>();
+    args.concat(((ArgsLen + ABI_WORD) as Field).to_be_bytes::<32>())
+}
+
+fn resolved_flags<let MessageCount: u32>() -> u8 {
+    if MessageCount == 0 {
+        RESOLVED_ARGS_FLAG
+    } else {
+        RESOLVED_ARGS_FLAG | WITNESSES_FLAG
+    }
 }
 
 impl<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> RelayPayload<ArgsLen, MessageCount, HandlerDataLen> {

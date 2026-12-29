@@ -1,13 +1,5 @@
-use crate::{
-    payload::{MessageReference, RelayPayload, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG},
-    request::{RelayDeployment, sha256_words},
-};
-use aztec::protocol::{
-    address::{AztecAddress, EthAddress},
-    hash::compute_l2_to_l1_message_hash,
-    messaging::l2_to_l1_message::L2ToL1Message,
-    traits::ToField,
-};
+use crate::{payload::{MessageReference, RelayPayload}, request::{RelayDeployment, sha256_words}};
+use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::ToField};
 
 /// A withdrawal of an app's balance from the ledger to an L1 account.
 #[derive(Eq)]
@@ -38,28 +30,21 @@ impl RelayWithdrawal {
 
     /// Describes the L1 call that pays the withdrawal, for a request in the transaction that withdraws.
     pub fn finalization_payload(self, deployment: RelayDeployment) -> RelayPayload<160, 1, 0> {
-        let message = L2ToL1Message { recipient: deployment.vault, content: self.id(deployment) };
-        RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: deployment.vault,
-            // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
-            selector: 0x809151b0,
-            flags: WITNESSES_FLAG,
-            fixed_args: self
-                .app
-                .to_field()
-                .to_be_bytes::<32>()
-                .concat(self.salt.to_be_bytes::<32>())
-                .concat((self.amount as Field).to_be_bytes::<32>())
-                .concat(self.recipient.to_field().to_be_bytes::<32>())
-                // The offset of the list of witnesses, which the executor appends.
-                .concat(160.to_be_bytes::<32>()),
-            messages: [MessageReference::new(compute_l2_to_l1_message_hash(
-                message.scope(deployment.ledger),
-                deployment.rollup_version,
-                deployment.l1_chain_id,
-            ))],
-            handler_data: [],
-        }
+        let message = MessageReference::from_message(
+            deployment.ledger,
+            deployment.vault,
+            self.id(deployment),
+            deployment.rollup_version,
+            deployment.l1_chain_id,
+        );
+        let args = self
+            .app
+            .to_field()
+            .to_be_bytes::<32>()
+            .concat(self.salt.to_be_bytes::<32>())
+            .concat((self.amount as Field).to_be_bytes::<32>())
+            .concat(self.recipient.to_field().to_be_bytes::<32>());
+        // finalizeWithdrawal(bytes32,bytes32,uint128,address,(uint256,uint256,uint256,bytes32[])[])
+        RelayPayload::exit(deployment.vault, 0x809151b0, args, [message])
     }
 }

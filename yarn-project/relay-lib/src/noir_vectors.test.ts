@@ -1,6 +1,11 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { bufferToHex } from '@aztec-labs/foundation/string';
 import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
-import type { Hex } from 'viem';
+import { type Hex, numberToHex } from 'viem';
+
+import { computeRelayDomain } from './commitments.js';
+import { computeMaxCost } from './quotes.js';
+import { NOIR_PAYLOADS, NOIR_PAYLOADS_DEPLOYMENT } from './test/noir_payloads.js';
 
 type MessageJson = { hash: Hex; index?: string; txHash?: Hex };
 type PayloadJson = {
@@ -281,6 +286,55 @@ function renderInvalidCase(testCase: InvalidCase) {
   return '';
 }
 
+/** Renders a request from a builder, and the test that creates its payload with a constructor of the library. */
+function renderBuiltRequest({ name, request, expression }: (typeof NOIR_PAYLOADS)[number]) {
+  const { id, core, terms, messageHash } = request;
+  const { payloadType, target, selector, flags, fixedArgs, messages, handlerData } = request.payload!;
+  const { l1ChainId, rollupVersion, ledger, vault } = NOIR_PAYLOADS_DEPLOYMENT;
+  const payload = {
+    payloadType: numberToHex(payloadType),
+    target: target.toString(),
+    selector: numberToHex(selector),
+    flags: numberToHex(flags),
+    fixedArgs: bufferToHex(fixedArgs),
+    messages: messages.map(({ hash, index, txHash }) => ({
+      hash: hash.toString(),
+      index: index?.toString(),
+      txHash: txHash?.toString(),
+    })),
+    handlerData: bufferToHex(handlerData),
+  };
+  const vector = renderVectorFunction(name, `RequestVector<${generics(payload).join(', ')}>`, {
+    deployment: renderDeployment({
+      l1ChainId: l1ChainId.toString(),
+      rollupVersion: rollupVersion.toString(),
+      ledger: ledger.toString(),
+      vault: vault.toString(),
+    }),
+    ...renderRequest({
+      app: core.app.toString(),
+      salt: core.salt.toString(),
+      terms: Object.fromEntries(Object.entries(terms).map(([term, value]) => [term, value.toString()])),
+      payload,
+    }),
+    domain: computeRelayDomain(NOIR_PAYLOADS_DEPLOYMENT).toString(),
+    a: core.a.toString(),
+    b: core.b.toString(),
+    reservation: computeMaxCost(terms).total.toString(),
+    payloadHash: core.payloadHash.toString(),
+    requestId: id.toString(),
+    leaf: messageHash.toString(),
+  }).replace('pub fn', 'fn');
+  return `${vector}
+    #[test]
+    unconstrained fn creates_${name}() {
+        // noir-fmt:ignore
+        let payload = ${expression};
+        check_built_request(payload, ${name}());
+    }
+`;
+}
+
 function renderNoirVectors() {
   const requests: RequestCase[] = [...readFixtures('spec_vectors').requests, ...readFixtures('requests').requests];
   const withdrawals: WithdrawalCase[] = ['spec_vectors', 'requests'].flatMap(name => readFixtures(name).withdrawals);
@@ -300,6 +354,18 @@ pub mod requests {
     };
     use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
 ${requests.map(renderRequestVector).join('')}}
+
+/// Requests from the TypeScript builders, whose payloads the constructors of the library have to create too.
+mod built_requests {
+    use crate::{
+        payload::{MessageReference, RelayPayload},
+        request::RelayDeployment,
+        terms::RelayTerms,
+        test::{check_built_request, RequestVector},
+        withdrawal::RelayWithdrawal,
+    };
+    use aztec::protocol::{address::{AztecAddress, EthAddress}, traits::FromField};
+${NOIR_PAYLOADS.map(renderBuiltRequest).join('')}}
 
 /// Withdrawals with their commitments.
 pub mod withdrawals {

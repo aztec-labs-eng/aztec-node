@@ -80,6 +80,15 @@ unconstrained fn check_request<let ArgsLen: u32, let MessageCount: u32, let Hand
     assert_eq(message_leaf(vector.deployment, request_id), vector.leaf);
 }
 
+/// Checks that a payload is the one of a request that another implementation built.
+unconstrained fn check_built_request<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32>(
+    payload: RelayPayload<ArgsLen, MessageCount, HandlerDataLen>,
+    vector: RequestVector<ArgsLen, MessageCount, HandlerDataLen>,
+) {
+    assert(payload == vector.payload.unwrap());
+    check_request(vector);
+}
+
 unconstrained fn check_withdrawal(vector: WithdrawalVector) {
     let withdrawal_id = vector.withdrawal.id(vector.deployment);
     assert_eq(vector.deployment.withdrawal_domain(), vector.domain);

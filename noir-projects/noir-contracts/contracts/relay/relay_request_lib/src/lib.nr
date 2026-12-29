@@ -12,16 +12,15 @@
 //! ```noir
 //! #[external("private")]
 //! fn withdraw(amount: u128, salt: Field, deadline: u64) {
-//!     // ... burns the tokens and sends the withdrawal message, whose hash is `message_hash`
-//!     let payload = RelayPayload {
-//!         payload_type: VANILLA_PAYLOAD_TYPE,
-//!         target: portal,
-//!         selector: FINALIZE_WITHDRAWAL_SELECTOR,
-//!         flags: WITNESSES_FLAG,
-//!         fixed_args,
-//!         messages: [MessageReference::new(message_hash)],
-//!         handler_data: [],
-//!     };
+//!     // ... burns the tokens and sends the withdrawal message, with `content`, to the portal
+//!     let message = MessageReference::from_message(
+//!         self.address,
+//!         portal,
+//!         content,
+//!         self.context.version(),
+//!         self.context.chain_id(),
+//!     );
+//!     let payload = RelayPayload::exit(portal, FINALIZE_WITHDRAWAL_SELECTOR, args, [message]);
 //!     // The contract sets the prices and tips: a user who chose them could spend its whole balance.
 //!     let terms = withdrawal_terms(deadline);
 //!     let request_id = request_relay(self.context, ledger, terms, salt, payload);
