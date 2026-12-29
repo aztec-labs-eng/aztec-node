@@ -382,6 +382,7 @@ export async function createRelayer(
         simulator,
         inFlight,
         sender,
+        waitsForCheckpoint: timing === 'l1-checkpoint',
         blockSource,
         getL1State,
         maxSimulationGas: settings.proofBundles.maxSimulationGas,

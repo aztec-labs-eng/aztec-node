@@ -116,6 +116,8 @@ export type TestOperatorOptions = {
   provesNextCheckpoint?: boolean;
   /** When it executes requests. By default, once a block has them. */
   timing?: RelayTiming;
+  /** What the exit planner takes from the timing, if it is something else. The sender still goes by the timing. */
+  plannerWaitsForCheckpoint?: boolean;
   /** Most that it can have in flight, in wei. By default, there is no limit. The timing `mempool` needs one. */
   maxInFlightWei?: bigint;
   /** What its store of requests can hold. */
@@ -577,6 +579,7 @@ export class TestOperator {
         simulator,
         inFlight,
         sender,
+        waitsForCheckpoint: this.options.plannerWaitsForCheckpoint ?? timing === 'l1-checkpoint',
         blockSource: chain,
         getL1State,
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,

@@ -15,7 +15,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, RelayPayloadType, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type Hex, keccak256, numberToHex, parseEther, parseGwei, parseTransaction, size } from 'viem';
@@ -580,14 +580,25 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       operator = await network.addOperator('bob', all);
     };
 
-    /** Adds some requests in a checkpoint that L1 does not have, whose calls only work after its proposal. */
-    const addProposed = async (count: number, flags: number = RelayFlag.REQUIRE_PROVEN) => {
+    /**
+     * Adds some requests in a checkpoint that L1 does not have, whose calls only work after its proposal.
+     * @param opts.relayTip - The one of the first request. Each of the others has a little less.
+     * @param opts.messages - Messages of the same transaction that those with witnesses reference. The target ignores them.
+     */
+    const addProposed = async (
+      count: number,
+      getFlags: (i: number) => number = () => RelayFlag.REQUIRE_PROVEN,
+      { messages = [], relayTip = 3000n * AZTEC, ...terms }: Partial<RelayTerms> & { messages?: Fr[] } = {},
+    ) => {
       const { chain } = network;
-      const requests = times(count, i =>
-        network.makeRequest('execution', { relayTip: BigInt(3000 - i) * AZTEC }, { flags, target }),
-      );
+      const requests = times(count, i => {
+        const flags = getFlags(i);
+        const own = hasFlag(flags, RelayFlag.WITNESSES) ? messages : [];
+        const allTerms = { ...terms, relayTip: relayTip - BigInt(i) * AZTEC };
+        return network.makeRequest('execution', allTerms, { flags, messages: own, target });
+      });
       chain.checkpointedBlock = chain.length;
-      const added = await network.addBlock(requests);
+      const added = await network.addBlock(requests, messages);
       chain.hasProposedCheckpoint = true;
       await network.act();
       return added;
@@ -676,9 +687,50 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
 
     it('is not there for a request that does not need the proof, which could be executed without its checkpoint', async () => {
       await useTiming('l1-checkpoint');
-      await addProposed(1, 0);
+      await addProposed(1, () => 0);
       await expect(planAfterProposal()).resolves.toEqual([]);
       expect(operator.getAttempts()).toEqual([]);
+    });
+
+    it.each([
+      ['l1-checkpoint', RelayFlag.WITNESSES, 0],
+      ['l1-checkpoint', RelayFlag.WITNESSES | RelayFlag.REQUIRE_PROVEN, 1],
+      ['l2-block', RelayFlag.WITNESSES, 1],
+    ] as const)(
+      'with the timing %s, has a request whose target may ignore its witnesses, with the flags %d, %d times',
+      async (timing, flags, count) => {
+        await useTiming(timing);
+        await addProposed(1, () => flags, { messages: [new Fr(5)] });
+        await expect(planAfterProposal()).resolves.toHaveLength(count);
+        expect(operator.getAttempts()).toHaveLength(count);
+      },
+    );
+
+    it('is not signed for such a request, even if the planner takes it', async () => {
+      await useTiming('l1-checkpoint', { plannerWaitsForCheckpoint: false });
+      await addProposed(1, () => RelayFlag.WITNESSES, { messages: [new Fr(5)] });
+      const before = operator.getSimulations().length;
+      await expect(planAfterProposal()).resolves.toEqual([]);
+      expect(operator.getSimulations().length).toBeGreaterThan(before);
+      expect(operator.getAttempts()).toEqual([]);
+    });
+
+    it('is found behind requests with higher tips that have to wait until L1 has the proposal', async () => {
+      await useTiming('l1-checkpoint');
+      await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+      // They do not pay for their gas, and are only as many as leave room for one more.
+      const unprofitable = { relayTip: 1000n * AZTEC, maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n };
+      await addExits(...times(7, () => unprofitable));
+      await addExits(...times(7, () => unprofitable));
+      const last = 5;
+      const added = await addProposed(last + 1, i => (i === last ? RelayFlag.REQUIRE_PROVEN : RelayFlag.WITNESSES), {
+        messages: [new Fr(5)],
+        relayTip: 500n * AZTEC,
+        maxAztecPerGas: AZTEC,
+        maxPriorityAztecPerGas: AZTEC,
+      });
+      await planAfterProposal();
+      expect(operator.getAttempts().map(isFor(added[last]))).toEqual([true]);
     });
   });
 

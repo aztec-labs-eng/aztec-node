@@ -75,7 +75,16 @@ export type RelayCall = Omit<AssembledRelayCall, 'roots'>;
  * A call with witnesses for a root that only exists after a proof that is not on L1. It reverts without that proof, so it
  * can only go right after it in the same bundle, and nothing that sends calls by themselves takes it.
  */
-export type ProjectedRelayCall = Readonly<{ type: 'projected'; proof: ExpectedProof; call: RelayCall }>;
+export type ProjectedRelayCall = Readonly<{
+  type: 'projected';
+  proof: ExpectedProof;
+  call: RelayCall;
+  /**
+   * Whether the executor itself checks that the L2 block of the request is proven. The witnesses of other messages are
+   * only for the target, which can ignore them.
+   */
+  provesRequest: boolean;
+}>;
 
 /** What the call of a request needs, except for the arguments that the relayer has to look up. */
 type CheckedRequest = { terms: RelayTerms; gasLimit: bigint; executor: Hex; found: RelayWitnesses };
@@ -193,7 +202,9 @@ export class RelayCallAssembler {
         }
       }
       const call = await this.buildCall(candidate, state, checked, projected, resolvedArgs);
-      return Object.freeze({ type: 'projected' as const, proof, call: Object.freeze(call) });
+      const provesRequest =
+        hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN) && projected.requestWitness !== undefined;
+      return Object.freeze({ type: 'projected' as const, proof, call: Object.freeze(call), provesRequest });
     });
   }
 
