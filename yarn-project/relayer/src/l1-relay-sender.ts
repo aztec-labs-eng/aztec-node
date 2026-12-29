@@ -9,7 +9,6 @@ import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
-import type { AllowedApps } from './allowed-apps.js';
 import type { BaseFeeHistory } from './base-fee-history.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
 import {
@@ -21,6 +20,7 @@ import {
   repriceRelayCall,
   withBaseFee,
 } from './call-price.js';
+import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State, L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
 import type { PendingRequests } from './pending-requests.js';
@@ -124,8 +124,8 @@ export type L1RelaySenderDeps = {
   claims: AccountClaims;
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: Pick<RelayRequestStore, 'get'> };
-  /** The apps whose requests the relayer executes. Nothing is signed for others, whoever asks. */
-  allowedApps: AllowedApps;
+  /** Says which requests the relayer executes. Nothing is signed for others, whoever asks. */
+  policy: ExecutionPolicy;
   transport: RelayTransport;
   /** Set if the transport is private. If it is public, each transaction is only for the next L1 block. */
   privateWindow?: PrivateWindowConfig;
@@ -690,11 +690,9 @@ export class L1RelaySender implements RelaySender {
     return status.nonce;
   }
 
-  private checkBeforeSigning({ gasLimit, terms, request }: RelayCall): void {
-    const { allowedApps, dateProvider } = this.deps;
-    if (!allowedApps.has(request)) {
-      throw new RelayRejectedError('app-not-allowed', 'never', `The operator does not allow the app ${request.app}`);
-    }
+  private checkBeforeSigning({ gasLimit, terms, request, payload }: RelayCall): void {
+    const { policy, dateProvider } = this.deps;
+    policy.assertAllows({ app: request.app, payload });
     assertOuterGasLimit(gasLimit);
     // The next block can be later than expected, if slots were missed.
     if (terms.deadline < BigInt(Math.floor(dateProvider.now() / 1000))) {

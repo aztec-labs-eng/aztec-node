@@ -48,21 +48,24 @@ describeWithAnvil('operators with a list of hosts', () => {
   const countConnections = () => [LISTED, OTHER].map(name => network.servers[name].connectionCount);
 
   it('only execute what needs the listed ones, and the rest after a restart with another list', async () => {
-    const alice = await network.addOperator('alice', { allowedHosts });
+    const alice = await network.addOperator('alice', { rules: { hosts: allowedHosts } });
     const [ignored, request] = await network.addBlock([makeRequest(OTHER), makeRequest(LISTED)]);
     await network.actUntil(async () => (await alice.getSent()).length > 0, 'the execution');
     await network.mine(6);
     expect([await network.isExecuted(request), await network.isExecuted(ignored)]).toEqual([true, false]);
     expect(countConnections()).toEqual([1, 0]);
 
-    alice.setAllowedHosts(AllowedHosts.ALL);
+    alice.setRules({});
     await alice.restart();
     await network.mineUntil(() => network.isExecuted(ignored), 'the execution');
     expect(countConnections()).toEqual([1, 1]);
   });
 
   it('do not let exits that need others keep one out of a bundle', async () => {
-    const alice = await network.addOperator('alice', { allowedHosts, provingJobs: new TestProverJobs(network.chain) });
+    const alice = await network.addOperator('alice', {
+      rules: { hosts: allowedHosts },
+      provingJobs: new TestProverJobs(network.chain),
+    });
     await network.l1.cheatCodes.setBalance(network.l1.contracts.rollup, 10n ** 18n);
     for (let i = 0; i < 2; i++) {
       await network.addBlock(times(8, () => makeRequest(OTHER, RelayFlag.REQUIRE_PROVEN, 9000n * AZTEC)));
@@ -75,7 +78,7 @@ describeWithAnvil('operators with a list of hosts', () => {
 
   it('only ask the listed ones while a proof is being made', async () => {
     const jobs = new TestProverJobs(network.chain);
-    await network.addOperator('alice', { allowedHosts, provingJobs: jobs });
+    await network.addOperator('alice', { rules: { hosts: allowedHosts }, provingJobs: jobs });
     await network.addBlock([
       makeRequest(OTHER, RelayFlag.REQUIRE_PROVEN),
       makeRequest(LISTED, RelayFlag.REQUIRE_PROVEN),

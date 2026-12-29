@@ -7,8 +7,8 @@ import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { type LookupInputs, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 
-import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, EarlyLookupTiming, FoundArgs } from './args-handler.js';
+import type { ExecutionPolicy } from './execution-policy.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import { HttpHandler } from './http-handler.js';
 import type { CanonicalL1State } from './l1-state.js';
@@ -53,8 +53,6 @@ type LookupOutcome = { inputsHash: string; found: FoundArgs; endsAt: number };
  * They only use places that nobody else needs, and lose them as soon as somebody does.
  */
 export class ArgsLookups {
-  /** The hosts that the operator allows, for whoever wants to leave out a request before its lookup. */
-  public readonly allowedHosts: AllowedHosts;
   private readonly running = new Map<string, RunningLookup>();
   private readonly hasEarlyLookups: boolean;
   private readonly outcomes: LruMap<string, LookupOutcome>;
@@ -63,24 +61,17 @@ export class ArgsLookups {
 
   /**
    * @param handlers - By the type of the payloads that each one handles.
+   * @param policy - Says which requests the relayer executes. Nothing is asked for others, whoever wants it.
    * @param opts.hasEarlyLookups - Whether to leave some places for the results of early lookups.
-   * @param opts.allowedHosts - The same ones as the client of the handlers has, which is what enforces them.
    */
   constructor(
     private readonly handlers: Partial<Record<number, ArgsHandler>>,
+    private readonly policy: ExecutionPolicy,
     private readonly dateProvider = new DateProvider(),
-    {
-      hasEarlyLookups = false,
-      allowedHosts = AllowedHosts.ALL,
-    }: { hasEarlyLookups?: boolean; allowedHosts?: AllowedHosts } = {},
+    { hasEarlyLookups = false }: { hasEarlyLookups?: boolean } = {},
   ) {
-    this.allowedHosts = allowedHosts;
     this.hasEarlyLookups = hasEarlyLookups;
     this.outcomes = new LruMap(MAX_RESULTS - (hasEarlyLookups ? MAX_EARLY_RESULTS : 0));
-  }
-
-  public canHandle(payloadType: number): boolean {
-    return this.handlers[payloadType] !== undefined;
   }
 
   /** Returns when the early lookups for a type of payload can start, or undefined if it has none. */
@@ -326,7 +317,10 @@ export class ArgsLookups {
   }
 
   private async callHandler(lookup: ArgsLookup, replaced: AbortSignal, timeoutMs: number): Promise<FoundArgs> {
-    const { payloadType } = lookup.inputs.payload;
+    const { request, inputs } = lookup;
+    const { payload } = inputs;
+    this.policy.assertAllows({ app: request.core.app, payload });
+    const { payloadType } = payload;
     const handler = this.handlers[payloadType];
     if (!handler) {
       throw new RelayRejectedError('lookup-failed', 'never', `No handler for payloads of type ${payloadType}`);
@@ -356,7 +350,7 @@ export class ArgsLookups {
 export function createArgsLookups(
   { l1Resolvers, appServers, allowedHosts, oxide }: RelayLookupConfig,
   deps: Omit<OutboundClientDeps, 'allowedHosts'> &
-    Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'> & { hasEarlyLookups?: boolean },
+    Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'> & { policy: ExecutionPolicy; hasEarlyLookups?: boolean },
 ): ArgsLookups {
   const client = appServers || oxide ? new OutboundClient({ ...deps, allowedHosts }) : undefined;
   const appClient = appServers ? client : undefined;
@@ -366,7 +360,7 @@ export function createArgsLookups(
     [RelayPayloadType.OXIDE_WITHDRAWAL]:
       client && oxide ? new OxideHandler({ ...deps, client, config: oxide }) : undefined,
   };
-  return new ArgsLookups(handlers, deps.dateProvider, { hasEarlyLookups: deps.hasEarlyLookups, allowedHosts });
+  return new ArgsLookups(handlers, deps.policy, deps.dateProvider, { hasEarlyLookups: deps.hasEarlyLookups });
 }
 
 function hashInputs(inputs: LookupInputs): string {

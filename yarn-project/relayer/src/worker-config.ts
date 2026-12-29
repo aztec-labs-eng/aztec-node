@@ -1,4 +1,3 @@
-import { AllowedApps } from './allowed-apps.js';
 import { RelayerConfigError } from './errors.js';
 
 /**
@@ -23,8 +22,6 @@ export type RelayWorkerConfig = {
   maxRetryDelayMs: number;
   /** IDs of the executors in the vault that the relayer uses. Requests for others are ignored. */
   executionAuthorityIds: number[];
-  /** The apps whose requests the relayer executes. Those of others are ignored. */
-  allowedApps: AllowedApps;
   /**
    * Most work per L1 block. Trying a request that pays enough counts as one, and as one more for each message to prove.
    * The last request that starts can go over it.
@@ -43,7 +40,6 @@ export const DEFAULT_RELAY_WORKER_CONFIG: RelayWorkerConfig = {
   initialRetryDelayMs: 1000,
   maxRetryDelayMs: 15 * 60 * 1000,
   executionAuthorityIds: [0],
-  allowedApps: AllowedApps.ALL,
   maxWorkPerL1Block: 32,
 };
 

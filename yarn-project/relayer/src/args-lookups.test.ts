@@ -5,7 +5,6 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
-import { FixtureChain, readOxideFixtures } from '@aztec-labs/oxide-relay/test';
 import { type LookupInputs, type RelayDeployment, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
@@ -13,14 +12,13 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 
-import { AllowedHosts } from './allowed-hosts.js';
-import type { ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
-import { ArgsLookups, createArgsLookups } from './args-lookups.js';
+import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './args-handler.js';
+import { ArgsLookups } from './args-lookups.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State } from './l1-state.js';
-import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { RelayRejectedError } from './rejection.js';
 import { FakeL1 } from './test/fake_l1.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { makeExecutionPayload, makeIncludedRequest } from './test/requests.js';
 
 const TYPE = RelayPayloadType.PLAIN_HTTP;
@@ -44,7 +42,7 @@ describe('ArgsLookups', () => {
     state = await CanonicalL1State.latest(l1.client, l1.contracts, 12);
     dateProvider = new ManualDateProvider();
     lookUp = () => Promise.resolve({ args: Buffer.from([1]) });
-    lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, dateProvider);
+    lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, makeExecutionPolicy(), dateProvider);
     stopping = new AbortController();
   });
 
@@ -177,7 +175,7 @@ describe('ArgsLookups', () => {
     beforeEach(() => {
       answers = [];
       received = [];
-      lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, dateProvider, {
+      lookups = new ArgsLookups({ [TYPE]: { lookUp: lookup => lookUp(lookup) } }, makeExecutionPolicy(), dateProvider, {
         hasEarlyLookups: true,
       });
       lookUp = lookup => {
@@ -381,10 +379,27 @@ describe('ArgsLookups', () => {
       }
       expect(await getArgs(lookup.request.id, lookup.inputs)).toEqual(Buffer.from([1]));
     });
+
+    it('asks nothing for requests that the operator does not execute, early or not', async () => {
+      const asked: ArgsLookup[] = [];
+      const handler: ArgsHandler = {
+        earlyTiming: 'on-l1',
+        lookUp: lookup => {
+          asked.push(lookup);
+          return Promise.resolve({ args: Buffer.from([1]) });
+        },
+      };
+      const policy = makeExecutionPolicy({ payloadTypes: { [TYPE]: false } });
+      lookups = new ArgsLookups({ [TYPE]: handler }, policy, dateProvider, { hasEarlyLookups: true });
+      const rejected = { status: 'rejected', rejection: { code: 'payload-not-allowed', retry: 'never' } };
+      expect(await lookups.run(makeLookup())).toMatchObject(rejected);
+      expect(await lookups.runEarly(makeLookup(), proof)).toMatchObject(rejected);
+      expect(asked).toEqual([]);
+    });
   });
 
   describe('with a slow handler', () => {
-    const SLOW_TYPE = RelayPayloadType.OXIDE_WITHDRAWAL;
+    const SLOW_TYPE = RelayPayloadType.L1_RESOLVER;
     const limits: ArgsHandlerLimits = { timeoutMs: 100_000, maxArgsAgeMs: 3600_000, maxRunning: 2 };
 
     const makeSlowLookup = () => {
@@ -394,7 +409,11 @@ describe('ArgsLookups', () => {
 
     beforeEach(() => {
       const handler = { lookUp: (lookup: ArgsLookup) => lookUp(lookup) };
-      lookups = new ArgsLookups({ [TYPE]: handler, [SLOW_TYPE]: { ...handler, limits } }, dateProvider);
+      lookups = new ArgsLookups(
+        { [TYPE]: handler, [SLOW_TYPE]: { ...handler, limits } },
+        makeExecutionPolicy(),
+        dateProvider,
+      );
     });
 
     it('keeps the lookups of each one apart', async () => {
@@ -419,27 +438,6 @@ describe('ArgsLookups', () => {
       dateProvider.advanceTimeMs(1);
       expect(await getArgs(slow.request.id, slow.inputs)).toBeUndefined();
     });
-  });
-
-  const oxide = DEFAULT_OXIDE_LOOKUP_CONFIG;
-  it.each([
-    { l1Resolvers: true, appServers: false },
-    { l1Resolvers: false, appServers: true },
-    { l1Resolvers: false, appServers: false, oxide },
-  ])('only handles what the operator allows: %o', config => {
-    const lookups = createArgsLookups(
-      { ...config, allowedHosts: AllowedHosts.ALL },
-      {
-        tracker: { requests: { recordLookupAttempt: () => Promise.reject() } },
-        chain: new FixtureChain(readOxideFixtures().withdrawals[0]),
-        outbox: EthAddress.random(),
-        getL1State: () => Promise.resolve(state),
-      },
-    );
-    expect(lookups.canHandle(RelayPayloadType.L1_RESOLVER)).toBe(config.l1Resolvers);
-    expect(lookups.canHandle(RelayPayloadType.PLAIN_HTTP)).toBe(config.appServers);
-    expect(lookups.canHandle(RelayPayloadType.OXIDE_WITHDRAWAL)).toBe(config.oxide !== undefined);
-    expect(lookups.canHandle(RelayPayloadType.VANILLA)).toBe(false);
   });
 });
 

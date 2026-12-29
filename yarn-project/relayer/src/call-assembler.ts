@@ -56,7 +56,8 @@ export type AssembledRelayCall = Readonly<{
     }
   >;
   terms: Readonly<RelayTerms>;
-  target: EthAddress;
+  /** What the request asks for. The data below has it, with what the relayer adds. */
+  payload: Readonly<ExecutionPayload>;
   executor: Hex;
   data: Hex;
   /** Enough whatever the target does. */
@@ -238,7 +239,7 @@ export class RelayCallAssembler {
         inclusion: inclusion && pick(inclusion, 'blockNumber', 'blockHash'),
       }),
       terms: Object.freeze(terms),
-      target: payload.target,
+      payload,
       executor,
       data,
       gasLimit,

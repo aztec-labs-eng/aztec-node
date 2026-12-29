@@ -169,12 +169,12 @@ describeWithAnvil('relayers with the server of the live tests', () => {
 
     it('does not connect to the server if its host is not in the list of the operator', async () => {
       const allowedHosts = AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['other.one.test']);
-      const alice = await network.addOperator('alice', { allowedHosts });
+      const alice = await network.addOperator('alice', { rules: { hosts: allowedHosts } });
       const request = await addRequest(from, 'ok');
       await network.mine(6);
       expect(ingress.connectionCount).toBe(0);
 
-      alice.setAllowedHosts(AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', [HOST]));
+      alice.setRules({ hosts: AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', [HOST]) });
       await alice.restart();
       await network.mineUntil(() => network.isExecuted(request), 'the execution');
       expect(ingress.connectionCount).toBe(1);

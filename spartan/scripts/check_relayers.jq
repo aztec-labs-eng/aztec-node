@@ -82,6 +82,7 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
     "RELAYER_ALLOWED_HTTP_HOSTS must be a list of exact DNS names, and not empty"),
   need(($env.RELAYER_ALLOWED_HTTP_HOSTS.value // "" | split_list) | index($declared.server.host) != null;
     "RELAYER_ALLOWED_HTTP_HOSTS does not have the host of the HTTPS service"),
+  need($env.RELAYER_VANILLA_ENABLED | . == null or .value == "true"; "RELAYER_VANILLA_ENABLED is not true, so most requests of the test never run"),
   need($env.RELAYER_APP_SERVERS_ENABLED.value == "true"; "RELAYER_APP_SERVERS_ENABLED is not true, so requests that need a server never run"),
   (["RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID"][] | select($env[.]) | "\(.) does not exist any more. Use RELAYER_MAX_IN_FLIGHT_WEI"),
 

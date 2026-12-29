@@ -38,6 +38,7 @@ import type { ArgsHandler, ArgsHandlerLimits, ArgsLookup, FoundArgs } from './ar
 import { ArgsLookups } from './args-lookups.js';
 import { type RelayCall, RelayCallAssembler } from './call-assembler.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
+import type { ExecutionPolicy } from './execution-policy.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import { CanonicalL1State } from './l1-state.js';
 import { RelayRejectedError, type RelayRetry } from './rejection.js';
@@ -47,6 +48,7 @@ import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } fro
 import { FakeL1 } from './test/fake_l1.js';
 import { FakeSender, type SendBehavior } from './test/fake_sender.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { makeCapturedRequest, makeExecutionPayload, makeRelayCore } from './test/requests.js';
 import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
 
@@ -85,7 +87,7 @@ describe('RelayWorker', () => {
   let stopped: (() => Promise<void>)[];
   let argsHandler: FakeArgsHandler;
   let handledTypes: RelayPayloadType[];
-  let allowedHosts: AllowedHosts;
+  let policy: ExecutionPolicy;
   /** The relayer screens its calls if a test sets it before it starts. */
   let screen: RelayCallScreener['screen'] | undefined;
 
@@ -133,10 +135,11 @@ describe('RelayWorker', () => {
       rollupAddress: l1.contracts.rollup,
     });
     const handlers = Object.fromEntries(handledTypes.map(type => [type, argsHandler]));
-    lookups = new ArgsLookups(handlers, dateProvider, { hasEarlyLookups: true, allowedHosts });
+    lookups = new ArgsLookups(handlers, policy, dateProvider, { hasEarlyLookups: true });
     worker = new RelayWorker({
       tracker,
       reservations,
+      policy,
       sender,
       assembler,
       lookups,
@@ -170,7 +173,7 @@ describe('RelayWorker', () => {
     stopped = [];
     argsHandler = new FakeArgsHandler();
     handledTypes = [RelayPayloadType.L1_RESOLVER];
-    allowedHosts = AllowedHosts.ALL;
+    policy = makeExecutionPolicy();
     screen = undefined;
     await start();
   });
@@ -399,16 +402,20 @@ describe('RelayWorker', () => {
 
   describe('with a list of apps', () => {
     const [listed, other] = [50, 51].map(AztecAddress.fromNumberUnsafe);
-    const onlyListed = { allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]) };
+
+    beforeEach(() => {
+      policy = makeExecutionPolicy({ apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]) });
+    });
 
     it('ignores the requests of others without using L1, and executes them after a restart with another list', async () => {
-      await start(onlyListed);
+      await start();
       const [ignored, request] = [await addRequest({}, undefined, other), await addRequest({}, undefined, listed)];
       await mine(3);
       expectExecutedOnce(request);
       expect(l1.simulatedTargets).toHaveLength(1);
       expect(getSends(ignored)).toEqual([]);
 
+      policy = makeExecutionPolicy();
       await start();
       await mine(3);
       expectExecutedOnce(ignored);
@@ -416,7 +423,7 @@ describe('RelayWorker', () => {
     });
 
     it('does not let the others take the work of a block or a place in the queue', async () => {
-      await start({ ...onlyListed, maxWorkPerL1Block: 1 });
+      await start({ maxWorkPerL1Block: 1 });
       await include(times(50, () => makeRequest({ relayTip: 10n ** 20n }, undefined, other)));
       const request = await addRequest({ relayTip: 1n }, undefined, listed);
       await mine();
@@ -430,7 +437,7 @@ describe('RelayWorker', () => {
         flags: RelayFlag.RESOLVED_ARGS,
         handlerData: EthAddress.random().toBuffer(),
       };
-      await start(onlyListed);
+      await start();
       await addRequest({}, makePayload(lookup), other);
       await mine();
       expect(argsHandler.lookups).toEqual([]);
@@ -448,7 +455,7 @@ describe('RelayWorker', () => {
       await mine();
       expect(getSends(removed)).toHaveLength(1);
 
-      await start(onlyListed);
+      await start();
       const request = await addRequest({}, undefined, listed);
       await mine(FINALITY_BLOCKS * 3);
       expect(getSends(removed)).toEqual([]);
@@ -464,7 +471,7 @@ describe('RelayWorker', () => {
       await worker.sync();
       expect(getSends(removed)).toHaveLength(1);
 
-      await start(onlyListed);
+      await start();
       await mine(FINALITY_BLOCKS * 3);
       expect(sender.calls).toEqual([]);
       expectExecutedOnce(removed);
@@ -623,7 +630,7 @@ describe('RelayWorker', () => {
 
     it('only holds back the requests that it cannot screen, and reports it without blaming L1', async () => {
       const payload = makePayload();
-      const isUnclear = (call: RelayCall) => call.target.equals(payload.target);
+      const isUnclear = (call: RelayCall) => call.payload.target.equals(payload.target);
       screen = call =>
         isUnclear(call)
           ? Promise.reject(new Error('No answer from https://key@example.org'))
@@ -1270,7 +1277,9 @@ describe('RelayWorker', () => {
 
       beforeEach(async () => {
         handledTypes = [RelayPayloadType.PLAIN_HTTP, RelayPayloadType.OXIDE_WITHDRAWAL];
-        allowedHosts = AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['listed.example']);
+        policy = makeExecutionPolicy({
+          hosts: AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['listed.example']),
+        });
         await start({ timing: 'l1-checkpoint' });
       });
 
@@ -1291,7 +1300,7 @@ describe('RelayWorker', () => {
         await mine();
         expect(worker.getWaitingForProof().map(({ id }) => id)).toEqual([listed.id]);
 
-        allowedHosts = AllowedHosts.ALL;
+        policy = makeExecutionPolicy();
         await start();
         await mine();
         expect(worker.getWaitingForProof().map(({ id }) => id)).toEqual([other.id, listed.id]);

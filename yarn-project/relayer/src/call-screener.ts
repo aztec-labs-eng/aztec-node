@@ -51,7 +51,7 @@ export class CallScreener implements RelayCallScreener {
     signal?: AbortSignal,
   ): Promise<ScreeningVerdict> {
     const { denylist, service, maxAddresses } = this.deps;
-    const target: Hex = call.target.toString();
+    const target: Hex = call.payload.target.toString();
     if (denylist?.has(target)) {
       return refuseAddress(target, target, 'the list');
     }
@@ -111,13 +111,13 @@ function refuseAddress(address: Hex, target: Hex, by: string): ScreeningVerdict 
 }
 
 /** Checks that a trace shows the execution of the request. The simulation that came before it did. */
-function assertIsExecution({ logs, callees }: CallTrace, { executor, target, request }: RelayCall): void {
+function assertIsExecution({ logs, callees }: CallTrace, { executor, payload, request }: RelayCall): void {
   const args = { requestId: request.id.toString() };
   const [event, requestId] = encodeEventTopics({ abi: RELAY_EXECUTOR_ABI, eventName: 'CallExecuted', args });
   const wasExecuted = logs.some(
     ({ address, topics }) => isAddressEqual(address, executor) && topics[0] === event && topics[1] === requestId,
   );
-  if (!wasExecuted || !callees.includes(target.toString())) {
+  if (!wasExecuted || !callees.includes(payload.target.toString())) {
     throw new TraceError('The trace does not show the execution of the request');
   }
 }

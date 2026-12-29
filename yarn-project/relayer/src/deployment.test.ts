@@ -33,6 +33,7 @@ import { openRelayRequestDatabase } from './request-store.js';
 import type { RelayerSettings } from './settings.js';
 import { resolveRelaySettlementConfig } from './settlement-config.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
 
 describe('relayer deployment', () => {
@@ -100,6 +101,7 @@ describe('relayer deployment', () => {
     const settings: RelayerSettings = {
       payee,
       publishers: [publisher],
+      policy: makeExecutionPolicy(),
       worker: resolveRelayWorkerConfig(),
       sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
       lookups: { l1Resolvers: true, appServers: true, allowedHosts: AllowedHosts.ALL },

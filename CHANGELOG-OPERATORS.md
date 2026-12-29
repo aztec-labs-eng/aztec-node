@@ -59,6 +59,35 @@ A release can now name the relay vault that relayers use on a rollup. If it has 
 
 **Migration**: none if `RELAYER_VAULT_ADDRESS` has an address. If it is an empty string in a node with a relayer, set it or remove it.
 
+### `RELAYER_VANILLA_ENABLED` and `RELAYER_ALLOWED_OXIDE_PORTALS` limit the kinds of requests that a relayer executes
+
+An operator can now turn off each kind of relay request, in any combination, and list the Oxide portals whose withdrawals the relayer finalizes.
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `RELAYER_VANILLA_ENABLED` | `--relayer.relayerVanillaEnabled` | Whether to execute the requests that bring all the arguments of their call. Defaults to `true`. |
+| `RELAYER_ALLOWED_OXIDE_PORTALS` | `--relayer.relayerAllowedOxidePortals` | Comma-separated L1 addresses of the Oxide portals whose withdrawals the relayer finalizes. Only matters with `RELAYER_OXIDE_ENABLED`. Allows all of them if it is not set. |
+
+To execute only withdrawals from Oxide through some portals:
+
+```text
+RELAYER_VANILLA_ENABLED=false
+RELAYER_L1_RESOLVERS_ENABLED=false
+RELAYER_APP_SERVERS_ENABLED=false
+RELAYER_OXIDE_ENABLED=true
+RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
+```
+
+- **The list alone is not enough for that.** The call of a request of another kind can also reach a portal, so turn off the other three.
+- **An empty list is an error, and so is an entry that is not an L1 address, or the zero address.** A node with a relayer does not start with them. To allow all the portals, unset the variable.
+- **It only limits executions.** What the relayer proves, settles and collects does not change, also for what it executed before with other settings.
+- A kind of request that a later release adds is off until the operator turns it on.
+- Requests with the type of an L1 resolver, an app server or Oxide are now left out while that type is off, also if they ask for no arguments. The `aztec` packages do not make such requests.
+
+The [README of the relayer](./yarn-project/relayer/README.md#which-requests) has the details.
+
+**Migration**: none. Nothing else changes unless they are set.
+
 ### `RELAYER_ALLOWED_HTTP_HOSTS` limits the servers of apps that a relayer sends requests to
 
 With `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, a relayer sends HTTPS requests to URLs that apps and L1 contracts choose. An operator can now list the hosts that those requests can go to. Another host does not even get a DNS query. Without the list, all the hosts on the public Internet are allowed, as before.
@@ -290,6 +319,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_RETRY_INITIAL_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs` | Wait after the first failure of L1 or of the node, in milliseconds. Doubles with each one. Defaults to `1000`. |
 | `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryMaxDelayMs` | Longest of those waits. Defaults to `900000`. |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | IDs of the executors in the vault to use, comma-separated. Defaults to `0`. |
+| `RELAYER_VANILLA_ENABLED` | `--relayer.relayerVanillaEnabled` | Whether to execute the requests that bring all the arguments of their call. See the entry of this setting. Defaults to `true`. |
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | Whether to execute the requests whose arguments come from an L1 contract. It is called through `ETHEREUM_HOSTS`, without a transaction. Defaults to `true`. |
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that such an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute. Defaults to `false`. |
 | `RELAYER_OXIDE_ENABLED` | `--relayer.relayerOxideEnabled` | Whether to execute the requests that finalize withdrawals from Oxide, which need a signature of an enclave at a URL that their app chooses. That server sees the IP address of the node and which withdrawals it is about to finalize. Does not need `RELAYER_APP_SERVERS_ENABLED`. Defaults to `false`. |

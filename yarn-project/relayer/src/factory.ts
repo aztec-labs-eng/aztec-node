@@ -284,10 +284,14 @@ export async function createRelayer(
         })
       : undefined;
   const createWorker = (senderConfig: RelaySenderConfig) => {
-    const { appServers, oxide } = settings.lookups;
+    const {
+      lookups: { appServers, oxide },
+      policy,
+    } = settings;
     const earlySource = appServers || oxide ? provingJobs : undefined;
     // Has the only client for the servers of apps, since its limits are for all the requests to them together.
     const lookups = createArgsLookups(settings.lookups, {
+      policy,
       tracker: requestTracker,
       chain: new OxideChain({ blockSource, worldState, messageSource }),
       outbox: node.outboxAddress,
@@ -304,7 +308,7 @@ export async function createRelayer(
             txSource: pendingTxSource,
             blockSource,
             executionAuthorityIds: settings.worker.executionAuthorityIds,
-            allowedApps: settings.worker.allowedApps,
+            policy,
             canExecuteNew: () => inFlight.hasRoom() && !requestTracker.requests.isFull,
             isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
             dateProvider,
@@ -315,7 +319,7 @@ export async function createRelayer(
       pool: publisherPool,
       claims,
       tracker: requestTracker,
-      allowedApps: settings.worker.allowedApps,
+      policy,
       spendLimit: inFlight,
       pending,
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
@@ -343,6 +347,7 @@ export async function createRelayer(
     const worker = new RelayWorker({
       tracker: requestTracker,
       reservations,
+      policy,
       assembler,
       lookups,
       simulator,

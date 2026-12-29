@@ -36,6 +36,7 @@ import {
   type RelayerWorldState,
   createRelayer,
   relayerConfigMappings,
+  resolveExecutionPolicy,
   resolveRelaySettlementConfig,
   resolveRelayWorkerConfig,
 } from '@aztec-labs/relayer';
@@ -1662,6 +1663,7 @@ describe('aztec node', () => {
             {
               payee: relayer.payee,
               publishers: [],
+              policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
               worker: resolveRelayWorkerConfig(),
               sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
               lookups: { l1Resolvers: true, appServers: false, allowedHosts: AllowedHosts.ALL },

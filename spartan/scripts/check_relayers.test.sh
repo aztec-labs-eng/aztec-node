@@ -148,6 +148,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
     reject "hosts of B are $value" "operator-b: RELAYER_ALLOWED_HTTP_HOSTS must be a list" "$b" "$b_relayer.env.RELAYER_ALLOWED_HTTP_HOSTS = $value"
   done
   reject "hosts without ours" "does not have the host of the HTTPS service" "$a" "$a_env.RELAYER_ALLOWED_HTTP_HOSTS = \"example.com\""
+  reject "no vanilla requests" "RELAYER_VANILLA_ENABLED is not true" "$a" "$a_env.RELAYER_VANILLA_ENABLED = \"false\""
   reject "no requests to servers" "RELAYER_APP_SERVERS_ENABLED is not true" "$a" "$a_env.RELAYER_APP_SERVERS_ENABLED = \"false\""
 
   # Network and deployment

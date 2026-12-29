@@ -18,6 +18,7 @@ import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
 import { createRelayer } from './factory.js';
 import type { TestOperator } from './test/operator.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
@@ -222,6 +223,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
         {
           payee,
           publishers: [EthAddress.fromString(privateKeyToAddress(publisher))],
+          policy: makeExecutionPolicy(),
           worker: resolveRelayWorkerConfig(),
           lookups: { l1Resolvers: false, appServers: false, allowedHosts: AllowedHosts.ALL },
           settlement: { maxGasPrice: 10n ** 11n, maxAgeS: 0, minAmountWei: 0n, proverIds: [prover] },

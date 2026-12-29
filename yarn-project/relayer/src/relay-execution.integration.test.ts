@@ -74,7 +74,6 @@ import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
 import { AccountClaims } from './account-claims.js';
-import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
 import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
@@ -102,6 +101,7 @@ import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
 import { VaultSender } from './vault-sender.js';
@@ -421,7 +421,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pool,
         claims,
         tracker,
-        allowedApps: AllowedApps.ALL,
+        policy: makeExecutionPolicy(),
         checkpoints: blockSource,
         transport: hookSigner(transport),
         privateWindow: route !== 'ordinary' ? { maxBlocks: options.maxBlocks, slotDurationS: SLOT_S } : undefined,
@@ -456,9 +456,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       const worker: RelayWorker = new RelayWorker({
         tracker,
         reservations,
+        policy: makeExecutionPolicy(),
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
-        lookups: new ArgsLookups(handlers, dateProvider),
+        lookups: new ArgsLookups(handlers, makeExecutionPolicy(), dateProvider),
         simulator: {
           check: (...args) => simulator.check(...args),
           simulate: async (call, sender, fees, { assertWorthIt, ...opts }: SimulateOptions = {}) => {

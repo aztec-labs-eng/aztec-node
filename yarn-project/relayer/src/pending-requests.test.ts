@@ -21,6 +21,7 @@ import { BlockHeader, type Tx, type TxEffect, TxHash } from '@aztec-labs/stdlib/
 
 import { AllowedApps } from './allowed-apps.js';
 import { PendingRequests, type PendingRequestsDeps, type PendingTxSource } from './pending-requests.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { makeExecutionPayload, makeRelayCore } from './test/requests.js';
 
 describe('PendingRequests', () => {
@@ -81,7 +82,7 @@ describe('PendingRequests', () => {
           >,
       },
       executionAuthorityIds: [0],
-      allowedApps: AllowedApps.ALL,
+      policy: makeExecutionPolicy(),
       canExecuteNew: () => canExecuteNew,
       isWorthIt: () => Promise.resolve(true),
       dateProvider,
@@ -167,7 +168,7 @@ describe('PendingRequests', () => {
     };
     const priced: AztecAddress[] = [];
     await start({
-      allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]),
+      policy: makeExecutionPolicy({ apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]) }),
       isWorthIt: ({ app }) => {
         priced.push(app);
         return Promise.resolve(true);

@@ -10,7 +10,7 @@ import {
   RemoteSigner,
   mergeKeystores,
 } from '@aztec-labs/node-keystore';
-import type { RelayManifest } from '@aztec-labs/relay-lib';
+import { type RelayManifest, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
@@ -97,6 +97,88 @@ describe('relayer configuration', () => {
     const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
     expect(resolveFromEnv(config)!.lookups.appServers).toBe(false);
     expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.appServers).toBe(true);
+  });
+
+  describe('kinds of requests', () => {
+    const [portal, other] = [EthAddress.random(), EthAddress.random()];
+    const names = [
+      'RELAYER_VANILLA_ENABLED',
+      'RELAYER_L1_RESOLVERS_ENABLED',
+      'RELAYER_APP_SERVERS_ENABLED',
+      'RELAYER_OXIDE_ENABLED',
+      'RELAYER_ALLOWED_OXIDE_PORTALS',
+    ] as const;
+    /** Resolves the settings that the environment has, as the node does. */
+    const resolveEnv = (env: Partial<Record<(typeof names)[number], string>>) => {
+      const { env: original } = process;
+      process.env = env;
+      try {
+        const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
+        const read = pick(
+          getConfigFromMappings(relayerConfigMappings),
+          'relayerVanillaEnabled',
+          'relayerL1ResolversEnabled',
+          'relayerAppServersEnabled',
+          'relayerOxideEnabled',
+          'relayerAllowedOxidePortals',
+        );
+        return resolveFromEnv(makeConfig({ ...keys, ...read }))!;
+      } finally {
+        process.env = original;
+      }
+    };
+
+    it('are the vanilla ones and those with L1 resolvers by default, with any portal', () => {
+      const { policy } = resolveEnv({});
+      expect(policy.rules).toMatchObject({
+        payloadTypes: {
+          [RelayPayloadType.VANILLA]: true,
+          [RelayPayloadType.L1_RESOLVER]: true,
+          [RelayPayloadType.PLAIN_HTTP]: false,
+          [RelayPayloadType.OXIDE_WITHDRAWAL]: false,
+        },
+        oxidePortals: undefined,
+      });
+    });
+
+    it('can be only the withdrawals from some portals of Oxide, whose fleets do not need the servers of apps', () => {
+      const { policy, lookups } = resolveEnv({
+        RELAYER_VANILLA_ENABLED: 'false',
+        RELAYER_L1_RESOLVERS_ENABLED: 'false',
+        RELAYER_APP_SERVERS_ENABLED: 'false',
+        RELAYER_OXIDE_ENABLED: 'true',
+        RELAYER_ALLOWED_OXIDE_PORTALS: ` ${portal}, ${other.toChecksumString()} `,
+      });
+      expect(policy.rules).toMatchObject({
+        payloadTypes: {
+          [RelayPayloadType.VANILLA]: false,
+          [RelayPayloadType.L1_RESOLVER]: false,
+          [RelayPayloadType.PLAIN_HTTP]: false,
+          [RelayPayloadType.OXIDE_WITHDRAWAL]: true,
+        },
+        oxidePortals: [portal, other],
+      });
+      expect(lookups).toMatchObject({ l1Resolvers: false, appServers: false, oxide: expect.anything() });
+    });
+
+    it.each(['', ' ', ',', ' , '])('cannot have an empty list of portals: "%s"', value => {
+      const resolve = () => resolveEnv({ RELAYER_ALLOWED_OXIDE_PORTALS: value });
+      expect(resolve).toThrow(RelayerConfigError);
+      expect(resolve).toThrow('RELAYER_ALLOWED_OXIDE_PORTALS');
+    });
+
+    it.each([
+      ['zero', EthAddress.ZERO.toString()],
+      ['an address without a prefix', other.toString().slice(2)],
+      ['an address that is too short', other.toString().slice(0, -1)],
+      ['an L2 address', AztecAddress.fromNumberUnsafe(5).toString()],
+      ['an address with a wrong checksum', '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD'.replace('aA', 'Aa')],
+      ['nothing', ''],
+    ])('cannot have %s among the portals, and the error says where', (_, entry) => {
+      const resolve = () => resolveEnv({ RELAYER_ALLOWED_OXIDE_PORTALS: `${portal},${entry}` });
+      expect(resolve).toThrow('entry 2 of RELAYER_ALLOWED_OXIDE_PORTALS');
+      expect(resolve).not.toThrow(entry || 'undefined');
+    });
   });
 
   describe('hosts of apps', () => {
@@ -931,7 +1013,7 @@ describe('relayer configuration', () => {
       const settings = resolveFromEnv(makeConfig({ ...proving, ...overrides }), { schemaVersion: 1, prover })!;
       const apps = [listed, other, third];
       return {
-        executed: apps.filter(app => settings.worker.allowedApps.has({ app })),
+        executed: apps.filter(app => settings.policy.rules.apps.has({ app })),
         tips: apps.filter(app => settings.partialProofs!.allowedApps.has({ app })),
       };
     };

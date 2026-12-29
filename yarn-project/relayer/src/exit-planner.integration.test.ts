@@ -312,7 +312,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       const rival = await network.addOperator('carol', {
         provingJobs: jobs,
         accountCount: 1,
-        allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [contested]),
+        rules: { apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [contested]) },
       });
       // The accounts of an operator come after those of the ones before it.
       await useOperator(3, { maxInFlightWei: 10n ** 18n });

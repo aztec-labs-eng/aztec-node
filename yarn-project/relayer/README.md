@@ -36,8 +36,11 @@ If you have an app that wants to pay for relaying, read the [guide for app devel
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | `--relayer.relayerRetryInitialDelayMs`, `--relayer.relayerRetryMaxDelayMs` | | Wait after a failure of L1 or of the node: 1 second, which doubles up to 15 minutes |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.relayerExecutionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
 | `RELAYER_ALLOWED_APPS` | `--relayer.relayerAllowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
+| `RELAYER_VANILLA_ENABLED` | `--relayer.relayerVanillaEnabled` | | Whether to execute the requests that bring all the arguments of their call. `true` by default. See [Which requests](#which-requests) |
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.relayerL1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
 | `RELAYER_APP_SERVERS_ENABLED` | `--relayer.relayerAppServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
+| `RELAYER_OXIDE_ENABLED` | `--relayer.relayerOxideEnabled` | | Whether to finalize [withdrawals from Oxide](#withdrawals-from-oxide), with the enclaves at the URL that each request has. They see the IP address of the node. Does not need `RELAYER_APP_SERVERS_ENABLED`. `false` by default |
+| `RELAYER_ALLOWED_OXIDE_PORTALS` | `--relayer.relayerAllowedOxidePortals` | | Comma-separated L1 addresses of the Oxide portals whose withdrawals the relayer finalizes. All of them if it is not set. See [Which requests](#which-requests) |
 | `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.relayerAllowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.relayerSettlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.relayerSettlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
@@ -267,7 +270,7 @@ Some requests leave part of the arguments of their call to the relayer, such as 
 | L1 resolver | `L1ResolverHandler` calls `resolveRelayRequestExtraArgs` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
 | Oxide withdrawal | `OxideHandler` has an enclave of the fleet at the URL in the payload sign the finalization of the withdrawal. See [below](#withdrawals-from-oxide) | `RELAYER_OXIDE_ENABLED`, off by default |
 
-Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off is left alone. A resolver that asks for a gateway while servers are off fails without any request.
+Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off [is left out](#which-requests). A resolver that asks for a gateway while servers are off fails without any request.
 
 **The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. [In a prover node](#lookups-before-the-proof), a lookup can also start earlier. Before it makes them, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
 
@@ -543,6 +546,33 @@ The requests of other apps are left out before the relayer spends anything on th
 **What the relayer is owed does not depend on the list.** If an app leaves it, the relayer still follows the transactions that it had sent, and settles and collects for all the apps. It signs nothing more for a call of that app. If one of its transactions was not mined, the next execution of another app can use the nonce. The request keeps its place in the store until its deadlines are final on L1, as after a [crash](#who-owns-a-request).
 
 The requests of other apps stay in the store as the rest do, and a restart with another list executes those that are not too old. Two limits do not know about the list. A store that is full [drops the lowest tips](#requests), whatever their app is, so a flood of requests with high tips from other apps can push out those of the list. In the mempool, a transaction has to be read to know its apps, and all of them share the 2000 per slot.
+
+### Which requests
+
+The operator can turn each kind of payload on and off, in any combination:
+
+| Payload type | Setting | Default |
+|---|---|---|
+| Vanilla, which brings all the arguments of its call | `RELAYER_VANILLA_ENABLED` | `true` |
+| L1 resolver | `RELAYER_L1_RESOLVERS_ENABLED` | `true` |
+| Plain HTTP | `RELAYER_APP_SERVERS_ENABLED` | `false` |
+| Oxide withdrawal | `RELAYER_OXIDE_ENABLED` | `false` |
+
+With `RELAYER_ALLOWED_OXIDE_PORTALS`, the relayer only finalizes the withdrawals from Oxide of the L1 portals in the list. The portal is the one in the call that the request commits to, which has to be exactly a withdrawal through the adapter. **An empty list, or one with an entry that is zero or not an L1 address, stops the node when it starts.**
+
+**The list only limits that kind of payload.** The call of any other kind can also reach the adapter or a portal, directly or through another contract. To execute only withdrawals from Oxide through some portals, turn off the other kinds:
+
+```text
+RELAYER_VANILLA_ENABLED=false
+RELAYER_L1_RESOLVERS_ENABLED=false
+RELAYER_APP_SERVERS_ENABLED=false
+RELAYER_OXIDE_ENABLED=true
+RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
+```
+
+Each token of Oxide has one L1 portal, and its notes only come from deposits in that portal and from other notes of the token. So the funds of such a withdrawal entered that token through its portal, however many private transfers there were. That depends on the contracts of the deployment, so list only portals that you trust. It says nothing about who made the deposit, nor about what the withdrawal does next.
+
+`ExecutionPolicy` has these rules, and those for the [apps](#which-apps) and the [hosts](#which-hosts). All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. If one of those transactions was not mined, the next one of that account uses its nonce. Until then it can still be mined. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
 
 ### When it tries again
 

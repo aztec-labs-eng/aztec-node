@@ -12,12 +12,12 @@ import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block'
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
-import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
 import { type AssembledRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
+import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { RelayWorkerMetrics } from './metrics.js';
 import type { PendingRequests } from './pending-requests.js';
@@ -51,6 +51,8 @@ export type RelayWorkerDeps = {
   /** Has the store of requests that is open at each moment. */
   tracker: { readonly requests: RelayRequestStore };
   reservations: RequestReservations;
+  /** Says which requests the relayer executes. The others never get in the queue, which others read too. */
+  policy: ExecutionPolicy;
   assembler: Pick<RelayCallAssembler, 'assemble' | 'prepareLookup'>;
   /** Finds the arguments of the requests that leave some to the relayer. */
   lookups: ArgsLookups;
@@ -389,29 +391,26 @@ export class RelayWorker implements RelayerComponent {
   }
 
   private async addToQueue(request: IncludedRelayRequest, histories: Map<string, ExecutionHistory>): Promise<void> {
-    const { executionAuthorityIds, allowedApps } = this.deps.config;
     const { executionAuthorityId } = unpackRelayTerms(request.core);
-    if (
-      executionAuthorityIds.includes(executionAuthorityId) &&
-      allowedApps.has(request.core) &&
-      (await this.isServerAllowed(request))
-    ) {
+    if (this.deps.config.executionAuthorityIds.includes(executionAuthorityId) && (await this.isAllowed(request))) {
       this.queue.put(request, histories.get(request.id.toString())?.publicAttempts);
     }
   }
 
-  /** Returns whether the operator allows the server that a request names, if any. Only reads the payload for a list. */
-  private async isServerAllowed({ id }: IncludedRelayRequest): Promise<boolean> {
-    const { tracker, lookups } = this.deps;
-    if (lookups.allowedHosts === AllowedHosts.ALL) {
-      return true;
-    }
+  /** Returns whether the operator executes a request. If its payload is not there, the store reports it when it is. */
+  private async isAllowed({ id }: IncludedRelayRequest): Promise<boolean> {
+    const { tracker, policy } = this.deps;
     const candidate = await tracker.requests.getExecutable(id);
-    if (candidate && !lookups.allowedHosts.hasServerOf(candidate.payload)) {
-      this.log.verbose(`Relay request ${id} needs a server that the operator does not allow`, { id });
+    if (!candidate) {
       return false;
     }
-    return true;
+    const { request, payload } = candidate;
+    const result = await toRelayResult(async () => policy.assertAllows({ app: request.core.app, payload }));
+    if (result.status === 'rejected') {
+      const { code, message } = result.rejection;
+      this.log.verbose(`Relay request ${id} is not for this relayer: ${message}`, { id, code });
+    }
+    return result.status === 'ok';
   }
 
   /** Reads the tips of the L2 chain, and notices if it lost blocks since the last time. */
@@ -564,14 +563,6 @@ export class RelayWorker implements RelayerComponent {
     const { blockNumber } = request.inclusion;
     const { payloadType } = payload;
     const needsLookup = hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS);
-    if (needsLookup && !lookups.canHandle(payloadType)) {
-      this.log.verbose(`Relay request ${item.id} needs arguments that this relayer does not look up`, {
-        id: item.id,
-        payloadType,
-      });
-      queue.stop(item);
-      return undefined;
-    }
     // Most exits wait here, so this does not read L1 and does not count as work.
     if (blockNumber > provenBlock && needsProofOfOwnBlock(payload)) {
       queue.waitForProof(item, blockNumber);

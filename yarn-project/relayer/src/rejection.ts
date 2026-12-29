@@ -19,6 +19,7 @@ export type RelayRetry = 'never' | 'when-proven' | 'new-state' | 'after-error';
 export const RELAY_REJECTION_CODES = [
   'invalid-request',
   'app-not-allowed',
+  'payload-not-allowed',
   'expired',
   'already-executed',
   'unknown-executor',
@@ -43,6 +44,7 @@ export const RELAY_REJECTION_CODES = [
  * Why a request cannot be executed now:
  * - `invalid-request`: no call can be built from it. `reason` has the details.
  * - `app-not-allowed`: the operator does not execute the requests of its app.
+ * - `payload-not-allowed`: nor its kind of payload, those for its Oxide portal, or those that need its server.
  * - `expired`: its deadline is before the next L1 block. The store closes it once that is final.
  * - `already-executed`: the executor has a receipt for it. Can be retried until that receipt is in a final block.
  * - `unknown-executor`: the vault has no executor for its authority ID.

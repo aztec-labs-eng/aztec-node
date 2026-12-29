@@ -41,7 +41,7 @@ describeWithAnvil('operators with a list of apps', () => {
     const alice = await network.addOperator('alice', {
       timing: 'mempool',
       maxInFlightWei: 10n ** 18n,
-      allowedApps: onlyListed,
+      rules: { apps: onlyListed },
     });
     const ignored = await network.addPendingRequest('execution', { relayTip: 5000n * AZTEC }, { app: other });
     await network.act();
@@ -59,7 +59,7 @@ describeWithAnvil('operators with a list of apps', () => {
     expect(await network.isExecuted(ignored)).toBe(false);
     await expect(alice.getActions()).resolves.toEqual(['execute']);
 
-    alice.setAllowedApps(AllowedApps.ALL);
+    alice.setRules({});
     await alice.restart();
     await network.mine(3);
     expect(await network.isExecuted(ignored)).toBe(true);
@@ -82,7 +82,7 @@ describeWithAnvil('operators with a list of apps', () => {
     };
 
     it('only put its exits in bundles', async () => {
-      const alice = await network.addOperator('alice', { provingJobs: jobs, allowedApps: onlyListed });
+      const alice = await network.addOperator('alice', { provingJobs: jobs, rules: { apps: onlyListed } });
       await addExit(other);
       await expect(alice.planExits()).resolves.toEqual([]);
       await addExit(listed);
@@ -91,7 +91,7 @@ describeWithAnvil('operators with a list of apps', () => {
 
     // The rest of the relayer never gets that far with a request of another app.
     it('sign nothing for others, whoever asks', async () => {
-      const alice = await network.addOperator('alice', { provingJobs: jobs, senderAllowedApps: onlyListed });
+      const alice = await network.addOperator('alice', { provingJobs: jobs, senderRules: { apps: onlyListed } });
       const exit = await addExit(other);
       await expect(alice.planExits()).resolves.toEqual([]);
       const request = await network.addRequest('execution', {}, { app: other });
@@ -109,7 +109,7 @@ describeWithAnvil('operators with a list of apps', () => {
     const request = await network.addRequest('execution', {}, { app: other });
     await network.act();
     await alice.stop();
-    alice.setAllowedApps(onlyListed);
+    alice.setRules({ apps: onlyListed });
     await network.mineOnly();
     await alice.start();
     await network.mine(6);
@@ -131,7 +131,7 @@ describeWithAnvil('operators with a list of apps', () => {
     alice.dropsTransactions = true;
     const removed = await network.addRequest('execution', {}, { app: other });
     await network.act();
-    alice.setAllowedApps(onlyListed);
+    alice.setRules({ apps: onlyListed });
     await alice.restart();
     alice.dropsTransactions = false;
     await network.mine(6);
@@ -157,7 +157,7 @@ describeWithAnvil('operators with a list of apps', () => {
     const config = { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: tipApps };
     await network.addOperator('alice', {
       ...options,
-      allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [network.app]),
+      rules: { apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [network.app]) },
       settlement: { proverIds: [prover] },
       provingJobs: jobs,
       partialProofs: { prover: jobs, config },

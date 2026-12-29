@@ -10,6 +10,7 @@ import type { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
+import { RelayPayloadType } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx } from '@aztec-labs/stdlib/tx';
@@ -31,8 +32,6 @@ import { z } from 'zod';
 
 import { AccountClaims } from '../account-claims.js';
 import { type AccountingSnapshot, AccountingTracker, openAccountingDatabase } from '../accounting-tracker.js';
-import { AllowedApps } from '../allowed-apps.js';
-import { AllowedHosts } from '../allowed-hosts.js';
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
 import { type RelayCallScreener, RelayCallSimulator } from '../call-simulator.js';
@@ -78,6 +77,7 @@ import { type RelayTiming, resolveRelayWorkerConfig } from '../worker-config.js'
 import { ANY_BASE_FEE } from './base_fees.js';
 import type { TestL2Chain } from './l2_chain.js';
 import type { TestOxideChain } from './oxide_deployment.js';
+import { type TestRules, makeExecutionPolicy } from './policy.js';
 import type { RelayL1 } from './relay_l1.js';
 
 const SLOT_S = 12;
@@ -125,14 +125,12 @@ export type TestOperatorOptions = {
   maxInFlightWei?: bigint;
   /** What its store of requests can hold. */
   requestLimits?: RelayRequestLimits;
-  /** The apps whose requests it executes. All of them by default. */
-  allowedApps?: AllowedApps;
-  /** What its sender allows, if not the same as the rest of it. */
-  senderAllowedApps?: AllowedApps;
+  /** Which requests it executes. All of them by default. */
+  rules?: TestRules;
+  /** What its sender goes by, if not the same as the rest of it. */
+  senderRules?: TestRules;
   /** The addresses that it does not call or pay. None by default. */
   screening?: RelayScreeningConfig;
-  /** The servers of apps that it sends requests to. All of them by default. */
-  allowedHosts?: AllowedHosts;
   /** Most gas of a simulation with a proof and exits. As much as an L1 block has, by default. */
   maxSimulationGas?: bigint;
   /** Longest wait for the signatures of executions. By default, longer than any of them takes. */
@@ -234,14 +232,9 @@ export class TestOperator {
     this.options.maxInFlightWei = maxInFlightWei;
   }
 
-  /** Lets the relayer start with another list the next time. */
-  public setAllowedApps(allowedApps: AllowedApps): void {
-    this.options.allowedApps = allowedApps;
-  }
-
-  /** Lets the relayer start with another list the next time. */
-  public setAllowedHosts(allowedHosts: AllowedHosts): void {
-    this.options.allowedHosts = allowedHosts;
+  /** Lets the relayer start with other rules about what to execute the next time. */
+  public setRules(rules: TestRules): void {
+    this.options.rules = rules;
   }
 
   /** Lets the relayer start with or without executing requests the next time, as the route `none` does. */
@@ -513,16 +506,22 @@ export class TestOperator {
       pollIntervalMs,
     });
     const { signTimeoutMs = SIGN_TIMEOUT_MS } = this.options;
-    const { timing = 'l2-block', allowedApps = AllowedApps.ALL, senderAllowedApps = allowedApps } = this.options;
-    const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
+    const { timing = 'l2-block', rules = {}, senderRules = rules } = this.options;
+    const policy = makeExecutionPolicy(rules);
+    const workerConfig = resolveRelayWorkerConfig({ timing });
     const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
     const checkpoints = new ProvableCheckpoints(chain, this.options.provesNextCheckpoint ?? false);
     const createWorker = () => {
       const hasEarlyLookups = provingJobs !== undefined;
-      const { allowedHosts = AllowedHosts.ALL } = this.options;
+      const { payloadTypes, hosts: allowedHosts } = policy.rules;
       const lookups = createArgsLookups(
-        { l1Resolvers: true, appServers: true, allowedHosts, oxide: DEFAULT_OXIDE_LOOKUP_CONFIG },
-        { tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
+        {
+          l1Resolvers: payloadTypes[RelayPayloadType.L1_RESOLVER],
+          appServers: payloadTypes[RelayPayloadType.PLAIN_HTTP],
+          allowedHosts,
+          oxide: payloadTypes[RelayPayloadType.OXIDE_WITHDRAWAL] ? DEFAULT_OXIDE_LOOKUP_CONFIG : undefined,
+        },
+        { policy, tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
       const pending: PendingRequests | undefined =
@@ -531,7 +530,7 @@ export class TestOperator {
               txSource: pendingTxSource,
               blockSource,
               executionAuthorityIds: workerConfig.executionAuthorityIds,
-              allowedApps,
+              policy,
               canExecuteNew: () => inFlight.hasRoom() && !tracker.requests.isFull,
               isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
               dateProvider,
@@ -543,7 +542,7 @@ export class TestOperator {
         pool,
         claims,
         tracker,
-        allowedApps: senderAllowedApps,
+        policy: makeExecutionPolicy(senderRules),
         spendLimit: inFlight,
         pending,
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
@@ -560,6 +559,7 @@ export class TestOperator {
       const worker = new RelayWorker({
         tracker,
         reservations,
+        policy,
         assembler,
         lookups,
         simulator,

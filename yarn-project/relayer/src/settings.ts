@@ -11,7 +11,7 @@ import {
 import type { RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
 
 import { AllowedApps } from './allowed-apps.js';
-import { AllowedHosts } from './allowed-hosts.js';
+import type { AllowedHosts } from './allowed-hosts.js';
 import {
   type RelayerAccountSourceConfig,
   type RelayerAccountsConfig,
@@ -22,6 +22,7 @@ import {
   type RelayerStorageConfig,
 } from './config.js';
 import { describeError } from './errors.js';
+import { type ExecutionPolicy, resolveExecutionPolicy } from './execution-policy.js';
 import { resolveMaxInFlightWei } from './in-flight-config.js';
 import type { BuildersDeps } from './l1-builders.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
@@ -68,6 +69,8 @@ export type RelayerSettings = RelayerAccounts & {
   id?: string;
   /** Unset if the relayer does not add up what the operator earns and pays. */
   accounting?: RelayAccountingConfig;
+  /** Says which requests the relayer executes. */
+  policy: ExecutionPolicy;
   worker: RelayWorkerConfig;
   /** Unset if the relayer does not execute requests. */
   sender?: RelaySenderConfig;
@@ -107,24 +110,23 @@ export function resolveRelayerSettings(
     );
   }
   const id = resolveRelayerId(config.relayerId);
-  const allowedApps = AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', config.relayerAllowedApps);
+  const policy = resolveExecutionPolicy(config);
   const tipApps = config.proverLatencyTipsAllowedApps
     ? AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', config.proverLatencyTipsAllowedApps)
-    : allowedApps;
+    : policy.rules.apps;
   const worker = resolveRelayWorkerConfig({
     timing: config.relayerExecutionTiming,
     monitoringWindowS: config.relayerMonitoringWindowS,
     initialRetryDelayMs: config.relayerRetryInitialDelayMs,
     maxRetryDelayMs: config.relayerRetryMaxDelayMs,
     executionAuthorityIds: config.relayerExecutionAuthorityIds,
-    allowedApps,
   });
   const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
   const settlement = resolveRelaySettlementConfig(config, nodeProverId);
   const lookups = {
     l1Resolvers: config.relayerL1ResolversEnabled,
     appServers: config.relayerAppServersEnabled,
-    allowedHosts: AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', config.relayerAllowedHttpHosts),
+    allowedHosts: policy.rules.hosts,
     oxide: config.relayerOxideEnabled
       ? resolveOxideLookupConfig({
           attestationTimeoutMs: config.relayerOxideAttestationTimeoutMs,
@@ -147,6 +149,7 @@ export function resolveRelayerSettings(
     accounting: config.relayerAccountingEnabled
       ? resolveAccounting(config, accounts, settlement.proverIds, keyStoreManager)
       : undefined,
+    policy,
     worker,
     sender,
     maxInFlightWei,

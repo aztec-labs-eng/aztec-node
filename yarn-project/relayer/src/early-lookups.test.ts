@@ -28,6 +28,7 @@ import { RelayRejectedError, type RelayRejection } from './rejection.js';
 import type { RelayCandidate } from './request.js';
 import { FakeL1 } from './test/fake_l1.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { makeExecutionPayload } from './test/requests.js';
 import { WorkQueue } from './work-queue.js';
@@ -90,6 +91,7 @@ describe('EarlyLookups', () => {
         [PUBLISHING]: { ...handler, earlyTiming: 'publishing' },
         [NEVER]: handler,
       },
+      makeExecutionPolicy(),
       dateProvider,
       { hasEarlyLookups: true },
     );

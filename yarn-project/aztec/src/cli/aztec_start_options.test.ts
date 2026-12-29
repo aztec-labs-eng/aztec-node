@@ -67,28 +67,36 @@ describe('aztec_start_options commander integration', () => {
     expect(isEnabled('--relayer-enabled', 'false')).toBe(false);
   });
 
-  it('tells an operator with an empty list of apps or hosts from one without a list', () => {
+  it('tells an operator with an empty list of apps, hosts or portals from one without a list', () => {
     const getLists = (...args: string[]) => {
       const cmd = buildCommandWith(['RELAYER']);
       cmd.parse(['node', 'cli', ...args]);
       const config = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
-      return [config.relayerAllowedApps, config.proverLatencyTipsAllowedApps, config.relayerAllowedHttpHosts];
+      const { relayerAllowedApps, proverLatencyTipsAllowedApps, relayerAllowedHttpHosts, relayerAllowedOxidePortals } =
+        config;
+      return [relayerAllowedApps, proverLatencyTipsAllowedApps, relayerAllowedHttpHosts, relayerAllowedOxidePortals];
     };
     const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
-    expect(getLists()).toEqual([undefined, undefined, undefined]);
-    expect(getLists('--relayer.relayerAllowedApps', '')).toEqual([[], undefined, undefined]);
+    const portal = EthAddress.random();
+    const unset = undefined;
+    expect(getLists()).toEqual([unset, unset, unset, unset]);
+    expect(getLists('--relayer.relayerAllowedApps', '')).toEqual([[], unset, unset, unset]);
     expect(getLists('--relayer.proverLatencyTipsAllowedApps', `${app},${other}`)).toEqual([
-      undefined,
+      unset,
       [app, other],
-      undefined,
+      unset,
+      unset,
     ]);
-    expect(getLists('--relayer.relayerAllowedHttpHosts', '')).toEqual([undefined, undefined, []]);
+    expect(getLists('--relayer.relayerAllowedHttpHosts', '')).toEqual([unset, unset, [], unset]);
+    expect(getLists('--relayer.relayerAllowedOxidePortals', '')).toEqual([unset, unset, unset, []]);
 
     process.env.RELAYER_ALLOWED_APPS = '';
     process.env.PROVER_LATENCY_TIPS_ALLOWED_APPS = ' , ';
     process.env.RELAYER_ALLOWED_HTTP_HOSTS = '';
-    expect(getLists()).toEqual([[], [], []]);
-    expect(getLists('--relayer.relayerAllowedApps', app.toString())).toEqual([[app], [], []]);
+    process.env.RELAYER_ALLOWED_OXIDE_PORTALS = '';
+    expect(getLists()).toEqual([[], [], [], []]);
+    expect(getLists('--relayer.relayerAllowedApps', app.toString())).toEqual([[app], [], [], []]);
+    expect(getLists('--relayer.relayerAllowedOxidePortals', portal.toString())).toEqual([[], [], [], [portal]]);
   });
 
   it('passes the relayer flags to the config of the node', () => {

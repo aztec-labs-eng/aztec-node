@@ -85,6 +85,8 @@ export type RelayerConfig = {
   relayerExecutionAuthorityIds: number[];
   /** L2 apps whose requests the relayer executes. All of them if it is not set. */
   relayerAllowedApps?: AztecAddress[];
+  /** Whether to execute the requests that leave no arguments to the relayer. */
+  relayerVanillaEnabled: boolean;
   /** Whether to call the L1 contracts that have the arguments of some requests. */
   relayerL1ResolversEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
@@ -93,6 +95,8 @@ export type RelayerConfig = {
   relayerAllowedHttpHosts?: string[];
   /** Whether to finalize withdrawals from Oxide, with the enclaves at the URL that each request has. */
   relayerOxideEnabled: boolean;
+  /** L1 portals whose withdrawals from Oxide the relayer finalizes. All of them if it is not set. */
+  relayerAllowedOxidePortals?: EthAddress[];
   /** Time to get the keys of an enclave of Oxide, in milliseconds. */
   relayerOxideAttestationTimeoutMs: number;
   /** Time for an enclave of Oxide to sign the finalization of a withdrawal, in milliseconds. */
@@ -319,6 +323,13 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     parseEnv: (val: string) => parseApps('RELAYER_ALLOWED_APPS', val),
     parseEmptyEnv: true,
   },
+  relayerVanillaEnabled: {
+    env: 'RELAYER_VANILLA_ENABLED',
+    description:
+      'Whether to execute the requests whose calls have all their arguments. Such a call can be to any L1 contract, so ' +
+      'without this the relayer also ignores those that finalize a withdrawal from Oxide by themselves.',
+    ...booleanConfigHelper(true),
+  },
   relayerL1ResolversEnabled: {
     env: 'RELAYER_L1_RESOLVERS_ENABLED',
     description:
@@ -348,6 +359,16 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'Whether to execute the requests that finalize withdrawals from Oxide, which need a signature of an enclave at a URL ' +
       'that their app chooses. That server sees the IP address of the node and which withdrawals it is about to finalize.',
     ...booleanConfigHelper(false),
+  },
+  relayerAllowedOxidePortals: {
+    env: 'RELAYER_ALLOWED_OXIDE_PORTALS',
+    description:
+      'L1 addresses of the Oxide portals whose withdrawals the relayer finalizes with RELAYER_OXIDE_ENABLED. Allows all ' +
+      'the portals if it is not set. An empty list is an error. Does not limit the other kinds of requests, whose calls ' +
+      'can also reach a portal. To execute only withdrawals from these portals, set RELAYER_VANILLA_ENABLED, ' +
+      'RELAYER_L1_RESOLVERS_ENABLED and RELAYER_APP_SERVERS_ENABLED to false.',
+    parseEnv: (val: string) => parsePortals('RELAYER_ALLOWED_OXIDE_PORTALS', val),
+    parseEmptyEnv: true,
   },
   relayerOxideAttestationTimeoutMs: {
     env: 'RELAYER_OXIDE_ATTESTATION_TIMEOUT_MS',
@@ -557,6 +578,16 @@ function parseApps(env: EnvVar, value: string): AztecAddress[] {
       throw new RelayerConfigError(`${describeSetting(env, i)} is not the address of an L2 app.`);
     }
     return AztecAddress.fromBigIntUnsafe(field);
+  });
+}
+
+function parsePortals(env: EnvVar, value: string): EthAddress[] {
+  return splitList(value).map((entry, i) => {
+    const portal = entry.startsWith('0x') && EthAddress.isAddress(entry) ? EthAddress.fromString(entry) : undefined;
+    if (!portal || portal.isZero()) {
+      throw new RelayerConfigError(`${describeSetting(env, i)} is not the L1 address of a portal.`);
+    }
+    return portal;
   });
 }
 
