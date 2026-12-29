@@ -1169,7 +1169,7 @@ The collection counts as more than what it takes with the gas costs of Amsterdam
 Everything else counts as zero: the work of the prover, the reward of the rollup, and the executions that the proof makes possible. A tip only counts if the operator can collect it:
 
 - The transaction with the proof also records it in the vault. The prover says so before each signature, so a proof that can only go straight to the rollup by then is not sent.
-- Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land.
+- Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land. That counts from the slot of the next L1 block, or from now if L1 missed that slot.
 - No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
 - The node still has the L2 block with the request, which a reorg can replace.
 - `PROVER_LATENCY_TIPS_ALLOWED_APPS` has its app. By default, that is the same list as `RELAYER_ALLOWED_APPS`. With its own list, the prover can work for apps whose requests the relayer does not execute, also with the mode `prove`.
@@ -1201,8 +1201,10 @@ A longer proof makes again the last steps of the checkpoints that a shorter one 
 
 The relayer looks again at each L1 block, and **the prover asks it right before it signs each transaction**, with what that one can cost. If the relayer says no, fails, or takes more than 5 seconds, the prover signs nothing. The relayer gives the proof up:
 
-- At once, if the tips are not enough any more, such as when someone else proves the checkpoints, a deadline is too close, or an L1 reorg changes the chain. If the transaction is pending, the prover cancels it.
-- After 5 L1 blocks in which only the price of gas is too high.
+- After 5 L1 blocks in a row in which it does not pay, whatever the reason: gas costs too much, a request went away, or a deadline is too close. It goes on if it pays again before that. Meanwhile the relayer approves no transaction for it, and other proofs can count its tips.
+- At once, if L1 already has a proof of all its checkpoints, or if an L1 reorg changes them.
+
+If a transaction is pending when the relayer gives the proof up, the prover cancels it. It also cancels one that does not land for some time and that the relayer does not approve any more.
 
 To start, a proof also has to pay if its transaction costs 25% more, so it does not start and stop when the price of gas goes up and down. A proof that was given up or failed can start again on the next L1 block, if it pays, and others do not wait for that. Proving jobs that were done before are not done again.
 
@@ -1217,7 +1219,7 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | Metric | What it says |
 |---|---|
 | `aztec.relayer.partial_proof.started_count` | Proofs that the relayer asked for |
-| `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, given up because of the `tips` or the `gas`, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
+| `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, `unprofitable` if the relayer gave it up because it did not pay, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
 | `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH. **It is a projection**: the prover may win fewer of them, and the vault pays nothing until someone settles their requests |
 | `aztec.relayer.proof_recording_count` | Proofs of the node that L1 accepted, also those of whole epochs, by how the vault got to know about them in `aztec.status`: `forwarded`, `failed` if the forwarder could not record the proof, or `bypassed` if it was sent somewhere else, such as straight to the rollup. The vault only pays latency tips for the first ones. A failed one is also in the log of the prover |
 

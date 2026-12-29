@@ -61,6 +61,8 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
     gasPrice: bigint;
     provers: EthAddress[];
     isDown: boolean;
+    /** Time of the slot of the next block, in seconds. Follows the clock if unset, as when L1 misses no slot. */
+    nextTimestamp?: number;
     checkpoints?: number;
     lastArchive?: Fr;
   };
@@ -171,7 +173,7 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
     const roots = times(count, i => (i + 1 === count && l1.lastArchive) || chain.getArchiveRoot(i + 1));
     return {
       block: { number: block, hash: '0x' },
-      nextBlock: { number: block + 1n, timestamp: BigInt(getTime() + 12), baseFee: gasPrice },
+      nextBlock: { number: block + 1n, timestamp: BigInt(l1.nextTimestamp ?? getTime() + 12), baseFee: gasPrice },
       ethPerFeeAsset: ETH_PER_FEE_ASSET_PRECISION,
       isLatest: () => Promise.resolve(l1.block === block),
       getProvenCheckpoint: () => Promise.resolve(CheckpointNumber(proven.length)),
@@ -284,6 +286,17 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       expect(getAsked()).toEqual([]);
       addTip(2, ETH, PROVING_TIME_S * 2);
       await mine();
+      expect(getAsked()).toEqual([2]);
+    });
+
+    it('nothing for tips that expire before the proof can land after the slots that L1 missed', async () => {
+      l1.nextTimestamp = getTime() + 12;
+      dateProvider.advanceTime(120);
+      addTip(2, ETH, PROVING_TIME_S + 59);
+      await partialProofs.sync();
+      expect(getAsked()).toEqual([]);
+      addTip(2, ETH, PROVING_TIME_S + 60);
+      await partialProofs.sync();
       expect(getAsked()).toEqual([2]);
     });
 
@@ -511,25 +524,40 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       expect(getWanted()).toEqual([3]);
     });
 
-    it('at once if the request goes away', async () => {
-      removeTip(tip);
-      await mine();
-      expect(getWanted()).toEqual([]);
-      expect(await getEnded()).toEqual({ tips: 1 });
-    });
-
-    it('at once if the prover can only send it straight to the rollup now', async () => {
-      prover.cost = { ...prover.cost!, recordsProof: false };
-      await mine();
-      expect(getWanted()).toEqual([]);
-      expect(await getEnded()).toEqual({ tips: 1 });
-    });
+    it.each<[string, () => void, () => void]>([
+      ['gas costs too much', () => setGasPrice(ETH / PROOF_GAS), () => setGasPrice(GWEI)],
+      ['the request goes away', () => removeTip(tip), () => addTip(3, ETH)],
+      [
+        'the prover can only send it straight to the rollup',
+        () => (prover.cost = { ...prover.cost!, recordsProof: false }),
+        () => setGasPrice(GWEI),
+      ],
+    ])(
+      'after five blocks in a row in which it does not pay, since %s, and signs nothing meanwhile',
+      async (_, stop, pay) => {
+        const approve = () => prover.requests[0].approveCost(prover.cost!);
+        stop();
+        await mine(5);
+        expect(getWanted()).toEqual([3]);
+        await expect(approve()).resolves.toBeUndefined();
+        pay();
+        await mine();
+        await expect(approve()).resolves.toBeDefined();
+        store.forEach(({ id }) => removeTip(id));
+        await mine(5);
+        expect(getWanted()).toEqual([3]);
+        await mine();
+        expect(getWanted()).toEqual([]);
+        expect(getAsked()).toEqual([3]);
+        expect(await getEnded()).toEqual({ unprofitable: 1 });
+      },
+    );
 
     it('at once if someone else proves the checkpoint', async () => {
       l1.provers = [other, other, other, other];
       await mine();
       expect(getWanted()).toEqual([]);
-      expect(await getEnded()).toEqual({ tips: 1 });
+      expect(await getEnded()).toEqual({ superseded: 1 });
     });
 
     it('at once if the checkpoint changes, and asks for the new one', async () => {
@@ -541,19 +569,10 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       expect(await getEnded()).toEqual({ replaced: 1 });
     });
 
-    it('only after some blocks if gas costs too much', async () => {
+    it('and keeps its tips, since another transaction with that proof may still land', async () => {
       setGasPrice(ETH / PROOF_GAS);
-      await mine(3);
-      expect(getWanted()).toEqual([3]);
-      setGasPrice(GWEI);
-      await mine();
-      setGasPrice(ETH / PROOF_GAS);
-      await mine(5);
-      expect(getWanted()).toEqual([3]);
-      await mine();
+      await mine(6);
       expect(getWanted()).toEqual([]);
-      expect(await getEnded()).toEqual({ gas: 1 });
-      // Another transaction with that proof may still land.
       expect(getSelected()).toEqual([tip]);
     });
 
@@ -668,6 +687,17 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       await expect(approve()).resolves.toBeDefined();
     });
 
+    it('nothing once the tips expire before it can land, also while L1 misses slots', async () => {
+      store.forEach(({ id }) => removeTip(id));
+      addTip(3, ETH, 300);
+      prover.update(prover.requests[0].jobId, 'publishing-proof');
+      l1.nextTimestamp = getTime() + 12;
+      dateProvider.advanceTime(240);
+      await expect(approve()).resolves.toBeDefined();
+      dateProvider.advanceTime(1);
+      await expect(approve()).resolves.toBeUndefined();
+    });
+
     it('nothing if a proof that the prover makes anyway is about to win the tips', async () => {
       const job = prover.prove(8, { kind: 'full' });
       await expect(approve()).resolves.toBeDefined();
@@ -677,7 +707,7 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
 
     it('nothing after it was given up', async () => {
       store.forEach(({ id }) => removeTip(id));
-      await mine();
+      await mine(6);
       addTip(3, ETH);
       await expect(approve()).resolves.toBeUndefined();
     });
@@ -707,9 +737,9 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       await expect(approve()).resolves.toBeDefined();
       removeTip(tip);
       await expect(approve()).resolves.toBeUndefined();
-      await mine();
+      await mine(6);
       expect(getWanted()).toEqual([]);
-      expect(await getEnded()).toEqual({ tips: 1 });
+      expect(await getEnded()).toEqual({ unprofitable: 1 });
     });
 
     it('does not pay more for a transaction because of the tips of others', async () => {
@@ -759,7 +789,7 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
         l1.provers.push(other, other);
         await mine();
         expect(getWanted()).toEqual([10]);
-        expect(await getEnded()).toEqual({ tips: 1 });
+        expect(await getEnded()).toEqual({ superseded: 1 });
       });
 
       it('counts all the tips for the longer one if the shorter one fails', async () => {
@@ -832,20 +862,17 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
 
     it('starts others on the same L1 block in which one failed or was given up, also of the next epoch', async () => {
       firstOfNextEpoch = 5;
-      const tip = addTip(4, ETH);
+      addTip(4, ETH);
       await mine();
-      removeTip(tip);
-      await partialProofs.sync();
-      expect(getWanted()).toEqual([]);
+      prover.end(prover.requests[0].jobId, 'failed');
       addTip(2, ETH);
       await partialProofs.sync();
       expect(getWanted()).toEqual([2]);
-      prover.end(prover.requests[1].jobId, 'failed');
       l1.provers = times(4, () => other);
       addTip(6, ETH);
       await partialProofs.sync();
       expect(getWanted()).toEqual([6]);
-      expect(await getEnded()).toEqual({ tips: 1, failed: 1 });
+      expect(await getEnded()).toEqual({ failed: 1, superseded: 1 });
       expect(l1.block).toBe(101n);
     });
   });

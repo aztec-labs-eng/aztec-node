@@ -630,14 +630,13 @@ export class SettlementMetrics {
   }
 }
 
-const PARTIAL_PROOF_OUTCOMES = ['published', 'tips', 'gas', 'superseded', 'replaced', 'failed'] as const;
+const PARTIAL_PROOF_OUTCOMES = ['published', 'unprofitable', 'superseded', 'replaced', 'failed'] as const;
 
 /**
  * What became of a proof of part of an epoch:
  * - `published`: the prover sent it.
- * - `tips`: the relayer gave it up because the tips that it could win were not enough any more.
- * - `gas`: the relayer gave it up because gas cost too much for too long.
- * - `superseded`: the prover did not need it, because of another proof.
+ * - `unprofitable`: the relayer gave it up because it had not paid for too long.
+ * - `superseded`: it was not needed, because of another proof.
  * - `replaced`: its checkpoints changed, or the prover had to prove the same ones anyway.
  * - `failed`: the prover could not make it or send it.
  */

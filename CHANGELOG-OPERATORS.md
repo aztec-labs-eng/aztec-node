@@ -297,6 +297,8 @@ A proof that someone else beats in the last moment still pays for a transaction 
 
 With `RELAYER_SCREENING_LIST_FILE` or `RELAYER_SCREENING_URL`, the tips of requests with a call count like the others. **If an address that you refuse executes such a request, the relayer does not settle it**, so you only get the tip that paid for the proof once somebody else does.
 
+The relayer checks each proof on every L1 block, and gives up one that has not paid for 5 blocks in a row. It is never sent while it does not pay.
+
 The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
 
 **Migration**: nothing changes unless `RELAYER_MODE` is `prove` or `both`. Before you set it, update the proving broker to this version.

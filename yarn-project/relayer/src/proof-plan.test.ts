@@ -54,7 +54,6 @@ describe('proof plan', () => {
   const making = (toCheckpoint: number, overrides: Partial<OptionalProof> = {}): OptionalProof => ({
     ...proofTo(toCheckpoint),
     isReady: false,
-    lastCost: COST,
     ...overrides,
   });
   const ready = (toCheckpoint: number, overrides: Partial<OptionalProof> = {}) =>
@@ -116,14 +115,20 @@ describe('proof plan', () => {
       expect(review({ optional: [making(9)] })).toEqual({ 'to-9': ['keep', 50n + PAYS] });
     });
 
-    it('drops the first one, and only that, if someone else proves all of it', () => {
+    it('has no use for the first one, and only that, if someone else proves all of it', () => {
       proven = 7;
       addTip(9, PAYS);
-      expect(review({ optional: [making(7), making(9)] })).toEqual({ 'to-7': ['drop', 0n], 'to-9': ['keep', PAYS] });
+      expect(review({ optional: [making(7), making(9)] })).toEqual({
+        'to-7': ['obsolete', 0n],
+        'to-9': ['keep', PAYS],
+      });
     });
 
-    it('drops the longer one if its own tips are gone', () => {
-      expect(review({ optional: [making(7), making(9)] })).toEqual({ 'to-7': ['keep', 100n], 'to-9': ['drop', 0n] });
+    it('earns too little with the longer one if its own tips are gone', () => {
+      expect(review({ optional: [making(7), making(9)] })).toEqual({
+        'to-7': ['keep', 100n],
+        'to-9': ['unprofitable', 0n],
+      });
     });
 
     it('lets the longer one go first if both are ready, and keeps the first one in case that one is not sent', () => {
@@ -164,7 +169,7 @@ describe('proof plan', () => {
       const expensive = ready(9, { cost: 1000n });
       expect(review({ optional: [ready(7), expensive] })).toEqual({
         'to-7': ['keep', 100n],
-        'to-9': ['expensive', 100n + PAYS],
+        'to-9': ['unprofitable', 100n + PAYS],
       });
     });
 
@@ -172,7 +177,7 @@ describe('proof plan', () => {
       addTip(9, 5n);
       const expensive = making(7, { cost: 1000n });
       expect(review({ optional: [expensive, making(9)] })).toEqual({
-        'to-7': ['expensive', 100n],
+        'to-7': ['unprofitable', 100n],
         'to-9': ['keep', 105n],
       });
     });
@@ -254,8 +259,11 @@ describe('proof plan', () => {
       addTip(6, 100n);
       addTip(9, 100n);
       funds = 199n;
-      expect(review({ optional: [making(7), making(9)] })).toEqual({ 'to-7': ['keep', 100n], 'to-9': ['drop', 0n] });
-      expect(review({ first: [madeAnyway(6)], optional: [making(9)] })).toEqual({ 'to-9': ['drop', 0n] });
+      expect(review({ optional: [making(7), making(9)] })).toEqual({
+        'to-7': ['keep', 100n],
+        'to-9': ['unprofitable', 0n],
+      });
+      expect(review({ first: [madeAnyway(6)], optional: [making(9)] })).toEqual({ 'to-9': ['unprofitable', 0n] });
     });
 
     it('each tip at most once, and never less in total after a start', () => {
@@ -281,7 +289,7 @@ describe('proof plan', () => {
               .filter(({ verdict }) => verdict === 'keep')
               .map(({ offer }) => offer);
           const before = getKept();
-          optional.push({ ...chosen.candidate, isReady: false, lastCost: COST });
+          optional.push({ ...chosen.candidate, isReady: false });
           const after = getKept();
           expect(after).toHaveLength(before.length + 1);
           const counted = after.flatMap(offer => offer.tips.map(({ id }) => id));

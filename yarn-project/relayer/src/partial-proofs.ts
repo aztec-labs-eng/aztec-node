@@ -1,4 +1,4 @@
-import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { LruMap, unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -48,8 +48,8 @@ const LANDING_TIME_S = 60n;
  * go up by an eighth per block, so a proof does not start only to stop two blocks later.
  */
 const START_COST_MARGIN = 25n;
-/** L1 blocks in a row in which gas costs too much before a proof is given up. Nothing is signed meanwhile. */
-const EXPENSIVE_BLOCKS = 5n;
+/** L1 blocks in a row in which a proof does not pay before it is given up. Nothing is signed meanwhile. */
+const GRACE_BLOCKS = 5n;
 /** How long to wait to see on L1 a proof that was sent, before asking for another one of the same checkpoints. */
 const MAX_RESULT_WAIT_MS = 10 * 60_000;
 /** Jobs and proofs to remember. */
@@ -81,8 +81,8 @@ type WantedProof = EpochPrefix & {
   offer: ProofOffer;
   /** What it paid when its last transaction was approved. Unset if that one was not sent, or the last answer was no. */
   signedOffer?: ProofOffer;
-  /** First L1 block since which gas costs too much. */
-  expensiveSince?: bigint;
+  /** First L1 block since which it does not pay. */
+  unprofitableSince?: bigint;
 };
 
 /** What is known about the proofs on an L1 block, once the ones that pay were asked for. */
@@ -279,14 +279,14 @@ export class PartialProofs implements RelayerComponent {
       prices,
       submission,
       coming: [...first, ...mandatory, ...optional],
-      landsAt: getLandingTime(state) + this.getProvingTime(),
+      landsAt: this.getLandingTime(state) + this.getProvingTime(),
       findPrefixes: ends => this.findPrefixes(ends, state),
     };
   }
 
   /** Returns what there is to win, with the tips of the proofs that L1 does not show yet. */
   private async getPrices(proven: CheckpointNumber, state: PartialProofsL1State): Promise<ProofPrices> {
-    const tips = await this.keepInChain(this.tips.getOpen(getLandingTime(state)));
+    const tips = await this.keepInChain(this.tips.getOpen(this.getLandingTime(state)));
     return await this.deps.pricer.price(tips, proven, state);
   }
 
@@ -326,7 +326,7 @@ export class PartialProofs implements RelayerComponent {
   ): Promise<void> {
     const { minProfitWei } = this.deps.config;
     const margin = getStartMargin(submission);
-    const landsAt = getLandingTime(state) + this.getProvingTime();
+    const landsAt = this.getLandingTime(state) + this.getProvingTime();
     const prefixes = await this.findPrefixes(
       market.tips.map(({ checkpoint }) => checkpoint),
       state,
@@ -457,7 +457,7 @@ export class PartialProofs implements RelayerComponent {
     return !!last?.archive.root.equals(endArchiveRoot) && (await checkpoints.isProvable(last, state));
   }
 
-  /** Gives up the proofs that do not pay any more. */
+  /** Gives up the proofs that have not paid for some blocks, and those that L1 does not need any more. */
   private review(market: TipMarket, cost: bigint, state: PartialProofsL1State): void {
     const { minProfitWei } = this.deps.config;
     for (const [key, { verdict, offer }] of reviewProofs(this.getSchedule(cost, state), market, minProfitWei)) {
@@ -465,15 +465,15 @@ export class PartialProofs implements RelayerComponent {
       if (!wanted) {
         continue;
       }
-      if (verdict === 'drop') {
-        this.finish(wanted, 'tips', state);
-      } else if (verdict !== 'expensive') {
+      if (verdict === 'obsolete') {
+        this.finish(wanted, 'superseded', state);
+      } else if (verdict !== 'unprofitable') {
         wanted.offer = offer;
-        wanted.expensiveSince = undefined;
+        wanted.unprofitableSince = undefined;
       } else {
-        wanted.expensiveSince ??= state.block.number;
-        if (state.block.number - wanted.expensiveSince >= EXPENSIVE_BLOCKS) {
-          this.finish(wanted, 'gas', state);
+        wanted.unprofitableSince ??= state.block.number;
+        if (state.block.number - wanted.unprofitableSince >= GRACE_BLOCKS) {
+          this.finish(wanted, 'unprofitable', state);
         }
       }
     }
@@ -520,7 +520,7 @@ export class PartialProofs implements RelayerComponent {
 
   /** Returns all the proofs that can land. */
   private getSchedule(cost: bigint, state: PartialProofsL1State): ProofSchedule {
-    const landingTime = getLandingTime(state);
+    const landingTime = this.getLandingTime(state);
     const mandatory = this.proofs.getProofs({ isMandatory: true });
     const published = this.published.map(
       ({ offer: { toCheckpoint } }): PlannedProof => ({
@@ -532,7 +532,7 @@ export class PartialProofs implements RelayerComponent {
       }),
     );
     const optional = Array.from(this.wanted.values()).map((wanted): OptionalProof => {
-      const { key, fromCheckpoint, toCheckpoint, startedAtMs, offer } = wanted;
+      const { key, fromCheckpoint, toCheckpoint, startedAtMs } = wanted;
       const isReady = this.getJob(wanted)?.status === 'publishing-proof';
       return {
         key,
@@ -541,7 +541,6 @@ export class PartialProofs implements RelayerComponent {
         landsAt: landingTime + (isReady ? 0n : this.getProvingTime(startedAtMs)),
         cost,
         isReady,
-        lastCost: offer.cost,
       };
     });
     return {
@@ -552,6 +551,15 @@ export class PartialProofs implements RelayerComponent {
       mandatory: mandatory.filter(({ status }) => status !== 'publishing-proof').map(toMandatory),
       optional,
     };
+  }
+
+  /**
+   * Returns the first time at which a proof that is ready can be on L1, in seconds. The slot of the next block can be over
+   * if L1 missed some.
+   */
+  private getLandingTime({ nextBlock }: PartialProofsL1State): bigint {
+    const now = BigInt(Math.floor(this.dateProvider.now() / 1000));
+    return maxBigint(nextBlock.timestamp, now) + LANDING_TIME_S;
   }
 
   /** Returns the time in seconds that the prover still needs for a proof. */
@@ -645,11 +653,6 @@ function getOutcome(status: EpochProvingJobState): PartialProofOutcome {
     default:
       return 'failed';
   }
-}
-
-/** Returns the first time at which a proof that is ready can be on L1, in seconds. */
-function getLandingTime({ nextBlock }: PartialProofsL1State): bigint {
-  return nextBlock.timestamp + LANDING_TIME_S;
 }
 
 /** Returns what a proof has to earn to start, on top of the minimum of the operator, in wei. */

@@ -46,8 +46,6 @@ export type OptionalProof = PlannedProof &
   Readonly<{
     /** Whether the proof is done, and waits to be sent. */
     isReady: boolean;
-    /** What it cost the last time that it paid, in wei. */
-    lastCost: bigint;
   }>;
 
 /** The proofs that can land, apart from the candidates to start. */
@@ -75,10 +73,10 @@ export type ProofOffer = Readonly<{
  * - `keep`: it pays.
  * - `wait`: it would pay, but a longer proof of the operator that is ready is going to win its tips. It counts again if
  *   that one is not sent.
- * - `expensive`: it does not pay only because gas costs more than the last time that it did. It is not sent meanwhile.
- * - `drop`: the tips that are left for it do not pay for it.
+ * - `unprofitable`: it does not pay now, whether for what it costs or for the tips that are left. It is not sent meanwhile.
+ * - `obsolete`: L1 has a proof of all its checkpoints.
  */
-export type ProofVerdict = 'keep' | 'wait' | 'expensive' | 'drop';
+export type ProofVerdict = 'keep' | 'wait' | 'unprofitable' | 'obsolete';
 
 export type ProofReview = Readonly<{ verdict: ProofVerdict; offer: ProofOffer }>;
 
@@ -113,7 +111,7 @@ export function chooseProof(
   const before = project(schedule, sorted, minProfit);
   const kept = [...before.reviews].filter(([, { verdict }]) => verdict === 'keep');
   const choices = candidates.flatMap(candidate => {
-    const optional = [...schedule.optional, { ...candidate, isReady: false, lastCost: candidate.cost }];
+    const optional = [...schedule.optional, { ...candidate, isReady: false }];
     const { reviews, profit } = project({ ...schedule, optional }, sorted, minProfit);
     const { offer } = reviews.get(candidate.key)!;
     const improvement = profit - before.profit;
@@ -279,7 +277,7 @@ function project(
     if (alone && longestReady !== undefined && proof.toCheckpoint <= longestReady) {
       reviews.set(proof.key, { verdict: 'wait', offer: alone.offer });
     } else {
-      reviews.set(proof.key, { verdict: offer.income - proof.lastCost >= minProfit ? 'expensive' : 'drop', offer });
+      reviews.set(proof.key, { verdict: proof.toCheckpoint <= market.proven ? 'obsolete' : 'unprofitable', offer });
     }
   }
   tryToLand(sortByEnd(schedule.mandatory));

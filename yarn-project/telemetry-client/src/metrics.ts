@@ -2369,8 +2369,8 @@ export const RELAYER_PARTIAL_PROOF_STARTED_COUNT: MetricDefinition = {
 export const RELAYER_PARTIAL_PROOF_ENDED_COUNT: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.ended_count',
   description:
-    'Proofs of part of an epoch that the relayer asked for and that are over, by outcome: published, given up because ' +
-    'of the tips or of the gas, superseded, replaced or failed',
+    'Proofs of part of an epoch that the relayer asked for and that are over, by outcome: published, ' +
+    'unprofitable if it was given up because it did not pay, superseded, replaced or failed',
   valueType: ValueType.INT,
 };
 export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
