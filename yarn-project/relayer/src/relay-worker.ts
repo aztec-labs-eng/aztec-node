@@ -105,7 +105,7 @@ export class RelayWorker implements RelayerComponent {
   private l1: { state: CanonicalL1State; checkedAt: number } | undefined;
   private lastL2Block: L2BlockId | undefined;
   /** What the last look at the L2 chain found. */
-  private l2: Pick<L2View, 'provenBlock' | 'lastBlock'> | undefined;
+  private l2: Pick<L2View, 'provenBlock' | 'checkpointedBlock'> | undefined;
   /** Work done since an L1 block with this number was first seen. */
   private work = { blockNumber: -1n, done: 0 };
 
@@ -123,12 +123,12 @@ export class RelayWorker implements RelayerComponent {
   constructor(private readonly deps: RelayWorkerDeps) {
     this.dateProvider = deps.dateProvider ?? new DateProvider();
     this.log = deps.log ?? createLogger('relayer:worker');
-    this.queue = new WorkQueue(deps.config);
+    this.queue = new WorkQueue(deps.config, deps.policy);
     this.metrics = new RelayWorkerMetrics(deps.telemetry ?? getTelemetryClient(), () => this.queue.size);
   }
 
   public start(): Promise<void> {
-    this.queue = new WorkQueue(this.deps.config);
+    this.queue = new WorkQueue(this.deps.config, this.deps.policy);
     this.changed.clear();
     this.isLoaded = false;
     this.l1 = undefined;
@@ -245,14 +245,9 @@ export class RelayWorker implements RelayerComponent {
     if (!this.l2) {
       return [];
     }
-    const { provenBlock, lastBlock } = this.l2;
     const histories = this.deps.reservations.getHistories();
     return this.queue
-      .getWaitingForProof({
-        nowMs: this.dateProvider.now(),
-        provenBlock,
-        lastBlock: withNextCheckpoint ? lastBlock : undefined,
-      })
+      .getWaitingForProof({ nowMs: this.dateProvider.now(), ...this.l2 }, { withNextCheckpoint })
       .filter(item => this.hasRoomFor(item, histories));
   }
 
@@ -442,8 +437,7 @@ export class RelayWorker implements RelayerComponent {
   private async tryRequests(tips: L2Tips): Promise<void> {
     const { sender, config } = this.deps;
     const provenBlock = tips.proven.block.number;
-    const lastBlock = config.timing === 'l1-checkpoint' ? tips.checkpointed.block.number : undefined;
-    this.l2 = { provenBlock, lastBlock };
+    this.l2 = { provenBlock, checkpointedBlock: tips.checkpointed.block.number };
     const accounts = sender.getFreeAccounts();
     if (accounts.length === 0 || this.executions.size >= MAX_EXECUTIONS || this.isStopping) {
       return;
@@ -485,7 +479,7 @@ export class RelayWorker implements RelayerComponent {
    * @param canUse - Whether those that give way can use an account, or any of them for those that no account tried yet.
    */
   private getTriable(
-    l2: Pick<L2View, 'provenBlock' | 'lastBlock'>,
+    l2: Pick<L2View, 'provenBlock' | 'checkpointedBlock'>,
     accounts: EthAddress[],
     canUse: (account?: EthAddress) => boolean = () => true,
   ): WorkItem[] {

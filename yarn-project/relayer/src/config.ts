@@ -18,6 +18,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { privateKeyToAddress } from 'viem/accounts';
 
 import { RelayerConfigError } from './errors.js';
+import { DEFAULT_MAX_IN_FLIGHT_WEI } from './in-flight-config.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
 import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS } from './proof-bundles-config.js';
@@ -29,7 +30,13 @@ import {
   type ScreeningMethod,
 } from './screening-config.js';
 import { DEFAULT_RELAY_SETTLEMENT_CONFIG } from './settlement-config.js';
-import { DEFAULT_RELAY_WORKER_CONFIG, RELAY_TIMINGS, type RelayTiming } from './worker-config.js';
+import {
+  type AppTiming,
+  DEFAULT_RELAY_TIMING,
+  DEFAULT_RELAY_WORKER_CONFIG,
+  RELAY_TIMINGS,
+  type RelayTiming,
+} from './worker-config.js';
 
 export { RelayerConfigError } from './errors.js';
 
@@ -72,11 +79,13 @@ export type RelayerConfig = {
   /** Whether Flashbots should pay the gas refunds of that key to the payee. Defaults to only if the relayer created it. */
   relayerPrivateRpcDelegateRefunds?: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
-  relayerMinProfitWei?: bigint;
-  /** When the relayer can execute a request. */
+  relayerMinProfitWei: bigint;
+  /** When the relayer can execute a request of an app without a timing of its own. */
   relayerExecutionTiming: RelayTiming;
-  /** Most that the relayer can have committed to executions at once, in wei. Optional with the timing `l1-checkpoint`. */
-  relayerMaxInFlightWei?: bigint;
+  /** The timing of some apps, in place of the one above. */
+  relayerExecutionTimingByApp?: AppTiming[];
+  /** Most that the relayer can have committed to executions at once, in wei. */
+  relayerMaxInFlightWei: bigint;
   /** How long to try to execute a request, in seconds. */
   relayerMonitoringWindowS: number;
   /** IDs of the executors in the vault that the relayer uses. */
@@ -87,6 +96,8 @@ export type RelayerConfig = {
   relayerVanillaEnabled: boolean;
   /** Whether to call the L1 contracts that have the arguments of some requests. */
   relayerL1ResolversEnabled: boolean;
+  /** Whether the L1 contracts can ask for data from the gateways that they choose. */
+  relayerCcipReadEnabled: boolean;
   /** Whether to send requests to the servers that have the arguments of some requests, which their apps choose. */
   relayerAppServersEnabled: boolean;
   /** Names of the servers that those requests can go to, and the ones for Oxide. All of them if it is not set. */
@@ -108,7 +119,7 @@ export type RelayerConfig = {
   /** IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node. */
   relayerProverIds?: EthAddress[];
   /** Least that the operator has to earn with a proof of part of an epoch that latency tips pay for, in wei. */
-  relayerPartialProofsMinProfitWei?: bigint;
+  relayerPartialProofsMinProfitWei: bigint;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
   /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
@@ -273,24 +284,33 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_MIN_PROFIT_WEI',
     description:
       'Least that an execution has to earn at current prices, in wei, after its cost and that of its settlement, for ' +
-      'the relayer to send it. Required to execute requests.',
+      'the relayer to send it. With 0, it only has to pay for itself.',
     parseEnv: (val: string) => parseWei('RELAYER_MIN_PROFIT_WEI', val),
+    defaultValue: 0n,
   },
   relayerExecutionTiming: {
     env: 'RELAYER_EXECUTION_TIMING',
     description:
       "When to execute a request: 'l1-checkpoint' for once its block is in a checkpoint that was mined on L1, " +
       "'l2-block' for once an L2 block has it, or 'mempool' for before any block has it. With the last two, others can " +
-      'make the relayer lose what executions cost, and it needs RELAYER_MAX_IN_FLIGHT_WEI.',
-    ...enumConfigHelper([...RELAY_TIMINGS], DEFAULT_RELAY_WORKER_CONFIG.timing),
+      'make the relayer lose what executions cost. RELAYER_EXECUTION_TIMING_BY_APP can say something else for some apps.',
+    ...enumConfigHelper([...RELAY_TIMINGS], DEFAULT_RELAY_TIMING),
+  },
+  relayerExecutionTimingByApp: {
+    env: 'RELAYER_EXECUTION_TIMING_BY_APP',
+    description:
+      'When to execute the requests of some L2 apps, in place of RELAYER_EXECUTION_TIMING. Pairs of the address of an app ' +
+      'and a timing, such as 0x...:mempool, separated by commas. Does not allow an app that is not in RELAYER_ALLOWED_APPS. ' +
+      'An empty list is an error.',
+    parseEnv: parseTimingByApp,
+    parseEmptyEnv: true,
   },
   relayerMaxInFlightWei: {
     env: 'RELAYER_MAX_IN_FLIGHT_WEI',
     description:
       'Most that the relayer can have committed at once to executions, in wei. Each one counts until it is mined and its ' +
-      "request is proven on L1, even if it reverted. Required with the timings 'l2-block' and 'mempool', and there is no " +
-      'limit without it. It does not limit what the relayer can lose over time.',
-    parseEnv: bigintConfigHelper(0n).parseEnv,
+      'request is proven on L1, even if it reverted. It does not limit what the relayer can lose over time.',
+    ...bigintConfigHelper(DEFAULT_MAX_IN_FLIGHT_WEI),
   },
   relayerMonitoringWindowS: {
     env: 'RELAYER_MONITORING_WINDOW_S',
@@ -326,12 +346,19 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'RPC of the node.',
     ...booleanConfigHelper(true),
   },
+  relayerCcipReadEnabled: {
+    env: 'RELAYER_CCIP_READ_ENABLED',
+    description:
+      'Whether the L1 contracts of RELAYER_L1_RESOLVERS_ENABLED can ask for data from gateways that they choose, as in ' +
+      'ERC-3668. Those servers see the IP address of the node and which requests it is about to execute.',
+    ...booleanConfigHelper(true),
+  },
   relayerAppServersEnabled: {
     env: 'RELAYER_APP_SERVERS_ENABLED',
     description:
-      'Whether to execute the requests whose arguments come from a server that their app chooses, or from a gateway that ' +
-      'an L1 contract chooses. Those servers see the IP address of the node and which requests it is about to execute.',
-    ...booleanConfigHelper(false),
+      'Whether to execute the requests whose arguments come from a server that their app chooses. That server sees the IP ' +
+      'address of the node and which requests it is about to execute.',
+    ...booleanConfigHelper(true),
   },
   relayerAllowedHttpHosts: {
     env: 'RELAYER_ALLOWED_HTTP_HOSTS',
@@ -347,7 +374,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'Whether to execute the requests that finalize withdrawals from Oxide, which need a signature of an enclave at a URL ' +
       'that their app chooses. That server sees the IP address of the node and which withdrawals it is about to finalize.',
-    ...booleanConfigHelper(false),
+    ...booleanConfigHelper(true),
   },
   relayerAllowedOxidePortals: {
     env: 'RELAYER_ALLOWED_OXIDE_PORTALS',
@@ -401,8 +428,9 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',
     description:
       'Least that a proof of part of an epoch has to earn after the most that its L1 transactions can cost, in wei. Does ' +
-      "not include the work of the prover. Required if RELAYER_MODE is 'prove' or 'both'.",
+      'not include the work of the prover, which nothing else counts either.',
     parseEnv: (val: string) => parseWei('RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI', val),
+    defaultValue: 0n,
   },
   relayerPartialProofsProvingTimeS: {
     env: 'RELAYER_PARTIAL_PROOFS_PROVING_TIME_S',
@@ -558,14 +586,31 @@ function parseWei(env: EnvVar, value: string): bigint {
 
 /** Returns no apps if there is nothing in the list, which only matters to a node that runs a relayer. */
 function parseApps(env: EnvVar, value: string): AztecAddress[] {
+  return splitList(value).map((entry, i) => parseApp(env, entry, i));
+}
+
+function parseApp(env: EnvVar, entry: string, index: number): AztecAddress {
+  // The whole address, so that an L1 address is not taken for the app with the same number.
+  const field = /^0x[0-9a-fA-F]{64}$/.test(entry) ? BigInt(entry) : 0n;
+  // No contract can have the address that stands for a call without a sender, so it would not match any request.
+  if (field === 0n || field >= Fr.MODULUS || field === AztecAddress.NULL_MSG_SENDER.toBigInt()) {
+    throw new RelayerConfigError(`${describeSetting(env, index)} is not the address of an L2 app.`);
+  }
+  return AztecAddress.fromBigIntUnsafe(field);
+}
+
+function parseTimingByApp(value: string): AppTiming[] {
+  const env = 'RELAYER_EXECUTION_TIMING_BY_APP';
   return splitList(value).map((entry, i) => {
-    // The whole address, so that an L1 address is not taken for the app with the same number.
-    const field = /^0x[0-9a-fA-F]{64}$/.test(entry) ? BigInt(entry) : 0n;
-    // No contract can have the address that stands for a call without a sender, so it would not match any request.
-    if (field === 0n || field >= Fr.MODULUS || field === AztecAddress.NULL_MSG_SENDER.toBigInt()) {
-      throw new RelayerConfigError(`${describeSetting(env, i)} is not the address of an L2 app.`);
+    const [address, name, ...rest] = entry.split(':').map(part => part.trim());
+    const timing = RELAY_TIMINGS.find(timing => timing === name);
+    if (!timing || rest.length > 0) {
+      throw new RelayerConfigError(
+        `${describeSetting(env, i)} is not an app and its timing. Write each as <address>:<timing>, with one of ` +
+          `${RELAY_TIMINGS.join(', ')}.`,
+      );
     }
-    return AztecAddress.fromBigIntUnsafe(field);
+    return { app: parseApp(env, address, i), timing };
   });
 }
 

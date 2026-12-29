@@ -15,6 +15,7 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { RelayFlag, RelayPayloadType, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
@@ -839,18 +840,24 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
      * Adds some requests in a checkpoint that L1 does not have, whose calls only work after its proposal.
      * @param opts.relayTip - The one of the first request. Each of the others has a little less.
      * @param opts.messages - Messages of the same transaction that those with witnesses reference. The target ignores them.
+     * @param opts.apps - The app of each request, if it is not the one of the network.
      */
     const addProposed = async (
       count: number,
       getFlags: (i: number) => number = () => RelayFlag.REQUIRE_PROVEN,
-      { messages = [], relayTip = 3000n * AZTEC, ...terms }: Partial<RelayTerms> & { messages?: Fr[] } = {},
+      {
+        messages = [],
+        apps = [],
+        relayTip = 3000n * AZTEC,
+        ...terms
+      }: Partial<RelayTerms> & { messages?: Fr[]; apps?: AztecAddress[] } = {},
     ) => {
       const { chain } = network;
       const requests = times(count, i => {
         const flags = getFlags(i);
         const own = hasFlag(flags, RelayFlag.WITNESSES) ? messages : [];
         const allTerms = { ...terms, relayTip: relayTip - BigInt(i) * AZTEC };
-        return network.makeRequest('execution', allTerms, { flags, messages: own, target });
+        return network.makeRequest('execution', allTerms, { flags, messages: own, target, app: apps[i] });
       });
       chain.checkpointedBlock = chain.length;
       const added = await network.addBlock(requests, messages);
@@ -961,8 +968,17 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       },
     );
 
+    it('has such a request only if its app does not wait for the checkpoint', async () => {
+      const apps = [network.addApp('early'), network.addApp('waiting')];
+      const timingByApp = new Map([[apps[0].toString(), 'l2-block' as const]]);
+      await useTiming('l1-checkpoint', { rules: { timingByApp } });
+      const added = await addProposed(2, () => RelayFlag.WITNESSES, { messages: [new Fr(5)], apps });
+      await expect(planAfterProposal()).resolves.toHaveLength(1);
+      expect(operator.getAttempts().map(isFor(added[0]))).toEqual([true]);
+    });
+
     it('is not signed for such a request, even if the planner takes it', async () => {
-      await useTiming('l1-checkpoint', { plannerWaitsForCheckpoint: false });
+      await useTiming('l2-block', { senderRules: { timing: 'l1-checkpoint' } });
       await addProposed(1, () => RelayFlag.WITNESSES, { messages: [new Fr(5)] });
       const before = operator.getSimulations().length;
       await expect(planAfterProposal()).resolves.toEqual([]);

@@ -76,7 +76,7 @@ describe('EarlyLookups', () => {
     roots = times(32, () => Fr.ZERO);
     chain = new TestL2Chain({ getRoots: () => Promise.resolve(roots) });
     jobs = new TestProverJobs(chain);
-    queue = new WorkQueue(resolveRelayWorkerConfig());
+    queue = new WorkQueue(resolveRelayWorkerConfig(), makeExecutionPolicy());
     candidates = new Map();
     received = [];
     respond = () => Promise.resolve({ args: Buffer.from([1]) });
@@ -108,7 +108,7 @@ describe('EarlyLookups', () => {
         tracker: { requests: { getExecutable: id => Promise.resolve(candidates.get(id.toString())) } },
         provingJobs: jobs,
         worker: {
-          getWaitingForProof: () => queue.getWaitingForProof({ nowMs: dateProvider.now(), provenBlock: getProven() }),
+          getWaitingForProof: () => queue.getWaitingForProof(getL2View()),
         },
         assembler,
         witnessFinder: new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain)),
@@ -136,6 +136,11 @@ describe('EarlyLookups', () => {
   });
 
   const getProven = () => BlockNumber(chain.provenBlock);
+  const getL2View = () => ({
+    nowMs: dateProvider.now(),
+    provenBlock: getProven(),
+    checkpointedBlock: BlockNumber(chain.length),
+  });
 
   /** Message hashes have 248 bits. */
   const randomMessage = () => sha256ToField([Fr.random()]);
@@ -181,8 +186,7 @@ describe('EarlyLookups', () => {
     candidates.set(request.id.toString(), candidate);
     queue.put({ ...request, anchorTimestamp: BigInt(START) });
     const { blockNumber } = request.inclusion;
-    const all = { nowMs: dateProvider.now(), provenBlock: getProven() };
-    const item = queue.getReady(all).find(({ id }) => id.equals(request.id))!;
+    const item = queue.getReady(getL2View()).find(({ id }) => id.equals(request.id))!;
     queue.waitForProof(item, blockNumber);
   };
 

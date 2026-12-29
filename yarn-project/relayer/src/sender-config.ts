@@ -95,12 +95,6 @@ export function resolveRelaySenderConfig(
 ): RelaySenderConfig {
   const { relayerMinProfitWei: minProfitWei } = config;
   const route = resolveRoute(config, accounts, buildersDeps);
-  if (minProfitWei === undefined) {
-    throw new RelayerConfigError(
-      'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its costs. To ' +
-        "only collect what the relayer is owed, set RELAYER_MODE to 'collect' instead.",
-    );
-  }
   if (minProfitWei < 0n) {
     throw new RelayerConfigError('RELAYER_MIN_PROFIT_WEI is below 0.');
   }

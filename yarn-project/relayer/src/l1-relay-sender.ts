@@ -140,8 +140,8 @@ export type L1RelaySenderDeps = {
   spendLimit: RelaySpendLimit;
   /** Checks the transactions that are still in the mempool of L2. Their requests are not executed without this. */
   pending?: Pick<PendingRequests, 'confirm'>;
-  /** The L2 chain of the node, if requests can only be executed while their blocks are in checkpoints on L1. */
-  checkpoints?: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
+  /** The L2 chain of the node, with the checkpoints that are on L1. */
+  checkpoints: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
   metrics: Pick<RelaySenderMetrics, 'recordSent'>;
   dateProvider: DateProvider;
   log: Logger;
@@ -645,21 +645,22 @@ export class L1RelaySender implements RelaySender {
    * @throws RelayRejectedError if it does not any more.
    */
   private async confirmRequest(
-    { request: { id, txHash, inclusion } }: RelayCall,
+    { request: { id, app, txHash, inclusion } }: RelayCall,
     canBeInProposal = false,
   ): Promise<void> {
-    const { pending } = this.deps;
+    const { pending, policy } = this.deps;
+    const timing = policy.getTiming(app);
     if (inclusion) {
-      return this.confirmCheckpoint(inclusion, canBeInProposal);
+      return timing === 'l1-checkpoint' ? this.confirmCheckpoint(inclusion, canBeInProposal) : undefined;
     }
-    if (!pending) {
+    if (!pending || timing !== 'mempool') {
       throw new RelayRejectedError('invalid-request', 'when-proven', `Transaction ${txHash} is not in a block`);
     }
     await pending.confirm(id, txHash);
   }
 
   /**
-   * Checks that the last checkpoints on L1 have the block of a request, unless the operator does not wait for them.
+   * Checks that the last checkpoints on L1 have the block of a request.
    * @param canBeInProposal - Whether the proposal of its checkpoint can go first in the same bundle, so that it is enough
    *   if the node has the block. Only for calls where the executor checks that the block is proven. A builder can include
    *   one of those without the proposal, and then it reverts. Any other could work, and nobody would pay for it if L1
@@ -670,9 +671,6 @@ export class L1RelaySender implements RelaySender {
     canBeInProposal: boolean,
   ): Promise<void> {
     const { checkpoints } = this.deps;
-    if (!checkpoints) {
-      return;
-    }
     // The block goes last, since what replaces a checkpoint that was pruned can have as many blocks but not this one.
     const { checkpointed } = await checkpoints.getL2Tips();
     const block = await checkpoints.getBlockData({ number: blockNumber });

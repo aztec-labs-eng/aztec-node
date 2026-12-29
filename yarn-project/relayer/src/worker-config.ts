@@ -1,3 +1,5 @@
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+
 import { RelayerConfigError } from './errors.js';
 
 /**
@@ -12,9 +14,12 @@ export type RelayTiming = (typeof RELAY_TIMINGS)[number];
 
 export const RELAY_TIMINGS = ['mempool', 'l2-block', 'l1-checkpoint'] as const;
 
-/** How the relayer chooses which requests to execute, and how much work it puts into them. */
+export type AppTiming = { app: AztecAddress; timing: RelayTiming };
+
+export const DEFAULT_RELAY_TIMING: RelayTiming = 'l1-checkpoint';
+
+/** How much work the relayer puts into the requests that it executes, and for how long. */
 export type RelayWorkerConfig = {
-  timing: RelayTiming;
   /** How long to try to execute a request, in seconds since the L2 block that its transaction was built on. */
   monitoringWindowS: number;
   /** Time to wait after a failure of L1 or of the node, in milliseconds. Doubles with each one in a row. */
@@ -35,7 +40,6 @@ const MAX_MONITORING_WINDOW_S = 7 * 24 * 3600;
 const MAX_EXECUTION_AUTHORITY_ID = 0xffff;
 
 export const DEFAULT_RELAY_WORKER_CONFIG: RelayWorkerConfig = {
-  timing: 'l1-checkpoint',
   monitoringWindowS: 24 * 3600,
   initialRetryDelayMs: 1000,
   maxRetryDelayMs: 15 * 60 * 1000,

@@ -9,7 +9,8 @@ export class AllowedApps {
   /** Every app, which is what an operator without a list has. */
   public static readonly ALL = new AllowedApps(undefined);
 
-  private constructor(private readonly apps: ReadonlySet<string> | undefined) {}
+  /** @param apps - Their addresses, or undefined if there is no list. */
+  private constructor(public readonly apps: ReadonlySet<string> | undefined) {}
 
   /**
    * @param apps - The list of the operator, or undefined if there is none.

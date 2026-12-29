@@ -241,9 +241,8 @@ export async function createRelayer(
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const claims = new AccountClaims();
   const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
-  const timing = settings.execution?.worker.timing;
-  if (timing === 'mempool' && !(pendingTxSource && maxInFlightWei !== undefined)) {
-    throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
+  if (settings.execution?.policy.usesMempool && !pendingTxSource) {
+    throw new Error('The relayer needs the mempool of the node to execute requests from it');
   }
   const inFlight: InFlightTracker = new InFlightTracker({
     ledger,
@@ -315,7 +314,7 @@ export async function createRelayer(
     });
     const assembler = new RelayCallAssembler(blockSource, settings.payee, node);
     const pending: PendingRequests | undefined =
-      timing === 'mempool' && pendingTxSource
+      policy.usesMempool && pendingTxSource
         ? new PendingRequests({
             txSource: pendingTxSource,
             blockSource,
@@ -334,7 +333,7 @@ export async function createRelayer(
       policy,
       spendLimit: inFlight,
       pending,
-      checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
+      checkpoints: blockSource,
       transport: createRelayTransport(senderConfig.route, {
         client: l1Client,
         getIdentity: identity && (() => identity.getAccount()),
@@ -403,7 +402,6 @@ export async function createRelayer(
         simulator,
         inFlight,
         sender,
-        waitsForCheckpoint: timing === 'l1-checkpoint',
         blockSource,
         getL1State,
         maxSimulationGas: proofBundles.maxSimulationGas,
@@ -527,6 +525,13 @@ export async function createRelayer(
       route: route.type,
       fast: route.type === 'protect' ? route.fast : undefined,
     });
+  }
+  const unusedTimings = settings.execution?.policy.getAppsWithUnusedTiming() ?? [];
+  if (unusedTimings.length > 0) {
+    log.info(
+      `RELAYER_EXECUTION_TIMING_BY_APP does nothing for these apps, which are not in RELAYER_ALLOWED_APPS: ${unusedTimings.join(', ')}`,
+      { apps: unusedTimings },
+    );
   }
   if (settings.inactive.length > 0) {
     log.info(`These settings do nothing with that mode, and can stay: ${settings.inactive.join(', ')}`, {

@@ -75,7 +75,7 @@ export function resolvePartialProofsConfig(
       `${mode}, which needs the prover of the node, ${proverId}, in RELAYER_PROVER_IDS to collect its tips.`,
     );
   }
-  if (minProfitWei === undefined || minProfitWei < 0n) {
+  if (minProfitWei < 0n) {
     throw new RelayerConfigError(
       'set RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI to the least that a proof has to earn, in wei. It cannot be below 0.',
     );

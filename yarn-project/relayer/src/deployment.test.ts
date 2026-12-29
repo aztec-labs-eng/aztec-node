@@ -26,6 +26,7 @@ import { AllowedHosts } from './allowed-hosts.js';
 import { RelayerConfigError, relayerConfigMappings } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
+import { DEFAULT_MAX_IN_FLIGHT_WEI } from './in-flight-config.js';
 import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
 import type { RelayerService } from './relayer-service.js';
 import { openRelayRequestDatabase } from './request-store.js';
@@ -90,7 +91,8 @@ describe('relayer deployment', () => {
     policy: makeExecutionPolicy(),
     worker: resolveRelayWorkerConfig(),
     sender: { route, minProfitWei: 0n },
-    lookups: { l1Resolvers: true, appServers: true, allowedHosts: AllowedHosts.ALL },
+    maxInFlightWei: DEFAULT_MAX_IN_FLIGHT_WEI,
+    lookups: { l1Resolvers: true, gateways: true, appServers: true, allowedHosts: AllowedHosts.ALL },
   });
 
   const startRelayer = async (

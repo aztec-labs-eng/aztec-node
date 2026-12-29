@@ -82,7 +82,7 @@ describe('PendingRequests', () => {
           >,
       },
       executionAuthorityIds: [0],
-      policy: makeExecutionPolicy(),
+      policy: makeExecutionPolicy({ timing: 'mempool' }),
       canExecuteNew: () => canExecuteNew,
       isWorthIt: () => Promise.resolve(true),
       dateProvider,
@@ -168,7 +168,10 @@ describe('PendingRequests', () => {
     };
     const priced: AztecAddress[] = [];
     await start({
-      policy: makeExecutionPolicy({ apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]) }),
+      policy: makeExecutionPolicy({
+        apps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [listed]),
+        timing: 'mempool',
+      }),
       isWorthIt: ({ app }) => {
         priced.push(app);
         return Promise.resolve(true);
@@ -186,6 +189,24 @@ describe('PendingRequests', () => {
     await expect(pending.confirm(computeRelayRequestId(mixed[0].core, deployment), txHash)).rejects.toMatchObject({
       code: 'stale',
     });
+  });
+
+  it('leaves out the requests of apps that wait for a block, before it simulates them', async () => {
+    const [early, waiting] = [50, 51].map(AztecAddress.fromNumberUnsafe);
+    const ofApp = (app: AztecAddress) => {
+      const call = makeCall();
+      return { ...call, core: { ...call.core, app } };
+    };
+    await start({ policy: makeExecutionPolicy({ timingByApp: new Map([[early.toString(), 'mempool']]) }) });
+    await addTx([ofApp(waiting)]);
+    await pending.sync();
+    expect(simulated).toEqual([]);
+
+    const mixed = [ofApp(waiting), ofApp(early)];
+    const { txHash } = await addTx(mixed);
+    await pending.sync();
+    expect(simulated).toEqual([txHash.toString()]);
+    expect(getIds()).toEqual([computeRelayRequestId(mixed[1].core, deployment)]);
   });
 
   it('does not simulate anything while the relayer can risk nothing', async () => {

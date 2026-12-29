@@ -15,6 +15,7 @@ import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protoco
 import { computeProofForwarderAddress } from '@aztec-labs/relay-deployment/forwarder-address';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -330,11 +331,14 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  it.each<Partial<AztecNodeConfig>>([
-    { relayerExecutionTiming: 'l1-checkpoint' },
-    { relayerExecutionTiming: 'l1-checkpoint', relayerMaxInFlightWei: 1n },
-    { relayerExecutionTiming: 'mempool', relayerMaxInFlightWei: 1n },
-  ])('works while its relayer reports that there is no vault, with $relayerExecutionTiming', async timing => {
+  it.each<[string, Partial<AztecNodeConfig>]>([
+    ['the default timing', {}],
+    ['executions from the mempool', { relayerExecutionTiming: 'mempool' }],
+    [
+      'executions from the mempool for one app',
+      { relayerExecutionTimingByApp: [{ app: AztecAddress.fromNumberUnsafe(5), timing: 'mempool' }] },
+    ],
+  ])('works while its relayer reports that there is no vault, with %s', async (_, timing) => {
     const publisher = randomKey();
     const payee = EthAddress.random();
     const relayerConfig: Partial<AztecNodeConfig> = {

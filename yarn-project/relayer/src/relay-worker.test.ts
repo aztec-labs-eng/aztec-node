@@ -149,7 +149,7 @@ describe('RelayWorker', () => {
       simulator: new RelayCallSimulator(screen && { screen: (...params) => screen!(...params) }),
       blockSource,
       getL1State: () => CanonicalL1State.latest(client, l1.contracts, SLOT_S),
-      config: resolveRelayWorkerConfig({ timing: 'l2-block', ...config }),
+      config: resolveRelayWorkerConfig(config),
       telemetry,
       dateProvider,
       // The tests say when to look for work.
@@ -293,11 +293,17 @@ describe('RelayWorker', () => {
       });
     });
 
-    it('waits for the checkpoint to be on L1 unless the operator says otherwise', async () => {
-      await start({ timing: resolveRelayWorkerConfig().timing });
+    it('waits for the checkpoint to be on L1 only for the apps that say so', async () => {
+      const early = AztecAddress.fromNumberUnsafe(50);
+      policy = makeExecutionPolicy({
+        timing: 'l1-checkpoint',
+        timingByApp: new Map([[early.toString(), 'l2-block']]),
+      });
+      await start();
       const [first, second] = [await addRequest(), await addRequest()];
+      const other = await addRequest({}, undefined, early);
       await mine();
-      expect(sender.calls).toEqual([]);
+      expect(sender.calls.map(({ id }) => id)).toEqual([other.id.toString()]);
 
       checkpointedBlock = 1;
       await mine(3);
@@ -1343,8 +1349,9 @@ describe('RelayWorker', () => {
         handledTypes = [RelayPayloadType.PLAIN_HTTP, RelayPayloadType.OXIDE_WITHDRAWAL];
         policy = makeExecutionPolicy({
           hosts: AllowedHosts.fromSetting('RELAYER_ALLOWED_HTTP_HOSTS', ['listed.example']),
+          timing: 'l1-checkpoint',
         });
-        await start({ timing: 'l1-checkpoint' });
+        await start();
       });
 
       it('gives no turn to requests that need others, however many there are', async () => {

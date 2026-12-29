@@ -265,7 +265,8 @@ export class PendingRequests implements RelayerComponent {
     for (const { core } of findDebitCalls(tx, effects, deployment.ledger)) {
       const { deadline, executionAuthorityId } = unpackRelayTerms(core);
       const isForThisRelayer = executionAuthorityIds.includes(executionAuthorityId);
-      if (core.payloadHash.isZero() || deadline < now || !isForThisRelayer) {
+      const waitsForBlock = policy.getTiming(core.app) !== 'mempool';
+      if (core.payloadHash.isZero() || deadline < now || !isForThisRelayer || waitsForBlock) {
         continue;
       }
       const id = computeRelayRequestId(core, deployment);

@@ -49,7 +49,8 @@ export type RelayerAccounts = {
 /** Where the relayer looks for the arguments that some requests leave to it. */
 export type RelayLookupConfig = {
   l1Resolvers: boolean;
-  /** Includes the gateways of L1 resolvers. */
+  /** Servers that L1 resolvers can ask for data from. */
+  gateways: boolean;
   appServers: boolean;
   /** Where the requests to servers that strangers choose can go. */
   allowedHosts: AllowedHosts;
@@ -69,12 +70,12 @@ export type RelayAccountingConfig = {
 
 /** What a relayer that executes requests needs for it. */
 export type ExecutionSettings = {
-  /** Says which requests the relayer executes. */
+  /** Says which requests the relayer executes, and when. */
   policy: ExecutionPolicy;
   worker: RelayWorkerConfig;
   sender: RelaySenderConfig;
-  /** Most that the relayer can have committed to executions at once, in wei. Unset if nothing limits it. */
-  maxInFlightWei?: bigint;
+  /** Most that the relayer can have committed to executions at once, in wei. */
+  maxInFlightWei: bigint;
   lookups: RelayLookupConfig;
   /** Unset if the prover does not offer its proofs in bundles with exits. */
   proofBundles?: ProofBundlesConfig;
@@ -167,7 +168,6 @@ function resolveExecutionSettings(
   return {
     policy,
     worker: resolveRelayWorkerConfig({
-      timing: config.relayerExecutionTiming,
       monitoringWindowS: config.relayerMonitoringWindowS,
       executionAuthorityIds: config.relayerExecutionAuthorityIds,
     }),
@@ -175,6 +175,7 @@ function resolveExecutionSettings(
     maxInFlightWei: resolveMaxInFlightWei(config),
     lookups: {
       l1Resolvers: config.relayerL1ResolversEnabled,
+      gateways: config.relayerL1ResolversEnabled && config.relayerCcipReadEnabled,
       appServers: config.relayerAppServersEnabled,
       allowedHosts: policy.rules.hosts,
       oxide: config.relayerOxideEnabled

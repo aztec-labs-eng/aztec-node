@@ -9,11 +9,12 @@ export type TestRules = Partial<Omit<ExecutionRules, 'payloadTypes'>> & {
   payloadTypes?: Partial<ExecutionRules['payloadTypes']>;
 };
 
-/** Returns a policy that executes everything that this version can, except for what the rules say. */
+/** Returns a policy that executes everything that this version can, once a block has it, except for what the rules say. */
 export function makeExecutionPolicy({ payloadTypes, ...rules }: TestRules = {}): ExecutionPolicy {
   return new ExecutionPolicy({
     apps: AllowedApps.ALL,
     hosts: AllowedHosts.ALL,
+    timing: 'l2-block',
     ...rules,
     payloadTypes: {
       [RelayPayloadType.VANILLA]: true,

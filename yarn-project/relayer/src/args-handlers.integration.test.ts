@@ -26,15 +26,18 @@ import {
 
 import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsHandler, ArgsLookup } from './args-handler.js';
+import { createArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { HttpHandler } from './http-handler.js';
 import { CanonicalL1State } from './l1-state.js';
 import { DEFAULT_OUTBOUND_LIMITS, OutboundClient } from './outbound-client.js';
+import type { OxideHandlerDeps } from './oxide-handler.js';
 import { RelayRejectedError, type RelayResult } from './rejection.js';
 import type { RelayCandidate } from './request.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { TestL2Chain } from './test/l2_chain.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { makeLongContract, makeRawContract } from './test/raw_contract.js';
 import { type RelayL1, startRelayL1 } from './test/relay_l1.js';
 import { makeExecutionPayload } from './test/requests.js';
@@ -168,20 +171,20 @@ describe('handlers of arguments', () => {
     client = createClient();
   });
 
-  const createClient = (allowedHosts = AllowedHosts.ALL) =>
-    new OutboundClient({
-      tracker: {
-        requests: {
-          recordLookupAttempt: (_, limit) => Promise.resolve(attempts < limit ? ++attempts : undefined),
-        },
+  const getClientDeps = () => ({
+    tracker: {
+      requests: {
+        recordLookupAttempt: (_: Fr, limit: number) => Promise.resolve(attempts < limit ? ++attempts : undefined),
       },
-      allowedHosts,
-      limits: { ...DEFAULT_OUTBOUND_LIMITS, destinationBurst: 100 },
-      connect: createTestConnector(hostname => {
-        reachedHosts.push(hostname);
-        return server;
-      }),
-    });
+    },
+    limits: { ...DEFAULT_OUTBOUND_LIMITS, destinationBurst: 100 },
+    connect: createTestConnector(hostname => {
+      reachedHosts.push(hostname);
+      return server;
+    }),
+  });
+
+  const createClient = (allowedHosts = AllowedHosts.ALL) => new OutboundClient({ ...getClientDeps(), allowedHosts });
 
   afterEach(async () => {
     await l1.cheatCodes.rpcCall('evm_revert', [snapshot]);
@@ -321,6 +324,39 @@ describe('handlers of arguments', () => {
       await setGateways(['https://listed.two.test/', 'https://second.one.test/']);
       expect(await getFailure(askResolver())).toMatchObject({ code: 'lookup-failed', retry: 'after-error' });
       expect(reachedHosts).toEqual(['listed.two.test']);
+    });
+  });
+
+  describe('with some places turned off', () => {
+    /** Returns the hosts that get a request from the lookups for a server and for a resolver that needs a gateway. */
+    const getReached = async (config: { gateways: boolean; appServers: boolean }) => {
+      await setGateways(['https://gateway.two.test/']);
+      const lookups = createArgsLookups(
+        { l1Resolvers: true, allowedHosts: AllowedHosts.ALL, ...config },
+        {
+          ...getClientDeps(),
+          policy: makeExecutionPolicy(),
+          chain: {} as OxideHandlerDeps['chain'],
+          outbox: l1.contracts.outbox,
+          getL1State: getState,
+        },
+      );
+      for (const payload of [makeHttpPayload('https://app.one.test/'), makePayload()]) {
+        const candidate = addRequest(payload);
+        const state = await getState();
+        const { inputs } = getValue(await assembler.prepareLookup(candidate, state));
+        await lookups.run({ request: candidate.request, inputs, state, signal: stopping.signal });
+      }
+      return reachedHosts;
+    };
+
+    it.each([
+      { gateways: true, appServers: true, reached: ['app.one.test', 'gateway.two.test'] },
+      { gateways: true, appServers: false, reached: ['gateway.two.test'] },
+      { gateways: false, appServers: true, reached: ['app.one.test'] },
+      { gateways: false, appServers: false, reached: [] },
+    ])('only reaches the others: $reached', async ({ reached, ...config }) => {
+      await expect(getReached(config)).resolves.toEqual(reached);
     });
   });
 

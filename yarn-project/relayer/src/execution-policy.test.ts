@@ -50,8 +50,8 @@ describe('ExecutionPolicy', () => {
     return kinds.flatMap(([kind], i) => (rejections[i] ? [] : [kind]));
   };
 
-  it('executes the same kinds as before by default', async () => {
-    await expect(getAllowed(resolve())).resolves.toEqual(['vanilla', 'resolver']);
+  it('executes all the kinds by default', async () => {
+    await expect(getAllowed(resolve())).resolves.toEqual(['vanilla', 'resolver', 'http', 'oxide']);
   });
 
   it('turns each kind on and off whatever the others are', async () => {
@@ -72,6 +72,52 @@ describe('ExecutionPolicy', () => {
     const all = resolve({ relayerAppServersEnabled: true, relayerOxideEnabled: true });
     const rejection = await getRejection(all, { ...makeExecutionPayload(), payloadType });
     expect(rejection).toMatchObject({ code: 'payload-not-allowed', retry: 'never' });
+  });
+
+  describe('timing', () => {
+    const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
+
+    it('is the general one unless the app has its own', () => {
+      const relayerExecutionTimingByApp = [{ app, timing: 'mempool' as const }];
+      const policy = resolve({ relayerExecutionTimingByApp });
+      expect([app, other].map(app => policy.getTiming(app))).toEqual(['mempool', 'l1-checkpoint']);
+      const inBlock = resolve({ relayerExecutionTimingByApp, relayerExecutionTiming: 'l2-block' });
+      expect([app, other].map(app => inBlock.getTiming(app))).toEqual(['mempool', 'l2-block']);
+    });
+
+    it.each<[string, Partial<RelayerConfig>, boolean]>([
+      ['by default', {}, false],
+      ['in general', { relayerExecutionTiming: 'mempool' }, true],
+      ['for one app', { relayerExecutionTimingByApp: [{ app, timing: 'mempool' }] }, true],
+      [
+        'for an app that is not allowed',
+        { relayerExecutionTimingByApp: [{ app, timing: 'mempool' }], relayerAllowedApps: [other] },
+        false,
+      ],
+      [
+        'in general, but for no app that is allowed',
+        {
+          relayerExecutionTiming: 'mempool',
+          relayerExecutionTimingByApp: [{ app, timing: 'l2-block' }],
+          relayerAllowedApps: [app],
+        },
+        false,
+      ],
+    ])('only needs the mempool if an app that is allowed can use it: %s', (_, config, expected) => {
+      expect(resolve(config).usesMempool).toBe(expected);
+    });
+
+    it('does not allow an app, and says which ones have it for nothing', async () => {
+      const policy = resolve({
+        relayerAllowedApps: [app],
+        relayerExecutionTimingByApp: [app, other].map(app => ({ app, timing: 'mempool' as const })),
+      });
+      const result = toRelayResult(() =>
+        Promise.resolve(policy.assertAllows({ app: other, payload: payloads.vanilla })),
+      );
+      await expect(result).resolves.toMatchObject({ status: 'rejected' });
+      expect(policy.getAppsWithUnusedTiming()).toEqual([other.toString()]);
+    });
   });
 
   describe('with only the withdrawals from some portals of Oxide', () => {

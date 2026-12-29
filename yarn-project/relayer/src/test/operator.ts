@@ -117,11 +117,9 @@ export type TestOperatorOptions = {
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
   /** Whether its prover can offer a proof in the same block as the proposal of its last checkpoint. */
   provesNextCheckpoint?: boolean;
-  /** When it executes requests. By default, once a block has them. */
+  /** When it executes requests, unless its rules say something else. By default, once a block has them. */
   timing?: RelayTiming;
-  /** What the exit planner takes from the timing, if it is something else. The sender still goes by the timing. */
-  plannerWaitsForCheckpoint?: boolean;
-  /** Most that it can have in flight, in wei. By default, there is no limit. The timing `mempool` needs one. */
+  /** Most that it can have in flight, in wei. By default, there is no limit. */
   maxInFlightWei?: bigint;
   /** What its store of requests can hold. */
   requestLimits?: RelayRequestLimits;
@@ -512,8 +510,8 @@ export class TestOperator {
     });
     const { signTimeoutMs = SIGN_TIMEOUT_MS } = this.options;
     const { timing = 'l2-block', rules = {}, senderRules = rules } = this.options;
-    const policy = makeExecutionPolicy(rules);
-    const workerConfig = resolveRelayWorkerConfig({ timing });
+    const policy = makeExecutionPolicy({ timing, ...rules });
+    const workerConfig = resolveRelayWorkerConfig();
     const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
     const checkpoints = new ProvableCheckpoints(chain, this.options.provesNextCheckpoint ?? false);
     const createWorker = () => {
@@ -522,6 +520,7 @@ export class TestOperator {
       const lookups = createArgsLookups(
         {
           l1Resolvers: payloadTypes[RelayPayloadType.L1_RESOLVER],
+          gateways: true,
           appServers: payloadTypes[RelayPayloadType.PLAIN_HTTP],
           allowedHosts,
           oxide: payloadTypes[RelayPayloadType.OXIDE_WITHDRAWAL] ? DEFAULT_OXIDE_LOOKUP_CONFIG : undefined,
@@ -529,28 +528,27 @@ export class TestOperator {
         { policy, tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
       );
       const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
-      const pending: PendingRequests | undefined =
-        timing === 'mempool'
-          ? new PendingRequests({
-              txSource: pendingTxSource,
-              blockSource,
-              executionAuthorityIds: workerConfig.executionAuthorityIds,
-              policy,
-              canExecuteNew: () => inFlight.hasRoom() && !tracker.requests.isFull,
-              isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
-              dateProvider,
-              log,
-              pollIntervalMs,
-            })
-          : undefined;
+      const pending: PendingRequests | undefined = policy.usesMempool
+        ? new PendingRequests({
+            txSource: pendingTxSource,
+            blockSource,
+            executionAuthorityIds: workerConfig.executionAuthorityIds,
+            policy,
+            canExecuteNew: () => inFlight.hasRoom() && !tracker.requests.isFull,
+            isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+            dateProvider,
+            log,
+            pollIntervalMs,
+          })
+        : undefined;
       const sender: L1RelaySender = new L1RelaySender({
         pool,
         claims,
         tracker,
-        policy: makeExecutionPolicy(senderRules),
+        policy: makeExecutionPolicy({ timing, ...senderRules }),
         spendLimit: inFlight,
         pending,
-        checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
+        checkpoints: blockSource,
         transport: createRelayTransport({ type: 'public' }, { client, slotDurationS: SLOT_S, dateProvider }),
         minProfitWei: 0n,
         maxSettlementGasPrice: settlementConfig.maxGasPrice,
@@ -607,7 +605,6 @@ export class TestOperator {
         simulator,
         inFlight,
         sender,
-        waitsForCheckpoint: this.options.plannerWaitsForCheckpoint ?? timing === 'l1-checkpoint',
         blockSource: chain,
         getL1State,
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,

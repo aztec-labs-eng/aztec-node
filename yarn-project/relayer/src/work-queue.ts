@@ -4,6 +4,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
+import type { ExecutionPolicy } from './execution-policy.js';
 import type { IncludedRelayRequest, PendingRelayRequest } from './request.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
@@ -35,6 +36,8 @@ export type WorkItem = {
   readonly blockNumber?: BlockNumber;
   /** The transaction with the request, if no block has it. */
   readonly pendingTx?: TxHash;
+  /** Whether it can only be executed once its block is in a checkpoint on L1. */
+  readonly waitsForCheckpoint: boolean;
   readonly relayTip: bigint;
   /** What makes the store keep it already, so that executing it takes less room. */
   attempted: boolean;
@@ -62,8 +65,8 @@ export type WorkItem = {
 export type L2View = {
   nowMs: number;
   provenBlock: BlockNumber;
-  /** Last L2 block whose requests can be executed. Unset if all can. */
-  lastBlock?: BlockNumber;
+  /** Last L2 block that is in a checkpoint on L1. */
+  checkpointedBlock: BlockNumber;
 };
 
 /** The last L1 block, and the time and base fee of the next one, in seconds and in wei. */
@@ -88,6 +91,7 @@ export class WorkQueue {
 
   constructor(
     private readonly config: Pick<RelayWorkerConfig, 'monitoringWindowS' | 'initialRetryDelayMs' | 'maxRetryDelayMs'>,
+    private readonly policy: Pick<ExecutionPolicy, 'getTiming'>,
   ) {}
 
   /**
@@ -111,6 +115,7 @@ export class WorkQueue {
       id: request.id,
       inclusionKey,
       ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
+      waitsForCheckpoint: this.policy.getTiming(request.core.app) === 'l1-checkpoint',
       relayTip,
       attempted,
       isTipSelected,
@@ -184,14 +189,18 @@ export class WorkQueue {
   }
 
   /**
-   * Returns the requests in blocks that wait for a proof, which L1 can still take after it. With `lastBlock`, also those
-   * in later blocks that nobody has tried yet, which may need a proof or not.
+   * Returns the requests in blocks that wait for a proof, which L1 can still take after it.
+   * @param opts.withNextCheckpoint - Whether to add those that nobody has tried yet because they wait for their checkpoint.
+   *   They may need a proof or not.
    */
-  public getWaitingForProof({ nowMs, provenBlock, lastBlock }: L2View): WorkItem[] {
-    const isWaiting = ({ wait, blockNumber }: WorkItem) =>
-      wait
-        ? wait.until === 'proof' && wait.blockNumber > provenBlock
-        : lastBlock !== undefined && blockNumber !== undefined && blockNumber > lastBlock;
+  public getWaitingForProof(
+    { nowMs, provenBlock, checkpointedBlock }: L2View,
+    { withNextCheckpoint = false } = {},
+  ): WorkItem[] {
+    const isWaiting = (item: WorkItem) =>
+      item.wait
+        ? item.wait.until === 'proof' && item.wait.blockNumber > provenBlock
+        : withNextCheckpoint && isBeforeCheckpoint(item, checkpointedBlock);
     return [...this.items.values()].filter(
       item => !item.pendingTx && isWaiting(item) && nowMs <= Number(item.endsAt) * 1000,
     );
@@ -325,8 +334,14 @@ export class WorkQueue {
   }
 }
 
-function isReady({ wait, blockNumber }: WorkItem, { nowMs, provenBlock, lastBlock }: L2View): boolean {
-  if (lastBlock !== undefined && (blockNumber === undefined || blockNumber > lastBlock)) {
+/** Returns whether a request still waits for its block to be in a checkpoint on L1. */
+function isBeforeCheckpoint({ waitsForCheckpoint, blockNumber }: WorkItem, checkpointedBlock: BlockNumber): boolean {
+  return waitsForCheckpoint && (blockNumber === undefined || blockNumber > checkpointedBlock);
+}
+
+function isReady(item: WorkItem, { nowMs, provenBlock, checkpointedBlock }: L2View): boolean {
+  const { wait } = item;
+  if (isBeforeCheckpoint(item, checkpointedBlock)) {
     return false;
   }
   switch (wait?.until) {

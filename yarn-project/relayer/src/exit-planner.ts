@@ -56,8 +56,6 @@ export type RelayExitPlannerDeps = {
   /** Knows the requests that may have been executed from the mempool, which are not for this. */
   inFlight: { wasFromMempool(id: Fr): boolean };
   sender: Pick<L1RelaySender, 'estimateProfit' | 'tryReserveForBundle'>;
-  /** Whether the relayer only executes requests whose checkpoints are on L1. */
-  waitsForCheckpoint: boolean;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData' | 'getProposedCheckpointData'>;
   /** Takes the state of the last L1 block. */
@@ -101,8 +99,8 @@ type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBu
  * Prepares the exits that go in the same block as the proof that they wait for. Only takes requests that the worker would
  * execute after that proof, with the same checks. Those that look best get an account each, and then one simulation runs the
  * proof and all of them in order, in the block of the bundle. What works and pays is signed. If the bundle starts with the
- * proposal of the last checkpoint of the proof, the simulation does too, and the requests of that checkpoint also count. If
- * the relayer waits for checkpoints, only those that need the proof of their own block do.
+ * proposal of the last checkpoint of the proof, the simulation does too, and the requests of that checkpoint also count. Of
+ * the apps whose requests wait for their checkpoint, only those that need the proof of their own block do.
  *
  * An exit is simulated after the ones before it. If one of those is then left out, by this or by a builder, it can do
  * something else in the block. The planner accepts that instead of running every combination, as the contracts check
@@ -213,7 +211,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     bundle: { proposal },
     signal,
   }: Omit<Plan, 'state'>): Promise<Readonly<WorkItem>[]> {
-    const { blockSource, worker, waitsForCheckpoint } = this.deps;
+    const { blockSource, worker } = this.deps;
     const lastCheckpoint = proposal
       ? await blockSource.getProposedCheckpointData({ number })
       : await blockSource.getCheckpointData({ number });
@@ -226,7 +224,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       .getWaitingForProof({ withNextCheckpoint: proposal !== undefined })
       .filter(({ id, blockNumber }) => blockNumber !== undefined && blockNumber <= endBlock && this.canTake(id))
       .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
-    if (!proposal || !waitsForCheckpoint) {
+    if (!proposal) {
       return waiting.slice(0, MAX_CANDIDATES);
     }
     const items: Readonly<WorkItem>[] = [];
@@ -234,7 +232,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       if (items.length >= MAX_CANDIDATES || signal.aborted) {
         break;
       }
-      if (item.blockNumber! < startBlock || (await this.requiresProven(item.id))) {
+      if (!item.waitsForCheckpoint || item.blockNumber! < startBlock || (await this.requiresProven(item.id))) {
         items.push(item);
       }
     }

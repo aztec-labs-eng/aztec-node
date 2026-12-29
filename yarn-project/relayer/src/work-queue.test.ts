@@ -7,6 +7,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 
 import { RelayerConfigError } from './config.js';
 import type { PendingRelayRequest } from './request.js';
+import { makeExecutionPolicy } from './test/policy.js';
 import { makeIncludedRequest } from './test/requests.js';
 import { type L1View, type WorkItem, WorkQueue } from './work-queue.js';
 import { resolveRelayWorkerConfig } from './worker-config.js';
@@ -22,13 +23,18 @@ describe('WorkQueue', () => {
     vault: EthAddress.random(),
   };
 
+  const waitingApp = AztecAddress.fromNumberUnsafe(9);
+
   let queue: WorkQueue;
   let l1: L1View;
   let nowMs: number;
   let provenBlock: number;
 
   beforeEach(() => {
-    queue = new WorkQueue({ monitoringWindowS: 24 * HOUR, initialRetryDelayMs: 1000, maxRetryDelayMs: 60_000 });
+    queue = new WorkQueue(
+      { monitoringWindowS: 24 * HOUR, initialRetryDelayMs: 1000, maxRetryDelayMs: 60_000 },
+      makeExecutionPolicy({ timingByApp: new Map([[waitingApp.toString(), 'l1-checkpoint']]) }),
+    );
     l1 = { blockNumber: 100n, nextTimestamp: BigInt(NOW), nextBaseFee: 100n };
     nowMs = NOW * 1000;
     provenBlock = 0;
@@ -47,7 +53,12 @@ describe('WorkQueue', () => {
     return request;
   };
 
-  const getDue = () => queue.getDue(queue.getReady({ nowMs, provenBlock: BlockNumber(provenBlock) }), l1);
+  const getL2View = (checkpointedBlock = 0) => ({
+    nowMs,
+    provenBlock: BlockNumber(provenBlock),
+    checkpointedBlock: BlockNumber(checkpointedBlock),
+  });
+  const getDue = () => queue.getDue(queue.getReady(getL2View()), l1);
   const getDueIds = () => getDue().map(({ id }) => id);
   const take = (limit: number): WorkItem[] => [...queue.take(getDue(), limit)];
   const takeIds = (limit: number) => take(limit).map(({ id }) => id.toString());
@@ -224,10 +235,21 @@ describe('WorkQueue', () => {
     expect(getDue()).toHaveLength(1);
   });
 
-  it('only gives requests up to the last block that can be executed', () => {
-    const [first] = [add({}, 1), add({}, 2)];
-    const ready = queue.getReady({ nowMs, provenBlock: BlockNumber.ZERO, lastBlock: BlockNumber(1) });
-    expect(ready.map(({ id }) => id)).toEqual([first.id]);
+  it('only holds back the requests of the apps that wait for a checkpoint', () => {
+    const addFrom = (app: AztecAddress, blockNumber: number) => {
+      const terms = { deadline: BigInt(NOW + HOUR) };
+      const request = makeIncludedRequest(deployment, { terms, app, blockNumber, timestamp: BigInt(NOW) });
+      queue.put(request);
+      return request.id;
+    };
+    const waiting = [addFrom(waitingApp, 1), addFrom(waitingApp, 2)];
+    const other = addFrom(AztecAddress.fromNumberUnsafe(8), 2);
+    const getIds = (items: WorkItem[]) => items.map(({ id }) => id);
+    expect(getIds(queue.getReady(getL2View()))).toEqual([other]);
+    expect(getIds(queue.getReady(getL2View(1)))).toEqual([waiting[0], other]);
+    expect(queue.getWaitingForProof(getL2View(1))).toEqual([]);
+    expect(getIds(queue.getWaitingForProof(getL2View(1), { withNextCheckpoint: true }))).toEqual([waiting[1]]);
+    expect(getIds(queue.getReady(getL2View(2)))).toEqual([...waiting, other]);
   });
 
   it('stops at the deadline or at the end of the window, and goes on if an L1 reorg takes the time back', () => {

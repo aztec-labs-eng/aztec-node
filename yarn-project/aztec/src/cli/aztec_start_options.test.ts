@@ -131,6 +131,7 @@ describe('aztec_start_options commander integration', () => {
 
   it('passes the relayer flags to the config of the node', () => {
     const [vault, payee, publisher] = [1, 2, 3].map(() => EthAddress.random());
+    const app = AztecAddress.fromNumberUnsafe(5);
     process.env.RELAYER_PAYEE_ADDRESS = payee.toString();
     const cmd = buildCommandWith(['RELAYER']);
     cmd.parse([
@@ -141,6 +142,7 @@ describe('aztec_start_options commander integration', () => {
       ...['--relayer.minProfitWei', '1000000000000000000'],
       ...['--relayer.executionAuthorityIds', '0,2'],
       ...['--relayer.maxInFlightWei', '2000000000000000000'],
+      ...['--relayer.executionTimingByApp', `${app}:mempool`],
     ]);
     expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
       relayerMode: 'both',
@@ -151,6 +153,7 @@ describe('aztec_start_options commander integration', () => {
       relayerMinProfitWei: 10n ** 18n,
       relayerExecutionAuthorityIds: [0, 2],
       relayerMaxInFlightWei: 2n * 10n ** 18n,
+      relayerExecutionTimingByApp: [{ app, timing: 'mempool' }],
     });
   });
 

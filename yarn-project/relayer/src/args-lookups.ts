@@ -358,15 +358,14 @@ export class ArgsLookups {
  * @param deps.hasEarlyLookups - Whether something runs early lookups.
  */
 export function createArgsLookups(
-  { l1Resolvers, appServers, allowedHosts, oxide }: RelayLookupConfig,
+  { l1Resolvers, gateways, appServers, allowedHosts, oxide }: RelayLookupConfig,
   deps: Omit<OutboundClientDeps, 'allowedHosts'> &
     Pick<OxideHandlerDeps, 'chain' | 'outbox' | 'getL1State'> & { policy: ExecutionPolicy; hasEarlyLookups?: boolean },
 ): ArgsLookups {
-  const client = appServers || oxide ? new OutboundClient({ ...deps, allowedHosts }) : undefined;
-  const appClient = appServers ? client : undefined;
+  const client = gateways || appServers || oxide ? new OutboundClient({ ...deps, allowedHosts }) : undefined;
   const handlers = {
-    [RelayPayloadType.L1_RESOLVER]: l1Resolvers ? new L1ResolverHandler(appClient) : undefined,
-    [RelayPayloadType.PLAIN_HTTP]: appClient && new HttpHandler(appClient),
+    [RelayPayloadType.L1_RESOLVER]: l1Resolvers ? new L1ResolverHandler(gateways ? client : undefined) : undefined,
+    [RelayPayloadType.PLAIN_HTTP]: client && appServers ? new HttpHandler(client) : undefined,
     [RelayPayloadType.OXIDE_WITHDRAWAL]:
       client && oxide ? new OxideHandler({ ...deps, client, config: oxide }) : undefined,
   };
