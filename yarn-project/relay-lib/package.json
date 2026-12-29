@@ -6,7 +6,8 @@
   "exports": {
     ".": "./dest/index.js",
     "./client": "./dest/client/index.js",
-    "./test": "./dest/test/index.js"
+    "./test": "./dest/test/index.js",
+    "./test/browser": "./dest/test/browser.js"
   },
   "typedocOptions": {
     "entryPoints": [

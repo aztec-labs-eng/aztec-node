@@ -53,6 +53,7 @@
     "prover-client",
     "prover-node",
     "pxe",
+    "relay-client",
     "relay-deployment",
     "relay-lib",
     "relay-testing",

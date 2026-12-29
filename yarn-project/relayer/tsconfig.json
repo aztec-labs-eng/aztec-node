@@ -49,6 +49,9 @@
       "path": "../prover-node"
     },
     {
+      "path": "../relay-client"
+    },
+    {
       "path": "../relay-testing"
     }
   ],

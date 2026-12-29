@@ -2045,6 +2045,30 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@aztec-labs/relay-client@workspace:^, @aztec-labs/relay-client@workspace:relay-client":
+  version: 0.0.0-use.local
+  resolution: "@aztec-labs/relay-client@workspace:relay-client"
+  dependencies:
+    "@aztec-labs/aztec.js": "workspace:^"
+    "@aztec-labs/ethereum": "workspace:^"
+    "@aztec-labs/foundation": "workspace:^"
+    "@aztec-labs/noir-contracts.js": "workspace:^"
+    "@aztec-labs/relay-lib": "workspace:^"
+    "@aztec-labs/stdlib": "workspace:^"
+    "@jest/globals": "npm:^30.0.0"
+    "@types/jest": "npm:^30.0.0"
+    "@types/node": "npm:^22.15.17"
+    "@typescript/native-preview": "npm:7.0.0-dev.20260113.1"
+    esbuild: "npm:^0.27.0"
+    jest: "npm:^30.0.0"
+    jest-mock-extended: "npm:^4.0.0"
+    ts-node: "npm:^10.9.1"
+    tslib: "npm:^2.4.0"
+    typescript: "npm:^5.3.3"
+    viem: "npm:2.57.1"
+  languageName: unknown
+  linkType: soft
+
 "@aztec-labs/relay-deployment@workspace:^, @aztec-labs/relay-deployment@workspace:relay-deployment":
   version: 0.0.0-use.local
   resolution: "@aztec-labs/relay-deployment@workspace:relay-deployment"
@@ -2140,6 +2164,7 @@ __metadata:
     "@aztec-labs/node-lib": "workspace:^"
     "@aztec-labs/oxide-relay": "workspace:^"
     "@aztec-labs/prover-node": "workspace:^"
+    "@aztec-labs/relay-client": "workspace:^"
     "@aztec-labs/relay-deployment": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
     "@aztec-labs/relay-testing": "workspace:^"
