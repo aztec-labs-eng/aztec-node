@@ -264,7 +264,7 @@ if (status.status === 'ready') {
 
 **If some of the data is missing.** The event `WithdrawalRequested` of the ledger, in the L2 transaction, has the app, the salt, the amount and the recipient, so its hash and the deployment are enough while a node has its effects. Without them, no node can make the witness, and the withdrawal cannot be finalized until one that has them is found. The vault emits `WithdrawalFinalized` with the ID of the withdrawal when it pays, so without the transaction it is still possible to tell if it was paid. `getWithdrawalStatus` looks for that event if it knows a block to start from: pass `fromBlock`, any L1 block before the vault was deployed.
 
-`aztec relay-withdrawals` does the same from the command line, with that file:
+`finalizeWithdrawal` of `@aztec-labs/relay-client` reads the status, simulates the call and sends it once. `aztec relay-withdrawals` does the same from the command line, with that file:
 
 ```bash
 aztec relay-withdrawals status --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json

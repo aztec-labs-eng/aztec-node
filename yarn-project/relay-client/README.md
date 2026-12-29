@@ -1,6 +1,6 @@
 # Relay Client
 
-What an app or a wallet needs to use a relay deployment: it funds the app, quotes and sends requests, and tells how they are. The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how to use it, step by step.
+What an app or a wallet needs to use a relay deployment: it funds the app, quotes and sends requests, tells how they are, and recovers what they did not use. The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how to use it, step by step.
 
 It puts together the pure functions and the reads of [`@aztec-labs/relay-lib`](../relay-lib/README.md) with an L1 client, a node and a wallet. It works in browsers, and `browser.test.ts` checks that.
 
@@ -11,6 +11,7 @@ const { offer, costs } = await relay.quoteExecution({ targetGas, fixedArgsLength
 const request = await relay.buildVanillaRequest(app, { target, calldata }, { targetGas, validForS: 3600, maxCost });
 const record = await relay.sendRequest(request, interaction, { from, save });
 const { outcome } = await relay.waitForExecution(record, { timeoutS: 1800 });
+const { settlements, credits } = await relay.recoverFunds(app, { requests: [record], from });
 ```
 
 | Module | What it does |
@@ -19,6 +20,8 @@ const { outcome } = await relay.waitForExecution(record, { timeoutS: 1800 });
 | `funding` | Deposits AZTEC for an app, and goes on with a deposit after a failure |
 | `credits` | Delivers to an app what the vault sent it or owes it |
 | `requests` | Quotes, sends and follows requests |
+| `settlement` | Settles requests, and recovers the funds of an app |
+| `withdrawals` | Finalizes on L1 what an app withdrew |
 | `l1_transactions` | Simulates, signs and sends L1 transactions, with a key or with a browser wallet |
 
 ## Failures
@@ -40,9 +43,13 @@ Reading L1 and L2 again after each wait is on purpose: a reorg can move a deposi
 
 Anyone can deliver a credit or push the credits of an app. When somebody else does it first, the transaction of this client fails, and it counts as done if the ledger has the credit.
 
+**Recovery needs no record of its own.** The vault settles a request once and empties the credits of an app when it pushes them, and the ledger takes each credit once. So a repeated call reads the chains again, goes on with what is left, and never pays anything twice. It can still **cost gas again**: if a transaction was sent and its result is not known, such as after a timeout, the client can send another one that reverts.
+
+`settle` simulates each request alone, and sends the ones that work in as few transactions as fit in the gas limit of L1. If somebody else settles one of them first, all of its batch reverts. It then reads the batch again and goes on with the others. If none of them changed, it tries no more, and each one is `failed` with the cause.
+
 ## Sending with something else
 
-`senders` replaces how the client sends what does no harm if it is sent twice, besides the gas: the approval, the push and the delivery of credits. The live tests of `@aztec-labs/relay-testing` use it to keep a journal. The L1 client signs and sends the deposit itself, since that is what must not happen twice.
+`senders` replaces how the client sends what does no harm if it is sent twice, besides the gas: the approval, the settlement, the push and the delivery of credits. The live tests of `@aztec-labs/relay-testing` use it to keep a journal. The L1 client signs and sends the deposit itself, since that is what must not happen twice, and also a withdrawal.
 
 L1 transactions can pay for a base fee that doubles, and **the client never replaces one with a higher fee**. If a wallet does, `resumeFunding` finds the new one by its nonce.
 

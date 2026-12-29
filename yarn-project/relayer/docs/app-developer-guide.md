@@ -52,7 +52,7 @@ The first successful execution through the selected executor earns the gas payme
 
 Anyone can **settle** a proven request on the vault once its outcomes are known. The vault allocates the rewards and adds what remains to the app's pending credits. Expiry alone doesn't restore your balance.
 
-- **To spend again**, call `vault.pushCredits(app)` and deliver the resulting credit on L2 just like a deposit. One push can cover many settlements.
+- **To spend again**, [recover it](#settle-and-recover-unused-funds). That calls `vault.pushCredits(app)` and delivers the resulting credit on L2 just like a deposit. One push can cover many settlements.
 - **To take AZTEC back to Ethereum**, have your app call `ledger.withdraw(amount, recipient, salt)`. Once that withdrawal is proven, anyone can call `vault.finalizeWithdrawal`. The recipient gets the full amount.
 
 These paths start in different places. If you want to cash out a refund that's still in the vault, first push and deliver it, then withdraw it from the ledger.
@@ -197,6 +197,16 @@ export async function fund({ relay, app }: App, from: AztecAddress, amount: bigi
 If the vault's allowance is lower than the amount, `fundApp` sets it to exactly the amount. It's never unlimited. An allowance that is enough stays as it is.
 
 With a private key, the record has the signed transaction. **Whoever has the record can send that deposit, and nothing else.**
+
+From the command line, with the L1 account in `PRIVATE_KEY` and any L2 account in `SECRET_KEY`:
+
+```sh
+aztec relay fund --app "$APP" --amount 1000 --manifest manifest.json --save deposit.json --dry-run
+aztec relay fund --app "$APP" --amount 1000 --manifest manifest.json --save deposit.json
+aztec relay fund --resume deposit.json --manifest manifest.json
+```
+
+**`--amount` is in AZTEC, not in base units.** Without `--save`, the command makes a file for the deposit in the current directory, and prints its name before it sends anything. The last command goes on with the deposit of the file after a failure. `--deposit-tx` does it from the hash of the L1 transaction.
 
 ### 4. Quote, simulate and send
 
@@ -465,38 +475,57 @@ For Oxide, use `buildOxideRequest` with the exact portal withdrawal, matching me
 
 Operators have a reason to settle winning requests. **Your app may be the only party with a reason to settle an expired one.** Run a recovery job or provide a wallet action. Anyone can submit the L1 calls and pay their gas in ETH.
 
-### 1. Settle the request
+Settling adds what the request didn't use to the app's credits in the vault. A push sends those credits to L2, and a delivery adds them to the balance. `relay.recoverFunds` does all three, from the records you saved.
 
-Check the vault for `RequestSettled` with your request ID first. If you find it, skip to the credits. Otherwise, load your saved record and get a witness for the **payment** message.
+### Recover with the SDK
 
 ```ts
-import {
-  buildSettlementItem, encodeSettle, getSettlementMessage, parseRelayRequestRecord, toOutboxWitness,
-} from '@aztec-labs/relay-lib';
+import { parseRelayRequestRecord } from '@aztec-labs/relay-lib';
 
-export async function prepareSettlement(node: AztecNode, json: string) {
-  const record = parseRelayRequestRecord(json);
-  const { txHash, messageHash } = getSettlementMessage(record);
-  const witness = await node.getL2ToL1MembershipWitness(txHash, messageHash);
-  if (!witness) return undefined;
-  const item = buildSettlementItem(record, toOutboxWitness(witness));
-  return { to: record.deployment.vault.toString(), data: encodeSettle([item]) };
+export async function recover({ relay, app }: App, from: AztecAddress, savedRequests: string[]) {
+  const requests = savedRequests.map(parseRelayRequestRecord);
+  const { estimate } = await relay.recoverFunds(app.address, { requests, dryRun: true });
+  if (!estimate || estimate.recovered === 0n) return undefined;
+  const { settlements, credits } = await relay.recoverFunds(app.address, { requests, from });
+  return { settlements, waiting: credits.waiting, balance: credits.balance };
 }
 ```
 
-An absent witness means the node can't yet supply proof. Check inclusion, proof status and node sync. A witness alone doesn't mean the vault can settle. For example, if the executor has no receipt, wait until the L1 timestamp is **past** the execution deadline.
+The dry run sends nothing. `estimate` has the AZTEC that would come back, and the gas and ETH that it would take. Compare them: a small refund can cost more than it's worth, and settling many requests together costs less for each.
 
-Simulate the prepared call on the record's L1 chain, then send it to the vault. A valid execution receipt stays payable after expiry. If someone settles first, read their event. When batching, one already-settled or ineligible item reverts the entire batch. Use `computeMaxSettlementGas` to estimate the upper bound and compare it with what you'd recover.
+**Calling it again never pays anything twice.** The vault settles each request once, and the ledger takes each credit once. It can cost gas again if an earlier transaction was sent and you don't know what became of it. After a failure, a timeout or a race with somebody else, a new call goes on with what is left.
 
-### 2. Push and deliver the credit
+`settlements` has one result for each request:
 
-1. Read `findSettledRequest(logs, requestId, deployment)`. Its `credit` is this request's unused AZTEC. `LatencyTipAccrued` means the proof earned its reward.
-2. Read `vault.pendingCredits(app)`. If positive, send `encodePushCredits(app)` to the vault. A push sends up to `2^128 − 1` base units. Check again if necessary.
-3. Deliver the credits on L2.
+| Status | What it means | What to do |
+|---|---|---|
+| `settled` | This call settled it. `credit` is what the vault owes the app for it. | Drop the record once that L1 block is final |
+| `already-settled` | A relayer or an earlier call did | The same |
+| `waiting` | `not-included`, `not-proven`, `not-executed` (a relayer can still make the call) or `latency-tip` | Try again later. An expired request can be settled right after its deadline. |
+| `not-issued` | Its L2 transaction failed, so the ledger took nothing | Drop the record if `isProven` is true |
+| `unknown` | The RPCs can't tell, for a `reason` | Check them, and try again |
+| `failed` | It could not be settled, for a `cause`, such as an account without ETH | Fix that, and try again |
 
-`relay.recoverCredits(app.address, { from })` does the second and the third step, for all the credits of the app and whoever sent them. Repeating it never pays anything twice, but it can cost gas again if an earlier transaction was still on its way. `waiting` has the credits whose messages L2 doesn't have yet. With `dryRun: true` it only reads.
+`credits.delivered` is what reached the balance of the app in this call, and `credits.waiting` is what's still on its way. **Don't match a credit to a request:** one push sends what's left of all the settled requests of the app, whoever settled them.
 
-Use `getRelayRequestState(terms, facts)` in your UI to show execution, proof reward and settlement separately. Supply facts from a consistent L1 block. A successful user payout, a settled relay bill and a spendable refund can happen at three different times.
+To do one part only, use `relay.settle(records)`, which takes requests of any app, or `relay.recoverCredits(app.address, { from })`. To send the calls with another tool, build them with `buildSettlementItem`, `encodeSettle` and `encodePushCredits`. One request that is settled or not ready reverts the whole batch.
+
+A successful user payout, a settled relay bill and a spendable refund can happen at three different times. Show them separately in your UI. `relay.getRequestStatus` tells the first two, and `relay.getAppBalance` the third.
+
+### Recover with the CLI
+
+`aztec relay` does the same for the person who operates the app. Set `ETHEREUM_HOSTS` and `AZTEC_NODE_URL` to endpoints for that deployment, and keep the `.json` files of the requests, and nothing else, in one directory.
+
+```sh
+aztec relay balance --app "$APP" --manifest manifest.json --requests ./requests
+aztec relay status --request requests/1.json --manifest manifest.json
+aztec relay recover-funds --app "$APP" --manifest manifest.json --requests ./requests --dry-run
+aztec relay recover-funds --app "$APP" --manifest manifest.json --requests ./requests
+```
+
+The last one needs an L1 account with ETH, in `PRIVATE_KEY` or `MNEMONIC`, and any L2 account in `SECRET_KEY` to deliver the credits. The app doesn't have to know either. `aztec relay settle` and `aztec relay recover-credits` do one part. For a deployment that your release knows, pass `--vault` or nothing instead of `--manifest`: the files of the requests name their deployment.
+
+For scripts, `--json` prints the result with amounts in base units. The exit code is 2 if something has to wait. `aztec relay --help` lists the others.
 
 ## Withdraw your app's remaining AZTEC
 
@@ -524,18 +553,17 @@ export async function withdraw(
 
 ### Finish with the SDK
 
-Pass a viem public client and an Aztec node as `{ l1, node }`. When ready, the helper below returns the unsigned Ethereum call with `chainId`, `to`, `data` and `value`. Verify the network and recipient, simulate, then send from any funded Ethereum account.
+`finalizeWithdrawal` sends one transaction at most, once the withdrawal is ready. The L1 account of the client pays the gas in ETH, and the recipient gets the AZTEC. It's safe to call again.
 
 ```ts
 import { parseRelayWithdrawalRecord } from '@aztec-labs/relay-lib';
-import { getWithdrawalStatus, type WithdrawalClients } from '@aztec-labs/relay-lib/client';
 
-export async function checkWithdrawal(json: string, clients: WithdrawalClients) {
-  const status = await getWithdrawalStatus(parseRelayWithdrawalRecord(json), clients);
-  if (status.status === 'ready') return status.call;
-  return status;
+export function finalize({ relay }: App, json: string) {
+  return relay.finalizeWithdrawal(parseRelayWithdrawalRecord(json));
 }
 ```
+
+To sign with another account, read `relay.getWithdrawalStatus(record)`. When it's `ready`, `status.call` has the `chainId`, `to`, `data` and `value` of the unsigned Ethereum call. Verify the network and recipient, and simulate it before you send it. `getWithdrawalStatus` of `@aztec-labs/relay-lib/client` does the same with just a viem client and a node.
 
 | SDK status | What to do |
 |---|---|
@@ -587,7 +615,7 @@ For a complete shutdown, stop issuing requests, settle outstanding ones, deliver
 - Run two equal withdrawals to one recipient. Retry one while its first offer is live. Confirm two payouts in total and reconcile every reservation.
 - Test a target revert, a missed proof deadline and an unserved request. Recover the unused balance without help from a relayer.
 - Try a direct payout while a request is live. Show the payout once in your UI, even when someone else finalizes it.
-- Restore the app from saved records. Finish a withdrawal with the CLI and confirm the recipient received the exact amount.
+- Restore the app from saved records. Run `aztec relay recover-funds --dry-run` on them. Finish a withdrawal with the CLI and confirm the recipient received the exact amount.
 
 ### SDK examples and interfaces
 

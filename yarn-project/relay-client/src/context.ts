@@ -35,8 +35,9 @@ export type L2Sender = {
 };
 
 /**
- * Sends the transactions that do no harm if they are sent twice: approvals, and the push and the delivery of credits. It
- * never gets a deposit, which the client only sends once its signed bytes are saved. See `save` in `FundingOptions`.
+ * Sends the transactions that do no harm if they are sent twice: approvals, settlements, and the push and the delivery of
+ * credits. It never gets a deposit, which the client only sends once its signed bytes are saved. See `save` in
+ * `FundingOptions`.
  * Replace it to keep a journal of them, for example. The names tell what each transaction does.
  */
 export type RelaySenders = {
