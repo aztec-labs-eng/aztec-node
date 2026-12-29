@@ -680,7 +680,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const getShares = async (request: CapturedRequest) => {
       const tip = unpackRelayTerms(request.core).relayTip;
       const state = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
-      return { gasPayment: (await state.getGasPayment(l1.executor, request.id))!, tip };
+      return { gasPayment: (await state.getReceipt(l1.executor, request.id))!.gasPayment, tip };
     };
 
     it('settles earlier what only returns the gas of its executions', async () => {

@@ -121,8 +121,8 @@ export function needsProofOfOwnBlock({ flags, messages }: ExecutionPayload): boo
   return hasFlag(flags, RelayFlag.REQUIRE_PROVEN) || messages.some(({ txHash }) => txHash === undefined);
 }
 
-/** Whether the relayer executes a request, or did, as far as its mark in the store says. */
-export function isExecutedByRelayer({ core, attempted }: Pick<RelayRequest, 'core' | 'attempted'>): boolean {
+/** Whether the relayer may have executed a request. Its mark in the store stays if the transaction fails. */
+export function mayBeExecutedByRelayer({ core, attempted }: Pick<RelayRequest, 'core' | 'attempted'>): boolean {
   return attempted && !core.payloadHash.isZero();
 }
 

@@ -1,10 +1,11 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { LruMap, LruSet, compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
+import type { BlockData } from '@aztec-labs/stdlib/block';
 import type { CheckpointData } from '@aztec-labs/stdlib/checkpoint';
 import {
   type DiscretionaryProofSource,
@@ -19,7 +20,7 @@ import {
 import { describeError } from './errors.js';
 import { type ExpectedProof, ExpectedProofs } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
-import { LatencyTips, type LatencyTipsDeps } from './latency-tips.js';
+import { type LatencyTip, LatencyTips, type LatencyTipsDeps } from './latency-tips.js';
 import type { PartialProofMetrics, PartialProofOutcome } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
 import {
@@ -32,6 +33,7 @@ import {
   getEarlier,
   priceProof,
   reviewProofs,
+  sortByEnd,
 } from './proof-plan.js';
 import type { ProofPricer, ProofPrices, ProofPricingState } from './proof-pricer.js';
 import type { RelayerComponent } from './relayer-service.js';
@@ -79,7 +81,7 @@ type WantedProof = EpochPrefix & {
   job?: { id: string; release: () => void };
   /** What it paid the last time that it was enough. */
   offer: ProofOffer;
-  /** What it paid when its last transaction was approved. Unset if the last answer was not to sign one. */
+  /** What it paid when its last transaction was approved. Unset if that one was not sent, or the last answer was no. */
   signedOffer?: ProofOffer;
   /** First L1 block since which gas costs too much. */
   expensiveSince?: bigint;
@@ -96,8 +98,9 @@ export type PartialProofsDeps = {
   provingJobs: EpochProvingJobSource;
   prover: DiscretionaryProofSource;
   pricer: ProofPricer;
-  /** The checkpoints of the node that are on L1. */
+  /** The chain of the node. The checkpoints are only those that are on L1. */
   blockSource: {
+    getBlockData(query: { number: BlockNumber }): Promise<Pick<BlockData, 'blockHash'> | undefined>;
     getCheckpointsData(query: { epoch: EpochNumber }): Promise<Pick<CheckpointData, 'checkpointNumber' | 'archive'>[]>;
   };
   /** Takes the state of the last L1 block. */
@@ -238,8 +241,17 @@ export class PartialProofs implements RelayerComponent {
   }
 
   /** Returns what there is to win, with the tips of the proofs that L1 does not show yet. */
-  private getPrices(proven: CheckpointNumber, state: PartialProofsL1State): Promise<ProofPrices> {
-    return this.deps.pricer.price(this.tips.getOpen(getLandingTime(state)), proven, state);
+  private async getPrices(proven: CheckpointNumber, state: PartialProofsL1State): Promise<ProofPrices> {
+    const tips = await this.keepInChain(this.tips.getOpen(getLandingTime(state)));
+    return await this.deps.pricer.price(tips, proven, state);
+  }
+
+  /** Leaves out the tips of blocks that a reorg replaced, which the store of requests can take longer to see. */
+  private async keepInChain(tips: LatencyTip[]): Promise<LatencyTip[]> {
+    const numbers = unique(tips.map(({ blockNumber }) => blockNumber));
+    const blocks = await Promise.all(numbers.map(number => this.deps.blockSource.getBlockData({ number })));
+    const hashes = new Set<string | undefined>(blocks.map(block => block?.blockHash.toString()));
+    return tips.filter(({ blockHash }) => hashes.has(blockHash));
   }
 
   /** Returns what a transaction can cost, or undefined if the prover could not send one that wins tips. */
@@ -334,6 +346,7 @@ export class PartialProofs implements RelayerComponent {
         toCheckpoint,
         endArchiveRoot,
         approveCost: cost => this.approve(wanted, cost),
+        onNotSent: () => this.forgetApproval(wanted),
       });
       if ('refusal' in result) {
         this.wanted.delete(key);
@@ -399,14 +412,18 @@ export class PartialProofs implements RelayerComponent {
   private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
     const terms = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
     if (!terms || !this.isWanted(wanted)) {
-      wanted.signedOffer = undefined;
-      // The others may count its tips now.
-      this.seen = undefined;
+      this.forgetApproval(wanted);
       return undefined;
     }
     this.lastSubmission = submission;
     wanted.offer = wanted.signedOffer = terms.offer;
     return { minimumNew: terms.minimumNew };
+  }
+
+  /** Lets the other proofs count the tips of one that cannot land now. */
+  private forgetApproval(wanted: WantedProof): void {
+    wanted.signedOffer = undefined;
+    this.seen = undefined;
   }
 
   private async getTerms(wanted: WantedProof, submission: ProofSubmissionCost) {
@@ -423,7 +440,7 @@ export class PartialProofs implements RelayerComponent {
     if (!proof) {
       return undefined;
     }
-    const earlier = [...signed, ...getEarlier(schedule, proof)];
+    const earlier = sortByEnd([...signed, ...getEarlier(schedule, proof)]);
     return priceProof(proof, earlier, getMarket(prices, submission), this.deps.config.minProfitWei);
   }
 
@@ -458,9 +475,7 @@ export class PartialProofs implements RelayerComponent {
       };
     });
     return {
-      first: [...published, ...mandatory.filter(({ isPublishing }) => isPublishing).map(toMandatory)].sort(
-        (a, b) => a.toCheckpoint - b.toCheckpoint,
-      ),
+      first: sortByEnd([...published, ...mandatory.filter(({ isPublishing }) => isPublishing).map(toMandatory)]),
       mandatory: mandatory.filter(({ isPublishing }) => !isPublishing).map(toMandatory),
       optional: compactArray(optional),
     };

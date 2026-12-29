@@ -521,18 +521,19 @@ export class TestOperator {
       executions: worker,
       log,
     });
+    const settlements = new SettlementTracker({
+      tracker,
+      reservations,
+      witnessFinder: new MessageWitnessFinder(chain),
+      blockSource: chain,
+      inFlight,
+      vault,
+      dateProvider,
+      log,
+    });
     const settlementWorker: SettlementWorker = new SettlementWorker({
       tracker,
-      settlements: new SettlementTracker({
-        tracker,
-        reservations,
-        witnessFinder: new MessageWitnessFinder(chain),
-        blockSource: chain,
-        inFlight,
-        vault,
-        dateProvider,
-        log,
-      }),
+      settlements,
       sender: vaultSender,
       baseFees: ANY_BASE_FEE,
       payeeScreener: screening?.payees,
@@ -555,6 +556,7 @@ export class TestOperator {
             prover: partial.prover,
             pricer: new ProofPricer({
               proverId: partial.config.proverId,
+              isOurs: settlements.isOurs,
               maxGasPrice,
               pool,
               baseFees: ANY_BASE_FEE,

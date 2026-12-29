@@ -331,18 +331,19 @@ export function createRelayer(
     executions: worker,
     log: log.createChild('vault-sender'),
   });
+  const settlements = new SettlementTracker({
+    tracker: requestTracker,
+    reservations,
+    witnessFinder: new MessageWitnessFinder(blockSource),
+    blockSource,
+    inFlight,
+    vault,
+    dateProvider,
+    log: log.createChild('settlement-tracker'),
+  });
   const settlementWorker: SettlementWorker = new SettlementWorker({
     tracker: requestTracker,
-    settlements: new SettlementTracker({
-      tracker: requestTracker,
-      reservations,
-      witnessFinder: new MessageWitnessFinder(blockSource),
-      blockSource,
-      inFlight,
-      vault,
-      dateProvider,
-      log: log.createChild('settlement-tracker'),
-    }),
+    settlements,
     sender: vaultSender,
     baseFees,
     payeeScreener: screening?.payees,
@@ -365,6 +366,7 @@ export function createRelayer(
           prover,
           pricer: new ProofPricer({
             proverId: settings.partialProofs.proverId,
+            isOurs: settlements.isOurs,
             maxGasPrice,
             pool: publisherPool,
             baseFees,

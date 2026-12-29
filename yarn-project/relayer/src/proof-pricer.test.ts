@@ -1,7 +1,9 @@
-import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
+import type { ExecutionReceipt } from './l1-state.js';
 import type { LatencyTip } from './latency-tips.js';
 import { ProofPricer, type ProofPricingState } from './proof-pricer.js';
 import { VAULT_GAS } from './vault-costs.js';
@@ -19,14 +21,18 @@ describe('ProofPricer', () => {
   let baseFee: bigint;
   /** The base fee that settlements wait for, if it is known. */
   let lowBaseFee: bigint | undefined;
+  /** Who executed each request, and what the vault has to pay for it. */
+  let receipts: Map<string, ExecutionReceipt>;
+  const payee = EthAddress.random();
 
   beforeEach(() => {
-    [vaultFunds, owedToProver, baseFee, lowBaseFee] = [10n ** 24n, 0n, 2n * GWEI, undefined];
+    [vaultFunds, owedToProver, baseFee, lowBaseFee, receipts] = [10n ** 24n, 0n, 2n * GWEI, undefined, new Map()];
   });
 
   const price = (tips: [checkpoint: number, amount: bigint, overrides?: Partial<LatencyTip>][], proven = 2) => {
     const pricer = new ProofPricer({
       proverId,
+      isOurs: address => address.equals(payee),
       maxGasPrice: 10n * GWEI,
       pool: {
         getFeeMarket: () =>
@@ -39,15 +45,19 @@ describe('ProofPricer', () => {
       ethPerFeeAsset: ETH_PER_FEE_ASSET_PRECISION / 2n,
       getVaultFunds: () => Promise.resolve(vaultFunds),
       getClaimable: who => Promise.resolve(who.equals(proverId) ? owedToProver : 0n),
+      getTipFeeBps: () => Promise.resolve(1000),
+      getExecutor: () => Promise.resolve('0xe0'),
+      getReceipt: (_, id) => Promise.resolve(receipts.get(id.toString())),
       getTipFeesBps: deadlines => Promise.resolve(new Map(deadlines.map(d => [d, d > 200n ? 2000 : 1000]))),
     };
     const open = tips.map(
       ([checkpoint, amount, overrides], i): LatencyTip => ({
-        id: `${i}`,
+        id: new Fr(i).toString(),
         checkpoint: CheckpointNumber(checkpoint),
         amount,
         deadline: 100n,
-        isExecuted: false,
+        blockNumber: BlockNumber(checkpoint),
+        blockHash: '0x',
         ...overrides,
       }),
     );
@@ -62,9 +72,16 @@ describe('ProofPricer', () => {
     ]);
     expect(proven).toBe(2);
     expect(tips).toEqual([
-      { id: '1', checkpoint: 3, deadline: 100n, netAmount: NET_TIP, income: NET_TIP / 2n, settlementCost: SETTLEMENT },
       {
-        id: '2',
+        id: new Fr(1).toString(),
+        checkpoint: 3,
+        deadline: 100n,
+        netAmount: NET_TIP,
+        income: NET_TIP / 2n,
+        settlementCost: SETTLEMENT,
+      },
+      {
+        id: new Fr(2).toString(),
         checkpoint: 5,
         deadline: 300n,
         netAmount: 8n * 10n ** 17n,
@@ -74,9 +91,36 @@ describe('ProofPricer', () => {
     ]);
   });
 
-  it('does not count the settlement of what the relayer executed, which had to pay for it already', async () => {
-    const { tips } = await price([[3, 10n, { isExecuted: true }]]);
-    expect(tips).toMatchObject([{ netAmount: 9n, income: 4n, settlementCost: 0n }]);
+  describe('for a request that the relayer signed an execution for', () => {
+    const execution = { executionAuthorityId: 0, relayTip: 0n, deadline: 100n };
+    /** Returns what counts as the settlement of the request. */
+    const getSettlementCost = async (terms = execution) =>
+      (await price([[3, TIP, { execution: terms }]])).tips[0].settlementCost;
+    const execute = (who: EthAddress, gasPayment: bigint) =>
+      receipts.set(new Fr(0).toString(), { payee: who, gasPayment });
+
+    it('does not count the settlement if L1 has the execution, and its payment is worth the settlement', async () => {
+      execute(payee, SETTLEMENT * 2n + 2n);
+      await expect(getSettlementCost()).resolves.toBe(0n);
+      const { tips } = await price([[3, 10n, { execution }]]);
+      expect(tips).toMatchObject([{ netAmount: 9n, income: 4n, settlementCost: 0n }]);
+      execute(payee, 0n);
+      await expect(getSettlementCost({ ...execution, relayTip: SETTLEMENT * 3n })).resolves.toBe(0n);
+    });
+
+    it('counts it if L1 does not have the execution, because it missed its block or reverted', async () => {
+      await expect(getSettlementCost()).resolves.toBe(SETTLEMENT);
+    });
+
+    it('counts it if somebody else executed the request', async () => {
+      execute(EthAddress.random(), TIP);
+      await expect(getSettlementCost()).resolves.toBe(SETTLEMENT);
+    });
+
+    it('counts it if the payment for the execution is not worth the settlement now', async () => {
+      execute(payee, SETTLEMENT * 2n);
+      await expect(getSettlementCost()).resolves.toBe(SETTLEMENT);
+    });
   });
 
   it.each([

@@ -80,6 +80,7 @@ describe('PartialProofs', () => {
         prover,
         pricer: new ProofPricer({
           proverId,
+          isOurs: () => false,
           maxGasPrice: 1000n * GWEI,
           pool: {
             getFeeMarket: () =>
@@ -90,6 +91,7 @@ describe('PartialProofs', () => {
         blockSource: {
           getCheckpointsData: async ({ epoch }) =>
             (await chain.getCheckpointsData({ epoch: EPOCH })).filter(c => getEpoch(c.checkpointNumber) === epoch),
+          getBlockData: query => chain.getBlockData(query),
         },
         getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
         config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S, allowedApps },
@@ -126,6 +128,9 @@ describe('PartialProofs', () => {
       getEpoch: checkpoint => Promise.resolve(getEpoch(checkpoint)),
       getVaultFunds: () => Promise.resolve(10n ** 30n),
       getClaimable: () => Promise.resolve(0n),
+      getTipFeeBps: () => Promise.resolve(0),
+      getExecutor: () => Promise.resolve(undefined),
+      getReceipt: () => Promise.resolve(undefined),
       getTipFeesBps: deadlines => Promise.resolve(new Map(deadlines.map(deadline => [deadline, 0]))),
     };
   };
@@ -152,9 +157,19 @@ describe('PartialProofs', () => {
       terms: { latencyTip, latencyDeadline },
     });
     store.set(request.id.toString(), request);
-    partialProofs.onRequestsChanged({ updated: [request.id], removed: [] });
+    updateBlock(request.id);
     return request.id;
   };
+  /** Lets the store see the block that has a request now. */
+  const updateBlock = (id: Fr) => {
+    const request = store.get(id.toString())!;
+    const { blockNumber } = request.inclusion!;
+    const blockHash = chain.getTx(blockNumber).l2BlockHash.toString();
+    store.set(id.toString(), { ...request, inclusion: { ...request.inclusion!, blockHash } });
+    partialProofs.onRequestsChanged({ updated: [id], removed: [] });
+  };
+  /** Puts another block in the place of one, with another checkpoint. */
+  const replaceBlock = (number: number) => chain.reincludeTx(chain.getTx(BlockNumber(number)).data.txHash);
   const removeTip = (id: Fr) => {
     store.delete(id.toString());
     partialProofs.onRequestsChanged({ updated: [], removed: [id] });
@@ -263,6 +278,16 @@ describe('PartialProofs', () => {
       expect(getAsked()).toEqual([3]);
     });
 
+    it('nothing for the tip of a block that was replaced, until the store knows the block that has it now', async () => {
+      const tip = addTip(3, ETH);
+      replaceBlock(3);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      updateBlock(tip);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+    });
+
     it('nothing if the checkpoint of the node is not the one on L1', async () => {
       addTip(3, ETH);
       chain.checkpointedBlock = 2;
@@ -302,7 +327,8 @@ describe('PartialProofs', () => {
     });
 
     it('at once if the checkpoint changes, and asks for the new one', async () => {
-      chain.reincludeTx(chain.getTx(BlockNumber(3)).data.txHash);
+      replaceBlock(3);
+      updateBlock(tip);
       await mine();
       expect(prover.requests.map(({ isReleased }) => isReleased)).toEqual([true, false]);
       expect(prover.requests[1].endArchiveRoot).toEqual(chain.getArchiveRoot(3));
@@ -365,6 +391,15 @@ describe('PartialProofs', () => {
       await expect(approve(highest + 1n)).resolves.toEqual({ minimumNew: 3 });
       l1.provers = [other];
       await expect(approve(highest)).resolves.toEqual({ minimumNew: 1 });
+      await expect(approve(highest + 1n)).resolves.toBeUndefined();
+    });
+
+    it('with the settlement of a request that the relayer tried to execute, as long as L1 has no execution', async () => {
+      store.forEach((request, key) => store.set(key, { ...request, attempted: true }));
+      store.forEach(({ id }) => updateBlock(id));
+      const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.marginal) * GWEI;
+      const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
+      await expect(approve(highest)).resolves.toBeDefined();
       await expect(approve(highest + 1n)).resolves.toBeUndefined();
     });
 
@@ -510,8 +545,17 @@ describe('PartialProofs', () => {
         await expect(approve(0, getHighestPrice(ETH))).resolves.toEqual({ minimumNew: 1 });
       });
 
+      it('signs the shorter one if the longer one was approved and could not be sent', async () => {
+        [0, 1].forEach(makeReady);
+        await expect(approve(1)).resolves.toBeDefined();
+        await expect(approve(0)).resolves.toBeUndefined();
+        prover.requests[1].onNotSent?.();
+        await expect(approve(0)).resolves.toEqual({ minimumNew: 1 });
+        expect(getWanted()).toEqual([7, 10]);
+      });
+
       it('gives up only the longer one if its checkpoints change', async () => {
-        chain.reincludeTx(chain.getTx(BlockNumber(9)).data.txHash);
+        replaceBlock(9);
         await mine();
         expect(prover.requests.map(({ isReleased }) => isReleased).slice(0, 2)).toEqual([false, true]);
         expect(await getEnded()).toEqual({ replaced: 1 });
@@ -537,6 +581,18 @@ describe('PartialProofs', () => {
         expect(await getEnded()).toEqual({ published: 2 });
         expect(await getMetric('income')).toBe(1.5);
       });
+    });
+
+    it('of two epochs, and keeps both once they are ready', async () => {
+      firstOfNextEpoch = 5;
+      addTip(4, ETH / 2n);
+      addTip(6, ETH);
+      await mine();
+      expect(getWanted()).toEqual([4, 6]);
+      [0, 1].forEach(makeReady);
+      await mine();
+      expect(getWanted()).toEqual([4, 6]);
+      await expect(approve(0)).resolves.toEqual({ minimumNew: 1 });
     });
 
     it('but not on one that adds less than what it costs', async () => {

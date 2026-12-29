@@ -86,6 +86,20 @@ describe('LatencyTips', () => {
     expect(tips.getOpen(BigInt(NOW_S + 101))).toEqual([]);
   });
 
+  it('tells which requests the relayer may have executed, which the ones for a proof never are', async () => {
+    for (const [kind, checkpoint] of [['proof-only', 3] as const, ['execution', 4] as const]) {
+      const request = put(kind, checkpoint, { relayTip: 9n, deadline: 77n });
+      store.set(request.id.toString(), { ...request, attempted: true });
+    }
+    put('execution', 5);
+    await update();
+    expect(tips.getOpen(BigInt(NOW_S)).map(({ execution }) => execution)).toEqual([
+      undefined,
+      { executionAuthorityId: 0, relayTip: 9n, deadline: 77n },
+      undefined,
+    ]);
+  });
+
   it('ignores the requests that wait for another executor', async () => {
     put('execution', 3, { executionAuthorityId: 1 });
     put('execution', 3, { executionAuthorityId: 9 });

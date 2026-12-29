@@ -7,9 +7,8 @@ import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { Hex } from 'viem';
 
-import { computeNetRelayTip } from './call-assembler.js';
-import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
+import { readExecutionPayment } from './execution-payment.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { AccountUsage, ExecutionOutcome, RelaySenderMetrics } from './metrics.js';
 import type { ProofLatency } from './proof-latency.js';
@@ -270,14 +269,14 @@ function getUnresolvedAttempts(
 async function readExecution(request: RelayRequest, state: CanonicalL1State): Promise<Execution> {
   const terms = unpackRelayTerms(request.core);
   const executor = await state.getExecutor(terms.executionAuthorityId);
-  const [status, gasPayment] = executor
-    ? await Promise.all([state.getExecution(executor, request.id), state.getGasPayment(executor, request.id)])
-    : (['none', undefined] as const);
-  const income =
-    gasPayment === undefined
-      ? 0n
-      : aztecToWei(gasPayment + (await computeNetRelayTip(terms, state)), state.ethPerFeeAsset);
-  return { status, income };
+  if (!executor) {
+    return NOT_EXECUTED;
+  }
+  const [status, payment] = await Promise.all([
+    state.getExecution(executor, request.id),
+    readExecutionPayment(request.id, terms, state),
+  ]);
+  return { status, income: payment?.amount ?? 0n };
 }
 
 function getOutcome(attempt: L1Attempt, wasExecutedByOther: boolean): ExecutionOutcome {

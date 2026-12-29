@@ -192,23 +192,17 @@ export class CanonicalL1State {
 
   /** Returns whether an executor has executed a request, and whether that can no longer be undone. */
   public async getExecution(executor: Hex, requestId: Fr): Promise<'none' | 'reversible' | 'final'> {
-    if ((await this.getGasPayment(executor, requestId)) === undefined) {
+    if (!(await this.getReceipt(executor, requestId))) {
       return 'none';
     }
     // Reading the final block also fails if the executor was not deployed yet.
-    const payment = await this.readGasPayment(executor, requestId, { blockTag: 'finalized' }).catch(() => undefined);
-    return payment === undefined ? 'reversible' : 'final';
-  }
-
-  /** Returns the AZTEC that an executor charged for the gas of a request, or undefined if it has not executed it. */
-  public getGasPayment(executor: Hex, requestId: Fr): Promise<bigint | undefined> {
-    return this.readGasPayment(executor, requestId, { blockHash: this.block.hash });
+    const receipt = await this.readReceipt(executor, requestId, { blockTag: 'finalized' }).catch(() => undefined);
+    return receipt ? 'final' : 'reversible';
   }
 
   /** Returns who an executor charged for the gas of a request, and how much AZTEC, or undefined if it has not executed it. */
-  public async getReceipt(executor: Hex, requestId: Fr): Promise<ExecutionReceipt | undefined> {
-    const receipt = await this.readReceipt(executor, requestId, { blockHash: this.block.hash });
-    return receipt && { payee: EthAddress.fromString(receipt.payee), gasPayment: receipt.gasPayment };
+  public getReceipt(executor: Hex, requestId: Fr): Promise<ExecutionReceipt | undefined> {
+    return this.readReceipt(executor, requestId, { blockHash: this.block.hash });
   }
 
   /**
@@ -498,19 +492,11 @@ export class CanonicalL1State {
     return block.calls.map(({ status, gasUsed, data, logs = [] }) => ({ status, gasUsed, data, logs }));
   }
 
-  private async readGasPayment(
-    executor: Hex,
-    requestId: Fr,
-    block: { blockHash: Hex } | { blockTag: 'finalized' },
-  ): Promise<bigint | undefined> {
-    return (await this.readReceipt(executor, requestId, block))?.gasPayment;
-  }
-
   private async readReceipt(
     executor: Hex,
     requestId: Fr,
     block: { blockHash: Hex } | { blockTag: 'finalized' },
-  ): Promise<{ payee: Hex; gasPayment: bigint } | undefined> {
+  ): Promise<ExecutionReceipt | undefined> {
     const [payee, gasPayment] = await this.client.readContract({
       address: executor,
       abi: RELAY_EXECUTOR_ABI,
@@ -518,7 +504,7 @@ export class CanonicalL1State {
       args: [requestId.toString()],
       ...block,
     });
-    return payee === zeroAddress ? undefined : { payee, gasPayment };
+    return payee === zeroAddress ? undefined : { payee: EthAddress.fromString(payee), gasPayment };
   }
 }
 

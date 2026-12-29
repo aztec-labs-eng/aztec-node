@@ -1,11 +1,12 @@
-import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import type { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { pick } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
 import type { AllowedApps } from './allowed-apps.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
-import { type RelayRequest, isExecutedByRelayer, isIncluded } from './request.js';
+import { type RelayRequest, isIncluded, mayBeExecutedByRelayer } from './request.js';
 
 /** The executor that every vault has. It never keeps the vault from settling a request. */
 const DEFAULT_EXECUTION_AUTHORITY_ID = 0;
@@ -19,8 +20,11 @@ export type LatencyTip = Readonly<{
   amount: bigint;
   /** In seconds. */
   deadline: bigint;
-  /** Whether the relayer executes the same request, or did, and then settles it for that anyway. */
-  isExecuted: boolean;
+  /** The block that includes the request, as far as the store knows, which can be behind the chain of the node. */
+  blockNumber: BlockNumber;
+  blockHash: string;
+  /** What the relayer may have executed the request for. Only L1 knows if it did. */
+  execution?: Pick<RelayTerms, 'executionAuthorityId' | 'relayTip' | 'deadline'>;
 }>;
 
 export type LatencyTipsDeps = {
@@ -116,7 +120,8 @@ export class LatencyTips {
 
   private getTip(request: RelayRequest): LatencyTip | undefined {
     const { core } = request;
-    const { latencyTip: amount, latencyDeadline: deadline, executionAuthorityId } = unpackRelayTerms(core);
+    const terms = unpackRelayTerms(core);
+    const { latencyTip: amount, latencyDeadline: deadline, executionAuthorityId } = terms;
     const isPayable =
       core.payloadHash.isZero() ||
       (executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID &&
@@ -127,7 +132,10 @@ export class LatencyTips {
           checkpoint: request.inclusion.checkpointNumber,
           amount,
           deadline,
-          isExecuted: isExecutedByRelayer(request),
+          ...pick(request.inclusion, 'blockNumber', 'blockHash'),
+          ...(mayBeExecutedByRelayer(request) && {
+            execution: pick(terms, 'executionAuthorityId', 'relayTip', 'deadline'),
+          }),
         }
       : undefined;
   }

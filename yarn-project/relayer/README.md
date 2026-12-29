@@ -905,7 +905,7 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 |---|---|---|
 | + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
 | - | The most that the transaction with the proof can cost, with the record in the vault: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
-| - | A settlement for each tip, unless the relayer executed the request, which had to [earn enough](#what-is-worth-it) for it already | 200,000 gas each |
+| - | A settlement for each tip, unless the relayer executed the request and what it earned with that pays for the settlement now | 200,000 gas each. L1 says who executed the request, so a transaction that missed its block or reverted does not count |
 | - | A collection | 250,000 gas |
 
 The collection counts as more than what it takes with the gas costs of Amsterdam, and a settlement as about [what one more takes in a batch](#what-it-costs). With those of Prague, both take less than half. They are priced as [for an execution](#what-is-worth-it), at the price that the relayer waits for.
@@ -915,6 +915,7 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 - The transaction with the proof also records it in the vault. The prover says so before each signature, so a proof that can only go straight to the rollup by then is not sent.
 - Its deadline leaves time for the proof, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, plus a minute to land.
 - No proof on L1 has its checkpoint, nor one that the node makes and that lands before.
+- The node still has the L2 block with the request, which a reorg can replace.
 - `PROVER_LATENCY_TIPS_ALLOWED_APPS` has its app. By default, that is the same list as `RELAYER_ALLOWED_APPS`. With its own list, the prover can work for apps whose requests the relayer does not execute, also with the route `none`.
 - It is worth more than its settlement, and the vault has the AZTEC for it.
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
@@ -932,7 +933,7 @@ There can be several proofs of an epoch at once, each up to another checkpoint. 
 
 To start, a proof has to add at least `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` to what the others earn, and to earn that much by itself. It does not start if another one would stop paying.
 
-The jobs of the shorter proofs of an epoch go first in the prover, always behind those that the node has to do. The proofs are sent one at a time, as soon as each one is ready. If two are, the longer one goes first, since it wins the tips of both with one transaction. If it does not pay by then, the other one is sent at once.
+The jobs of the shorter proofs of an epoch go first in the prover, always behind those that the node has to do. The proofs are sent one at a time, as soon as each one is ready, and those of an epoch before those of the next one. If two of the same epoch are ready, the longer one goes first, since it wins the tips of both with one transaction. If it does not pay by then, or cannot be sent, the other one is sent at once.
 
 With private bundles, a proof that misses its block is [not sent again](../prover-node/README.md#after-a-miss) by default, but a builder can still have it mined. The relayer does not count it any more, and only asks for longer proofs of that epoch, which take its place. Only one of them can be mined, so a longer one counts the tips of both.
 
