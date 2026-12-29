@@ -133,7 +133,7 @@ By default, the relayer executes a request that needs no proof once its L2 block
 |---|---|---|
 | `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | `l1-checkpoint`, `l2-block` or `mempool`. Defaults to `l1-checkpoint`. |
 | `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | Another timing for some L2 apps, as comma-separated `<address>:<timing>` pairs. An empty list, an app that is there twice and a wrong entry are errors. Not set by default. |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | Most that the relayer can have committed to executions at once, in wei, with any timing. Defaults to `200000000000000000`, which is 0.2 ETH, and has to be above 0. |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | Most that the relayer can have committed to executions at once, in wei, with any timing. Defaults to `200000000000000000`, which is 0.2 ETH, and has to be above 0. The relayer warns once about each execution that does not fit by itself. |
 
 So you can take that risk only for the apps that you trust, such as with `RELAYER_EXECUTION_TIMING_BY_APP=<address>:mempool`. The timing does not allow an app that is not in `RELAYER_ALLOWED_APPS`, and does not skip the proof that a request needs. All the apps share the limit. The [README of the relayer](./yarn-project/relayer/README.md#a-timing-for-each-app) has the details.
 

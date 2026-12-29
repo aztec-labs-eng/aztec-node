@@ -57,6 +57,8 @@ export type WorkItem = {
   hasNewArgs: boolean;
   /** Whether it had to wait for a proof, until something counts it. */
   waitedForProof: boolean;
+  /** Whether the operator was told that it costs more than the limit of what is in flight. */
+  warnedOfLimit: boolean;
   /** Order in which the requests were last looked at. */
   turn: number;
 };
@@ -126,6 +128,7 @@ export class WorkQueue {
       wasUnlucky: false,
       hasNewArgs: false,
       waitedForProof: false,
+      warnedOfLimit: false,
       turn: ++this.lastTurn,
     });
   }

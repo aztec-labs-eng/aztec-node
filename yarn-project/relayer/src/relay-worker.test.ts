@@ -4,6 +4,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { sha256ToField } from '@aztec-labs/foundation/crypto/sha256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
@@ -83,6 +84,7 @@ describe('RelayWorker', () => {
   let journal: L1AttemptJournal;
   let sender: FakeSender;
   let reservations: RequestReservations;
+  const log = createLogger('relayer:test:worker');
   let worker: RelayWorker;
   let assembler: RelayCallAssembler;
   let lookups: ArgsLookups;
@@ -152,6 +154,7 @@ describe('RelayWorker', () => {
       config: resolveRelayWorkerConfig(config),
       telemetry,
       dateProvider,
+      log,
       // The tests say when to look for work.
       pollIntervalMs: 3_600_000,
     });
@@ -885,6 +888,22 @@ describe('RelayWorker', () => {
       sender.rejection = undefined;
       await mine(3);
       expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('warns once about each request that does not fit in the limit by itself', async () => {
+      using warn = jest.spyOn(log, 'warn');
+      const message = 'Up to 3 ETH would not fit';
+      sender.rejection = { code: 'spend-limit', retry: 'new-state', message };
+      const requests = [await addRequest(), await addRequest()];
+      await mine(3);
+      expect(warn).not.toHaveBeenCalled();
+
+      sender.rejection = { ...sender.rejection, exceedsWholeLimit: true };
+      await mine(20);
+      const warnings = warn.mock.calls.map(([text]) => text);
+      expect(warnings).toHaveLength(2);
+      requests.forEach(({ id }) => expect(warnings).toContainEqual(expect.stringContaining(id.toString())));
+      warnings.forEach(text => expect(text).toContain(message));
     });
 
     it('does not use L1 while all accounts are busy', async () => {

@@ -917,9 +917,13 @@ export class RelayWorker implements RelayerComponent {
 
   /** Decides when to try again a request that cannot be executed now. Throws if it is L1 that does not work. */
   private async handleRejection(item: WorkItem, rejection: RelayRejection, state: CanonicalL1State): Promise<void> {
-    const { code, retry, message, awaitedBlock, maxBaseFee, retryAfterMs } = rejection;
+    const { code, retry, message, awaitedBlock, maxBaseFee, retryAfterMs, exceedsWholeLimit } = rejection;
     this.log.verbose(`Cannot execute relay request ${item.id} now: ${message}`, { id: item.id, code, retry });
     this.metrics.recordRejected(code);
+    if (exceedsWholeLimit && !item.warnedOfLimit) {
+      item.warnedOfLimit = true;
+      this.log.warn(`Relay request ${item.id} is not executed at the current prices: ${message}`, { id: item.id });
+    }
     switch (retry) {
       case 'never':
         if (code === 'already-executed') {

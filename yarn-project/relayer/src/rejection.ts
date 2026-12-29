@@ -77,6 +77,8 @@ type RejectionDetails = {
   isBusy?: boolean;
   /** The next L1 block would need a base fee as low as this for another result, unless something else changes. */
   maxBaseFee?: bigint;
+  /** Whether it does not fit even with nothing else in flight, so it has to wait for cheaper gas or a higher limit. */
+  exceedsWholeLimit?: boolean;
   /** At most 256 bytes, chosen by the target. */
   revertData?: Hex;
 };

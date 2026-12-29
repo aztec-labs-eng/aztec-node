@@ -22,7 +22,7 @@ import { InFlightLedger, type ReleaseReason, openInFlightLedger } from './in-fli
 import { InFlightTracker } from './in-flight-tracker.js';
 import type { L1BlockId } from './l1-state.js';
 import { InFlightMetrics } from './metrics.js';
-import { RelayRejectedError } from './rejection.js';
+import { RelayRejectedError, toRelayResult } from './rejection.js';
 import { type IncludedRelayRequest, type RelayRequest, getLastInclusionTime } from './request.js';
 import { makeIncludedRequest } from './test/requests.js';
 import { getExecutedRequestId, getExecutionWorkKey } from './work-keys.js';
@@ -601,6 +601,21 @@ describe('InFlightTracker', () => {
     await reserve(10n);
     expect(tracker.getStatus().available).toEqual(0n);
     await expect(getMetric('in_flight.blocked_count')).resolves.toEqual({ value: 8 });
+  });
+
+  it('tells what does not fit now from what does not fit by itself, with the amounts and the setting', async () => {
+    const other = makeIncludedRequest(deployment);
+    await reserve(40n);
+    const fitsLater = await toRelayResult(() => reserve(LIMIT, { of: other, at: nonce + 1 }));
+    expect(fitsLater).toMatchObject({ rejection: { code: 'spend-limit' } });
+    expect(fitsLater).not.toMatchObject({ rejection: { exceedsWholeLimit: true } });
+    await expect(toRelayResult(() => reserve(LIMIT + 1n, { of: other, at: nonce + 1 }))).resolves.toMatchObject({
+      rejection: {
+        code: 'spend-limit',
+        exceedsWholeLimit: true,
+        message: expect.stringMatching(/ 101 wei .*RELAYER_MAX_IN_FLIGHT_WEI.* 100 wei/),
+      },
+    });
   });
 
   it('counts the transactions with the same nonce once, at the highest, and adds up the others', async () => {

@@ -451,13 +451,22 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
 
   private assertReserved(
     result: ReturnType<InFlightLedger['checkReserve']>,
-    { sender, nonce }: RiskedTransaction,
+    { sender, nonce, maxSpend }: RiskedTransaction,
   ): void {
     if (result === 'nonce-used') {
       throw new RelayRejectedError('stale', 'new-state', `Nonce ${nonce} of ${sender} is already used for good`);
     }
     if (result === 'over-limit') {
-      this.deps.metrics.recordBlocked();
+      const { limit, metrics } = this.deps;
+      metrics.recordBlocked();
+      if (limit !== undefined && maxSpend > limit) {
+        throw new RelayRejectedError(
+          'spend-limit',
+          'new-state',
+          `Up to ${maxSpend} wei would not fit in RELAYER_MAX_IN_FLIGHT_WEI, which is ${limit} wei, even with nothing else in flight`,
+          { exceedsWholeLimit: true },
+        );
+      }
       throw new RelayRejectedError(
         'spend-limit',
         'new-state',

@@ -888,7 +888,7 @@ An execution spends ETH before the vault pays for it, and any execution can [rev
 
 **It does not limit what the relayer can lose over time.** What an execution cost stops counting once its request is proven, also if it reverted or was paid less than its gas. So calls that revert on purpose can cost the limit again in each epoch. Watch the balances of the accounts, `aztec.relayer.execution.cost` and `aztec.relayer.execution.income`.
 
-The limit has to have room for all the executions whose requests are not proven yet, or requests wait until there is. One that can cost more than the limit by itself is never executed. It never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
+The limit has to have room for all the executions whose requests are not proven yet, or requests wait until there is. One that can cost more than the limit by itself is not executed while gas costs that much. The relayer warns about it once for each request, with the amount. The limit never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
 
 #### What counts
 
