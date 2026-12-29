@@ -49,6 +49,11 @@ export class AllowedHosts {
     );
   }
 
+  /** Says which hosts they are, for the logs. */
+  public describe(): string {
+    return this.hosts ? `only ${[...this.hosts].join(', ')}` : 'on any host';
+  }
+
   public has(url: URL): boolean {
     return this.hosts === undefined || this.hosts.has(getName(url));
   }

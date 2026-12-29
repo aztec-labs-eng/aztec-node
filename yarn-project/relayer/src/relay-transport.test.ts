@@ -121,7 +121,7 @@ describe('createProtectRelayTransport', () => {
     'asks Flashbots for its own share of the MEV refunds for the payee, with the fast mode set to %s',
     async (fast, percent) => {
       const payee = EthAddress.random();
-      transport = makeTransport({ fast, refunds: { recipient: payee } });
+      transport = makeTransport({ fast, mevRefundRecipient: payee });
       await expect(deliver()).resolves.toEqual({ status: 'accepted' });
       expect(endpoint.requests[0].params[0].preferences).toEqual({
         fast,

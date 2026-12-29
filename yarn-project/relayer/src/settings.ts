@@ -29,7 +29,7 @@ import { getInactiveSettings } from './inactive-settings.js';
 import type { BuildersDeps } from './l1-builders.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type NodeProver, type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
-import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { type ProofBundlesSettings, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayerMode, getRelayerWork } from './relayer-mode.js';
 import { assertNoRemovedSettings } from './removed-settings.js';
@@ -77,9 +77,7 @@ export type ExecutionSettings = {
   /** Most that the relayer can have committed to executions at once, in wei. */
   maxInFlightWei: bigint;
   lookups: RelayLookupConfig;
-  /** Unset if the prover does not offer its proofs in bundles with exits. */
-  proofBundles?: ProofBundlesConfig;
-};
+} & ProofBundlesSettings;
 
 /**
  * Settings of a relayer that is not off, once checked. Each kind of work that its mode does not have is missing, so
@@ -144,13 +142,12 @@ export function resolveRelayerSettings(
       ? resolveExecutionSettings(
           config,
           { payee: accounts.payee, accounts: keyStoreManager!.getAllAddresses() },
-          screening !== undefined,
           buildersDeps,
         )
       : undefined,
     screening,
     settlement,
-    provesNextCheckpoint: config.enableProverNode && config.proverNodeSameBlockPublish === 'on',
+    provesNextCheckpoint: provesForTips && config.proverNodeSameBlockPublish === 'on',
     partialProofs: provesForTips
       ? resolvePartialProofsConfig(config, resolveTipApps(config), settlement.proverIds, prover)
       : undefined,
@@ -161,7 +158,6 @@ export function resolveRelayerSettings(
 function resolveExecutionSettings(
   config: RelayerConfig & RelayerL1Config & RelayerProverConfig,
   accounts: { payee: EthAddress; accounts: EthAddress[] },
-  isScreening: boolean,
   buildersDeps: BuildersDeps,
 ): ExecutionSettings {
   const policy = resolveExecutionPolicy(config);
@@ -185,7 +181,7 @@ function resolveExecutionSettings(
           })
         : undefined,
     },
-    proofBundles: resolveProofBundlesConfig(config, accounts, isScreening, buildersDeps),
+    ...resolveProofBundlesConfig(config, accounts, buildersDeps),
   };
 }
 

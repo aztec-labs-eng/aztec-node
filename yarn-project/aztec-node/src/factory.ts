@@ -18,15 +18,27 @@ import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { L1BuilderMetrics } from '@aztec-labs/node-lib/metrics';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
-import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
+import {
+  type ProverNode,
+  type ProverNodeDeps,
+  createProverNode,
+  describeProofRoutes,
+  getInactiveProofSettings,
+  resolveProofOffers,
+  resolveProofRoutes,
+} from '@aztec-labs/prover-node';
 import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
 import {
   type PendingTxSource,
+  PrivateRpcIdentity,
   type RelayerService,
   SentTransactions,
   createRelayer,
-  loadDefaultBuilders,
+  getInactiveIdentitySettings,
+  getRelayerWork,
+  loadBuilders,
+  resolvePrivateRpcIdentityConfig,
   resolveRelayerSettings,
   resolveRelayerVault,
 } from '@aztec-labs/relayer';
@@ -182,26 +194,55 @@ export async function createAztecNodeService(
   }
 
   // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
-  const defaultBuilders = await loadDefaultBuilders(config, {
+  const proofRoutes = config.enableProverNode
+    ? resolveProofRoutes(config, { hasFastProofs: getRelayerWork(config.relayerMode).provesForTips })
+    : undefined;
+  const builders = await loadBuilders(config, {
+    sendsProofs: proofRoutes?.mandatory === 'builders' || proofRoutes?.discretionary === 'builders',
     getL1ChainId: () => getPublicClient(config).getChainId(),
     log: log.createChild('l1-builders'),
   });
-  const builderIds = (config.l1Builders ?? defaultBuilders ?? []).map(({ id }) => id);
-  const builderMetrics = new L1BuilderMetrics(telemetry.getMeter('L1Builders'), builderIds);
-  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, {
-    defaultBuilders,
-    builderMetrics,
-    dateProvider,
+  const builderMetrics = new L1BuilderMetrics(
+    telemetry.getMeter('L1Builders'),
+    builders.map(({ id }) => id),
+  );
+  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, { builders, builderMetrics, dateProvider });
+  const getAccounts = () => keyStoreManager?.getAllAddresses() ?? [];
+  const payee = relayerSettings?.payee;
+  const proofOffers =
+    proofRoutes &&
+    resolveProofOffers(config, proofRoutes, {
+      getAccounts,
+      builders,
+      joint: relayerSettings?.execution?.proofBundles?.transport,
+      getPrivateRpcIdentity: () => privateRpcIdentity!.getAccount(),
+      refundRecipient: payee,
+      builderMetrics,
+      dateProvider,
+    });
+  const executionRoute = relayerSettings?.execution?.sender.route;
+  const identityConfig = resolvePrivateRpcIdentityConfig(config, {
+    urls: compactArray([
+      executionRoute?.type === 'protect' ? executionRoute.url : undefined,
+      proofRoutes?.privateRpc?.url,
+    ]),
+    payee,
+    getAccounts,
   });
-  const proofOffers = config.enableProverNode
-    ? resolveProofOffers(config, {
-        getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],
-        joint: relayerSettings?.execution?.proofBundles?.transport,
-        refundRecipient: relayerSettings?.payee,
-        builderMetrics,
-        dateProvider,
-      })
-    : undefined;
+  const privateRpcIdentity =
+    identityConfig &&
+    new PrivateRpcIdentity({ ...identityConfig, dateProvider, log: log.createChild('private-rpc-identity') });
+  await privateRpcIdentity?.load();
+  if (proofRoutes) {
+    describeProofRoutes(config, proofRoutes, proofOffers).forEach(({ level, message }) => log[level](message));
+  }
+  const inactiveSettings = [
+    ...(proofRoutes ? getInactiveProofSettings(config, proofRoutes, proofOffers) : []),
+    ...getInactiveIdentitySettings(config, identityConfig),
+  ];
+  if (inactiveSettings.length > 0) {
+    log.info(`These settings do nothing with the others, and can stay: ${inactiveSettings.join(', ')}`);
+  }
   const sentTransactions =
     relayerSettings?.accounting &&
     new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
@@ -859,6 +900,7 @@ export async function createAztecNodeService(
           waitForInitialSync: () => archiver.waitForInitialSync(),
           sentTransactions,
           funder,
+          privateRpcIdentity,
           telemetry,
           dateProvider,
           log: log.createChild('relayer'),

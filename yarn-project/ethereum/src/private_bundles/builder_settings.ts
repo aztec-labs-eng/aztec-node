@@ -35,8 +35,11 @@ export type L1Builder = {
   refundIdentity?: boolean;
 };
 
-/** Builders of the node, for the prover and the relayer. Nothing is sent to them until something else is turned on. */
-export type L1BuildersConfig = { l1Builders?: L1Builder[] };
+/** A builder as the operator set it. If it has no key, the node creates one and keeps it. */
+export type ListedL1Builder = Omit<L1Builder, 'authKey'> & Partial<Pick<L1Builder, 'authKey'>>;
+
+/** Builders of the node, for the prover and the relayer. Being in the list does not send them anything. */
+export type L1BuildersConfig = { l1Builders?: ListedL1Builder[] };
 
 /** The settings of the builders are not safe to start with. The message never has a URL or a key. */
 export class PrivateBundleConfigError extends Error {
@@ -60,7 +63,7 @@ const IDS_VARIABLE = 'L1_BUILDER_IDS';
  * and no builders if the list is empty, which is not the same: only without a list can the node choose others.
  * @throws PrivateBundleConfigError with the variable to fix.
  */
-export function getL1BuildersFromEnv(): L1Builder[] | undefined {
+export function getL1BuildersFromEnv(): ListedL1Builder[] | undefined {
   const env = getEnv();
   const ids = compactIds(env[IDS_VARIABLE] ?? '');
   const badId = ids.find((id, i) => !/^[A-Z][A-Z0-9_]*$/.test(id) || ids.indexOf(id) !== i);
@@ -114,7 +117,9 @@ function getMappings(id: string): { [K in keyof BuilderVariables]: ConfigMapping
     },
     authKey: {
       env: toName('AUTH_KEY'),
-      description: 'Private key that signs the requests to the builder, and nothing else.',
+      description:
+        'Private key that signs the requests to the builder, and nothing else. Without it, the node creates one and keeps ' +
+        'it in DATA_DIRECTORY.',
       parseEnv: parseKey,
     },
     uses: {
@@ -135,7 +140,7 @@ function getMappings(id: string): { [K in keyof BuilderVariables]: ConfigMapping
   };
 }
 
-function readBuilder(id: string): L1Builder {
+function readBuilder(id: string): ListedL1Builder {
   let variables: BuilderVariables;
   try {
     variables = getConfigFromMappings<BuilderVariables>(getMappings(id));
@@ -143,8 +148,8 @@ function readBuilder(id: string): L1Builder {
     throw new PrivateBundleConfigError(err instanceof Error ? err.message : `the settings of ${id} cannot be read`);
   }
   const { url, authKey, uses, droppingTxHashes, blobs } = variables;
-  if (!url || !authKey || !uses) {
-    const missing = !url ? 'URL' : !authKey ? 'AUTH_KEY' : 'USES';
+  if (!url || !uses) {
+    const missing = !url ? 'URL' : 'USES';
     throw new PrivateBundleConfigError(`set ${PREFIX}_${id}_${missing}, since ${id} is in ${IDS_VARIABLE}.`);
   }
   const refundIdentity = takesRefundIdentity(url);
@@ -153,7 +158,7 @@ function readBuilder(id: string): L1Builder {
   return builder;
 }
 
-function checkBuilder({ id, url, uses, droppingTxHashes, blobs }: L1Builder): void {
+function checkBuilder({ id, url, uses, droppingTxHashes, blobs }: ListedL1Builder): void {
   const urlProblem = getEndpointUrlProblem(url.getValue());
   if (urlProblem) {
     throw new PrivateBundleConfigError(`${PREFIX}_${id}_URL ${urlProblem}`);

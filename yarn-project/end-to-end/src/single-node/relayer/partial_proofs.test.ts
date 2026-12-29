@@ -81,6 +81,7 @@ describe('single-node/relayer/partial_proofs', () => {
     await t.warpToEpochStart(epoch, { leadSlots: 0 });
     relayerNode = await t.startRelayer({
       proverNodeDisableFullEpochProving: true,
+      proverNodeFastProofRoute: 'public',
       proverPublisherPrivateKeys: [new SecretValue(bufferToHex(getPrivateKeyFromIndex(SECOND_PROVER_ACCOUNT_INDEX)!))],
       relayerMode: 'both',
       relayerPartialProofsMinProfitWei: MIN_PROFIT,

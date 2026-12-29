@@ -25,7 +25,6 @@ import {
   TelemetryClientWithAttributes,
   getTelemetryClient,
 } from '@aztec-labs/telemetry-client';
-import { join } from 'path';
 
 import { AccountClaims } from './account-claims.js';
 import { AccountingTracker, openAccountingDatabase } from './accounting-tracker.js';
@@ -58,7 +57,7 @@ import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide
 import { PartialProofs } from './partial-proofs.js';
 import { PayeeScreener } from './payee-screener.js';
 import { PendingRequests, type PendingTxSource, createWorthCheck } from './pending-requests.js';
-import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
+import type { PrivateRpcIdentity } from './private-rpc-identity.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
@@ -73,7 +72,6 @@ import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import { ScreeningService } from './screening-service.js';
-import { describeRelayRoute } from './sender-config.js';
 import { SentTransactions } from './sent-transactions.js';
 import {
   type ExecutionSettings,
@@ -83,6 +81,7 @@ import {
 } from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
+import { describeRelayerSettings } from './start-log.js';
 import { VaultSender } from './vault-sender.js';
 
 /**
@@ -127,6 +126,11 @@ export type RelayerDeps = {
   sentTransactions?: SentTransactions;
   /** Tops up the L1 accounts. Whoever gives it starts it before the relayer and stops it after. */
   funder?: PublisherFunder;
+  /**
+   * Signs the requests to the private endpoints of the node, which can also get proofs. Needed if the executions go to
+   * one. The relayer sends its gas refunds to the payee.
+   */
+  privateRpcIdentity?: PrivateRpcIdentity;
 };
 
 /**
@@ -158,6 +162,7 @@ export async function createRelayer(
     provingJobs,
     prover,
     waitForInitialSync,
+    privateRpcIdentity,
     telemetry: nodeTelemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
@@ -285,16 +290,9 @@ export async function createRelayer(
   });
   const screening =
     settings.screening && createScreening(settings.screening, { dateProvider, log: log.createChild('screening') });
-  const route = settings.execution?.sender.route;
-  const identity =
-    route?.type === 'protect'
-      ? new PrivateRpcIdentity({
-          route,
-          keyFile: join(config.dataDirectory!, IDENTITY_KEY_FILE),
-          dateProvider,
-          log: log.createChild('private-rpc-identity'),
-        })
-      : undefined;
+  if (settings.execution?.sender.route.type === 'protect' && !privateRpcIdentity) {
+    throw new Error('The relayer needs the identity of the node for its private endpoint');
+  }
   const createWorker = ({
     policy,
     worker: workerConfig,
@@ -340,7 +338,7 @@ export async function createRelayer(
       checkpoints: blockSource,
       transport: createRelayTransport(senderConfig.route, {
         client: l1Client,
-        getIdentity: identity && (() => identity.getAccount()),
+        getIdentity: privateRpcIdentity && (() => privateRpcIdentity.getAccount()),
         slotDurationS: publisherConfig.ethereumSlotDuration,
         dateProvider,
       }),
@@ -490,7 +488,7 @@ export async function createRelayer(
     ...(sentTransactions && !deps.sentTransactions ? [toComponent(sentTransactions)] : []),
     requestTracker,
     publisherPool,
-    ...compactArray([identity]),
+    ...compactArray([privateRpcIdentity]),
     // After the journal has said which transactions there are.
     ...compactArray([accounting]),
     inFlight,
@@ -513,35 +511,7 @@ export async function createRelayer(
     checkPayeeIsNotVault(config, payee, vault.address);
   };
 
-  const vaultOrigin = vault.source === 'default' ? 'the default of this release' : 'from RELAYER_VAULT_ADDRESS';
-  log.info(`The relayer works with the vault at ${vault.address}, ${vaultOrigin}`, {
-    vault: vault.address,
-    vaultSource: vault.source,
-  });
-
-  log.info(`${MODE_DESCRIPTIONS[settings.mode]}. RELAYER_MODE is '${settings.mode}'`, {
-    mode: settings.mode,
-    payee: settings.payee,
-    publishers: settings.publishers,
-  });
-  if (route) {
-    log.info(describeRelayRoute(route), {
-      route: route.type,
-      fast: route.type === 'protect' ? route.fast : undefined,
-    });
-  }
-  const unusedTimings = settings.execution?.policy.getAppsWithUnusedTiming() ?? [];
-  if (unusedTimings.length > 0) {
-    log.info(
-      `RELAYER_EXECUTION_TIMING_BY_APP does nothing for these apps, which are not in RELAYER_ALLOWED_APPS: ${unusedTimings.join(', ')}`,
-      { apps: unusedTimings },
-    );
-  }
-  if (settings.inactive.length > 0) {
-    log.info(`These settings do nothing with that mode, and can stay: ${settings.inactive.join(', ')}`, {
-      inactive: settings.inactive,
-    });
-  }
+  describeRelayerSettings(settings, vault).forEach(({ message, context }) => log.info(message, context));
 
   return new RelayerService({
     settings,
@@ -558,13 +528,6 @@ export async function createRelayer(
     log,
   });
 }
-
-const MODE_DESCRIPTIONS: Record<RelayerSettings['mode'], string> = {
-  execute: 'The relayer executes requests, settles them and collects what it is owed',
-  prove: 'The relayer asks for proofs that latency tips pay for, settles requests and collects what it is owed',
-  both: 'The relayer executes requests, asks for proofs that latency tips pay for, settles and collects what it is owed',
-  collect: 'The relayer starts no new work, and only settles requests and collects what it is owed',
-};
 
 /** Returns the transactions as a part of the relayer that starts with nothing to do, for one without other roles. */
 function toComponent(sentTransactions: SentTransactions): RelayerComponent {

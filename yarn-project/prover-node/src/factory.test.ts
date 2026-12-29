@@ -20,7 +20,7 @@ describe('the watcher of pending proposals that a prover node creates', () => {
   let l1: Server;
   let requests: number;
   let constantsRead: number;
-  let alone: PrivateTransport;
+  let discretionary: PrivateTransport;
 
   beforeEach(async () => {
     requests = constantsRead = 0;
@@ -29,7 +29,7 @@ describe('the watcher of pending proposals that a prover node creates', () => {
       response.writeHead(500).end();
     });
     await new Promise<void>(resolve => l1.listen(0, '127.0.0.1', resolve));
-    alone = createPrivateBundleTransport({
+    discretionary = createPrivateBundleTransport({
       l1ChainId: foundry.id,
       l1RpcUrls: [],
       accounts: [],
@@ -62,21 +62,21 @@ describe('the watcher of pending proposals that a prover node creates', () => {
     const archiver = {
       getL1Constants: () => Promise.resolve((constantsRead++, EmptyL1RollupConstants)),
     };
-    const proofOffers = { ...mock<ProofOffers>(), alone: transport };
+    const proofOffers = { ...mock<ProofOffers>(), alone: { discretionary: transport } };
     return createWatchProposal(config, { archiver, epochCache: mock<EpochCacheInterface>(), proofOffers });
   };
 
   it.each<[string, SameBlockPublishMode | undefined, boolean]>([
     ['by default', undefined, true],
     ['if it is off', 'off', true],
-    ['without builders for a proof alone', 'on', false],
+    ['without a private route for the proofs that latency tips pay for', 'on', false],
   ])('is not there %s, and nothing is read for it', async (_, mode, hasBuilders) => {
-    await expect(create(mode, hasBuilders ? alone : undefined)).resolves.toBeUndefined();
+    await expect(create(mode, hasBuilders ? discretionary : undefined)).resolves.toBeUndefined();
     expect({ requests, constantsRead }).toEqual({ requests: 0, constantsRead: 0 });
   });
 
   it('only asks L1 once a proof waits for a proposal', async () => {
-    const watchProposal = await create('on', alone);
+    const watchProposal = await create('on', discretionary);
     const watcher = watchProposal!(await Checkpoint.random(CheckpointNumber(1), { numBlocks: 1 }), () => {});
     expect(requests).toEqual(0);
     watcher.start();

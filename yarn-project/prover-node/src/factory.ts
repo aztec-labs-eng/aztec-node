@@ -155,6 +155,7 @@ export async function createProverNode(
     proofSubmissionTargetAddress: config.proofSubmissionTargetAddress,
     relayProofForwarderAddress: config.relayProofForwarderAddress,
     proverNodeProofRoute: config.proverNodeProofRoute,
+    proverNodeFastProofRoute: config.proverNodeFastProofRoute,
     proverNodePrivateRpcUrl: config.proverNodePrivateRpcUrl,
     proverNodePrivateRpcFast: config.proverNodePrivateRpcFast,
     proverNodeFullProofPublicAfterBlocks: config.proverNodeFullProofPublicAfterBlocks,
@@ -235,7 +236,7 @@ export async function createWatchProposal(
     archiver: Pick<Archiver, 'getL1Constants'>;
   },
 ): Promise<WatchProposal | undefined> {
-  if (config.proverNodeSameBlockPublish !== 'on' || !proofOffers?.alone) {
+  if (config.proverNodeSameBlockPublish !== 'on' || !proofOffers?.alone.discretionary) {
     return undefined;
   }
   const { epochDuration } = await archiver.getL1Constants();

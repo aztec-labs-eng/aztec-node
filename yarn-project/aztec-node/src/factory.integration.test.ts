@@ -135,6 +135,7 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
       dataDirectory: '/data',
       enableProverNode: true,
       proverPublisherPrivateKeys: [new SecretValue(randomKey()), new SecretValue(randomKey())],
+      proverNodeFastProofRoute: 'public',
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
       relayerPartialProofsMinProfitWei: 0n,
     };
@@ -239,7 +240,7 @@ describe('settings of createAztecNodeService for each combination of roles', () 
   const sameBlock: Partial<AztecNodeConfig> = {
     proverNodeSameBlockPublish: 'on',
     proverNodeEarlyBlockProving: true,
-    proverNodeProofRoute: 'builders',
+    proverNodeFastProofRoute: 'builders',
     l1Builders: [
       {
         id: 'A',
@@ -251,6 +252,14 @@ describe('settings of createAztecNodeService for each combination of roles', () 
       },
     ],
   };
+  /** A relayer that also asks for proofs that latency tips pay for, which needs two accounts of the prover. */
+  const provingRelayerConfig: Partial<AztecNodeConfig> = {
+    ...relayerConfig,
+    relayerMode: 'both',
+    proverNodeFastProofRoute: 'public',
+    proverId: EthAddress.random(),
+    proverPublisherPrivateKeys: [new SecretValue(randomKey()), new SecretValue(randomKey())],
+  };
   const accepted = /chain id/;
   const needsEarlyProving = /PROVER_NODE_EARLY_BLOCK_PROVING/;
   const needsProver = /RELAYER_PROOF_BUNDLES_ENABLED/;
@@ -258,12 +267,13 @@ describe('settings of createAztecNodeService for each combination of roles', () 
   it.each<{ roles: string; config: Partial<AztecNodeConfig>; withoutEarly: RegExp; bundles: RegExp }>([
     { roles: 'no role', config: {}, withoutEarly: accepted, bundles: accepted },
     { roles: 'a validator', config: validatorConfig, withoutEarly: accepted, bundles: accepted },
-    { roles: 'a prover', config: proverConfig, withoutEarly: needsEarlyProving, bundles: accepted },
+    // Without a relayer that asks for them, there are no proofs for the block of a proposal.
+    { roles: 'a prover', config: proverConfig, withoutEarly: accepted, bundles: accepted },
     { roles: 'a relayer', config: relayerConfig, withoutEarly: accepted, bundles: needsProver },
     {
       roles: 'a validator and a prover',
       config: { ...validatorConfig, ...proverConfig },
-      withoutEarly: needsEarlyProving,
+      withoutEarly: accepted,
       bundles: accepted,
     },
     {
@@ -275,12 +285,18 @@ describe('settings of createAztecNodeService for each combination of roles', () 
     {
       roles: 'a prover and a relayer',
       config: { ...proverConfig, ...relayerConfig },
+      withoutEarly: accepted,
+      bundles: accepted,
+    },
+    {
+      roles: 'a prover and a relayer that asks for proofs',
+      config: { ...proverConfig, ...provingRelayerConfig },
       withoutEarly: needsEarlyProving,
       bundles: accepted,
     },
     {
       roles: 'all of them',
-      config: { ...validatorConfig, ...proverConfig, ...relayerConfig },
+      config: { ...validatorConfig, ...proverConfig, ...provingRelayerConfig },
       withoutEarly: needsEarlyProving,
       bundles: accepted,
     },
@@ -548,6 +564,19 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
       await start(relayerRole);
       await expect(node!.isReady()).resolves.toBe(true);
       expect(node!.getRelayer()).toBeDefined();
+    });
+
+    it('keeps a key for the private endpoint of a prover without a relayer', async () => {
+      const keyFile = join(dataDirectory, 'relayer-private-rpc-key');
+      await rm(keyFile);
+      await start(proverRole);
+      await stop();
+      await expect(readdir(dataDirectory)).resolves.not.toContain('relayer-private-rpc-key');
+      await start({ ...proverRole, ...privateRoute });
+      await stop();
+      const key = await readFile(keyFile, 'utf-8');
+      await start({ ...proverRole, ...privateRoute });
+      await expect(readFile(keyFile, 'utf-8')).resolves.toEqual(key);
     });
 
     it('sends nothing to L1 before it reads what its prover signed', async () => {

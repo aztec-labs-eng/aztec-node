@@ -18,7 +18,11 @@ import { foundry } from 'viem/chains';
 import { getProverNodeConfigFromEnv } from '../config.js';
 import { createPrivateProofAttempts } from '../private-attempts/factory.js';
 import type { PrivateProofAttempts, PrivateProofAttemptsDeps } from '../private-attempts/private-proof-attempts.js';
-import { type ProofRouteConfig, resolveProofOffers } from '../private-attempts/proof-offers-config.js';
+import {
+  type ProofRouteConfig,
+  resolveProofOffers,
+  resolveProofRoutes,
+} from '../private-attempts/proof-offers-config.js';
 import { ProofPublishingService } from '../proof-publishing-service.js';
 import { readRegistration } from '../prover-node-publisher.js';
 import { ProverPublisherFactory } from '../prover-publisher-factory.js';
@@ -106,15 +110,16 @@ export class TestProofPublisher {
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
     const l1Config = { l1ChainId: foundry.id, l1RpcUrls: [rpcUrl] };
     const getAccounts = () => factory.getAccounts();
-    const offers = resolveProofOffers(
-      { ...l1Config, dataDirectory, l1Builders: builders, ...route },
-      {
-        getAccounts,
-        joint: createPrivateBundleTransport({ ...l1Config, builders, accounts: getAccounts(), dateProvider }),
-        refundRecipient: undefined,
-        dateProvider,
-      },
-    );
+    // All the proofs go the same way unless a test says otherwise.
+    const { proverNodeProofRoute = 'public' } = route ?? {};
+    const config = { ...l1Config, dataDirectory, proverNodeFastProofRoute: proverNodeProofRoute, ...route };
+    const offers = resolveProofOffers(config, resolveProofRoutes(config, { hasFastProofs: true }), {
+      getAccounts,
+      builders,
+      joint: createPrivateBundleTransport({ ...l1Config, builders, accounts: getAccounts(), dateProvider }),
+      refundRecipient: undefined,
+      dateProvider,
+    });
     const addHook = (transport: PrivateTransport | undefined): PrivateTransport | undefined =>
       transport && {
         getEndpointsFor: shape => transport.getEndpointsFor(shape),
@@ -128,7 +133,13 @@ export class TestProofPublisher {
       l1ChainId: foundry.id,
       rollup: chain.rollupAddress,
       offers:
-        makesAttempts && offers ? { ...offers, joint: addHook(offers.joint), alone: addHook(offers.alone) } : undefined,
+        makesAttempts && offers
+          ? {
+              ...offers,
+              joint: addHook(offers.joint),
+              alone: { mandatory: addHook(offers.alone.mandatory), discretionary: addHook(offers.alone.discretionary) },
+            }
+          : undefined,
       findAccount: address => factory.findAccountByAddress(address),
       getSubmissionWindowMs: () => Promise.resolve(TEST_SUBMISSION_WINDOW_MS),
       config: { ethereumSlotDuration: 12 },

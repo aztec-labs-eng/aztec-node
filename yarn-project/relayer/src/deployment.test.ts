@@ -6,6 +6,7 @@ import { SecretValue, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncMap } from '@aztec-labs/kv-store';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
@@ -27,7 +28,7 @@ import { RelayerConfigError, relayerConfigMappings } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
 import { DEFAULT_MAX_IN_FLIGHT_WEI } from './in-flight-config.js';
-import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
+import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
 import type { RelayerService } from './relayer-service.js';
 import { openRelayRequestDatabase } from './request-store.js';
 import type { RelayRoute } from './sender-config.js';
@@ -98,6 +99,7 @@ describe('relayer deployment', () => {
   const startRelayer = async (
     overrides: Partial<RelayerSettings> = {},
     relayerVault: RelayerVault = { address: vault, source: 'setting' },
+    privateRpcIdentity?: PrivateRpcIdentity,
   ) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
@@ -128,6 +130,7 @@ describe('relayer deployment', () => {
       },
       txSource: { getTxByHashFromPool: () => Promise.resolve(undefined), hasTxsInPool: () => Promise.resolve([]) },
       waitForInitialSync: () => Promise.resolve(),
+      privateRpcIdentity,
       telemetry: metrics,
       log,
     });
@@ -213,15 +216,25 @@ describe('relayer deployment', () => {
     await expect(waitForState(relayer!, 'retrying', 2)).rejects.toThrow();
   });
 
-  it('has a lasting identity for its private endpoint, whose gas refunds go to the payee', async () => {
+  it('sends the gas refunds of the identity of the node to the payee, also if it only signs for proofs', async () => {
     l1.setContract(vault, bindings);
     const endpoint = await FakePrivateEndpoint.start();
     try {
       const url = new SecretValue(endpoint.url);
-      const route = { type: 'protect' as const, url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
-      for (let i = 0; i < 2; i++) {
+      const route = { type: 'protect' as const, url, fast: true, maxBlocks: 1 };
+      const relayers: Partial<RelayerSettings>[] = [
+        { execution: makeExecution(route) },
+        { mode: 'collect', execution: undefined },
+      ];
+      for (const [i, overrides] of relayers.entries()) {
         await relayer?.stop();
-        await waitForState(await startRelayer({ execution: makeExecution(route) }), 'running');
+        const identity = new PrivateRpcIdentity({
+          keyFile: join(dataDirectory, IDENTITY_KEY_FILE),
+          refunds: { url, recipient: payee },
+          dateProvider: new DateProvider(),
+          log,
+        });
+        await waitForState(await startRelayer(overrides, undefined, identity), 'running');
         await retryFastUntil(() => endpoint.delegationRequests.length > i, 'the delegation of the gas refunds');
       }
       const key = (await readFile(join(dataDirectory, IDENTITY_KEY_FILE), 'utf-8')).trim();

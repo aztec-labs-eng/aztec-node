@@ -11,8 +11,6 @@ const EXECUTION_SETTINGS: Setting[] = [
   'relayerPrivateRpcUrl',
   'relayerPrivateRpcFast',
   'relayerPrivateRpcMaxBlocks',
-  'relayerPrivateRpcAuthKey',
-  'relayerPrivateRpcDelegateRefunds',
   'relayerMinProfitWei',
   'relayerExecutionTiming',
   'relayerExecutionTimingByApp',

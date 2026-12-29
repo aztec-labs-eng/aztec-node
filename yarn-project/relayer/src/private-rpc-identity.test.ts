@@ -15,9 +15,15 @@ import { join } from 'path';
 import { type Hex, keccak256 } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
-import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
+import { RelayerConfigError } from './errors.js';
+import {
+  IDENTITY_KEY_FILE,
+  PrivateRpcIdentity,
+  type PrivateRpcIdentityConfig,
+  getInactiveIdentitySettings,
+  resolvePrivateRpcIdentityConfig,
+} from './private-rpc-identity.js';
 import { createProtectRelayTransport } from './relay-transport.js';
-import type { ProtectRelayRoute } from './sender-config.js';
 
 describe('PrivateRpcIdentity', () => {
   const payee = EthAddress.random();
@@ -27,7 +33,7 @@ describe('PrivateRpcIdentity', () => {
   let endpoint: FakePrivateEndpoint;
   let directory: string;
   let keyFile: string;
-  let route: ProtectRelayRoute;
+  let url: SecretValue<string>;
   let identity: PrivateRpcIdentity | undefined;
 
   beforeEach(async () => {
@@ -35,8 +41,7 @@ describe('PrivateRpcIdentity', () => {
     endpoint = await FakePrivateEndpoint.start();
     directory = await mkdtemp(join(tmpdir(), 'relayer-identity-'));
     keyFile = join(directory, 'data', IDENTITY_KEY_FILE);
-    const url = new SecretValue(endpoint.url);
-    route = { type: 'protect', url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
+    url = new SecretValue(endpoint.url);
   });
 
   afterEach(async () => {
@@ -46,10 +51,10 @@ describe('PrivateRpcIdentity', () => {
   });
 
   /** Starts the identity as a node that restarts does. */
-  const start = async (overrides: Partial<ProtectRelayRoute> = {}, retryDelaysMs = { first: 10, longest: 20 }) => {
+  const start = async (overrides: Partial<PrivateRpcIdentityConfig> = {}) => {
     await identity?.stop();
-    const deps = { keyFile, dateProvider: new DateProvider(), log, retryDelaysMs };
-    identity = new PrivateRpcIdentity({ ...deps, route: { ...route, ...overrides } });
+    const deps = { keyFile, dateProvider: new DateProvider(), log, retryDelaysMs: { first: 10, longest: 20 } };
+    identity = new PrivateRpcIdentity({ ...deps, refunds: { url, recipient: payee }, ...overrides });
     await identity.start();
     return identity.getAccount().address;
   };
@@ -66,7 +71,7 @@ describe('PrivateRpcIdentity', () => {
       signPrivate: () => Promise.resolve({ attempt, serializedTransaction }),
       signForMempool: () => Promise.reject(new Error('This is not for the mempool')),
     };
-    const transport = createProtectRelayTransport(route, () => identity!.getAccount());
+    const transport = createProtectRelayTransport({ url, fast: true }, () => identity!.getAccount());
     const { deliver } = await transport.sign(lease, { ...attempt, to: '0x' } as Parameters<typeof transport.sign>[1], {
       nextBlock: { number: 5n, timestamp: 60n, baseFee: 1n },
     });
@@ -95,7 +100,7 @@ describe('PrivateRpcIdentity', () => {
     });
 
     it('is the same for all the nodes that start at once for the first time', async () => {
-      const deps = { route: { ...route, refunds: undefined }, keyFile, dateProvider: new DateProvider(), log };
+      const deps = { keyFile, dateProvider: new DateProvider(), log };
       const identities = times(8, () => new PrivateRpcIdentity(deps));
       await Promise.all(identities.map(each => each.start()));
       const saved = privateKeyToAddress((await readFile(keyFile, 'utf-8')).trim() as Hex);
@@ -186,7 +191,7 @@ describe('PrivateRpcIdentity', () => {
     it('go to the new payee if the operator changes it', async () => {
       await waitForDelegation(await start());
       const recipient = EthAddress.random();
-      const address = await start({ refunds: { recipient } });
+      const address = await start({ refunds: { url, recipient } });
       await retryFastUntil(() => getRecipient(address) === recipient.toChecksumString(), 'the new payee');
     });
 
@@ -196,12 +201,12 @@ describe('PrivateRpcIdentity', () => {
       await execute();
       expect(endpoint.delegationRequests).toEqual([]);
 
-      await start({ authKey, refunds: { recipient: payee, delegatesGas: true } });
+      await start({ authKey, refunds: { url, recipient: payee, delegatesGas: true } });
       await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
     });
 
-    it.each<[string, () => Partial<ProtectRelayRoute>]>([
-      ['the operator says no', () => ({ refunds: { recipient: payee, delegatesGas: false } })],
+    it.each<[string, () => Partial<PrivateRpcIdentityConfig>]>([
+      ['the operator says no', () => ({ refunds: { url, recipient: payee, delegatesGas: false } })],
       ['the endpoint is not of Flashbots', () => ({ refunds: undefined })],
     ])('stay as they are if %s', async (_, getOverrides) => {
       await start(getOverrides());
@@ -247,10 +252,66 @@ describe('PrivateRpcIdentity', () => {
     });
   });
 
+  it('is loaded without asking for anything in a node without a relayer', async () => {
+    identity = new PrivateRpcIdentity({ keyFile, dateProvider: new DateProvider(), log });
+    const { address } = await identity.load();
+    expect(identity.getAccount().address).toEqual(address);
+    await expect(start()).resolves.toEqual(address);
+  });
+
+  describe('settings', () => {
+    const relay = new SecretValue('https://relay.flashbots.net');
+    const other = new SecretValue('https://private.example/secret-path');
+    const key = newKey();
+    type Node = Parameters<typeof resolvePrivateRpcIdentityConfig>[1];
+    const node: Node = { urls: [relay], payee, getAccounts: () => [] };
+    const resolve = (config: object = {}, overrides: Partial<Node> = {}) =>
+      resolvePrivateRpcIdentityConfig({ dataDirectory: '/data', ...config }, { ...node, ...overrides });
+
+    it('have one key for all the endpoints, and send the refunds of Flashbots to the payee', () => {
+      const keyFile = join('/data', IDENTITY_KEY_FILE);
+      expect(resolve()).toEqual({ keyFile, refunds: { url: relay, recipient: payee } });
+      expect(resolve({}, { urls: [other, relay] })!.refunds!.url).toBe(relay);
+      expect(resolve({}, { urls: [other] })).toEqual({ keyFile });
+      expect(resolve({}, { payee: undefined })).toEqual({ keyFile });
+      expect(resolve({ relayerPrivateRpcAuthKey: key })!.authKey).toBe(key);
+      expect(resolve({ dataDirectory: undefined }, { urls: [] })).toBeUndefined();
+    });
+
+    it('do not take the key of an account of the node, nor refunds that no endpoint has', () => {
+      const accounts = [EthAddress.fromString(privateKeyToAddress(key.getValue()))];
+      const reuse = () => resolve({ relayerPrivateRpcAuthKey: key }, { getAccounts: () => accounts });
+      expect(reuse).toThrow(RelayerConfigError);
+      expect(reuse).toThrow(/RELAYER_PRIVATE_RPC_AUTH_KEY/);
+      expect(reuse).not.toThrow(key.getValue().slice(2));
+      const delegate = () => resolve({ relayerPrivateRpcDelegateRefunds: true }, { urls: [other] });
+      expect(delegate).toThrow(/DELEGATE_REFUNDS has no effect/);
+      expect(delegate).not.toThrow(/secret-path/);
+      expect(() => resolve({ dataDirectory: undefined })).toThrow(/DATA_DIRECTORY/);
+    });
+
+    it('do not need the accounts of the node, which it can fail to load, if there is no key to check', () => {
+      const getAccounts = () => {
+        throw new Error('A key of the node cannot be loaded');
+      };
+      expect(resolve({}, { getAccounts })).toBeDefined();
+      expect(resolve({ relayerPrivateRpcAuthKey: key }, { urls: [], getAccounts })).toBeUndefined();
+    });
+
+    it('are listed if nothing goes to a private endpoint', () => {
+      const config = { relayerPrivateRpcAuthKey: key, relayerPrivateRpcDelegateRefunds: false };
+      const names = ['RELAYER_PRIVATE_RPC_AUTH_KEY', 'RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS'];
+      expect(getInactiveIdentitySettings(config, undefined)).toEqual(names);
+      expect(getInactiveIdentitySettings(config, resolve(config))).toEqual([]);
+      expect(getInactiveIdentitySettings(config, resolve(config, { payee: undefined }))).toEqual(names.slice(1));
+      expect(getInactiveIdentitySettings({}, undefined)).toEqual([]);
+    });
+  });
+
   it('never shows the keys or the URL', async () => {
     const authKey = newKey();
     endpoint.delegationBehavior = 'lacks-method';
-    await start({ authKey, refunds: { recipient: payee, delegatesGas: true } });
+    await start({ authKey, refunds: { url, recipient: payee, delegatesGas: true } });
     await retryFastUntil(() => identity!.getHealth().lastError, 'an error');
     const shown = [JSON.stringify(identity!.getHealth())];
     await start();

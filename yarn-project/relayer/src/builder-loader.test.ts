@@ -1,4 +1,9 @@
-import { type L1Builder, type OfferShape, getDefaultL1Builders } from '@aztec-labs/ethereum/private-bundles';
+import {
+  type L1Builder,
+  type ListedL1Builder,
+  type OfferShape,
+  getDefaultL1Builders,
+} from '@aztec-labs/ethereum/private-bundles';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -9,15 +14,16 @@ import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry, hoodi, mainnet, sepolia } from 'viem/chains';
 
+import { loadBuilders } from './builder-loader.js';
 import type { RelayRouteType } from './config.js';
-import { loadDefaultBuilders } from './default-builders.js';
 import { RelayerConfigError } from './errors.js';
 import { BUILDER_KEY_FILE_PREFIX } from './l1-builders.js';
 import { resolveProofBundlesConfig } from './proof-bundles-config.js';
 import type { RelayerMode } from './relayer-mode.js';
+import type { ScreeningMethod } from './screening-config.js';
 import { describeRelayRoute, resolveRelaySenderConfig } from './sender-config.js';
 
-describe('default builders', () => {
+describe('L1 builders of a node', () => {
   const log = createLogger('relayer:test:default-builders');
   const accounts = [EthAddress.random(), EthAddress.random()];
   const joint: OfferShape = { type: 'proof', hasExits: true, dataBytes: 100 };
@@ -36,30 +42,34 @@ describe('default builders', () => {
 
   const makeConfig = () => ({
     relayerMode: 'execute' as RelayerMode,
-    relayerProofBundlesEnabled: true,
+    relayerProofBundlesEnabled: undefined as boolean | undefined,
+    proverNodeDisableProofPublish: false,
     relayerBundleSimulationMaxGas: 50_000_000,
     relayerExecutionRoute: 'protect' as RelayRouteType,
     relayerMinProfitWei: 0n,
-    relayerScreeningMethod: 'simulateV1' as const,
+    relayerScreeningMethod: 'simulateV1' as ScreeningMethod,
     enableProverNode: true,
     dataDirectory,
     l1ChainId: mainnet.id as number,
     l1RpcUrls: ['https://rpc.example'],
-    l1Builders: undefined as L1Builder[] | undefined,
+    l1Builders: undefined as ListedL1Builder[] | undefined,
   });
   type Overrides = Partial<ReturnType<typeof makeConfig>>;
 
-  const load = (overrides: Overrides = {}, actualChainId?: number) => {
+  const load = (overrides: Overrides = {}, actualChainId?: number, sendsProofs = false) => {
     const config = { ...makeConfig(), ...overrides };
-    return loadDefaultBuilders(config, { getL1ChainId: () => Promise.resolve(actualChainId ?? config.l1ChainId), log });
+    const getL1ChainId = () => Promise.resolve(actualChainId ?? config.l1ChainId);
+    return loadBuilders(config, { sendsProofs, getL1ChainId, log });
   };
 
   /** Does what the node does when it starts, and returns where its bundles go. */
   const resolve = async (overrides: Overrides = {}) => {
     const config = { ...makeConfig(), ...overrides };
-    return resolveProofBundlesConfig(config, { payee: EthAddress.random(), accounts }, false, {
-      defaultBuilders: await load(overrides),
-    });
+    return resolveProofBundlesConfig(
+      config,
+      { payee: EthAddress.random(), accounts },
+      { builders: await load(overrides) },
+    );
   };
 
   /** The same for the route of the executions. */
@@ -68,8 +78,8 @@ describe('default builders', () => {
     const { route } = resolveRelaySenderConfig(
       { ...makeConfig(), ...routed },
       { payee: EthAddress.random(), accounts },
-      { defaultBuilders: await load(routed) },
-    )!;
+      { builders: await load(routed) },
+    );
     return route;
   };
 
@@ -83,7 +93,7 @@ describe('default builders', () => {
   });
 
   it('get the proofs with exits on mainnet, and no proof alone nor a proposal', async () => {
-    const { transport } = (await resolve())!;
+    const { transport } = (await resolve()).proofBundles!;
     expect(transport.getEndpointsFor(joint)).toEqual(defaultIds);
     const others: OfferShape[] = [
       { type: 'proof', dataBytes: 100 },
@@ -108,7 +118,7 @@ describe('default builders', () => {
   });
 
   it('get nothing if the operator lists any builder, also only one', async () => {
-    const { transport } = (await resolve({ l1Builders: [makeBuilder('MINE')] }))!;
+    const { transport } = (await resolve({ l1Builders: [makeBuilder('MINE')] })).proofBundles!;
     expect(transport.getEndpointsFor(joint)).toEqual(['MINE']);
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
@@ -117,17 +127,24 @@ describe('default builders', () => {
     ['is empty', () => []],
     ['has none for these bundles', () => [{ ...makeBuilder('MINE'), uses: ['proof'] }]],
   ])('do not take the place of a list that %s', async (_, getBuilders) => {
-    await expect(resolve({ l1Builders: getBuilders() })).rejects.toThrow(/L1_BUILDER_IDS/);
+    const l1Builders = getBuilders();
+    await expect(resolve({ l1Builders, relayerProofBundlesEnabled: true })).rejects.toThrow(/L1_BUILDER_IDS/);
+    await expect(resolve({ l1Builders })).resolves.toEqual({
+      noBundlesReason: expect.stringMatching(/L1_BUILDER_IDS/),
+    });
   });
 
   it.each<[string, Overrides]>([
     ['the bundles', { relayerProofBundlesEnabled: false }],
+    ['the bundles of a node that does not prove', { enableProverNode: false }],
+    ['the bundles of a prover that does not publish', { proverNodeDisableProofPublish: true }],
+    ['the bundles of a relayer that screens with traces', { relayerScreeningMethod: 'trace' }],
     ['the relayer', { relayerMode: 'off' }],
     ['the relayer, whatever its route', { relayerMode: 'off', relayerExecutionRoute: 'builders' }],
     ['the executions, for only proofs', { relayerMode: 'prove', relayerExecutionRoute: 'builders' }],
     ['the executions, for only collecting', { relayerMode: 'collect', relayerExecutionRoute: 'builders' }],
   ])('do not turn on %s', async (_, overrides) => {
-    await expect(load(overrides)).resolves.toBeUndefined();
+    await expect(load(overrides, sepolia.id)).resolves.toEqual([]);
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
 
@@ -139,8 +156,8 @@ describe('default builders', () => {
     ['no chain', undefined],
   ])('do not exist for %s, whatever chain L1 is', async (_, chainId) => {
     const l1ChainId = chainId as number;
-    await expect(load({ l1ChainId }, mainnet.id)).resolves.toBeUndefined();
-    await expect(resolve({ l1ChainId })).rejects.toThrow(/L1_BUILDER_IDS/);
+    await expect(load({ l1ChainId }, mainnet.id)).resolves.toEqual([]);
+    await expect(resolve({ l1ChainId, relayerProofBundlesEnabled: true })).rejects.toThrow(/L1_BUILDER_IDS/);
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
 
@@ -152,8 +169,8 @@ describe('default builders', () => {
   });
 
   it('each have a key of their own, which stays after a restart', async () => {
-    const getAddresses = (builders?: L1Builder[]) =>
-      builders!.map(({ authKey }) => privateKeyToAddress(authKey.getValue()));
+    const getAddresses = (builders: L1Builder[]) =>
+      builders.map(({ authKey }) => privateKeyToAddress(authKey.getValue()));
     const addresses = getAddresses(await load());
     expect(new Set(addresses).size).toEqual(defaultIds.length);
     expect(getAddresses(await load())).toEqual(addresses);
@@ -163,18 +180,37 @@ describe('default builders', () => {
     expect(saved.map(key => privateKeyToAddress(key.trim() as Hex)).sort()).toEqual([...addresses].sort());
   });
 
+  it('also have a key if the operator lists them without one, unless they get nothing', async () => {
+    const [listed, withKey, unused] = [makeBuilder('MINE'), makeBuilder('OTHER'), makeBuilder('UNUSED')];
+    const l1Builders: ListedL1Builder[] = [
+      { ...listed, authKey: undefined },
+      withKey,
+      { ...unused, authKey: undefined, uses: ['proof', 'proposal'] },
+    ];
+    const [created, given, ...others] = await load({ l1Builders });
+    expect(others).toEqual([]);
+    expect(given.authKey.getValue()).toEqual(withKey.authKey.getValue());
+    await expect(readdir(dataDirectory)).resolves.toEqual([`${BUILDER_KEY_FILE_PREFIX}mine`]);
+    const [again] = await load({ l1Builders });
+    expect(again.authKey.getValue()).toEqual(created.authKey.getValue());
+
+    // The proofs without exits need no relayer.
+    const ofProofs = await load({ l1Builders, relayerMode: 'off' }, undefined, true);
+    expect(ofProofs.map(({ id }) => id)).toEqual(['UNUSED']);
+    await expect(readdir(dataDirectory)).resolves.toHaveLength(2);
+  });
+
   it('do not have the key of an account of the node, and the error says where the key is', async () => {
     const key = generatePrivateKey();
     await load();
     const [file] = await readdir(dataDirectory);
     await writeFile(join(dataDirectory, file), key);
-    const defaultBuilders = await load();
+    const builders = await load();
     const resolveWrong = () =>
       resolveProofBundlesConfig(
         makeConfig(),
         { payee: EthAddress.random(), accounts: [EthAddress.fromString(privateKeyToAddress(key))] },
-        false,
-        { defaultBuilders },
+        { builders },
       );
     expect(resolveWrong).toThrow(RelayerConfigError);
     expect(resolveWrong).toThrow(BUILDER_KEY_FILE_PREFIX);

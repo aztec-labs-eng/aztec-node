@@ -118,8 +118,8 @@ export type PrivateProofRequest = {
 export type ProofOffers = {
   /** Takes proofs with exits. Unset if the node has no exits for them. */
   joint?: PrivateTransport;
-  /** Takes proofs without exits. Unset if those go the ordinary way. */
-  alone?: PrivateTransport;
+  /** Take the proofs without exits of each class. Unset for a class that goes the ordinary way. */
+  alone: { mandatory?: PrivateTransport; discretionary?: PrivateTransport };
   /** How many L1 blocks can go by without the proof of a full epoch before it goes to the public pool. At least one. */
   fullProofPublicAfterBlocks: number;
   /** Time before the slot of the target block at which a proof stops waiting for exits. */
@@ -505,11 +505,11 @@ export class PrivateProofAttempts {
     return spent.size;
   }
 
-  private hasTransportFor({ pendingProposal }: EpochProofSubmission): boolean {
-    const { offers } = this.deps;
-    return pendingProposal
-      ? !!offers?.alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
-      : offers?.alone !== undefined || this.getJointTransport() !== undefined;
+  private hasTransportFor(submission: EpochProofSubmission): boolean {
+    const alone = this.getAloneTransport(submission);
+    return submission.pendingProposal
+      ? !!alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
+      : alone !== undefined || this.getJointTransport() !== undefined;
   }
 
   /**
@@ -661,7 +661,7 @@ export class PrivateProofAttempts {
     }
 
     // Before anyone signs, so that nothing is signed that no endpoint can have.
-    const { alone } = offers;
+    const alone = this.getAloneTransport(submission);
     const joint = this.getJointTransport();
     const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
     const aloneIds = alone?.getEndpointsFor(shape) ?? [];
@@ -878,6 +878,12 @@ export class PrivateProofAttempts {
     } finally {
       this.tieAccounts();
     }
+  }
+
+  /** Returns where a proof without exits goes, or undefined if it goes the ordinary way. */
+  private getAloneTransport({ discretionary }: EpochProofSubmission): PrivateTransport | undefined {
+    const { mandatory, discretionary: optional } = this.deps.offers?.alone ?? {};
+    return discretionary ? optional : mandatory;
   }
 
   /** Returns where proofs with exits go, or undefined while nobody prepares any. */

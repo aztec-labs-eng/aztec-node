@@ -416,26 +416,45 @@ A discretionary proof never delays or replaces a mandatory one:
 
 ## Private attempts
 
-**Experimental and off by default. It was never tried with a real endpoint.** A private attempt offers the transaction
+**Experimental. It was never tried with a real endpoint.** A prover without a relayer has none by default: all its proofs
+go through its L1 RPC. A private attempt offers the transaction
 with a proof to endpoints that do not show it to everybody. Each offer is for one L1 block. If that block does not have
 the proof, the node prepares it again for the next one, for as long as the proof is of use. There are two kinds, and a
 node can have both:
 
 - **With exits.** Some L1 transactions, such as the exits of a relayer, only work after a proof. The proof and its
   exits go as a bundle to every [builder](../ethereum/src/private_bundles/README.md#builders) with the `joint` use, so that
-  the exits do not wait for the next block. `RELAYER_PROOF_BUNDLES_ENABLED` turns it on, and needs a relayer in the same node. The
+  the exits do not wait for the next block. This is on by itself if the relayer in the same node executes requests and there
+  is such a builder, unless `RELAYER_PROOF_BUNDLES_ENABLED` is `false`. It is for both kinds of proof, whatever their
+  route is, so a mandatory proof with the route `public` can also [wait up to 4 seconds](#timing) for exits. The
   [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its settings.
-- **Alone.** `PROVER_NODE_PROOF_ROUTE` says where the proofs without exits go. This needs no relayer.
+- **Alone.** A proof without exits goes where its route says. This needs no relayer.
 
-| `PROVER_NODE_PROOF_ROUTE` | Proofs without exits go to |
+There is a route for each kind of proof, since they have different needs. A mandatory proof has to land, and a
+[discretionary](#discretionary-proofs) one can lose its tips if others see it first:
+
+| Setting | Proofs | Default |
+| --- | --- | --- |
+| `PROVER_NODE_PROOF_ROUTE` | Mandatory: those of full epochs, and those that the operator asks for with `startProof` | `public` |
+| `PROVER_NODE_FAST_PROOF_ROUTE` | Discretionary: those that latency tips pay for. Only used if the relayer has the mode `prove` or `both` | `protect` |
+
+| Route | Proofs without exits go to |
 | --- | --- |
-| `ordinary`, the default | The L1 RPC of the node, without a private attempt |
-| `protect` | `PROVER_NODE_PRIVATE_RPC_URL`, which has the API of Flashbots Protect |
-| `builders` | The builders with the `proof` use |
+| `public` | The L1 RPC of the node, without a private attempt |
+| `protect` | `PROVER_NODE_PRIVATE_RPC_URL`, which has the API of Flashbots Protect. The relay of Flashbots by default on mainnet and Sepolia, in its [fast mode](../relayer/README.md#fast-mode). Other L1 chains have no default, so the node does not start there without a URL or another route |
+| `builders` | The builders in `L1_BUILDER_IDS` with the `proof` use. No default builder has it |
 
-The route does not change the contract that the proof goes to. A route other than `ordinary` needs `DATA_DIRECTORY`. The
-node does not start with a setting that would have no effect, such as a URL without its route, nor with one that does
-not exist any more.
+- **One route says nothing about the other.** With only `PROVER_NODE_PROOF_ROUTE=builders`, the discretionary proofs still go
+  to `PROVER_NODE_PRIVATE_RPC_URL` or Flashbots, and the log has a warning with the name of that server.
+- The route does not change the contract that the proof goes to. A route other than `public` needs `DATA_DIRECTORY`.
+- The requests of the `protect` route have [the same identity](../relayer/README.md#identity-and-refunds) as those of the
+  relayer, which the node creates and keeps, also without a relayer. If the node has a payee for its relayer, Flashbots gets
+  it as the recipient of the refunds.
+- **A setting that does nothing because of the mode of the relayer is not an error**, so that a change of mode is only that.
+  The log has a list of them. The node does not start with a URL if both routes are set to something other than `protect`,
+  nor with a setting that does not exist any more: `PROVER_NODE_DISCRETIONARY_FALLBACK`, and the route `ordinary`, which is
+  now `public`.
+- When the node starts, its log says where each kind of proof goes, with the server or the IDs of the builders.
 
 `ProofPublishingService` decides which proof goes, and when. `PrivateProofAttempts` says what can be done with it now,
 makes the offer that the service asks for, and follows its transaction. The exits come from an `ExitPlanner`, which only
@@ -466,7 +485,7 @@ exception.**
 
 It then goes alone, without exits, with the same account and nonce as the offers, and stays there. No other proof has
 this exception, not even one of part of an epoch that `startProof` asked for. **If no private endpoint works until the
-deadline, that proof is lost.** With the `ordinary` route, a proof that has no exits goes the ordinary way at once, also
+deadline, that proof is lost.** With the `public` route, a proof that has no exits goes the ordinary way at once, also
 after offers with exits that missed, since that is the route of proofs without exits.
 
 L1 can also charge for an offer without having the proof, if the transaction reverts or its contract does not record the
@@ -539,8 +558,9 @@ new block, with other fees and exits.
 
 `PROVER_NODE_SAME_BLOCK_PUBLISH=on` lets a discretionary proof end at a checkpoint that L1 does not have yet. It is
 experimental, and `off` by default. Then nothing here runs, and such a proof is refused. It needs early block proving, the
-`builders` route, and a builder with the `proof` and `proposal` uses. A node without a prover ignores it, since
-nodes with different roles often share their environment.
+route `builders` in `PROVER_NODE_FAST_PROOF_ROUTE`, and a builder with the `proof` and `proposal` uses. It does nothing in a
+node without a prover, or if nothing asks for discretionary proofs, since nodes with different roles often share their
+environment.
 
 **The first checkpoint of each epoch never gets this.** [Early proving](#proving-blocks-before-their-checkpoint-lands)
 waits until L1 has a checkpoint of the epoch, so the proof of the first one only starts once L1 has it.
@@ -684,9 +704,10 @@ before their checkpoint lands.
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block-level proving when a block is proposed |
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | unset | L1 address the proof transaction is sent to, instead of the [forwarder or the rollup](#recording-proofs-in-a-relay-vault) |
 | `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | that of the relay vault, if the node has one | Contract that also records each proof in a relay vault. See [Recording proofs in a relay vault](#recording-proofs-in-a-relay-vault) |
-| `PROVER_NODE_PROOF_ROUTE` | `ordinary` | Where proofs without exits go: `ordinary`, `protect` or `builders`. See [Private attempts](#private-attempts) |
-| `PROVER_NODE_PRIVATE_RPC_URL` | unset | Endpoint of the `protect` route, which needs it. Can hold credentials |
-| `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
+| `PROVER_NODE_PROOF_ROUTE` | `public` | Where mandatory proofs without exits go: `public`, `protect` or `builders`. See [Private attempts](#private-attempts) |
+| `PROVER_NODE_FAST_PROOF_ROUTE` | `protect` | The same for discretionary proofs. Only used with a relayer that asks for them |
+| `PROVER_NODE_PRIVATE_RPC_URL` | relay of Flashbots, on mainnet and Sepolia | Endpoint of the `protect` route. Required with it on other L1 chains. Can hold credentials |
+| `PROVER_NODE_PRIVATE_RPC_FAST` | true | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
 | `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | 6 | L1 blocks after which the proof of a full epoch that was only offered in private [goes to the public pool](#after-a-miss). From 1. It cannot be turned off, and no other proof goes there |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a discretionary proof [in the block of the proposal](#in-the-block-of-a-proposal) of its last checkpoint |
 | `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a proof stops waiting for exits. More than 0. A proof that is ready does not wait for it |

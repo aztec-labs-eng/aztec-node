@@ -2,13 +2,11 @@ import { type PrivateTransport, getFlashbotsRelayUrl, isFlashbotsRelay } from '@
 import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
-import { privateKeyToAddress } from 'viem/accounts';
 import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
 import { RelayerConfigError } from './errors.js';
-import { type BuildersDeps, createBuildersTransport, getBuilders } from './l1-builders.js';
+import { type BuildersDeps, createBuildersTransport } from './l1-builders.js';
 
 const DEFAULT_PRIVATE_RPC_MAX_BLOCKS = 3;
 
@@ -33,17 +31,11 @@ export type ProtectRelayRoute = {
   fast: boolean;
   /** Most consecutive L1 blocks to ask the endpoint to try to include each transaction in. */
   maxBlocks: number;
-  /** Signs the requests, if the operator has a key for it. */
-  authKey?: SecretValue<EthPrivateKey>;
-  /** Unset if the endpoint is not the relay of Flashbots, since others may not know what to do with it. */
-  refunds?: {
-    recipient: EthAddress;
-    /** Whether to delegate the gas refunds to the recipient, if the operator said so. */
-    delegatesGas?: boolean;
-  };
+  /** Gets the MEV refunds. Unset if the endpoint is not the relay of Flashbots, since others may not take it. */
+  mevRefundRecipient?: EthAddress;
 };
 
-/** Says where the executions go, for the logs. Does not have the URL, which can hold credentials. */
+/** Says where the executions go, for the logs. Has the server, but nothing of its URL that can hold credentials. */
 export function describeRelayRoute(route: RelayRoute): string {
   if (route.type === 'public') {
     return 'The relayer sends executions through the L1 RPC of the node, where everyone can see them';
@@ -54,8 +46,8 @@ export function describeRelayRoute(route: RelayRoute): string {
   }
   const blocks = route.maxBlocks === 1 ? 'the next L1 block' : `the next ${route.maxBlocks} L1 blocks at most`;
   return (
-    `The relayer sends executions only to a private endpoint, ${route.fast ? 'in' : 'without'} the fast mode, for ` +
-    blocks
+    `The relayer sends executions only to a private endpoint, ${new URL(route.url.getValue()).host}, ` +
+    `${route.fast ? 'in' : 'without'} the fast mode, for ${blocks}`
   );
 }
 
@@ -68,12 +60,7 @@ export type RelaySenderConfig = {
 
 type RelayRouteConfig = Pick<
   RelayerConfig,
-  | 'relayerExecutionRoute'
-  | 'relayerPrivateRpcUrl'
-  | 'relayerPrivateRpcFast'
-  | 'relayerPrivateRpcMaxBlocks'
-  | 'relayerPrivateRpcAuthKey'
-  | 'relayerPrivateRpcDelegateRefunds'
+  'relayerExecutionRoute' | 'relayerPrivateRpcUrl' | 'relayerPrivateRpcFast' | 'relayerPrivateRpcMaxBlocks'
 > &
   RelayerL1Config;
 
@@ -124,8 +111,6 @@ function resolveRoute(
     relayerPrivateRpcUrl: url,
     relayerPrivateRpcFast: fast,
     relayerPrivateRpcMaxBlocks: configuredMaxBlocks,
-    relayerPrivateRpcAuthKey: authKey,
-    relayerPrivateRpcDelegateRefunds: delegatesGas,
     l1ChainId,
     l1RpcUrls,
     l1DebugRpcUrls,
@@ -141,8 +126,6 @@ function resolveRoute(
       RELAYER_PRIVATE_RPC_URL: url,
       RELAYER_PRIVATE_RPC_FAST: fast,
       RELAYER_PRIVATE_RPC_MAX_BLOCKS: configuredMaxBlocks,
-      RELAYER_PRIVATE_RPC_AUTH_KEY: authKey,
-      RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS: delegatesGas,
     };
     const unused = Object.entries(settings).find(([, value]) => value !== undefined);
     if (unused) {
@@ -168,24 +151,10 @@ function resolveRoute(
   if (problem) {
     throw new RelayerConfigError(`RELAYER_PRIVATE_RPC_URL ${problem}`);
   }
-  if (authKey) {
-    const identity = privateKeyToAddress(authKey.getValue());
-    if (accounts.some(account => account.toString() === identity.toLowerCase())) {
-      throw new RelayerConfigError(
-        `RELAYER_PRIVATE_RPC_AUTH_KEY is the key of ${identity}, which is an account of the node. Use a new key for it.`,
-      );
-    }
-  }
   const maxBlocks = configuredMaxBlocks ?? DEFAULT_PRIVATE_RPC_MAX_BLOCKS;
   if (!Number.isInteger(maxBlocks) || maxBlocks < 1 || maxBlocks > MAX_PRIVATE_RPC_MAX_BLOCKS) {
     throw new RelayerConfigError(
       `RELAYER_PRIVATE_RPC_MAX_BLOCKS has to be a whole number from 1 to ${MAX_PRIVATE_RPC_MAX_BLOCKS}.`,
-    );
-  }
-  const isFlashbots = isFlashbotsRelay(endpointUrl);
-  if (delegatesGas && !isFlashbots) {
-    throw new RelayerConfigError(
-      'RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS has no effect if RELAYER_PRIVATE_RPC_URL is not the relay of Flashbots.',
     );
   }
   return {
@@ -193,8 +162,7 @@ function resolveRoute(
     url: new SecretValue(endpointUrl),
     fast: fast ?? true,
     maxBlocks,
-    authKey,
-    refunds: isFlashbots ? { recipient: payee, delegatesGas } : undefined,
+    mevRefundRecipient: isFlashbotsRelay(endpointUrl) ? payee : undefined,
   };
 }
 
@@ -203,7 +171,7 @@ function resolveBuildersRoute(
   accounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps,
 ): BuildersRelayRoute {
-  if (!getBuilders(config, buildersDeps).some(({ uses }) => uses.includes('exit'))) {
+  if (!buildersDeps.builders?.some(({ uses }) => uses.includes('exit'))) {
     throw new RelayerConfigError(
       "RELAYER_EXECUTION_ROUTE is 'builders', which needs an L1 builder in L1_BUILDER_IDS that has exit in its " +
         'L1_BUILDER_<ID>_USES. There are only default builders on Ethereum mainnet, if L1_BUILDER_IDS is not set at all.',

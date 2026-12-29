@@ -28,7 +28,7 @@ The node checks everything that the mode needs before it starts, and an error na
 |---|---|
 | All but `off` | `DATA_DIRECTORY`, L1 accounts of its own, a vault, and a payee, which only `prove` and `collect` can [take from the prover](#who-gets-paid) |
 | `execute`, `both` | On L1 chains other than mainnet and Sepolia, a route or an endpoint |
-| `prove`, `both` | A prover that [can earn the tips](#proofs-of-part-of-an-epoch) |
+| `prove`, `both` | A prover that [can earn the tips](#proofs-of-part-of-an-epoch). On L1 chains other than mainnet and Sepolia, also a [route or an endpoint for those proofs](../prover-node/README.md#private-attempts), in `PROVER_NODE_FAST_PROOF_ROUTE` or `PROVER_NODE_PRIVATE_RPC_URL` |
 
 ## Settings
 
@@ -51,8 +51,8 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.privateRpcUrl` | | Endpoint of the `protect` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains. An empty value is an error |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.privateRpcFast` | | `true` by default for the `protect` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.privateRpcMaxBlocks` | | `3` by default for the `protect` route: in how many consecutive L1 blocks the endpoint can include [each transaction](#several-blocks-for-each-transaction). From `1` to `25`, which is how long Flashbots tries and not a limit of L1. Rejected for the other routes |
-| `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.privateRpcAuthKey` | | Private key that [identifies the relayer](#identity-and-refunds) to that endpoint. The relayer creates and keeps one if it is not set. Rejected for the other routes |
-| `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.privateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the relayer created. Rejected for the other routes |
+| `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.privateRpcAuthKey` | | Private key that [identifies the node](#identity-and-refunds) to its private endpoints, for executions and for proofs. The node creates and keeps one if it is not set |
+| `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.privateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the node created. `true` is rejected if something goes to private endpoints and none is the relay of Flashbots |
 | `RELAYER_MIN_PROFIT_WEI` | `--relayer.minProfitWei` | | Least that an execution has to earn after its gas and that of its settlement, in wei. `0` by default, which only covers those costs. An empty value is an error. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
 | `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | | Comma-separated `<address>:<timing>` pairs, for the L2 apps with a timing other than `RELAYER_EXECUTION_TIMING`. See [A timing for each app](#a-timing-for-each-app) |
@@ -74,7 +74,7 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei. `0` by default, which does not count the work of the prover. An empty value is an error |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.partialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.proofBundlesEnabled` | | **Experimental.** Whether the prover of the node offers each proof to L1 builders together with requests that wait for it. `false` by default. Needs [builders](../ethereum/src/private_bundles/README.md#builders). See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.proofBundlesEnabled` | | **Experimental.** Whether the prover of the node offers each proof to L1 builders together with requests that wait for it. If it is not set, it does so whenever it can, which on Ethereum mainnet is also without a list of [builders](../ethereum/src/private_bundles/README.md#builders). All the proofs of the node then wait up to 4 seconds for those requests. `true` is an error if it cannot. See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
 | `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | `--relayer.bundleSimulationMaxGas` | | Most gas that the relayer asks the L1 RPC to simulate at once for those bundles: the gas limits of the proof and of the executions after it. 50,000,000 by default, which is what Geth takes. Set it to the limit of your L1 RPC if that is lower (`--rpc.gascap` in Geth). See [How many go with a proof](#how-many-go-with-a-proof) |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.screeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.screeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
@@ -105,6 +105,7 @@ The node does not start if its environment has one of these, also with the relay
 |---|---|
 | `RELAYER_ENABLED`, `RELAYER_PARTIAL_PROOFS_ENABLED` | `RELAYER_MODE` |
 | `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` | `RELAYER_MAX_IN_FLIGHT_WEI` |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | Nothing. A bundle that misses is offered again for the next L1 block. Only the proof of a full epoch goes to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Nothing. The waits after a failure start at 1 second, and double up to 15 minutes |
 | The routes `private`, `ordinary` and `none` | `protect`, `public`, and the mode `prove` or `collect` |
 
@@ -703,8 +704,8 @@ The relayer asks again each time that it starts, and keeps no answer. If you all
 
 **A transaction that was signed before you changed the rules can still be mined.** The relayer does not cancel it. If it was not mined, the next transaction of that account uses its nonce, and only one of the two can be. To stop it:
 
-- With the route `private` or `builders`, wait until its last block. That is the next L1 block, or the last of `RELAYER_PRIVATE_RPC_MAX_BLOCKS`. The endpoint and the builders were asked not to include it later.
-- With the route `ordinary`, the mempool can keep it. Stop the node, and send a transaction from that account to itself with the same nonce and fees at least 10% higher. Before you start the node again, put another account in its place, since the relayer [stops using an account](#l1-accounts) whose nonce was used by a transaction that it does not know. This also works for the other routes, and is the only way to be certain.
+- With the route `protect` or `builders`, wait until its last block. That is the next L1 block, or the last of `RELAYER_PRIVATE_RPC_MAX_BLOCKS`. The endpoint and the builders were asked not to include it later.
+- With the route `public`, the mempool can keep it. Stop the node, and send a transaction from that account to itself with the same nonce and fees at least 10% higher. Before you start the node again, put another account in its place, since the relayer [stops using an account](#l1-accounts) whose nonce was used by a transaction that it does not know. This also works for the other routes, and is the only way to be certain.
 
 ### When it tries again
 
@@ -746,7 +747,7 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 | `builders` | Only to the [L1 builders](#l1-builders) of the operator with the `exit` use. **Experimental** |
 | `public` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
 
-**If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. No default executes anything by itself, since that needs a [mode](#modes) that does. When the node starts, its log says the route and whether it is fast.
+**If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. No default executes anything by itself, since that needs a [mode](#modes) that does. When the node starts, its log says the route, its server and whether it is fast.
 
 The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction in one of [the next blocks](#several-blocks-for-each-transaction), and to show nothing but its hash to searchers.
 
@@ -803,19 +804,21 @@ With `1`, each transaction is only for the next block, and the relayer makes ano
 
 #### Identity and refunds
 
+The node has one identity for all its private endpoints, for the executions and for the [proofs](../prover-node/README.md#private-attempts) with the route `protect`. A prover without a relayer has one too. The builders have [other keys](../ethereum/src/private_bundles/README.md#keys).
+
 Flashbots demands that each request is signed, and knows its sender by that key. It pays the gas refunds of the sender to it, and uses it for its statistics and to cancel transactions. The key is not that of the account that signs the transaction, and needs no funds. **Do not use this key for anything else.** It is, in this order:
 
 1. `RELAYER_PRIVATE_RPC_AUTH_KEY`, if it is set. It cannot be the key of an account of the node.
 2. The one in the file `relayer-private-rpc-key` of `DATA_DIRECTORY`, which only its owner can read.
-3. A new one, which the relayer saves in that file. This only happens if there is no file.
+3. A new one, which the node saves in that file. This only happens if there is no file.
 
-When the relayer starts, its log says the address of the key and where it comes from. **Back up the file, or keep the key in the variable.** To change it, set the variable, or move the file away for the relayer to create another one. The relayer never writes in a file that exists.
+When the node starts, its log says the address of the key and where it comes from. **Back up the file, or keep the key in the variable.** To change it, set the variable, or move the file away for the node to create another one. The node never writes in a file that exists.
 
 If several nodes start at once for the first time with the same directory, all of them use the key that was saved first.
 
-If the relayer cannot read the file, or cannot save a new one, it uses a temporary key until the node restarts, so that the executions go on. The latter also happens on a file system without hard links. An error in the log and in the status has the address of that key, and says that the one in the file is not used. Meanwhile **you lose the reputation of the saved identity at the endpoint, and nobody can cancel there what it sent**, unless they sign with the saved key. Fix or restore the file and restart the node. This is only for the file: with a wrong key in `RELAYER_PRIVATE_RPC_AUTH_KEY`, the node does not start.
+If the node cannot read the file, or cannot save a new one, it uses a temporary key until it restarts, so that the executions and the proofs go on. The latter also happens on a file system without hard links. An error in the log and in the status has the address of that key, and says that the one in the file is not used. Meanwhile **you lose the reputation of the saved identity at the endpoint, and nobody can cancel there what it sent**, unless they sign with the saved key. Fix or restore the file and restart the node. This is only for the file: with a wrong key in `RELAYER_PRIVATE_RPC_AUTH_KEY`, the node does not start.
 
-These refunds go to the payee, if Flashbots pays any:
+These refunds go to the payee of the relayer, if Flashbots pays any. Without a relayer there is no payee, so they go to the key:
 
 | Refund | How it goes to the payee |
 |---|---|
@@ -827,7 +830,7 @@ These refunds go to the payee, if Flashbots pays any:
 - With `false`, the relayer never asks. The gas refunds then go to the key, or to whoever it delegated them to before. That does not change the MEV refunds.
 - If the request fails, or Flashbots confirms another recipient, the relayer warns, shows it in its status, and tries again after a minute, then after twice as long each time, up to an hour. Meanwhile it is not confirmed who gets the gas refunds: the payee if only the answer was lost, or else the key, or whoever it delegated them to before. The executions, settlements and proofs do not wait for it, and nothing goes to another endpoint.
 - **Refunds are not income.** They depend on Flashbots, so no check of what an execution earns counts them, and no metric has them. The margin in [What it earns and pays](#what-it-earns-and-pays) is lower than the real one by that much.
-- With an endpoint that is not `relay.flashbots.net` or `relay-sepolia.flashbots.net`, the relayer does none of this, and the endpoint decides what it does with refunds.
+- With endpoints other than `relay.flashbots.net` or `relay-sepolia.flashbots.net`, the relayer does none of this, and the endpoint decides what it does with refunds.
 
 ### What is worth it
 
@@ -864,14 +867,23 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 
 ### Exits in the block of the proof
 
-**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and up to 8 executions to one or more builders as a bundle, so that all of them can be in the same block. It is off by default, and needs:
+**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. The prover of the same node can offer the transaction with its proof and up to 8 executions to one or more builders as a bundle, so that all of them can be in the same block. **It does so by itself whenever it has all of this**:
 
 - **A prover node in the same node** that publishes its proofs, and a relayer with the mode `execute` or `both`.
 - **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time. **On Ethereum mainnet, without `L1_BUILDER_IDS`, they are all the [default builders](../ethereum/src/private_bundles/README.md#default-builders)**: Titan, BuilderNet, Quasar, Bombora and Eureka. Each of them then sees every proof and execution of a bundle before L1 has it, also if another one builds the block. Set `L1_BUILDER_IDS` to trust fewer.
-- A new key to sign the requests to each builder. It cannot be the one of an account of the node, and needs no ETH. The [refunds of BuilderNet](../ethereum/src/private_bundles/README.md#refunds) go to the payee, not to the key. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
-The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **All proofs wait the same for them**, up to `PROVER_NODE_MAX_EXIT_PLANNING_MS` and never past `PROVER_NODE_DISPATCH_LEAD_MS` before the block, and then go with those that are signed. The relayer executes the others after the proof. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server come from a [lookup before the proof](#lookups-before-the-proof). If one is still running, the relayer only waits for it while no other execution is ready, and never longer than the prover waits.
+Each builder has [a key of its own](../ethereum/src/private_bundles/README.md#keys) for the requests to it, which the node creates. The [refunds of BuilderNet](../ethereum/src/private_bundles/README.md#refunds) go to the payee, not to the key.
+
+| `RELAYER_PROOF_BUNDLES_ENABLED` | What it does |
+|---|---|
+| Not set | Bundles if the node can make them. If not, proofs and executions go apart, and the log says why |
+| `true` | The same, but the node does not start if it cannot make them |
+| `false` | Proofs and executions go apart |
+
+In a mode without executions it does nothing, whatever its value is.
+
+The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **All proofs wait the same for them**, up to `PROVER_NODE_MAX_EXIT_PLANNING_MS` and never past `PROVER_NODE_DISPATCH_LEAD_MS` before the block, and then go with those that are signed. The relayer executes the others after the proof. **So with bundles, a proof that the node has to send can go up to 4 seconds later**, also if it gets no execution and its route is `public`. The proof of a full epoch does not wait in the last 2 minutes of its window. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server come from a [lookup before the proof](#lookups-before-the-proof). If one is still running, the relayer only waits for it while no other execution is ready, and never longer than the prover waits.
 
 #### How many go with a proof
 
@@ -898,20 +910,20 @@ With [`PROVER_NODE_SAME_BLOCK_PUBLISH`](../prover-node/README.md#in-the-block-of
 
 #### What happens after that
 
-If there are no executions to add, or anything fails, the proof goes alone, as `PROVER_NODE_PROOF_ROUTE` says. Each bundle is for one L1 block. If that block does not have the proof, the prover makes another bundle for the next one, with the fees, the executions and the simulation of that moment, for as long as the proof is of use. A proof of part of an epoch also has to be worth it each time. Only the proof of a full epoch goes alone to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks. The [README of the prover node](../prover-node/README.md#after-a-miss) has the rules and what happens after a crash.
+If there are no executions to add, or anything fails, the proof goes alone, by the [route for its kind](../prover-node/README.md#private-attempts): `PROVER_NODE_PROOF_ROUTE`, or `PROVER_NODE_FAST_PROOF_ROUTE` if latency tips pay for it. Each bundle is for one L1 block. If that block does not have the proof, the prover makes another bundle for the next one, with the fees, the executions and the simulation of that moment, for as long as the proof is of use. A proof of part of an epoch also has to be worth it each time. Only the proof of a full epoch goes alone to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks, 6 by default, or when only 2 minutes are left before its deadline. The [README of the prover node](../prover-node/README.md#after-a-miss) has the rules and what happens after a crash.
 
 **The executions of a bundle never go to a public RPC as part of it.** Each request stays with its account and nonce until that nonce is final, whatever happens to the others. If the block has the proof without one of them, the relayer executes that request after the proof, with the same account and nonce unless [something that cannot wait](#which-work-gets-an-account) used them, through the route that the operator chose.
 
 What it can cost:
 
-- **Time**: while the builders do not include the proof, the executions that wait for it wait too. The proof of a full epoch goes to the public pool after 6 L1 blocks by default. A proof of part of an epoch goes on for as long as there are executions for it. Without them it goes as `PROVER_NODE_PROOF_ROUTE` says, and with a private route it never goes to the public pool.
+- **Time**: while the builders do not include the proof, the executions that wait for it wait too. The proof of a full epoch goes to the public pool after 6 L1 blocks by default. Any other goes on for as long as there are executions for it. Without them it goes by its route, and with a private one it never goes to the public pool.
 - **ETH**: a builder can keep a signed transaction and have it mined later. If that is an execution before its proof, it reverts and pays for its gas once. A proof that goes to the public pool after that pays higher fees, since it has to replace the transactions that were offered.
 - **An account of the relayer for each execution**, which can do nothing else until the bundle passes.
 
 | Metric | What it says |
 |---|---|
 | `aztec.prover_node.private_proof_attempt.count` | Offers of proofs to private endpoints, one for each L1 block, by `aztec.status`: `published`, `already-submitted` if L1 had the proof, `not-sent` if nobody could have it, for example because there were no executions, or why it missed: `refused`, `not-included`, `reverted` or `without-proof` |
-| `aztec.l1_builder.offer_count` | Bundles sent to each builder, by its ID in `aztec.l1.builder_id` and its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none or it was not clear. If it was an error, `aztec.reason` is `replacement-fee` if the fees were too low to replace another transaction, `nonce`, or `other`. Also counts the proofs that `PROVER_NODE_PROOF_ROUTE` sends to builders, and to `PROVER_NODE_PRIVATE_RPC_URL` as `private-rpc` |
+| `aztec.l1_builder.offer_count` | Bundles sent to each builder, by its ID in `aztec.l1.builder_id` and its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none or it was not clear. If it was an error, `aztec.reason` is `replacement-fee` if the fees were too low to replace another transaction, `nonce`, or `other`. Also counts the proofs without executions that go to builders, and to `PROVER_NODE_PRIVATE_RPC_URL` as `private-rpc` |
 | `aztec.relayer.exit_plan.count` | Times that the prover asked for executions, by `aztec.status`: `signed`, `none` or `failed` |
 | `aztec.relayer.exit_plan.simulated_count` | Executions in the last simulation of a bundle, after its proof, by `aztec.status`: `passed`, or `dropped` if it left them out, also for what they would pay or by the screening. A simulation does not count if it has no result, as when a reorg takes its L1 block, or if the proof stopped waiting before the end of it |
 | `aztec.relayer.exit_plan.free_place_count` | The part of the times in `exit_plan.count` when an execution failed in the simulation while another one had no room or no account, so its place was lost |

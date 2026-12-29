@@ -577,7 +577,7 @@ describe('private attempts of proofs', () => {
       expect(countRequests()).toEqual(1);
     });
 
-    it('offers nothing after a restart with the ordinary route, and replaces what it offered before', async () => {
+    it('offers nothing after a restart with the public route, and replaces what it offered before', async () => {
       useRoute('protect');
       endpoint.behavior = 'drops';
       await startNode();
@@ -988,7 +988,7 @@ describe('private attempts of proofs', () => {
     });
 
     it.each([
-      ['with an exit', true, 'ordinary'],
+      ['with an exit', true, 'public'],
       ['alone', false, 'builders'],
     ] as const)('sends a full one alone to the pool after the blocks that are set, %s', async (_, hasExit, type) => {
       route = { proverNodeProofRoute: type };
@@ -2316,7 +2316,7 @@ describe('private attempts of proofs', () => {
 
       it.each([
         ['through builders', 'builders'],
-        ['with an exit', 'ordinary'],
+        ['with an exit', 'public'],
       ] as const)('is not sent to the pool %s, even if no endpoint answers until its deadline', async (_, type) => {
         route = { proverNodeProofRoute: type };
         await restartNode();
@@ -2340,6 +2340,44 @@ describe('private attempts of proofs', () => {
         await expect(outcome).resolves.toEqual('expired');
         await expectEmptyPools();
         expect(builder.bundles).toHaveLength(4);
+      });
+
+      it('stays private while the mandatory ones go to the pool, which replace it there', async () => {
+        route = { proverNodeProofRoute: 'public', proverNodeFastProofRoute: 'builders' };
+        hasPlanner = false;
+        await restartNode();
+        await submitDiscretionary();
+        await waitForBundle();
+        await expectEmptyPools();
+        await mine();
+        await waitForBundles(2);
+        const { outcome } = await submit(CHECKPOINTS);
+        const [{ sender }] = node!.attempts.getPending();
+        await mine();
+        const account = node!.accounts.find(account => account.getSenderAddress().equals(sender));
+        const ordinary = await waitForOrdinary(account);
+        expect(Number(ordinary.nonce)).toEqual(0);
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+        expect(getNonces()).toEqual([0, 0]);
+      });
+
+      it('goes to the pool while the mandatory ones stay private', async () => {
+        route = { proverNodeProofRoute: 'builders', proverNodeFastProofRoute: 'public' };
+        hasPlanner = false;
+        await restartNode();
+        const { outcome } = await submitDiscretionary();
+        const isInPool = async () => {
+          const pools = await Promise.all(node!.accounts.map(account => getPool(account.getSenderAddress())));
+          return pools.flat().length > 0;
+        };
+        await retryFastUntil(isInPool, 'the discretionary proof');
+        expect(builder.bundles).toEqual([]);
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+        await submit(CHECKPOINTS);
+        await waitForBundle();
+        await expectEmptyPools();
       });
 
       it('goes the ordinary way if there is no exit for it any more, and those without exits do', async () => {

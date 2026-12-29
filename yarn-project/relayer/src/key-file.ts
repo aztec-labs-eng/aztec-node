@@ -11,7 +11,7 @@ import { describeError } from './errors.js';
 /**
  * Returns the key that signs the requests to a server, from a file that is created with a new one if it does not exist. If
  * the file cannot be used, it stays as it is, and the key is a temporary one.
- * @param server - What the logs call the server, such as `the private endpoint`.
+ * @param server - What the logs call the server, such as `private endpoints`.
  * @returns The key, and what is wrong with the file, if anything.
  */
 export async function loadIdentityKey(

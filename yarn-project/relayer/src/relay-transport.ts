@@ -147,11 +147,11 @@ export class PrivateRelayTransport implements RelayTransport {
 
 /** Creates the transport to an endpoint with the API of Flashbots Protect. */
 export function createProtectRelayTransport(
-  { url, fast, refunds }: Pick<ProtectRelayRoute, 'url' | 'fast' | 'refunds'>,
+  { url, fast, mevRefundRecipient }: Pick<ProtectRelayRoute, 'url' | 'fast' | 'mevRefundRecipient'>,
   getIdentity?: () => PrivateKeyAccount,
   timeoutMs?: number,
 ): PrivateRelayTransport {
-  const endpoint = { url, fast, getIdentity, mevRefundRecipient: refunds?.recipient };
+  const endpoint = { url, fast, getIdentity, mevRefundRecipient };
   // The endpoint tries until the last block of each transaction, so it does not matter when the next one is.
   return new PrivateRelayTransport(new ProtectTransport(endpoint, timeoutMs), () => Infinity);
 }

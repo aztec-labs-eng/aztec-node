@@ -74,9 +74,9 @@ export type RelayerConfig = {
   relayerPrivateRpcFast?: boolean;
   /** Most consecutive L1 blocks in which the private endpoint can include each transaction. 3 if it is not set. */
   relayerPrivateRpcMaxBlocks?: number;
-  /** Key that signs the requests to the private endpoint. The relayer creates and keeps one if it is not set. */
+  /** Key that signs the requests to private endpoints, also those with proofs. The node creates one if it is not set. */
   relayerPrivateRpcAuthKey?: SecretValue<EthPrivateKey>;
-  /** Whether Flashbots should pay the gas refunds of that key to the payee. Defaults to only if the relayer created it. */
+  /** Whether Flashbots should pay the gas refunds of that key to the payee. Defaults to only if the node created it. */
   relayerPrivateRpcDelegateRefunds?: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
   relayerMinProfitWei: bigint;
@@ -124,8 +124,8 @@ export type RelayerConfig = {
   relayerPartialProofsProvingTimeS: number;
   /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
   proverLatencyTipsAllowedApps?: AztecAddress[];
-  /** Whether to offer the proofs of the node to the L1 builders in bundles with an exit. */
-  relayerProofBundlesEnabled: boolean;
+  /** Whether to offer the proofs of the node to the L1 builders in bundles with exits. If the node can, unless it is set. */
+  relayerProofBundlesEnabled?: boolean;
   /** Most gas that the proof and the exits of a bundle can have together in a simulation. */
   relayerBundleSimulationMaxGas: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
@@ -268,15 +268,15 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerPrivateRpcAuthKey: {
     env: 'RELAYER_PRIVATE_RPC_AUTH_KEY',
     description:
-      'Private key that signs the requests to the private endpoint, and identifies the relayer there. Use a new key ' +
-      'without funds, which no account of the node has. If it is not set, the relayer creates one and keeps it in ' +
-      'DATA_DIRECTORY.',
+      'Private key that signs the requests to RELAYER_PRIVATE_RPC_URL and PROVER_NODE_PRIVATE_RPC_URL, and identifies the ' +
+      'node there, for executions and for proofs. Use a new key without funds, which no account of the node has. If it is ' +
+      'not set, the node creates one and keeps it in DATA_DIRECTORY.',
     parseEnv: (val: string) => new SecretValue(parsePrivateKey('RELAYER_PRIVATE_RPC_AUTH_KEY', val)),
   },
   relayerPrivateRpcDelegateRefunds: {
     env: 'RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS',
     description:
-      'Whether to ask Flashbots to pay the gas refunds of the relayer to its payee, in place of whoever got them before. ' +
+      'Whether to ask Flashbots to pay the gas refunds of that key to the payee, in place of whoever got them before. ' +
       'If it is not set, only when RELAYER_PRIVATE_RPC_AUTH_KEY is not set either.',
     parseEnv: booleanConfigHelper().parseEnv,
   },
@@ -452,17 +452,22 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
     description:
       'Experimental. Whether the prover of this node offers each proof to L1 builders in a private bundle with the ' +
-      'relay requests that wait for it, so that all land in the same L1 block. If they do not, it is offered again ' +
-      'for the next one, and only the proof of a full epoch goes through the L1 RPC in the end. A proof that no ' +
-      'request waits for goes as PROVER_NODE_PROOF_ROUTE says. Needs a prover node in the same node. They go to the ' +
-      'builders in L1_BUILDER_IDS with the joint use or, without that setting on Ethereum mainnet, to all the ' +
-      'default builders of this release, which then see each proof and request first.',
-    ...booleanConfigHelper(false),
+      'relay requests that wait for it, so that all land in the same L1 block. They go to the builders in L1_BUILDER_IDS ' +
+      'with the joint use or, without that setting on Ethereum mainnet, to all the default builders of this release, ' +
+      'which then see each proof and request first. If it is not set, there are bundles if the relayer executes requests, ' +
+      "the prover of the node publishes its proofs, there is such a builder, and RELAYER_SCREENING_METHOD is not 'trace'. " +
+      'With true, the node does not start if any of that is missing. All the proofs of the node then wait for those requests, ' +
+      'for up to PROVER_NODE_MAX_EXIT_PLANNING_MS. A bundle that does not land is offered again for the ' +
+      'next L1 block, and only the proof of a full epoch goes through the L1 RPC in the end, after ' +
+      'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. A proof that no request waits for goes as PROVER_NODE_PROOF_ROUTE or ' +
+      'PROVER_NODE_FAST_PROOF_ROUTE says.',
+    // Not marked as a boolean, so that its flag takes a value and can turn them off.
+    parseEnv: booleanConfigHelper().parseEnv,
   },
   relayerBundleSimulationMaxGas: {
     env: 'RELAYER_BUNDLE_SIMULATION_MAX_GAS',
     description:
-      'Most gas that the relayer asks the L1 RPC to simulate at once for RELAYER_PROOF_BUNDLES_ENABLED: the gas limits of ' +
+      'Most gas that the relayer asks the L1 RPC to simulate at once for a bundle with a proof: the gas limits of ' +
       'the proof and of the requests that go after it. Fewer requests go with a proof if they do not fit. The default is ' +
       'what Geth takes. Set it to the limit of your L1 RPC if that is lower (--rpc.gascap in Geth), or the simulations ' +
       'fail and the proofs go without requests.',

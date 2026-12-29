@@ -35,7 +35,7 @@ describe('getL1BuildersFromEnv', () => {
       { id: 'B_2', uses: ['exit'], droppingTxHashes: false, blobs: false },
     ]);
     expect(builders.map(({ url }) => url.getValue())).toEqual([good.L1_BUILDER_A_URL, good.L1_BUILDER_B_2_URL]);
-    expect(builders.map(({ authKey }) => authKey.getValue())).toEqual([keyA, keyB]);
+    expect(builders.map(({ authKey }) => authKey!.getValue())).toEqual([keyA, keyB]);
     expect(inspect(builders)).not.toMatch(new RegExp(`${API_KEY}|${keyA.slice(2)}|a\\.example`));
   });
 
@@ -48,6 +48,11 @@ describe('getL1BuildersFromEnv', () => {
   ])('knows if the builder at %s says that it can send the refunds to someone else', (url, refundIdentity) => {
     const [builder] = read({ ...good, L1_BUILDER_A_URL: url })!;
     expect(builder.refundIdentity).toBe(refundIdentity);
+  });
+
+  it('leaves the key out if there is none, for the node to create one', () => {
+    const builders = read({ ...good, L1_BUILDER_B_2_AUTH_KEY: '' })!;
+    expect(builders.map(({ authKey }) => authKey?.getValue())).toEqual([keyA, undefined]);
   });
 
   it('has no builders by default', () => {
@@ -70,7 +75,6 @@ describe('getL1BuildersFromEnv', () => {
       'B_2_AUTH',
     ],
     ['no URL', { L1_BUILDER_A_URL: undefined }, 'L1_BUILDER_A_URL'],
-    ['no key', { L1_BUILDER_B_2_AUTH_KEY: '' }, 'L1_BUILDER_B_2_AUTH_KEY'],
     ['no uses', { L1_BUILDER_A_USES: undefined }, 'L1_BUILDER_A_USES'],
     ['an unknown use', { L1_BUILDER_A_USES: 'proof,bundle' }, 'L1_BUILDER_A_USES'],
     ['a key that is not valid', { L1_BUILDER_A_AUTH_KEY: `${keyA}00` }, 'L1_BUILDER_A_AUTH_KEY'],

@@ -84,6 +84,7 @@ describe('single-node/relayer/realtime_exits', () => {
         proverNodeDisableFullEpochProving: true,
         proverNodeEarlyBlockProving: true,
         proverNodeProofRoute: 'builders',
+        proverNodeFastProofRoute: 'builders',
         proverNodeSameBlockPublish: 'on',
         proverPublisherPrivateKeys: [
           new SecretValue(bufferToHex(getPrivateKeyFromIndex(SECOND_PROVER_ACCOUNT_INDEX)!)),

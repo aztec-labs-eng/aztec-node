@@ -72,6 +72,7 @@ function resolveFromEnv(config: NodeConfig, ...otherRoles: KeyStore[]) {
   return resolveRelayerSettings(
     config,
     keyStores.length > 0 ? new KeystoreManager(mergeKeystores(keyStores)) : undefined,
+    { builders: config.l1Builders?.map(builder => ({ ...builder, authKey: builder.authKey! })) },
   );
 }
 
@@ -715,8 +716,38 @@ describe('relayer configuration', () => {
         { schemaVersion: 1, validators: [validator] },
       )!;
 
-    it('are off unless the operator says so', () => {
-      expect(resolve({ ...enabled, relayerProofBundlesEnabled: false }).execution!.proofBundles).toBeUndefined();
+    it('are on if the node can make them, unless the operator turns them off', () => {
+      const automatic = resolve({ ...enabled, relayerProofBundlesEnabled: undefined }).execution!;
+      expect(automatic.proofBundles).toBeDefined();
+      expect(automatic.noBundlesReason).toBeUndefined();
+      const { proofBundles, noBundlesReason } = resolve({ ...enabled, relayerProofBundlesEnabled: false }).execution!;
+      expect(proofBundles).toBeUndefined();
+      expect(noBundlesReason).toMatch(/RELAYER_PROOF_BUNDLES_ENABLED/);
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      ['a prover node', { enableProverNode: false }, /prover node/],
+      ['proofs that it publishes', { proverNodeDisableProofPublish: true }, /prover node/],
+      ['builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
+      ['a builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],
+      [
+        'a simulation that shows what screening needs',
+        { relayerScreeningUrl: new SecretValue('https://screening.example'), relayerScreeningMethod: 'trace' },
+        /RELAYER_SCREENING_METHOD/,
+      ],
+    ])('are off without %s, and an error if the operator turns them on', (_, overrides, reason) => {
+      const { execution } = resolve({ ...enabled, relayerProofBundlesEnabled: undefined, ...overrides });
+      expect(execution!.proofBundles).toBeUndefined();
+      expect(execution!.noBundlesReason).toMatch(reason);
+      const resolveWrong = () => resolve({ ...enabled, ...overrides });
+      expect(resolveWrong).toThrow(RelayerConfigError);
+      expect(resolveWrong).toThrow(reason);
+    });
+
+    it('do nothing in a mode without executions, also if the operator turns them on', () => {
+      const settings = resolve({ ...enabled, relayerMode: 'collect', enableProverNode: false });
+      expect(settings.execution).toBeUndefined();
+      expect(settings.inactive).toContain('RELAYER_PROOF_BUNDLES_ENABLED');
     });
 
     it('go to the builders that can have them', () => {
@@ -768,13 +799,9 @@ describe('relayer configuration', () => {
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
-      ['a node that does not prove', { enableProverNode: false }, /prover node/],
-      ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
       ['a limit without gas', { relayerBundleSimulationMaxGas: 0 }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
       ['a limit that is not a number', { relayerBundleSimulationMaxGas: NaN }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
-      ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
       ['an empty list of builders', { l1Builders: [] }, /L1_BUILDER_IDS/],
-      ['no builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],
       ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
       ['the L1 RPC', { l1Builders: [makeBuilder({ url: 'http://l1-node:8545/secret-path' })] }, /L1_BUILDER_A_URL/],
       [
@@ -788,11 +815,6 @@ describe('relayer configuration', () => {
       ['the key of the relayer', { l1Builders: [makeBuilder({ authKey: publisher })] }, /L1_BUILDER_A_AUTH_KEY/],
       ['the key of the prover', { l1Builders: [makeBuilder({ authKey: proverKey })] }, /L1_BUILDER_A_AUTH_KEY/],
       ['the key of a validator', { l1Builders: [makeBuilder({ authKey: validator.attester })] }, /_AUTH_KEY/],
-      [
-        'screening with traces',
-        { relayerScreeningUrl: new SecretValue('https://screening.example'), relayerScreeningMethod: 'trace' },
-        /RELAYER_SCREENING_METHOD/,
-      ],
     ])('reject %s, without saying any secret', (_, overrides, message) => {
       const resolveWrong = () => resolve({ ...enabled, ...overrides });
       expect(resolveWrong).toThrow(RelayerConfigError);
@@ -819,7 +841,6 @@ describe('relayer configuration', () => {
             'relayerPrivateRpcFast',
             'relayerPrivateRpcMaxBlocks',
             'relayerPrivateRpcAuthKey',
-            'relayerPrivateRpcDelegateRefunds',
           ),
         );
       } finally {
@@ -875,12 +896,16 @@ describe('relayer configuration', () => {
       },
     );
 
-    it('takes a key that is only for the private endpoint', () => {
+    it('takes a key that is only for private endpoints', () => {
       const authKey = randomKey();
-      const { relayerPrivateRpcAuthKey } = getConfigFromEnv({ RELAYER_PRIVATE_RPC_AUTH_KEY: ` ${authKey.slice(2)}` });
-      const route = getPrivateRoute({ ...privateRoute(privateUrl), relayerPrivateRpcAuthKey });
-      expect(route.authKey!.getValue()).toEqual(authKey);
-      expect(`${inspect(route)} ${JSON.stringify(route)}`).not.toContain(authKey.slice(2));
+      const config = getConfigFromEnv({ RELAYER_PRIVATE_RPC_AUTH_KEY: ` ${authKey.slice(2)}` });
+      expect(config.relayerPrivateRpcAuthKey!.getValue()).toEqual(authKey);
+      expect(`${inspect(config)} ${JSON.stringify(config)}`).not.toContain(authKey.slice(2));
+    });
+
+    it('asks Flashbots for the MEV refunds for the payee, and nobody else', () => {
+      expect(getPrivateRoute({}).mevRefundRecipient).toEqual(payee);
+      expect(getPrivateRoute(privateRoute(privateUrl)).mevRefundRecipient).toBeUndefined();
     });
 
     it('does not say a wrong key for the private endpoint', () => {
@@ -968,26 +993,6 @@ describe('relayer configuration', () => {
       ],
       ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
       ['the fast mode of an endpoint that is not used', { relayerPrivateRpcFast: true }, /RPC_FAST has no effect/],
-      [
-        'a key for an endpoint that is not used',
-        { relayerPrivateRpcAuthKey: new SecretValue(randomKey()) },
-        /AUTH_KEY has no effect/,
-      ],
-      [
-        'refunds of an endpoint that is not used',
-        { relayerPrivateRpcDelegateRefunds: false },
-        /DELEGATE_REFUNDS has no effect/,
-      ],
-      [
-        'refunds of an endpoint that is not of Flashbots',
-        { ...privateRoute(privateUrl), relayerPrivateRpcDelegateRefunds: true },
-        /DELEGATE_REFUNDS has no effect/,
-      ],
-      [
-        'the key of an account to sign the requests',
-        { ...privateRoute(privateUrl), relayerPrivateRpcAuthKey: new SecretValue(key) },
-        /RELAYER_PRIVATE_RPC_AUTH_KEY/,
-      ],
       ['turning off the fast mode of no endpoint', { relayerPrivateRpcFast: false }, /RPC_FAST has no effect/],
       ['blocks for no endpoint', { relayerPrivateRpcMaxBlocks: 3 }, /MAX_BLOCKS has no effect/],
       ...[0, -1, 1.5, 26, NaN].map((relayerPrivateRpcMaxBlocks): [string, Partial<NodeConfig>, RegExp] => [
@@ -1263,7 +1268,6 @@ describe('relayer configuration', () => {
       relayerPublisherPrivateKeys: [new SecretValue(publisher)],
       relayerExecutionRoute: 'protect',
       relayerPrivateRpcUrl: new SecretValue('https://private.example/secret-path'),
-      relayerPrivateRpcAuthKey: new SecretValue(randomKey()),
       relayerMinProfitWei: 7n,
       relayerExecutionTiming: 'mempool',
       relayerExecutionTimingByApp: [{ app: AztecAddress.fromNumberUnsafe(5), timing: 'l2-block' }],
@@ -1351,7 +1355,6 @@ describe('relayer configuration', () => {
       ]);
       const ofExecutions = [
         'RELAYER_PRIVATE_RPC_URL',
-        'RELAYER_PRIVATE_RPC_AUTH_KEY',
         'RELAYER_MIN_PROFIT_WEI',
         'RELAYER_EXECUTION_TIMING',
         'RELAYER_EXECUTION_TIMING_BY_APP',
@@ -1401,6 +1404,7 @@ describe('relayer configuration', () => {
         ['RELAYER_PARTIAL_PROOFS_ENABLED', /Set RELAYER_MODE/],
         ['RELAYER_MAX_EXPOSURE_WEI', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
         ['RELAYER_EXPOSURE_REFILL_ID', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
+        ['RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE', /PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS/],
         ['RELAYER_RETRY_INITIAL_DELAY_MS', /remove it/],
         ['RELAYER_RETRY_MAX_DELAY_MS', /remove it/],
       ])('does not start any node with %s, and says what to do', (name, message) => {

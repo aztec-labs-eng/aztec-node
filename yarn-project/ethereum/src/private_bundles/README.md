@@ -1,6 +1,10 @@
 # Private bundles
 
-**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED`, with a relayer that executes requests, turns on the bundles with exits: the [prover node](../../../prover-node/README.md#private-attempts) sends them, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits. `PROVER_NODE_PROOF_ROUTE` turns on the ones with only a proof, which need no relayer. `RELAYER_EXECUTION_ROUTE=builders`, with such a relayer too, turns on the ones with only an exit, which need no prover.
+**Experimental, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. There are three kinds of bundles:
+
+- **With a proof and exits**, in a node with a prover and a relayer that executes requests, if it has a builder for them. The [prover node](../../../prover-node/README.md#private-attempts) sends them, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits. `RELAYER_PROOF_BUNDLES_ENABLED=false` turns them off.
+- **With only a proof**, if `PROVER_NODE_PROOF_ROUTE` or `PROVER_NODE_FAST_PROOF_ROUTE` is `builders`. The first one needs no relayer.
+- **With only an exit**, if `RELAYER_EXECUTION_ROUTE` is `builders` in a relayer that executes requests. They need no prover.
 
 A bundle has the L1 transaction with the proof of an epoch and the exits that need it, if there are any, in that order. It asks one or more builders to put all of them in the same block, so that the exits do not wait for the next one. This module writes a bundle down, offers it once, and follows its transactions until L1 decides. It does not choose, price or sign transactions, take nonces, or decide what to do after a miss.
 
@@ -11,7 +15,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 | `PrivateTransport` | Takes a recorded offer to private endpoints, for one block. The endpoint with the API of Flashbots Protect can also include an exit alone in the blocks before its target |
 | `BuildersTransport` | Offers the same bundle to several builders at the same time, with `eth_sendBundle` as [BuilderNet documents it](https://buildernet.org/docs/api) |
 | `ProtectTransport` | Sends one proof or one exit with `eth_sendPrivateTransaction` as [Flashbots Protect documents it](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint) |
-| `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [its own key](../../../relayer/README.md#identity-and-refunds) |
+| `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [the key of the node](../../../relayer/README.md#identity-and-refunds) |
 | `getL1BuildersFromEnv`, `createPrivateBundleTransport` | Read the settings of the builders, check them, and return their transport |
 
 A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. Only a prover with `PROVER_NODE_SAME_BLOCK_PUBLISH` makes such bundles, with or without exits. Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
@@ -83,7 +87,7 @@ The operator lists the builders that the node can use, and what each can get. Th
 |---|---|
 | `L1_BUILDER_IDS` | Without it, only the [default builders](#default-builders) can get something. Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
-| `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
+| `L1_BUILDER_<ID>_AUTH_KEY` | A private key that no account of the node has. It only signs the requests to the builder, and needs no ETH. If it is not set, the node creates one and [keeps it](#keys) |
 | `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` is for the [route of the executions](../../../relayer/README.md#routes). `proposal` only has an effect with `PROVER_NODE_SAME_BLOCK_PUBLISH` |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
@@ -101,7 +105,7 @@ These need other settings of the node, so they are only checked if something use
 
 ### Default builders
 
-On Ethereum mainnet, if `L1_BUILDER_IDS` is not set, the proofs with exits of `RELAYER_PROOF_BUNDLES_ENABLED` and the executions of `RELAYER_EXECUTION_ROUTE=builders` go to all the builders that `default_builders.ts` has:
+On Ethereum mainnet, if `L1_BUILDER_IDS` is not set, the proofs with exits and the executions of `RELAYER_EXECUTION_ROUTE=builders` go to all the builders that `default_builders.ts` has:
 
 | ID | Endpoint | Documentation | Signed requests |
 |---|---|---|---|
@@ -113,35 +117,38 @@ On Ethereum mainnet, if `L1_BUILDER_IDS` is not set, the proofs with exits of `R
 
 The documentation of each one said in December 2026 that a transaction in `droppingTxHashes` can be left out but not revert, and asked for no account or permission to use the endpoint. **Nobody has checked with this node that they do it.** A builder without both in its documentation cannot be in the list.
 
-- **They only get proofs with exits, and exits alone**, each only if its setting is on. The defaults never get a proof alone or a proposal, and turn nothing on. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
-- **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders, so the node does not start if one of those settings is on.
-- **No other chain has defaults.** The node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
-- **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`, with the ID in lowercase. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
+- **They only get proofs with exits, and exits alone.** The first need nothing but a node that proves and executes requests, so **all of them get those by default on mainnet**. Nobody has confirmed that they want a proof alone, so they never get one, nor a proposal. The route `builders` for proofs needs a list.
+- **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders: there are no bundles, and the node does not start if a setting asks for them.
+- **No other chain has defaults.** If they get something, the node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
 - **Separate keys do not hide the node.** All the builders see the same signed transactions, with the same accounts. The keys only avoid one more name that is the same for all.
-- **The refunds of BuilderNet go to the [payee of the relayer](#refunds), not to the address of the key.** Keep the keys anyway, since the builders know the node by them.
 
-Set the key by hand if `DATA_DIRECTORY` does not last, since each start would then create other keys. Use a key that no account of the node has. There are two ways:
-
-- Write it in the file, with `0x` and 64 hexadecimal digits, before the node starts. The node never replaces the file.
-- List the builders. The list replaces all the defaults, so it needs every builder that you want, each with all its settings. **Nothing is filled in from the defaults**, so a known ID without its URL is an error too:
+To use only some, list each one with all its settings. **Nothing is filled in from the defaults**, so a known ID without its URL is an error too:
 
 ```bash
 L1_BUILDER_IDS=BUILDERNET
 L1_BUILDER_BUILDERNET_URL=https://rpc.buildernet.org
-L1_BUILDER_BUILDERNET_AUTH_KEY=0x...
 L1_BUILDER_BUILDERNET_USES=joint
 L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES=true
 ```
 
 **All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, if there is one, and each exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
 
+### Keys
+
+Each builder knows the node by the key that signs the requests to it. **Each one has a key of its own**, whether it is a default or in the list. If it has no `L1_BUILDER_<ID>_AUTH_KEY`, the node creates the key the first time that the builder can get something, in `relayer-builder-key-<id>` of `DATA_DIRECTORY`, with the ID in lowercase. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
+
+**The refunds of BuilderNet go to the [payee of the relayer](#refunds), not to the address of the key.** Keep the keys anyway, since the builders know the node by them. In a prover without a relayer, `relayer-builder-key-buildernet` does receive those refunds, so back it up.
+
+Set the key by hand if `DATA_DIRECTORY` does not last, since each start would then create other keys. Use a key that no account of the node has. There are two ways:
+
+- Write it in the file, with `0x` and 64 hexadecimal digits, before the node starts. The node never replaces the file.
+- Set `L1_BUILDER_<ID>_AUTH_KEY` for a builder in the list.
+
 ### What builders promise
 
 BuilderNet documents that a transaction in `droppingTxHashes` can be removed but not revert. **It does not say what happens if the transaction would revert**: the builder could leave out only that one, or the whole bundle. In the code of [rbuilder](https://github.com/flashbots/rbuilder), as of December 2026, it leaves out only that one. That is not a promise and can change. Both are safe: no exit reverts on L1, and a proof that misses its block can be sent the ordinary way.
 
 An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer. The `RELAYER_PRIVATE_RPC_URL` of the relayer takes single transactions, and may not take bundles.
-
-Each builder sees the address of the key that signs the requests, so use the same key for as long as you can.
 
 ### Refunds
 
