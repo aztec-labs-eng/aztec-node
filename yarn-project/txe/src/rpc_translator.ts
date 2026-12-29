@@ -1358,11 +1358,12 @@ export class RPCTranslator {
   }
 
   // eslint-disable-next-line camelcase
-  aztec_prv_authorizeClassicalOffchainDelivery(...inputs: ForeignCallArgs) {
+  aztec_prv_authorizeClassicalDelivery(...inputs: ForeignCallArgs) {
     return callTxeHandler({
-      oracle: 'aztec_prv_authorizeClassicalOffchainDelivery',
+      oracle: 'aztec_prv_authorizeClassicalDelivery',
       inputs,
-      handler: ([recipient]) => this.handlerAsPrivate().authorizeClassicalOffchainDelivery(recipient),
+      handler: ([recipient, deliveryMode]) =>
+        this.handlerAsPrivate().authorizeClassicalDelivery(recipient, deliveryMode),
     });
   }
 

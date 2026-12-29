@@ -1,6 +1,6 @@
 use crate::context::PrivateContext;
 use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}, utils::reader::Reader};
-use super::{handshake::{AppSiloedHandshakeSecrets, HandshakeDetails}, onchain_delivery_secrets::OnchainDeliverySecrets};
+use super::{handshake::{HandshakeDetails, OutgoingHandshake}, onchain_delivery_secrets::OnchainDeliverySecrets};
 
 global NEW_NON_INTERACTIVE_HANDSHAKE: u8 = 1;
 global ADDRESS_DERIVED: u8 = 2;
@@ -65,14 +65,14 @@ impl ResolvedMessagingSecretStrategy {
     /// Resolves this strategy into the [`OnchainDeliverySecrets`] that the message's tag and encryption derive
     /// from.
     ///
-    /// `existing_handshake` holds the secrets of a handshake `sender` has already established with `recipient`, if any.
+    /// `existing_handshake` is a handshake `sender` has already established with `recipient`, if any.
     /// `recipient` must be a valid address (see [`OnchainDeliverySecrets::resolve`] for invalid ones).
     pub(crate) fn into_onchain_delivery_secrets(
         self,
         context: &mut PrivateContext,
         sender: AztecAddress,
         recipient: AztecAddress,
-        existing_handshake: Option<AppSiloedHandshakeSecrets>,
+        existing_handshake: Option<OutgoingHandshake>,
     ) -> OnchainDeliverySecrets {
         let new_handshake_details = self.new_handshake_details();
         if self.kind == EXISTING_HANDSHAKE {

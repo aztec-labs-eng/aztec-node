@@ -250,6 +250,9 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
 /// what it requires.
 ///
+/// Whoever chooses the derivation, the wallet can refuse to deliver a message whose secret someone able to break the
+/// sender's or the recipient's address key, for example with a quantum computer, can compute. The delivery then fails.
+///
 /// If the recipient's address is invalid, the message is delivered with a random secret instead, whatever the
 /// derivation: the delivery does not fail, but nobody can find the message.
 pub struct OnchainUnconstrainedDelivery {
