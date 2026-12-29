@@ -480,7 +480,7 @@ export class EpochSession implements Traceable {
         ...candidate,
         id,
         attestations: proposal.attestations,
-        discretionary: pick(discretionary, 'approveCost'),
+        discretionary: pick(discretionary, 'approveCost', 'onNotSent'),
         pendingProposal: {
           proposal,
           isPending: async () => (await watcher.refresh())?.hash === proposal.hash,

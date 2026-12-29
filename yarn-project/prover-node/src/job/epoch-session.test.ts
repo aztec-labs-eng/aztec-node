@@ -693,6 +693,24 @@ describe('EpochSession', () => {
       await session.cancel('test');
     });
 
+    it('says that an offer was not sent, and still sends the proof as usual', async () => {
+      const notSent: string[] = [];
+      const discretionary = {
+        approveCost: () => Promise.resolve({ minimumNew: 1 }),
+        onNotSent: () => notSent.push('not sent'),
+      };
+      const { session, done } = await start({ discretionary });
+      await retryFastUntil(() => watched.length > 0, 'the watcher');
+      watched[0].find(first);
+      offers[0].candidate.discretionary?.onNotSent?.();
+      expect(notSent).toHaveLength(1);
+      expect(session.isTerminal()).toBe(false);
+      confirm();
+      await retryFastUntil(() => offers.length === 2, 'the usual proof');
+      offers[1].resolve('published');
+      await expect(done).resolves.toBe('completed');
+    });
+
     it('withdraws the offer if nobody wants the proof any more', async () => {
       const { session, done } = await start();
       watched[0].find(first);

@@ -304,9 +304,9 @@ export class PrivateProofAttempts {
 
   /**
    * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
-   * them, and so has to wait. It can replace the shorter discretionary ones that are held, once their target blocks have
-   * passed, and also one of the same length that needed a pending proposal. All have to share the account and the nonce
-   * that it uses, so that L1 mines one of them at most.
+   * them, and so has to wait. Once their target blocks have passed, it can replace the shorter discretionary ones that are
+   * held, and one of any length that needed a pending proposal, which L1 may never get. All have to share the account and
+   * the nonce that it uses, so that L1 mines one of them at most.
    */
   public findReplaceable({
     epochNumber,
@@ -316,14 +316,14 @@ export class PrivateProofAttempts {
     const canReplace = pending.every(
       attempt =>
         this.isReplaceable(attempt) &&
-        (attempt.toCheckpoint < toCheckpoint || (attempt.hasProposal && attempt.toCheckpoint === toCheckpoint)) &&
+        (attempt.hasProposal || attempt.toCheckpoint < toCheckpoint) &&
         attempt.nonce === pending[0].nonce &&
         attempt.sender.equals(pending[0].sender),
     );
     return canReplace ? pending : undefined;
   }
 
-  /** Returns the accounts that can still send a discretionary proof, if it is longer than the ones that they are tied to. */
+  /** Returns the accounts that can still send a discretionary proof, if it can replace the ones that they are tied to. */
   public getReplaceableAccounts(): EthAddress[] {
     return this.getPending()
       .filter(attempt => this.isReplaceable(attempt))

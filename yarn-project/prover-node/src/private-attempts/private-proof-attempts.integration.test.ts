@@ -2428,6 +2428,31 @@ describe('private attempts of proofs', () => {
         },
       );
 
+      it('gives way to a shorter proof if L1 never gets the proposal, also after a restart', async () => {
+        await submitWithProposal();
+        const [, missed] = (await waitForBundle()).txs;
+        const shorter = await submitDiscretionary(CHECKPOINTS, 'shorter');
+        await sleep(1500);
+        // The builder can still put the first bundle in its block.
+        expect(builder.bundles).toHaveLength(1);
+        await mine();
+        await retryFastUntil(() => builder.bundles.length > 1, 'the shorter proof', 30);
+        const [transaction] = builder.bundles[1].txs;
+        expect(parseTransaction(transaction).nonce).toEqual(parseTransaction(missed).nonce);
+        await expect(recoverSignedTransactionAddress(transaction)).resolves.toEqual(
+          await recoverSignedTransactionAddress(missed),
+        );
+        await mine();
+        await restart();
+        await expect(shorter.outcome).resolves.toBeDefined();
+        // Each of them had its attempt.
+        await submitWithProposal();
+        await submitDiscretionary(CHECKPOINTS, 'shorter');
+        await mine();
+        await expectNothingSent();
+        expect(builder.bundles).toHaveLength(2);
+      });
+
       it('is not signed if the proposal is not pending any more', async () => {
         isPending = false;
         await submitWithProposal();

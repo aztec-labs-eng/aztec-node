@@ -461,7 +461,8 @@ A discretionary proof that is held keeps its account and nonce, since it can sti
 epoch can have an attempt of its own in the meantime, which takes the place of the first one:
 
 - It goes from the same account and with exactly the same nonce, so L1 mines one of them at most. It has to be longer
-  than all the held ones of its epoch, and their target blocks have to have passed.
+  than all the held ones of its epoch, except those that needed [a proposal](#in-the-block-of-a-proposal), and their target
+  blocks have to have passed.
 - The node checks this again on the last L1 block before it signs. If the first one was mined by then, it signs nothing.
   It tries again 12 seconds later, with the next nonce, once its cost is approved again.
 - As long as the first one can still be mined, it does not go to the public pool, also if it gets no attempt or if the
@@ -530,8 +531,9 @@ experimental, and `off` by default. Then nothing here runs, and such a proof is 
 
 This attempt does not count as the only one of the proof, but there is one for each proof too, also after a restart. Once L1
 has the checkpoint, the proof goes on as any other, and replaces the earlier transaction with the same account and nonce.
-Until then it never goes to the public pool, whatever the fallback is, since it would revert. A mandatory proof never waits
-for a proposal.
+Until then it never goes to the public pool, whatever the fallback is, since it would revert. If L1 never gets the
+checkpoint, any other discretionary proof of the epoch can replace it in the same way once its target block has passed, also
+a shorter one. A mandatory proof never waits for a proposal.
 
 ### States of an attempt
 

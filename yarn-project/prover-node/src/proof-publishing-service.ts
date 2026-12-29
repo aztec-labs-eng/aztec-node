@@ -778,7 +778,7 @@ export class ProofPublishingService {
   /**
    * Returns whether a discretionary candidate can use an account. While a transaction of another attempt of its epoch can
    * still be mined, it can only replace that one, which has to be discretionary. If that one is held, the candidate also
-   * has to be longer.
+   * has to be longer, unless that one needed a pending proposal.
    */
   private canUseSpare(candidate: PublishCandidate): boolean {
     const pending = this.getPendingAttempts(candidate.epoch);
