@@ -185,6 +185,9 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "proofs that are not sent" "PROVER_NODE_DISABLE_PROOF_PUBLISH" "$b" "$b_env.PROVER_NODE_DISABLE_PROOF_PUBLISH = \"true\""
   reject "other target of the proofs" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS" "$b" "$b_env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS = \"$(address 98)\""
   reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
+  for value in '"protect"' '""'; do
+    reject "route of the proofs is $value" "PROVER_NODE_PROOF_ROUTE must be ordinary" "$b" "$b_env.PROVER_NODE_PROOF_ROUTE = $value"
+  done
   for value in '"1"' '""'; do
     reject "agents inside of the prover node are $value" "PROVER_AGENT_COUNT must be 0" "$b" "$b_env.PROVER_AGENT_COUNT = $value"
   done
@@ -270,6 +273,7 @@ expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_P
 expect_failure "mainnet: another builder" mainnet bundled "L1_BUILDER_IDS must be BUILDERNET" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET,OTHER\""
 expect_failure "mainnet: builder with another use" mainnet bundled "L1_BUILDER_BUILDERNET_USES must be joint" "$b" "$b_env.L1_BUILDER_BUILDERNET_USES = \"joint,proof\""
 expect_failure "mainnet: builder that does not drop exits" mainnet bundled "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true" "$b" "$b_env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES = \"false\""
+expect_failure "mainnet: proofs that are held after a miss" mainnet bundled "PROVER_NODE_DISCRETIONARY_FALLBACK must be ordinary" "$b" "$b_env.PROVER_NODE_DISCRETIONARY_FALLBACK = \"hold\""
 expect_failure "mainnet: builder in another profile" mainnet combined "operator-b-node: L1_BUILDER_IDS is set, and only" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: builder in A" mainnet bundled "operator-a: L1_BUILDER_IDS is set, and only" "$a" "$a_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: endpoint of a builder in the values" mainnet bundled "operator-a: L1_BUILDER_OTHER_URL has its value in the release" "$a" "$a_env.L1_BUILDER_OTHER_URL = \"https://builder.invalid\""

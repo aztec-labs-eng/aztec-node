@@ -41,6 +41,8 @@ node:
       PUBLISHERS_PER_PROVER: "2"
       PROVER_NODE_DISABLE_FULL_EPOCH_PROVING: "true"
       PROVER_NODE_DISABLE_PROOF_PUBLISH: "false"
+      # Proofs go through the L1 RPC. Only the bundles offer one to somebody else first.
+      PROVER_NODE_PROOF_ROUTE: ordinary
       L1_PRIORITY_FEE_BUMP_PERCENTAGE: "30"
       L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE: "80"
     relayer:

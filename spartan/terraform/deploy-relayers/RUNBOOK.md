@@ -39,6 +39,7 @@ Nothing here is live, other than creating the secrets.
    in_image 'node aztec/dest/bin/index.js relay-test --help | grep "aztec relay-test"' 'aztec relay-test'
    in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
    in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
+   in_image 'grep -q PROVER_NODE_DISCRETIONARY_FALLBACK prover-node/dest/config.js' 'proof after a bundle that misses, for bundled'
    in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
    in_image 'grep -q collectPending stdlib/dest/interfaces/relayer.js' 'relayer_collectPending'
    ```
@@ -84,7 +85,7 @@ Nothing here is live, other than creating the secrets.
    | L2 transactions, in Fee Juice of the requester and of the payer of the ledger | The same |
    | Return of the funds | An AZTEC transfer from each payee and from the prover ID, and an ETH transfer from each account. **Keep this ETH in the publishers until the end** |
    | Each execution, settlement and collection | "What it costs" in `yarn-project/relayer/README.md` |
-   | Each proof on L1 | Gas of recent proofs of that rollup, plus 380,000 for the forwarder |
+   | Each proof on L1 | Gas of recent proofs of that rollup, plus 410,000 for the forwarder, which includes its check that the proof adds enough checkpoints. If another prover was first, the transaction fails before it verifies the proof, and only pays for that check |
    | Tips and deposits | Number of requests times the tip. Most of it comes back to our own payees |
    | Agents | Number of agents times hours times the price of a machine with 16 cores and 64 GB |
    | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost, and less than what a publisher holds. It limits what is committed at once, **not what can be lost over time** |
@@ -217,7 +218,7 @@ All of these, or the publishers get no funds:
 
 - [ ] `relayer_getStatus` of both says `running`, with the vault and the ledger of the manifest, and the declared publishers and payee.
 - [ ] `aztec relay-contracts verify --l1-rpc-urls <urls> --node-url http://localhost:8080 --registry-address <address> --manifest relay.json` passes, with `kubectl -n $NS port-forward svc/operator-a 8080`.
-- [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost.
+- [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost. That also happens with a forwarder of an earlier build. Then run `deploy-forwarder` again with this image, which is **LIVE** and gives another address, and update `relay-manifest.json`.
 - [ ] `relayer_getPendingCollection` answers in both, with nothing pending. `relayer_collectPending` answers too, and has nothing to collect. The publishers have no ETH yet, so it cannot spend anything.
 - [ ] The init container `check-payee` of both nodes says `The payee is of the mnemonic of this operator`.
 - [ ] Both nodes are at the tip of the chain. A node that was not synced when a request was sent may never see its payload.
@@ -312,6 +313,10 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others.
 3. Change the profile only when nothing is in flight, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
 4. In `bundled`, B offers each proof with its exit once, to a single builder, `BUILDERNET`, which gets nothing else. For each request, write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
+
+   After a miss, B sends the proof through its L1 RPC, if it still pays, with the same account and nonce. Then it executes the exit.
+
+   **If nobody needs the proof any more after a miss, such as because another prover won, B stops sending proofs.** It does not replace that one, and its account sends no other until something uses the nonce. B needs its two accounts for each proof, and a restart changes nothing. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof. To go on, send a transaction with no value from that prover publisher to itself, with that nonce, which is **LIVE (network, budget)**. Send no requests meanwhile.
 
 ### Stop at once if
 

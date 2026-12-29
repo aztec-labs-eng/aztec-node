@@ -144,13 +144,15 @@ def check_prover:
   need($env.PROVER_NODE_DISABLE_PROOF_PUBLISH.value == "false"; "PROVER_NODE_DISABLE_PROOF_PUBLISH must be false"),
   (["PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS", "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS"][] | select($env[.]) |
     "\(.) is set, and the proofs must go through the forwarder of the vault"),
+  need($env.PROVER_NODE_PROOF_ROUTE.value == "ordinary"; "PROVER_NODE_PROOF_ROUTE must be ordinary, since no profile offers proofs alone to private endpoints"),
   need($env.MNEMONIC.secret == "operator-b-keys"; "the keys of the prover do not come from operator-b-keys"),
   need(($env.RELAYER_PROOF_BUNDLES_ENABLED.value // "false") == ($profile.bundles | tostring); "RELAYER_PROOF_BUNDLES_ENABLED is not \($profile.bundles), as the profile says"),
   (if $profile.bundles then
     (["L1_BUILDER_BUILDERNET_URL", "L1_BUILDER_BUILDERNET_AUTH_KEY"][] | need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")),
     need($env.L1_BUILDER_IDS.value == "BUILDERNET"; "L1_BUILDER_IDS must be BUILDERNET, the only builder of the profile"),
     need($env.L1_BUILDER_BUILDERNET_USES.value == "joint"; "L1_BUILDER_BUILDERNET_USES must be joint, for proofs with exits and nothing else"),
-    need($env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES.value == "true"; "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true, so that an exit that fails does not take the proof with it")
+    need($env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES.value == "true"; "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true, so that an exit that fails does not take the proof with it"),
+    need($env.PROVER_NODE_DISCRETIONARY_FALLBACK.value == "ordinary"; "PROVER_NODE_DISCRETIONARY_FALLBACK must be ordinary, so that a bundle that misses does not lose the proof and its account")
   else empty end),
   need($env.PROVER_AGENT_COUNT.value == "0"; "PROVER_AGENT_COUNT must be 0, since nothing stops an agent inside of the prover node"),
   need($agent.spec.replicas == $proverInline[0].agent.replicaCount; "the number of agents is not the one that was asked for"),
