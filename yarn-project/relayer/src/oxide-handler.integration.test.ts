@@ -229,7 +229,11 @@ describe('withdrawals from Oxide', () => {
     const state = await getState();
     const resolvedArgs = Buffer.alloc(OXIDE_RESOLVED_ARGS_LENGTH);
     const { data, payload } = unwrapRelayResult(await assembler.assemble(own, state, resolvedArgs));
-    const [{ fixedArgs }] = decodeFunctionData({ abi: RELAY_EXECUTOR_ABI, data }).args as [{ fixedArgs: Hex }];
+    const { functionName, args } = decodeFunctionData({ abi: RELAY_EXECUTOR_ABI, data });
+    if (functionName !== 'execute') {
+      throw new Error(`Unexpected call to ${functionName}`);
+    }
+    const [{ fixedArgs }] = args;
     expect(decodeOxideWithdrawal(payload).portal).toEqual(oxide.domain.l1Portal);
     expect(decodeOxideWithdrawal({ ...payload, fixedArgs: hexToBuffer(fixedArgs) }).portal).toEqual(
       oxide.domain.l1Portal,
