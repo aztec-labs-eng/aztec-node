@@ -153,7 +153,11 @@ A node that runs both a relayer and a prover can now prove the first checkpoints
 
 **If the proving broker runs apart from the prover node, update the broker first.** An older one does not keep the jobs of these proofs behind the others, so they can delay the proofs that the node has to send.
 
-A proof that someone else beats in the last moment still pays for a transaction that fails, but not for its verification. There are at most 3 of these proofs per epoch. The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have a new optional field, `isDiscretionary`, which is `true` for them.
+A proof that someone else beats in the last moment still pays for a transaction that fails, but not for its verification. There can be several of these proofs at once, each of which has to pay with the tips that the others do not win before. Nothing limits how many there are per epoch, but their jobs only take agents that have nothing else to do.
+
+With `RELAYER_SCREENING_LIST_FILE` or `RELAYER_SCREENING_URL`, the tips of requests with a call count like the others. **If an address that you refuse executes such a request, the relayer does not settle it**, so you only get the tip that paid for the proof once somebody else does.
+
+The metrics `aztec.relayer.partial_proof.started_count`, `ended_count`, `expected_income` and `income` say how they go. The jobs of `prover_getJobs` have two new optional fields: `isDiscretionary`, which is `true` for them, and `isHeld`, which is `true` once their proof had its only try and is not sent again.
 
 **Migration**: nothing changes unless `RELAYER_PARTIAL_PROOFS_ENABLED` is set. Before you set it, update the proving broker to this version.
 

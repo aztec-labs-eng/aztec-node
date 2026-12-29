@@ -2204,7 +2204,7 @@ export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
 };
 export const RELAYER_PARTIAL_PROOF_INCOME: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.income',
-  description: 'Value in ETH of those tips whose checkpoints the prover was the first to prove',
+  description: 'Value in ETH of those tips whose checkpoints the prover was the first to prove, collected or not',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };

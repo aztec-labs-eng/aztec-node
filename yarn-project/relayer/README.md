@@ -899,7 +899,7 @@ The proofs of whole epochs, and those that an operator asks for, do not depend o
 
 #### What it counts
 
-At each L1 block, `PartialProofs` compares the proofs that end at each checkpoint with a tip, and asks for the one that earns the most, if that is at least `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI`:
+At each L1 block, `PartialProofs` compares the proofs that end at each checkpoint with a tip, and asks for the one that adds the most to what the operator earns. Then it does the same with the others, until none is worth it. It counts, for each proof:
 
 | | What | Where it comes from |
 |---|---|---|
@@ -918,10 +918,23 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 - `PROVER_LATENCY_TIPS_ALLOWED_APPS` has its app. By default, that is the same list as `RELAYER_ALLOWED_APPS`. With its own list, the prover can work for apps whose requests the relayer does not execute, also with the route `none`.
 - It is worth more than its settlement, and the vault has the AZTEC for it.
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
-- With `RELAYER_SCREENING_LIST_FILE` or a screening service, only requests without an execution count. Anyone can execute the others for an address that the operator does not accept, and the relayer never settles those.
-- It is one of the 50 highest. The rest would only add to the profit.
+- It is one of the 50 highest that the proof can win. The rest would only add to the profit.
 
 A proof can also win tips that do not count, such as those of other apps. They never start it nor keep it going, and they are recorded, settled and collected as any other. The list does not change the proofs that the node has to make.
+
+#### Several proofs at once
+
+There can be several proofs of an epoch at once, each up to another checkpoint. A longer one does not stop a shorter one that is on its way. For example, L1 is proven up to checkpoint 5, a proof up to 7 is on its way, and a new tip in checkpoint 10 arrives:
+
+- The relayer asks for a proof up to 10 if the tips of 8 to 10 alone pay for it. **Each tip counts for one proof**, the first one that is going to win it, and what the vault has for tips is shared between all of them.
+- If someone else proves up to 6, the first proof goes on for the tip of 7, and the second one does not change.
+- If the first proof fails, the second one counts the tips of 7 to 10.
+
+To start, a proof has to add at least `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` to what the others earn, and to earn that much by itself. It does not start if another one would stop paying.
+
+The jobs of the shorter proofs of an epoch go first in the prover, always behind those that the node has to do. The proofs are sent one at a time, as soon as each one is ready. If two are, the longer one goes first, since it wins the tips of both with one transaction. If it does not pay by then, the other one is sent at once.
+
+A longer proof makes again the last steps of the checkpoints that a shorter one also has, since those jobs depend on the length of the proof. The proofs of the blocks are made once.
 
 #### When it gives up
 
@@ -930,12 +943,13 @@ The relayer looks again at each L1 block, and **the prover asks it right before 
 - At once, if the tips are not enough any more, such as when someone else proves the checkpoints, a deadline is too close, or an L1 reorg changes the chain. If the transaction is pending, the prover cancels it.
 - After 5 L1 blocks in which only the price of gas is too high.
 
-To start, a proof also has to pay if its transaction costs 25% more, so it does not start and stop when the price of gas goes up and down. After a proof that was given up or failed, the relayer waits 10 minutes. Proving jobs that were done before are not done again.
+To start, a proof also has to pay if its transaction costs 25% more, so it does not start and stop when the price of gas goes up and down. A proof that was given up or failed can start again on the next L1 block, if it pays, and others do not wait for that. Proving jobs that were done before are not done again.
 
 #### What can be lost
 
-- **ETH**: a proof that someone else beats in the last moment pays for its transaction and wins nothing. That is at most what the relayer approved for that transaction, or what cancelling it costs. A transaction that runs out of gas is tried again up to twice, each time only if the new one pays. **There is one proof at a time, and at most 3 per epoch.**
-- **Work of the prover**: a requester can make tips that look good and then win them with its own proof, or let a reorg remove them. That makes the prover do at most 3 times per epoch the last steps of a proof, from the checkpoints up. The proofs of the blocks are the same that the whole epoch needs. Those steps go behind all the other jobs of the prover.
+- **ETH**: a proof that someone else beats in the last moment pays for its transaction and wins nothing. That is at most what the relayer approved for that transaction, or what cancelling it costs. A transaction that runs out of gas is tried again up to twice, each time only if the new one pays.
+- **Work of the prover**: a requester can make tips that look good and then win them with its own proof, or let a reorg remove them. Each time, the prover does the last steps of a proof, from the checkpoints up, and **nothing limits how often that happens**. The proofs of the blocks are the same that the whole epoch needs. Those steps go behind all the other jobs of the prover, so they only take agents that have nothing else to do. `PROVER_NODE_MAX_PENDING_JOBS` limits how many proofs there are at once. To see that work, compare the proofs that started with the ones that were `published`.
+- **Tips that a refused address keeps from you**: with `RELAYER_SCREENING_LIST_FILE` or a screening service, the tips of calls count like the others. Anyone can execute a call for an address that you do not accept. Then the relayer does not settle the request, so the tip that paid for the proof stays in the vault. It is yours once somebody else settles the request, and the relayer collects it then.
 
 When a proof covers tips that the proof of the whole epoch would also win in time, it still counts them, since it wins them first. So `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` is also the price of having them earlier.
 
@@ -944,7 +958,7 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | `aztec.relayer.partial_proof.started_count` | Proofs that the relayer asked for |
 | `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, given up because of the `tips` or the `gas`, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
 | `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH |
-| `aztec.relayer.partial_proof.income` | What those that the prover was the first to prove are worth, in ETH. Lower than the previous one if others were faster |
+| `aztec.relayer.partial_proof.income` | What those that the prover was the first to prove are worth, in ETH. Lower than the previous one if others were faster. **It is not what you collected**: that depends on the settlement of each request, and the [settlement metrics](#settlement-metrics) have it |
 
 ### Collecting on request
 
