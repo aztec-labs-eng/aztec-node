@@ -71,7 +71,7 @@ jest.setTimeout(180_000);
 class TestPlanner implements ExitPlanner {
   public readonly planned: { proof: PlannedProof; bundle: PlannedBundle }[] = [];
   public hasExit = true;
-  public overrides: { to?: Hex; data?: Hex; maxPriorityFeePerGas?: bigint } = {};
+  public overrides: { to?: Hex; data?: Hex; nonce?: number; maxPriorityFeePerGas?: bigint } = {};
   public before: () => Promise<void> | void = () => {};
   public readonly account: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
 
@@ -1798,6 +1798,11 @@ describe('private attempts of proofs', () => {
         const waitForOffer = (length: number) =>
           retryFastUntil(() => builder.bundles.length === length, `the proof of ${length} checkpoints`, 30);
         const getFirstSave = (length: number) => saved.find(({ toCheckpoint }) => toCheckpoint === length);
+        const exitSender = EthAddress.fromString(planner.account.address);
+        // The first bundle lands with its exit, so the next exits cannot have the same nonce.
+        planner.before = async () => {
+          planner.overrides = { nonce: await getNonce(exitSender) };
+        };
         await submitDiscretionary();
         await submitDiscretionary(2, 'next');
         await builder.mineHonestly(await waitForBundle());
