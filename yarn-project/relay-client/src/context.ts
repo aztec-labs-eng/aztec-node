@@ -14,6 +14,7 @@ import {
   type UnsignedL1Call,
   assertLedgerAddress,
   assertRelayManifest,
+  computeRelayDomain,
   getLedgerInstance,
   getRelayDeployment,
   toRelayDeployment,
@@ -116,6 +117,16 @@ export async function createContext(options: RelayClientOptions): Promise<RelayC
     },
     pollingIntervalMs: options.pollingIntervalMs ?? DEFAULT_POLLING_INTERVAL_MS,
   };
+}
+
+/** Fails if something that was saved is of another deployment than the one of a client. */
+export function assertDeployment({ deployment }: RelayClientContext, other: RelayDeployment): void {
+  if (!computeRelayDomain(other).equals(computeRelayDomain(deployment))) {
+    throw new RelayClientError(
+      'wrong_deployment',
+      `The record is of the deployment with vault ${other.vault}, and the client of the one with ${deployment.vault}.`,
+    );
+  }
 }
 
 /** Fails if a client was made without a wallet, or nobody says which of its accounts sends. */

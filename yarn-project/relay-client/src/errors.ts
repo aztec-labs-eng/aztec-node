@@ -9,6 +9,8 @@ export type RelayClientErrorReason =
   | 'insufficient_funds'
   /** The app does not have enough AZTEC in the ledger. */
   | 'insufficient_balance'
+  /** A request is not of the app whose funds to recover. */
+  | 'wrong_app'
   /** The L1 transaction is not one deposit in the vault. */
   | 'not_a_deposit'
   /** The transaction would fail. */

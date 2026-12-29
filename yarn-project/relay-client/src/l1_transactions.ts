@@ -22,7 +22,7 @@ import {
 import { RelayClientError } from './errors.js';
 
 /** Share of the estimated gas that the limit has on top, in percent. The state can change before the inclusion. */
-const GAS_MARGIN_PERCENT = 20n;
+export const GAS_MARGIN_PERCENT = 20n;
 
 /** How long to wait for the inclusion of a transaction that anyone can send again. */
 export const INCLUSION_TIMEOUT_MS = 10 * 60 * 1000;
@@ -52,7 +52,6 @@ export type RelayL1Wallet = MarketL1Client &
     PublicClient,
     | 'call'
     | 'estimateGas'
-    | 'estimateFeesPerGas'
     | 'getBalance'
     | 'getBlockNumber'
     | 'getTransaction'
@@ -107,9 +106,8 @@ export async function prepareTransaction(
     );
   }
   const gas = (estimatedGas * (100n + GAS_MARGIN_PERCENT)) / 100n;
-  const { baseFeePerGas } = await l1.getBlock({ includeTransactions: false });
-  const maxPriorityFeePerGas = await l1.estimateMaxPriorityFeePerGas();
-  const maxFeePerGas = 2n * (baseFeePerGas ?? 0n) + maxPriorityFeePerGas;
+  const { baseFeePerGas, maxPriorityFeePerGas } = await estimateFees(l1);
+  const maxFeePerGas = 2n * baseFeePerGas + maxPriorityFeePerGas;
   const balance = await l1.getBalance({ address });
   if (balance < gas * maxFeePerGas) {
     throw new RelayClientError(
@@ -119,6 +117,14 @@ export async function prepareTransaction(
   }
   const nonce = await l1.getTransactionCount({ address, blockTag: 'pending' });
   return { ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas };
+}
+
+/** Reads what a transaction pays per gas now, in wei. */
+export async function estimateFees(
+  l1: RelayL1Wallet,
+): Promise<{ baseFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
+  const { baseFeePerGas } = await l1.getBlock({ includeTransactions: false });
+  return { baseFeePerGas: baseFeePerGas ?? 0n, maxPriorityFeePerGas: await l1.estimateMaxPriorityFeePerGas() };
 }
 
 /** Finds what a call returned when it reverted. Clients can wrap the errors of the RPC, so viem does not always find it. */

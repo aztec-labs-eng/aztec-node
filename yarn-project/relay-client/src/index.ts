@@ -14,4 +14,5 @@ export {
   type VanillaRequestOptions,
   type WaitForExecutionOptions,
 } from './requests.js';
+export type { FundsRecovery, RecoverFundsOptions, SettleOptions, SettlementResult } from './settlement.js';
 export { type FinalizeWithdrawalOptions, finalizeWithdrawal } from './withdrawals.js';

@@ -9,6 +9,7 @@ import type {
   RelayQuote,
   RelayRequestDraft,
   RelayRequestRecord,
+  RelayWithdrawalRecord,
   TargetCall,
 } from '@aztec-labs/relay-lib';
 import {
@@ -17,12 +18,15 @@ import {
   type RelayRequestStatus,
   type RequestStatusOptions,
   type SearchResult,
+  type WithdrawalStatus,
+  type WithdrawalStatusOptions,
   getRequestStatus,
+  getWithdrawalStatus,
   readAppBalance,
 } from '@aztec-labs/relay-lib/client';
 import type { Hex } from 'viem';
 
-import { type RelayClientContext, type RelayClientOptions, createContext } from './context.js';
+import { type RelayClientContext, type RelayClientOptions, assertDeployment, createContext } from './context.js';
 import { type CreditRecovery, type RecoverCreditsOptions, recoverCredits } from './credits.js';
 import { type FundingOptions, type FundingResult, fundApp, resumeFunding } from './funding.js';
 import {
@@ -41,6 +45,15 @@ import {
   sendRequest,
   waitForExecution,
 } from './requests.js';
+import {
+  type FundsRecovery,
+  type RecoverFundsOptions,
+  type SettleOptions,
+  type SettlementResult,
+  recoverFunds,
+  settle,
+} from './settlement.js';
+import { type FinalizeWithdrawalOptions, finalizeWithdrawal } from './withdrawals.js';
 
 /**
  * What an app needs of a relay deployment: funds, requests, and how they are. It saves nothing: the methods that send
@@ -84,9 +97,8 @@ export class RelayClient {
 
   /** Reads where the AZTEC of an app is. */
   getAppBalance(app: AztecAddress, options: AppBalanceOptions = {}): Promise<AppBalance> {
-    const { l1, node, deployment, manifest, chainTip } = this.context;
-    const defaults = { chainTip, fromBlock: BigInt(manifest.preparedAtBlock) };
-    return readAppBalance(app, deployment, { l1, node }, { ...defaults, ...options });
+    const { l1, node, deployment, chainTip } = this.context;
+    return readAppBalance(app, deployment, { l1, node }, { chainTip, ...this.getDefaultRange(), ...options });
   }
 
   /**
@@ -141,11 +153,52 @@ export class RelayClient {
 
   /** Reads how a request is. */
   getRequestStatus(record: RelayRequestRecord, options?: RequestStatusOptions): Promise<RelayRequestStatus> {
-    return getRequestStatus(record, this.context, options);
+    const { fromBlock = this.getDefaultRange().fromBlock } = record;
+    return getRequestStatus(record, this.context, { fromBlock, ...options });
   }
 
   /** Waits until somebody executes a request, or until nobody can. If the time is over, the outcome says so. */
   waitForExecution(record: RelayRequestRecord, options: WaitForExecutionOptions): Promise<ExecutionResult> {
     return waitForExecution(this.context, record, options);
+  }
+
+  /**
+   * Settles the requests that can be settled, so that the vault owes the app what they did not use. Anyone can do it, for
+   * any app, and pays the gas in ETH. Repeating it pays nothing twice, also with requests that are settled. If a transaction
+   * was sent and its result is not known, repeating it can cost gas again.
+   * @returns How each request is, once for each one.
+   */
+  settle(records: RelayRequestRecord[], options?: SettleOptions): Promise<SettlementResult[]> {
+    return settle(this.context, records, options);
+  }
+
+  /**
+   * Settles the requests of an app and brings to its balance all that comes back. Repeating it pays nothing twice, but can
+   * cost gas again, as with {@link settle}.
+   */
+  recoverFunds(app: AztecAddress, options: RecoverFundsOptions): Promise<FundsRecovery> {
+    return recoverFunds(this.context, app, options);
+  }
+
+  /** Reads how a withdrawal is. Only a function of the app can start one. */
+  async getWithdrawalStatus(
+    record: RelayWithdrawalRecord,
+    options?: WithdrawalStatusOptions,
+  ): Promise<WithdrawalStatus> {
+    assertDeployment(this.context, record.deployment);
+    return await getWithdrawalStatus(record, this.context, { ...this.getDefaultRange(), ...options });
+  }
+
+  /** Has the vault pay a withdrawal, unless it did. The L1 account pays the gas, and the recipient gets the AZTEC. */
+  async finalizeWithdrawal(
+    record: RelayWithdrawalRecord,
+    options?: FinalizeWithdrawalOptions,
+  ): Promise<WithdrawalStatus> {
+    assertDeployment(this.context, record.deployment);
+    return await finalizeWithdrawal(record, this.context, { ...this.getDefaultRange(), ...options });
+  }
+
+  private getDefaultRange(): { fromBlock: bigint } {
+    return { fromBlock: BigInt(this.context.manifest.preparedAtBlock) };
   }
 }

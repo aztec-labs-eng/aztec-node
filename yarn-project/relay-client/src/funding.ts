@@ -9,7 +9,6 @@ import {
   type RelayDepositRecord,
   type SentCredit,
   assertRelayDepositRecord,
-  computeRelayDomain,
   encodeDeposit,
   findSentCredits,
   isDepositTransaction,
@@ -29,7 +28,7 @@ import {
   zeroAddress,
 } from 'viem';
 
-import type { L2Sender, RelayClientContext } from './context.js';
+import { type L2Sender, type RelayClientContext, assertDeployment } from './context.js';
 import { DEFAULT_TIMEOUT_S, tryDeliverCredit } from './credits.js';
 import { RelayClientError } from './errors.js';
 import {
@@ -166,7 +165,7 @@ export async function resumeFunding(
   const { node, deployment, chainTip, pollingIntervalMs } = context;
   const timer = new Timer();
   let record = 'app' in source ? source : await makeRecord(context, source.txHash);
-  assertSameDeployment(context, record);
+  assertDeployment(context, record.deployment);
   await assertRelayDepositRecord(record);
 
   while (true) {
@@ -447,12 +446,6 @@ function isDepositOf(args: { app: Hex; amount: bigint; depositor: Hex }, record:
     args.amount === record.amount &&
     isAddressEqual(args.depositor, record.depositor.toString())
   );
-}
-
-function assertSameDeployment({ deployment }: RelayClientContext, record: RelayDepositRecord): void {
-  if (!computeRelayDomain(record.deployment).equals(computeRelayDomain(deployment))) {
-    throw new RelayClientError('wrong_deployment', 'The record is of a deposit in another deployment.');
-  }
 }
 
 async function tryGetReceipt(l1: RelayL1Wallet, hash: Hex): Promise<TransactionReceipt | undefined> {
