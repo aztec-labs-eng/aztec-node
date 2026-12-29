@@ -11,12 +11,12 @@ import {
   RELAY_VAULT_ABI,
   type RelayWithdrawal,
   computeWithdrawalId,
-  computeWithdrawalMessage,
-  encodeFinalizeWithdrawal,
+  createRelayWithdrawalRecord,
   encodePushCredits,
   findSentCredits,
   toOutboxWitness,
 } from '@aztec-labs/relay-lib';
+import { describeWithdrawalStatus, getWithdrawalStatus } from '@aztec-labs/relay-lib/client';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeFeeJuiceMessageNullifier, lookUpL1ToL2MessageWitness } from '@aztec-labs/stdlib/messaging';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
@@ -146,27 +146,18 @@ export async function finalizeWithdrawal(
   txHash: TxHash,
   fromBlock: bigint,
 ): Promise<boolean> {
-  const { client, deployment, journal, l1 } = session;
-  const id = computeWithdrawalId(withdrawal, deployment).toString();
-  const filter = {
-    address: deployment.vault.toString(),
-    abi: RELAY_VAULT_ABI,
-    eventName: 'WithdrawalFinalized',
-    args: { withdrawalId: id },
-  } as const;
-  const paid = await readInRanges(fromBlock, await client.getBlockNumber({ cacheTime: 0 }), range =>
-    client.getContractEvents({ ...filter, ...range }),
-  );
-  if (paid.length > 0) {
-    return true;
+  const { client, node, deployment, journal, l1 } = session;
+  const record = createRelayWithdrawalRecord(deployment, withdrawal, txHash);
+  const status = await getWithdrawalStatus(record, { l1: client, node }, { fromBlock });
+  if (status.status === 'finalized' || status.status === 'waiting') {
+    return status.status === 'finalized';
   }
-  const witness = await getMessageWitness(session, txHash, computeWithdrawalMessage(withdrawal, deployment));
-  if (!witness) {
-    return false;
+  if (status.status !== 'ready') {
+    throw new Error(describeWithdrawalStatus(record, status));
   }
-  const name = `finalize:${id}`;
+  const name = `finalize:${computeWithdrawalId(withdrawal, deployment)}`;
   // The witness of a later proof is other, and works as well as the one that was sent.
-  const data = journal.getL1Operation(name)?.data ?? encodeFinalizeWithdrawal(withdrawal, [witness]);
+  const data = journal.getL1Operation(name)?.data ?? status.call.data;
   await l1.send(name, { to: deployment.vault, data });
   return true;
 }

@@ -58,6 +58,7 @@ import {
   DroppedTxReceipt,
   GlobalVariables,
   MinedTxReceipt,
+  type TxEffect,
   TxExecutionResult,
   TxHash,
   TxStatus,
@@ -158,15 +159,22 @@ describeWithAnvil('runs of the live tests', () => {
     const polling = { timeoutS: 5, pollingIntervalS: 0.02 };
     const node = mock<LiveSession['node']>();
     node.getTxReceipt.mockImplementation(async hash => {
-      const { l2BlockNumber } = (await chain.getTxEffect(hash))!;
-      return makeReceipt(hash, l2BlockNumber) as never;
+      const { l2BlockNumber, l2BlockHash, data } = (await chain.getTxEffect(hash))!;
+      return makeReceipt(hash, l2BlockNumber, l2BlockHash, data) as never;
     });
     node.getTxEffect.mockImplementation(hash => chain.getTxEffect(hash) as never);
-    node.getBlockData.mockImplementation(async () => {
+    node.getNodeInfo.mockResolvedValue({
+      ...deployment,
+      l1ContractAddresses: { rollupAddress: contracts.rollup },
+    } as never);
+    node.getSyncedL1Timestamp.mockImplementation(async () => (await l1.publicClient.getBlock()).timestamp);
+    node.getBlockData.mockImplementation(async query => {
+      const block =
+        query instanceof BlockHash ? { hash: query } : { number: BlockNumber(typeof query === 'number' ? query : 1) };
       const { timestamp } = await l1.publicClient.getBlock();
       const globalVariables = GlobalVariables.empty({ timestamp });
       const header = BlockHeader.empty({ globalVariables });
-      return { ...(await chain.getBlockData({ number: BlockNumber(1) })), header } as never;
+      return { ...(await chain.getBlockData(block)), header } as never;
     });
     node.getCheckpointsData.mockImplementation(async query => {
       const checkpoint = 'from' in query ? await chain.getCheckpointData({ number: query.from }) : undefined;
@@ -208,8 +216,8 @@ describeWithAnvil('runs of the live tests', () => {
     };
   };
 
-  const makeReceipt = (hash: TxHash, blockNumber: BlockNumber) => {
-    const block = [BlockHash.ZERO, blockNumber, SlotNumber(1), 0, EpochNumber(1), undefined] as const;
+  const makeReceipt = (hash: TxHash, blockNumber: BlockNumber, blockHash = BlockHash.ZERO, effect?: TxEffect) => {
+    const block = [blockHash, blockNumber, SlotNumber(1), 0, EpochNumber(1), effect as undefined] as const;
     return new MinedTxReceipt(hash, TxStatus.CHECKPOINTED, TxExecutionResult.SUCCESS, 1n, ...block);
   };
 
