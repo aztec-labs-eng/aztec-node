@@ -72,7 +72,7 @@ describe('pending proposals', () => {
         isEscapeHatchOpen: false,
       });
     await useNewProposer();
-    checkpoint = await Checkpoint.random(CheckpointNumber(7));
+    checkpoint = await Checkpoint.random(CheckpointNumber(7), { feeAssetPriceModifier: -30n });
     await setParent(checkpoint.header.lastArchiveRoot);
     watcher = makeWatcher();
   });
@@ -237,6 +237,7 @@ describe('pending proposals', () => {
       maxPriorityFeePerGas: 10n ** 10n,
       call: expect.objectContaining({ to: rollup.toString(), gasLimit: 3_000_000n }),
       attestations: attest(checkpoint, committee),
+      feeAssetPriceModifier: -30n,
     });
     await expect(watcher.refresh()).resolves.toMatchObject({ hash: signed.hash });
   });

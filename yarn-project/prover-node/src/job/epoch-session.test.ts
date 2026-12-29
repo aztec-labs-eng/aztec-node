@@ -369,6 +369,23 @@ describe('EpochSession', () => {
       await startResult;
     });
 
+    it('withdraws a proof that waits to be sent', async () => {
+      const submitted = promiseWithResolvers<PublishCandidate>();
+      const outcome = promiseWithResolvers<PublishOutcome>();
+      publishingService.submit.mockImplementation(candidate => {
+        submitted.resolve(candidate);
+        return outcome.promise;
+      });
+      publishingService.withdraw.mockImplementation(() => outcome.resolve('withdrawn'));
+      const session = makeSession({ deadline: new Date(dateProvider.now() + 60_000) });
+      const startResult = session.start();
+      await submitted.promise;
+      await session.triggerDeadline();
+      await expect(outcome.promise).resolves.toEqual('withdrawn');
+      expect(session.getState()).toBe('timed-out');
+      await startResult;
+    });
+
     it('does not fire when the session completes before its deadline', async () => {
       publishingService.submit.mockResolvedValue('published');
       const deadline = new Date(dateProvider.now() + 60_000); // far enough out
@@ -611,6 +628,7 @@ describe('EpochSession', () => {
       maxPriorityFeePerGas: 1n,
       call: { to: '0x', data: '0x', gasLimit: 1n, blobVersionedHashes: [] },
       attestations: CommitteeAttestationsAndSigners.packAttestations(times(3, CommitteeAttestation.random)),
+      feeAssetPriceModifier: 0n,
     });
     const [first, second] = [makeProposal('0x01'), makeProposal('0x02')];
     const getProposals = () => offers.map(({ candidate }) => candidate.pendingProposal?.proposal);

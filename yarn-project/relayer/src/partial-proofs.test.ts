@@ -560,6 +560,20 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       expect(await getEnded()).toEqual({ superseded: 1 });
     });
 
+    it('at once if the time to prove the epoch is over, although it could still pay again', async () => {
+      removeTip(tip);
+      await mine();
+      expect(getWanted()).toEqual([3]);
+      prover.end(prover.requests[0].jobId, 'cancelled');
+      prover.refusal = 'unavailable';
+      await partialProofs.sync();
+      expect(await getEnded()).toEqual({ replaced: 1 });
+      addTip(3, ETH);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeUndefined();
+    });
+
     it('at once if the checkpoint changes, and asks for the new one', async () => {
       replaceBlock(3);
       updateBlock(tip);
@@ -594,8 +608,8 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
   });
 
   describe('approves', () => {
-    const approve = (maxFeePerGas = GWEI, recordsProof = true) =>
-      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof });
+    const approve = (maxFeePerGas = GWEI, recordsProof = true, feeAssetPriceModifier?: bigint) =>
+      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof, feeAssetPriceModifier });
 
     beforeEach(async () => {
       addTip(3, ETH / 2n);
@@ -608,6 +622,19 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
       await expect(approve(highest)).resolves.toBeDefined();
       await expect(approve(highest + 1n)).resolves.toBeUndefined();
+    });
+
+    it('a transaction behind a proposal at the price of AZTEC that the proposal leaves', async () => {
+      const others = (VAULT_GAS.collect.most + 2n * VAULT_GAS.settle.marginal) * GWEI;
+      const getHighest = (income: bigint) => (income - MIN_PROFIT - others) / PROOF_GAS;
+      const [low, now, high] = [99n, 100n, 101n].map(percent => getHighest((ETH * percent) / 100n));
+      await expect(approve(high, true, 100n)).resolves.toBeDefined();
+      await expect(approve(high + 1n, true, 100n)).resolves.toBeUndefined();
+      await expect(approve(low, true, -100n)).resolves.toBeDefined();
+      await expect(approve(low + 1n, true, -100n)).resolves.toBeUndefined();
+      // The next one can be without a proposal.
+      await expect(approve(now)).resolves.toBeDefined();
+      await expect(approve(now + 1n)).resolves.toBeUndefined();
     });
 
     it('a minimum of new checkpoints that pays for the transaction whoever proves the others', async () => {

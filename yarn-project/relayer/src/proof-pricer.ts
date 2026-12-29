@@ -8,7 +8,7 @@ import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { subtractTipFee } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
 import { readExecutionPayment } from './execution-payment.js';
-import type { CanonicalL1State } from './l1-state.js';
+import { type CanonicalL1State, getPriceBehindProposal } from './l1-state.js';
 import type { LatencyTip } from './latency-tips.js';
 import type { CollectibleTip, TipMarket } from './proof-plan.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
@@ -57,10 +57,18 @@ export class ProofPricer {
    * the same from L1 however many tips there are.
    * @param tips - The tips that a proof could still win.
    * @param proven - Last checkpoint that L1 has proven, whose tips are won already.
+   * @param feeAssetPriceModifier - What the checkpoint proposal in front of the proof changes the price of the fee asset
+   *   by, in hundredths of a percent. Unset if the proof does not go behind one.
    */
-  public async price(tips: LatencyTip[], proven: CheckpointNumber, state: ProofPricingState): Promise<ProofPrices> {
+  public async price(
+    tips: LatencyTip[],
+    proven: CheckpointNumber,
+    state: ProofPricingState,
+    feeAssetPriceModifier?: bigint,
+  ): Promise<ProofPrices> {
     const { proverId, isOurs, maxGasPrice, pool, baseFees: history } = this.deps;
-    const { nextBlock, ethPerFeeAsset } = state;
+    const { nextBlock } = state;
+    const ethPerFeeAsset = getPriceBehindProposal(state.ethPerFeeAsset, feeAssetPriceModifier);
     const market = await pool.getFeeMarket();
     const baseFees = { next: nextBlock.baseFee, low: history.peekLowBaseFee() };
     const { cost: costPerSettlement } = estimateSettlementCost(market, baseFees, maxGasPrice);
@@ -76,7 +84,10 @@ export class ProofPricer {
       state.getClaimable(proverId),
       state.getTipFeesBps(open.map(({ deadline }) => deadline)),
       Promise.all(
-        open.map(({ id, execution }) => execution && readExecutionPayment(Fr.fromHexString(id), execution, state)),
+        open.map(
+          ({ id, execution }) =>
+            execution && readExecutionPayment(Fr.fromHexString(id), execution, state, ethPerFeeAsset),
+        ),
       ),
     ]);
     const collectible = open

@@ -655,7 +655,8 @@ export class PrivateProofAttempts {
       return { type: 'not-sent', reason, lacksFunds: true };
     }
     const { maxFeePerGas, maxPriorityFeePerGas } = feesPerGas;
-    const cost = { gasLimit, maxFeePerGas, recordsProof };
+    const { feeAssetPriceModifier } = pendingProposal?.proposal ?? {};
+    const cost = { gasLimit, maxFeePerGas, recordsProof, feeAssetPriceModifier };
     if (discretionary && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
       return { type: 'not-sent', reason: 'its cost was not approved' };
     }
@@ -1165,8 +1166,9 @@ function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 
 }
 
 /** Leaves out the signed bytes, since a planner only simulates. */
-function toPlannedProposal({ proposal: { sender, call } }: PendingProposalSource): PlannedProposal {
-  return { sender, ...call };
+function toPlannedProposal({ proposal }: PendingProposalSource): PlannedProposal {
+  const { sender, call, feeAssetPriceModifier } = proposal;
+  return { sender, ...call, feeAssetPriceModifier };
 }
 
 function toObligation(

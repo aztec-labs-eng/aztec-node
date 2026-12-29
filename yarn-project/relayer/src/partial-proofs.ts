@@ -285,9 +285,13 @@ export class PartialProofs implements RelayerComponent {
   }
 
   /** Returns what there is to win, with the tips of the proofs that L1 does not show yet. */
-  private async getPrices(proven: CheckpointNumber, state: PartialProofsL1State): Promise<ProofPrices> {
+  private async getPrices(
+    proven: CheckpointNumber,
+    state: PartialProofsL1State,
+    feeAssetPriceModifier?: bigint,
+  ): Promise<ProofPrices> {
     const tips = await this.keepInChain(this.tips.getOpen(this.getLandingTime(state)));
-    return await this.deps.pricer.price(tips, proven, state);
+    return await this.deps.pricer.price(tips, proven, state, feeAssetPriceModifier);
   }
 
   /** Leaves out the tips of blocks that a reorg replaced, which the store of requests can take longer to see. */
@@ -506,7 +510,8 @@ export class PartialProofs implements RelayerComponent {
     if (!(await this.isInChain(wanted, state))) {
       return undefined;
     }
-    const prices = await this.getPrices(await state.getProvenCheckpoint(), state);
+    const proven = await state.getProvenCheckpoint();
+    const prices = await this.getPrices(proven, state, submission.feeAssetPriceModifier);
     const schedule = this.getSchedule(prices.getFixedCost(submission), state);
     const proof = schedule.optional.find(({ key }) => key === wanted.key);
     // A transaction that was signed before can land on its own, while the other proofs still have to be approved.

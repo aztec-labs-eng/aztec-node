@@ -11,7 +11,7 @@ import type { EpochProverFactory } from '@aztec-labs/prover-client';
 import type { TopTreeOrchestrator } from '@aztec-labs/prover-client/orchestrator';
 import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
-import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
+import { EmptyL1RollupConstants, getProofSubmissionDeadlineTimestamp } from '@aztec-labs/stdlib/epoch-helpers';
 import {
   type DiscretionaryProofRequest,
   type EpochProvingJobState,
@@ -41,6 +41,12 @@ const SLOTS_PER_EPOCH = 4;
 const EPOCH = EpochNumber(1);
 const NEXT_EPOCH = EpochNumber(2);
 const CLOCK_START_MS = Date.UTC(2025, 0, 1);
+const L1_CONSTANTS = {
+  ...EmptyL1RollupConstants,
+  epochDuration: SLOTS_PER_EPOCH,
+  proofSubmissionEpochs: 100,
+  l1GenesisTime: BigInt(CLOCK_START_MS / 1000),
+};
 
 /**
  * Mandatory and discretionary proofs over the real session manager, publishing service and choice of accounts. Only the
@@ -122,6 +128,18 @@ describe('Discretionary proofs', () => {
       await node.settle();
       expect(node.l1.sent).toEqual([]);
     }, 20_000);
+
+    it('stops proving by itself if the time to prove its epoch is over, and is refused after that', async () => {
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 2);
+      node.leaveTimeToProve(EPOCH, 200);
+      const { jobId } = await node.request(EPOCH, 2);
+      await node.waitForState(jobId, 'cancelled');
+      expect(node.l1.sent).toEqual([]);
+      node.leaveTimeToProve(EPOCH, 0);
+      const again = await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2));
+      expect(again).toEqual({ refusal: 'unavailable' });
+    });
 
     it('stops proving once released, and gives up its proving jobs', async () => {
       node.holdProofs = true;
@@ -670,6 +688,7 @@ class TestNode {
   public publishing!: ProofPublishingService;
   public sessions!: SessionManager;
 
+  private readonly dateProvider = new ManualDateProvider(CLOCK_START_MS);
   private readonly states = new Map<string, EpochProvingJobState>();
   private readonly checkpoints = new Map<number, Checkpoint>();
   private readonly completeEpochs = new Set<EpochNumber>();
@@ -687,14 +706,8 @@ class TestNode {
     privateAttempts?: PrivateAttemptsLike;
     watchProposal?: WatchProposal;
   }): Promise<void> {
-    const constants = {
-      ...EmptyL1RollupConstants,
-      epochDuration: SLOTS_PER_EPOCH,
-      proofSubmissionEpochs: 100,
-      l1GenesisTime: BigInt(CLOCK_START_MS / 1000),
-    };
-    const dateProvider = new ManualDateProvider(CLOCK_START_MS);
-    this.l2BlockSource.getL1Constants.mockResolvedValue(constants);
+    const { dateProvider } = this;
+    this.l2BlockSource.getL1Constants.mockResolvedValue(L1_CONSTANTS);
     this.l2BlockSource.isEpochComplete.mockImplementation(epoch => Promise.resolve(this.completeEpochs.has(epoch)));
     this.l2BlockSource.getBlockNumber.mockImplementation(() => Promise.resolve(BlockNumber(this.l1.proven)));
     this.l2BlockSource.getCheckpoint.mockResolvedValue(undefined);
@@ -758,6 +771,11 @@ class TestNode {
       this.checkpoints.set(number, checkpoint);
       await this.store.addOrUpdate(checkpoint, mock<RegisterCheckpointData>({ confirmedOnL1: isOnL1 }));
     }
+  }
+
+  /** Moves the clock to a little before L1 takes no more proofs of an epoch. */
+  public leaveTimeToProve(epoch: EpochNumber, ms: number): void {
+    this.dateProvider.setTime(Number(getProofSubmissionDeadlineTimestamp(epoch, L1_CONSTANTS)) * 1000 - ms);
   }
 
   public async landCheckpoint(number: number): Promise<void> {

@@ -36,6 +36,8 @@ export type PlannedProposal = {
   data: Hex;
   gasLimit: bigint;
   blobVersionedHashes: Hex[];
+  /** What it changes the price of the fee asset by, in hundredths of a percent. */
+  feeAssetPriceModifier: bigint;
 };
 
 /** The bundle that a proof is about to go in. */

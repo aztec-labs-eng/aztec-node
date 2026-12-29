@@ -28,7 +28,7 @@ import { CanonicalL1State } from './l1-state.js';
 import { FakeAppServer } from './test/fake_app_server.js';
 import type { TestOperator, TestOperatorOptions } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
-import { TestNetworkL1, type TestRelayNetwork, type TestRequest } from './test/relay_network.js';
+import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
 import { getExecutionWorkKey } from './work-keys.js';
 
@@ -827,6 +827,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
         data: '0x',
         gasLimit: 1_000_000n,
         blobVersionedHashes: [`0x01${'ab'.repeat(31)}`],
+        feeAssetPriceModifier: 0n,
       };
     });
 
@@ -921,6 +922,21 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
         expect(operator.getInFlight().committed).toEqual(0n);
       },
     );
+
+    it.each([
+      ['raises it enough', { minimum: 1005n, tooLow: 0n, enough: 100n }],
+      ['does not lower it too much', { minimum: 995n, tooLow: -100n, enough: 0n }],
+    ])('is priced after the proposal, and only signed if that %s', async (_, { minimum, tooLow, enough }) => {
+      const relayTip = 10n ** 6n * AZTEC;
+      const { publicClient, contracts } = network.l1;
+      const { ethPerFeeAsset } = await CanonicalL1State.latest(publicClient, contracts, SLOT_S);
+      // The gas is almost nothing next to a tip like this.
+      const income = (splitTip(relayTip).net * ethPerFeeAsset) / 10n ** 12n;
+      await useTiming('l1-checkpoint', { minProfitWei: (income * minimum) / 1000n });
+      await addProposed(1, undefined, { relayTip });
+      await expect(planAfterProposal({ feeAssetPriceModifier: tooLow })).resolves.toEqual([]);
+      await expect(planAfterProposal({ feeAssetPriceModifier: enough })).resolves.toHaveLength(1);
+    });
 
     it('waits for the proof as any other if L1 only gets the proposal', async () => {
       await useTiming('l1-checkpoint');

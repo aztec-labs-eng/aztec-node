@@ -655,7 +655,14 @@ export class ProverNodePublisher {
     const submitArgs = this.getSubmitEpochProofArgs(args, provenPrefixLength);
     if (args.discretionary) {
       const added = args.toCheckpoint - args.fromCheckpoint + 1 - provenPrefixLength;
-      return await this.selectGuardedRoute(submitArgs, args.discretionary, added, ctx, state);
+      const { feeAssetPriceModifier } = args.pendingProposal?.proposal ?? {};
+      return await this.selectGuardedRoute(
+        submitArgs,
+        args.discretionary,
+        { added, feeAssetPriceModifier },
+        ctx,
+        state,
+      );
     }
     const data = encodeSubmission(submitArgs);
     const direct = { to: this.proofSubmissionTarget, data, recordsProof: false };
@@ -678,12 +685,13 @@ export class ProverNodePublisher {
   /**
    * Prepares a proof that only pays if it adds enough checkpoints. It never goes out in a transaction that would do
    * without them, so if the forwarder cannot be used it is not sent.
-   * @param added - How many checkpoints it would add now.
+   * @param effect.added - How many checkpoints it would add now.
+   * @param effect.feeAssetPriceModifier - What the proposal in front of it changes the price of the fee asset by.
    */
   private async selectGuardedRoute(
     submitArgs: SubmitProofArgs,
     { approveCost }: DiscretionarySubmission,
-    added: number,
+    { added, feeAssetPriceModifier }: { added: number; feeAssetPriceModifier: bigint | undefined },
     ctx: object,
     state: L1State,
   ): Promise<SubmissionRoute> {
@@ -700,7 +708,12 @@ export class ProverNodePublisher {
       throw refuse(route.problem);
     }
     const { maxFeePerGas } = await state.getFeesPerGas();
-    const approval = await approveCost({ gasLimit: route.gasLimit, maxFeePerGas, recordsProof: true });
+    const approval = await approveCost({
+      gasLimit: route.gasLimit,
+      maxFeePerGas,
+      recordsProof: true,
+      feeAssetPriceModifier,
+    });
     if (!approval) {
       throw refuse('its cost was not approved');
     }

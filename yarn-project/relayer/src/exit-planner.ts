@@ -246,9 +246,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /** Returns the state of the last L1 block for a bundle, or undefined if it is not the parent of its target. */
-  private async getStateForBundle({ id, target }: PlannedBundle): Promise<CanonicalL1State | undefined> {
+  private async getStateForBundle({ id, target, proposal }: PlannedBundle): Promise<CanonicalL1State | undefined> {
     const state = await this.deps.getL1State();
-    const result = await toRelayResult(() => Promise.resolve(state.forTarget(target)));
+    const result = await toRelayResult(() => Promise.resolve(state.forTarget(target, proposal?.feeAssetPriceModifier)));
     if (result.status === 'ok') {
       return result.value;
     }

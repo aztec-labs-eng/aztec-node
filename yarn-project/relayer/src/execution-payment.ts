@@ -13,11 +13,15 @@ export type ExecutionPayment = {
   amount: bigint;
 };
 
-/** Returns what the execution of a request earned, or undefined if L1 does not have one. */
+/**
+ * Returns what the execution of a request earned, or undefined if L1 does not have one.
+ * @param ethPerFeeAsset - Price of the fee asset, if it is not the one of the state.
+ */
 export async function readExecutionPayment(
   id: Fr,
   terms: Pick<RelayTerms, 'executionAuthorityId' | 'relayTip' | 'deadline'>,
   state: Pick<CanonicalL1State, 'getExecutor' | 'getReceipt' | 'getTipFeeBps' | 'ethPerFeeAsset'>,
+  ethPerFeeAsset = state.ethPerFeeAsset,
 ): Promise<ExecutionPayment | undefined> {
   const executor = await state.getExecutor(terms.executionAuthorityId);
   const receipt = executor && (await state.getReceipt(executor, id));
@@ -25,5 +29,5 @@ export async function readExecutionPayment(
     return undefined;
   }
   const amount = receipt.gasPayment + (await computeNetRelayTip(terms, state));
-  return { payee: receipt.payee, amount: aztecToWei(amount, state.ethPerFeeAsset) };
+  return { payee: receipt.payee, amount: aztecToWei(amount, ethPerFeeAsset) };
 }

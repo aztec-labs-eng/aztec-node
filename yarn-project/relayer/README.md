@@ -904,6 +904,7 @@ One simulation runs the proof and then all of them, in that order, and there is 
 With [`PROVER_NODE_SAME_BLOCK_PUBLISH`](../prover-node/README.md#in-the-block-of-a-proposal), which is experimental and `off` by default, a proof of part of an epoch can end at the checkpoint that the node expects next on L1. The bundle then starts with the proposal of that checkpoint, which someone else signed, followed by the proof and the executions. The builders need the `joint`, `proof` and `proposal` uses.
 
 - The simulation starts with the proposal too, and its gas limit takes part of `RELAYER_BUNDLE_SIMULATION_MAX_GAS`. If the proposal or the proof fails there, there are no executions.
+- **The proposal changes the price of AZTEC**, by 1% at most. The executions and the proof are priced with the one that it leaves, which the rollup computes from what the proposal says. Everything else uses the price that the rollup has on the last L1 block, also to decide if a proof starts or goes on, and the operator takes the risk of later changes.
 - If its app has the timing `l1-checkpoint`, a request of that checkpoint only counts if its payload has the `REQUIRE_PROVEN` flag. The executor then checks that the block of the request is proven, so the execution reverts if the L1 block does not have the proposal and the proof before it. **An app that wants its exit in that same block has to set the flag.** Without it, the only thing that would stop the call is its target, which can ignore the witnesses that it gets. Those requests wait until L1 has the checkpoint, as usual.
 - For the apps with `l2-block` and `mempool`, all the requests of that checkpoint that wait for the proof count. Those timings already accept that L1 may never get the checkpoint, up to `RELAYER_MAX_IN_FLIGHT_WEI`.
 - The flag does not make the bundle safe. A builder that does not respect it can include an execution without the proposal or the proof. It then reverts, and the relayer pays for its gas. The flag only prevents that the execution works without the proof that gets it paid.
@@ -1159,7 +1160,7 @@ At each L1 block, `PartialProofs` compares the proofs that end at each checkpoin
 
 | | What | Where it comes from |
 |---|---|---|
-| + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup | The requests in the store, and the vault |
+| + | The latency tips of the checkpoints that the proof is the first to prove, without the fee of the protocol, at the price of AZTEC in the rollup, or the one that a proposal in front of the proof leaves | The requests in the store, and the vault |
 | - | The most that the transaction with the proof can cost, with the record in the vault: its gas limit at its highest fee | The prover node: the exact transaction before it is signed. Until then, the gas limit of the last proof that it sent, or its default for a proof, and the fees of now |
 | - | A settlement for each tip, unless the relayer executed the request and what it earned with that pays for the settlement now | 230,000 gas each. L1 says who executed the request, so a transaction that missed its block or reverted does not count |
 | - | A collection | 250,000 gas |
@@ -1199,10 +1200,10 @@ A longer proof makes again the last steps of the checkpoints that a shorter one 
 
 #### When it gives up
 
-The relayer looks again at each L1 block, and **the prover asks it right before it signs each transaction**, with what that one can cost. If the relayer says no, fails, or takes more than 5 seconds, the prover signs nothing. The relayer gives the proof up:
+The relayer looks again at each L1 block, and **the prover asks it right before it signs each transaction**, with what that one can cost. Behind [the proposal of a checkpoint](#with-a-checkpoint-that-l1-does-not-have-yet), the tips count at the price of AZTEC that the proposal leaves. If the relayer says no, fails, or takes more than 5 seconds, the prover signs nothing. The relayer gives the proof up:
 
 - After 5 L1 blocks in a row in which it does not pay, whatever the reason: gas costs too much, a request went away, or a deadline is too close. It goes on if it pays again before that. Meanwhile the relayer approves no transaction for it, and other proofs can count its tips.
-- At once, if L1 already has a proof of all its checkpoints, or if an L1 reorg changes them.
+- At once, if L1 already has a proof of all its checkpoints, if an L1 reorg changes them, or if the time to prove the epoch is over.
 
 If a transaction is pending when the relayer gives the proof up, the prover cancels it. It also cancels one that does not land for some time and that the relayer does not approve any more.
 
@@ -1219,7 +1220,7 @@ When a proof covers tips that the proof of the whole epoch would also win in tim
 | Metric | What it says |
 |---|---|
 | `aztec.relayer.partial_proof.started_count` | Proofs that the relayer asked for |
-| `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, `unprofitable` if the relayer gave it up because it did not pay, `superseded` by another proof, `replaced` because the checkpoints changed or the node had to prove the same ones, or `failed` |
+| `aztec.relayer.partial_proof.ended_count` | Those that are over, by `aztec.status`: `published`, `unprofitable` if the relayer gave it up because it did not pay, `superseded` by another proof, `replaced` because the checkpoints changed, the node had to prove the same ones or the time to prove the epoch was over, or `failed` |
 | `aztec.relayer.partial_proof.expected_income` | What the tips were worth when the published proofs were sent, in ETH. **It is a projection**: the prover may win fewer of them, and the vault pays nothing until someone settles their requests |
 | `aztec.relayer.proof_recording_count` | Proofs of the node that L1 accepted, also those of whole epochs, by how the vault got to know about them in `aztec.status`: `forwarded`, `failed` if the forwarder could not record the proof, or `bypassed` if it was sent somewhere else, such as straight to the rollup. The vault only pays latency tips for the first ones. A failed one is also in the log of the prover |
 

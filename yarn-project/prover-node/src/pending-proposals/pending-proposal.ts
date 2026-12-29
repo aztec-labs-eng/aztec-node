@@ -38,6 +38,8 @@ export type PendingProposal = {
   call: { to: Hex; data: Hex; gasLimit: bigint; blobVersionedHashes: Hex[] };
   /** As the rollup will hash them, which a proof of the checkpoint has to repeat. */
   attestations: ViemCommitteeAttestations;
+  /** What it changes the price of the fee asset by, in hundredths of a percent. The committee signed it. */
+  feeAssetPriceModifier: bigint;
 };
 
 /** A pending proposal for whoever needs it in front of a transaction of its own. */
@@ -110,16 +112,11 @@ export async function readPendingProposal(
   expected: ExpectedProposal,
   context: PendingProposalContext,
 ): Promise<PendingProposal> {
-  const { proposal, feeAssetPriceModifier } = await decodeProposal(
-    hash,
-    serializedTransaction,
-    expected,
-    context,
-  ).catch(err => {
+  const proposal = await decodeProposal(hash, serializedTransaction, expected, context).catch(err => {
     // Without the cause, since the errors of viem have the signed bytes.
     throw err instanceof PendingProposalRejectedError ? err : new PendingProposalRejectedError('it cannot be decoded');
   });
-  await checkAttestations(proposal.attestations, feeAssetPriceModifier, expected, context);
+  await checkAttestations(proposal, expected, context);
   return proposal;
 }
 
@@ -129,7 +126,7 @@ async function decodeProposal(
   serializedTransaction: Hex,
   { checkpoint, blobs, blobHashes, blobInput }: ExpectedProposal,
   { l1ChainId, rollup }: PendingProposalContext,
-): Promise<{ proposal: PendingProposal; feeAssetPriceModifier: bigint }> {
+): Promise<PendingProposal> {
   const sender = EthAddress.fromString(await recoverSignedTransactionAddress(serializedTransaction));
   const transaction = parseSignedTransaction(serializedTransaction);
   const { type, chainId, to, value = 0n, data = '0x', gas = 0n, nonce = 0, blobVersionedHashes = [] } = transaction;
@@ -151,24 +148,21 @@ async function decodeProposal(
   check(CheckpointHeader.fromViem(header).equals(checkpoint.header), 'it has another header');
   check(input.toLowerCase() === blobInput, 'it has other blob commitments');
   return {
-    proposal: {
-      hash,
-      serializedTransaction,
-      sender,
-      nonce,
-      maxFeePerGas,
-      maxPriorityFeePerGas,
-      call: { to, data, gasLimit: gas, blobVersionedHashes: [...blobVersionedHashes] },
-      attestations,
-    },
+    hash,
+    serializedTransaction,
+    sender,
+    nonce,
+    maxFeePerGas,
+    maxPriorityFeePerGas,
+    call: { to, data, gasLimit: gas, blobVersionedHashes: [...blobVersionedHashes] },
+    attestations,
     feeAssetPriceModifier: oracleInput.feeAssetPriceModifier,
   };
 }
 
 /** Checks that the committee signed the proposal. Any other error than a rejection is from the read of the committee. */
 async function checkAttestations(
-  attestations: ViemCommitteeAttestations,
-  feeAssetPriceModifier: bigint,
+  { attestations, feeAssetPriceModifier }: PendingProposal,
   { checkpoint }: ExpectedProposal,
   { l1ChainId, rollup, epochCache, epochDuration }: PendingProposalContext,
 ): Promise<void> {

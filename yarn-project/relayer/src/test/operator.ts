@@ -126,6 +126,8 @@ export type TestOperatorOptions = {
   timing?: RelayTiming;
   /** Most that it can have in flight, in wei. By default, there is no limit. */
   maxInFlightWei?: bigint;
+  /** Least that an execution has to earn. Nothing by default. */
+  minProfitWei?: bigint;
   /** What its store of requests can hold. */
   requestLimits?: RelayRequestLimits;
   /** Which requests it executes. All of them by default. */
@@ -525,7 +527,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
-    const { signTimeoutMs = SIGN_TIMEOUT_MS } = this.options;
+    const { signTimeoutMs = SIGN_TIMEOUT_MS, minProfitWei = 0n } = this.options;
     const { timing = 'l2-block', rules = {}, senderRules = rules } = this.options;
     const policy = makeExecutionPolicy({ timing, ...rules });
     const workerConfig = resolveRelayWorkerConfig();
@@ -567,7 +569,7 @@ export class TestOperator {
         pending,
         checkpoints: blockSource,
         transport: createRelayTransport({ type: 'public' }, { client, slotDurationS: SLOT_S, dateProvider }),
-        minProfitWei: 0n,
+        minProfitWei,
         maxSettlementGasPrice: settlementConfig.maxGasPrice,
         baseFees: ANY_BASE_FEE,
         metrics: senderMetrics,

@@ -29,7 +29,11 @@ describe('ProofPricer', () => {
     [vaultFunds, owedToProver, baseFee, lowBaseFee, receipts] = [10n ** 24n, 0n, 2n * GWEI, undefined, new Map()];
   });
 
-  const price = (tips: [checkpoint: number, amount: bigint, overrides?: Partial<LatencyTip>][], proven = 2) => {
+  const price = (
+    tips: [checkpoint: number, amount: bigint, overrides?: Partial<LatencyTip>][],
+    proven = 2,
+    feeAssetPriceModifier?: bigint,
+  ) => {
     const pricer = new ProofPricer({
       proverId,
       isOurs: address => address.equals(payee),
@@ -61,7 +65,7 @@ describe('ProofPricer', () => {
         ...overrides,
       }),
     );
-    return pricer.price(open, CheckpointNumber(proven), state);
+    return pricer.price(open, CheckpointNumber(proven), state, feeAssetPriceModifier);
   };
 
   it('counts the tips that are not won yet, without the share of the protocol', async () => {
@@ -121,6 +125,17 @@ describe('ProofPricer', () => {
       execute(payee, SETTLEMENT * 2n);
       await expect(getSettlementCost()).resolves.toBe(SETTLEMENT);
     });
+  });
+
+  it.each([
+    ['higher', 100n, 0n],
+    ['lower', -100n, SETTLEMENT],
+  ])('counts the tips and the executions at a %s price if a proposal leaves that one', async (_, modifier, cost) => {
+    receipts.set(new Fr(0).toString(), { payee, gasPayment: SETTLEMENT * 2n });
+    const execution = { executionAuthorityId: 0, relayTip: 0n, deadline: 100n };
+    const { tips } = await price([[3, TIP, { execution }]], 2, modifier);
+    const income = (NET_TIP * (10_000n + modifier)) / 20_000n;
+    expect(tips).toMatchObject([{ netAmount: NET_TIP, income, settlementCost: cost }]);
   });
 
   it.each([

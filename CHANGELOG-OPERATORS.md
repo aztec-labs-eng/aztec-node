@@ -188,7 +188,7 @@ A prover node can now offer a proof before L1 has the last checkpoint that it pr
 
 This is only for proofs that latency tips pay for. The proofs that the node has to send are sent as before. The L1 RPC has to give its pending block and `eth_getRawTransactionByHash` with the blobs, which many do not. Without them nothing is offered early. The first checkpoint of each epoch is never offered early either, since the node does not prove it before L1 has it. Each proof is offered once this way. If it does not land, it goes on as usual once L1 has the checkpoint.
 
-With a relayer in the same node, the modes `prove` and `both` then also ask for proofs that end at that checkpoint, and with the mode `both` the bundle can have executions after the proof, also of requests in that checkpoint. With the default `RELAYER_EXECUTION_TIMING`, those only count if their app asked for the proof of their block with the `REQUIRE_PROVEN` flag. The executions need builders with the `joint` use too.
+With a relayer in the same node, the modes `prove` and `both` then also ask for proofs that end at that checkpoint, and with the mode `both` the bundle can have executions after the proof, also of requests in that checkpoint. With the default `RELAYER_EXECUTION_TIMING`, those only count if their app asked for the proof of their block with the `REQUIRE_PROVEN` flag. The executions need builders with the `joint` use too. The proof and the executions are priced with the price of AZTEC that the proposal leaves.
 
 **Migration**: none. Nothing changes unless you set it to `on`.
 
@@ -297,9 +297,9 @@ A proof that someone else beats in the last moment still pays for a transaction 
 
 With `RELAYER_SCREENING_LIST_FILE` or `RELAYER_SCREENING_URL`, the tips of requests with a call count like the others. **If an address that you refuse executes such a request, the relayer does not settle it**, so you only get the tip that paid for the proof once somebody else does.
 
-The relayer checks each proof on every L1 block, and gives up one that has not paid for 5 blocks in a row. It is never sent while it does not pay.
+The relayer checks each proof on every L1 block, and gives up one that has not paid for 5 blocks in a row, whatever the reason. It is never sent while it does not pay. It ends at once if L1 already has its checkpoints, if they change, or if the time to prove the epoch is over.
 
-The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
+The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go. In `ended_count`, `aztec.status` is `published`, `unprofitable`, `superseded`, `replaced` or `failed`. **If you ran an earlier build of this feature**, `unprofitable` takes the place of `tips` and `gas`, and a proof whose checkpoints L1 already has counts as `superseded`, so update the panels and alerts that use those. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
 
 **Migration**: nothing changes unless `RELAYER_MODE` is `prove` or `both`. Before you set it, update the proving broker to this version.
 

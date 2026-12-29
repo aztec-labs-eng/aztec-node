@@ -84,6 +84,17 @@ export type ExecutionReceipt = { payee: EthAddress; gasPayment: bigint };
 export type CallResult = Pick<SimulatedTransaction, 'status' | 'data'>;
 
 /**
+ * Returns the price of the fee asset in ETH for what goes in a bundle, with 12 decimals. A checkpoint proposal changes it
+ * at once, and it goes first.
+ * @param feeAssetPriceModifier - What the proposal changes it by, or undefined if the bundle has none.
+ */
+export function getPriceBehindProposal(ethPerFeeAsset: bigint, feeAssetPriceModifier: bigint | undefined): bigint {
+  return feeAssetPriceModifier === undefined
+    ? ethPerFeeAsset
+    : RollupContract.computeChildEthPerFeeAsset(ethPerFeeAsset, feeAssetPriceModifier);
+}
+
+/**
  * The state that a block of the L1 chain left, on which calls are assembled and simulated. Its values are from that
  * block even after a reorg removes it, or the read fails. Remembers what several requests can share, so use one for all
  * the requests of a block and then drop it.
@@ -153,9 +164,11 @@ export class CanonicalL1State {
   /**
    * Returns this same state, with what was read of it, for the block of a bundle, which can be later than the next slot if
    * L1 missed some.
+   * @param feeAssetPriceModifier - What the checkpoint proposal in front changes the price of the fee asset by, in
+   *   hundredths of a percent. Unset if the bundle has none.
    * @throws RelayRejectedError if the block of this state is not the parent of that one.
    */
-  public forTarget({ number, timestamp, parent }: BundleTarget): CanonicalL1State {
+  public forTarget({ number, timestamp, parent }: BundleTarget, feeAssetPriceModifier?: bigint): CanonicalL1State {
     const { block, nextBlock } = this;
     if (block.number !== parent.number || block.hash !== parent.hash || number !== nextBlock.number) {
       throw new RelayRejectedError(
@@ -169,7 +182,7 @@ export class CanonicalL1State {
       this.contracts,
       block,
       Object.freeze({ ...nextBlock, timestamp: maxBigint(timestamp, nextBlock.timestamp) }),
-      this.ethPerFeeAsset,
+      getPriceBehindProposal(this.ethPerFeeAsset, feeAssetPriceModifier),
       this.blockGasLimit,
       this.cache,
     );

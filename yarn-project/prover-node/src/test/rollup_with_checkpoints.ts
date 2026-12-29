@@ -15,7 +15,7 @@ import {
   serializeSignedTransaction,
 } from '@aztec-labs/ethereum/blob-tx';
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
-import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
+import { DefaultL1ContractsConfig, type L1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
@@ -59,7 +59,11 @@ export class RollupWithCheckpoints {
     private readonly constants: EpochConstantData,
   ) {}
 
-  public static async start(numCheckpoints: number): Promise<RollupWithCheckpoints> {
+  /** @param overrides - Settings of the rollup. */
+  public static async start(
+    numCheckpoints: number,
+    overrides: Partial<Pick<L1ContractsConfig, 'initialEthPerFeeAsset'>> = {},
+  ): Promise<RollupWithCheckpoints> {
     const { anvil, rpcUrl } = await startAnvil({ port: 0 });
     await using resources = new AsyncDisposableStack();
     resources.defer(() => anvil.stop());
@@ -76,6 +80,7 @@ export class RollupWithCheckpoints {
       protocolContractsHash,
       genesisArchiveRoot,
       realVerifier: false,
+      ...overrides,
     });
     const constants = new EpochConstantData(
       new Fr(foundry.id),
@@ -224,11 +229,16 @@ export class RollupWithCheckpoints {
       maxPriorityFeePerGas,
       call: { to, data, gasLimit, blobVersionedHashes: [...blobVersionedHashes] },
       attestations: this.attestations,
+      feeAssetPriceModifier: options.feeAssetPriceModifier ?? 0n,
     };
     return { proposal, forget: addCheckpoint() };
   }
 
-  private async prepareProposal({ epochOutHash = Fr.random(), archive = Fr.random() }: ProposalOptions) {
+  private async prepareProposal({
+    epochOutHash = Fr.random(),
+    archive = Fr.random(),
+    feeAssetPriceModifier = 0n,
+  }: ProposalOptions) {
     const { rollup, headers, archives } = this;
     const slot = SlotNumber((headers.at(-1)?.slotNumber ?? (await rollup.getSlotNumber())) + 1);
     const timestamp = await rollup.getTimestampForSlot(slot);
@@ -249,7 +259,7 @@ export class RollupWithCheckpoints {
       args: [
         {
           archive: archive.toString(),
-          oracleInput: { feeAssetPriceModifier: 0n },
+          oracleInput: { feeAssetPriceModifier },
           header: header.toViem(),
           bucketHint: 0n,
         },
@@ -281,4 +291,6 @@ type ProposalOptions = {
   /** The root of the messages of the epoch until then. */
   epochOutHash?: Fr;
   archive?: Fr;
+  /** What it changes the price of the fee asset by, in hundredths of a percent. */
+  feeAssetPriceModifier?: bigint;
 };

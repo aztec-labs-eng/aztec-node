@@ -571,7 +571,8 @@ waits until L1 has a checkpoint of the epoch, so the proof of the first one only
    the signed transaction that proposes the last checkpoint. That has to match the checkpoint and its committee.
 2. The publisher prepares the proof over the state that the proposal leaves, by simulating both in the target block, in that
    order. The limit of the proof is the gas that it uses there, with what the forwarder keeps for the vault and the usual
-   margin. A second simulation confirms it. If that one fails, the proof is not offered with the proposal.
+   margin. A second simulation confirms it. If that one fails, the proof is not offered with the proposal. Whoever approves
+   its cost, and the planner of the exits, also get what the proposal changes the price of the fee asset by.
 3. The offer asks for the proposal again right before it signs, and once more before it sends the bundle. If it is not
    pending any more, nobody gets the proof.
 4. The bundle has the proposal as its proposer signed it, then the proof, and then the exits, if the relayer has any that

@@ -2630,6 +2630,7 @@ describe('private attempts of proofs', () => {
 
     describe('behind the pending proposal of its last checkpoint', () => {
       const LENGTH = CHECKPOINTS + 1;
+      const PRICE_MODIFIER = -50n;
       let proposal: PendingProposal;
       let forget: () => void;
       let isPending: boolean;
@@ -2646,7 +2647,7 @@ describe('private attempts of proofs', () => {
       beforeEach(async () => {
         isPending = true;
         route = { proverNodeProofRoute: 'builders' };
-        ({ proposal, forget } = await chain.signProposal());
+        ({ proposal, forget } = await chain.signProposal({ feeAssetPriceModifier: PRICE_MODIFIER }));
         await restart();
       });
 
@@ -2662,7 +2663,11 @@ describe('private attempts of proofs', () => {
         expect(bundle.txs).toHaveLength(hasExit ? 3 : 2);
         expect(bundle.txs[0]).toEqual(proposal.serializedTransaction);
         const { sender, call } = proposal;
-        expect(planner.planned).toMatchObject([{ bundle: { proposal: { sender, ...call } } }]);
+        const planned = { sender, ...call, feeAssetPriceModifier: PRICE_MODIFIER };
+        expect(planner.planned).toMatchObject([{ bundle: { proposal: planned } }]);
+        // Whoever approves the cost has to know the price that the proposal leaves.
+        expect(costs.length).toBeGreaterThan(0);
+        expect(unique(costs.map(({ feeAssetPriceModifier }) => feeAssetPriceModifier))).toEqual([PRICE_MODIFIER]);
         await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(bundle.txs.length);
         await expect(outcome).resolves.toEqual('published');
         await expect(getProven()).resolves.toEqual(LENGTH);
@@ -2721,8 +2726,10 @@ describe('private attempts of proofs', () => {
         node!.service.withdraw(candidate.id);
         await restart();
         const count = builder.bundles.length;
+        costs = [];
         const { outcome } = await submitDiscretionary(LENGTH);
         await waitForBundles(count + 1);
+        expect(unique(costs.map(({ feeAssetPriceModifier }) => feeAssetPriceModifier))).toEqual([undefined]);
         const second = builder.bundles[count];
         const [before, after] = [first.txs[1], second.txs[0]];
         expect(parseTransaction(after).nonce).toEqual(parseTransaction(before).nonce);

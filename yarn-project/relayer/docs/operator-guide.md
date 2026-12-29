@@ -216,7 +216,7 @@ All apps draw from the same in-flight budget. An early app can consume capacity 
 
 ## Control costs and losses
 
-The node uses the rollup’s AZTEC price to compare earnings with ETH costs. It checks the request’s gas allowance and simulates the call. You can spend more than the app reimburses.
+The node uses the rollup’s AZTEC price to compare earnings with ETH costs. If a bundle starts with a checkpoint proposal, it uses the price that the proposal leaves. You take the risk of later price changes. It checks the request’s gas allowance and simulates the call. You can spend more than the app reimburses.
 
 - **Execution margin.** The node subtracts the L1 transaction and an estimated share of settlement costs from the gas payment and net execution tip. It budgets 230,000 gas for settlement. A new app or payee, or a latency tip, can cost more than this estimate.
 - **Proof margin.** The node subtracts proof publication, recording, settlement and collection costs from eligible latency tips. It leaves compute, hardware and electricity to you. Set a proof floor that covers those costs. The node can start several partial proofs. It counts what each adds and gives shorter jobs priority behind mandatory work. Earnings from the exits that a proof would unlock never count toward this margin. In `both` mode, set `RELAYER_PARTIAL_PROOFS_EXITS=measure` to see [how often they would matter](../README.md#exits-that-a-proof-would-make-possible). It only logs and counts them.
