@@ -150,6 +150,8 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "hosts without ours" "does not have the host of the HTTPS service" "$a" "$a_env.RELAYER_ALLOWED_HTTP_HOSTS = \"example.com\""
   reject "no vanilla requests" "RELAYER_VANILLA_ENABLED is not true" "$a" "$a_env.RELAYER_VANILLA_ENABLED = \"false\""
   reject "no requests to servers" "RELAYER_APP_SERVERS_ENABLED is not true" "$a" "$a_env.RELAYER_APP_SERVERS_ENABLED = \"false\""
+  reject "no gateways of L1 resolvers" "RELAYER_CCIP_READ_ENABLED is not true" "$a" "$a_env.RELAYER_CCIP_READ_ENABLED = \"false\""
+  reject "withdrawals from Oxide" "RELAYER_OXIDE_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_OXIDE_ENABLED = \"true\""
 
   # Network and deployment
   reject "other L1 chain" "L1_CHAIN_ID is not" "$network" '.global.aztecEnv.L1_CHAIN_ID = "31337"'
@@ -164,6 +166,7 @@ for pair in sepolia:rehearsal mainnet:independent; do
 
   # Execution
   reject "early execution" "RELAYER_EXECUTION_TIMING must be l1-checkpoint" "$executing_a" "$a_env.RELAYER_EXECUTION_TIMING = \"l2-block\""
+  reject "early execution of one app" "RELAYER_EXECUTION_TIMING_BY_APP is set" "$executing_a" "$a_env.RELAYER_EXECUTION_TIMING_BY_APP = \"0x01:mempool\""
   for value in '""' '"0"' '"-1"' '"0.1"'; do
     reject "limit is $value" "operator-a: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = $value"
   done

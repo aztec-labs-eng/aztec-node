@@ -84,6 +84,8 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
     "RELAYER_ALLOWED_HTTP_HOSTS does not have the host of the HTTPS service"),
   need($env.RELAYER_VANILLA_ENABLED | . == null or .value == "true"; "RELAYER_VANILLA_ENABLED is not true, so most requests of the test never run"),
   need($env.RELAYER_APP_SERVERS_ENABLED.value == "true"; "RELAYER_APP_SERVERS_ENABLED is not true, so requests that need a server never run"),
+  need($env.RELAYER_CCIP_READ_ENABLED.value == "true"; "RELAYER_CCIP_READ_ENABLED is not true, so L1 resolvers cannot ask a server"),
+  need($env.RELAYER_OXIDE_ENABLED.value == "false"; "RELAYER_OXIDE_ENABLED is not false, and the test has no withdrawals from Oxide"),
   need($env.RELAYER_PROOF_BUNDLES_ENABLED.value == ($name == "operator-b" and $profile.bundles | tostring);
     "RELAYER_PROOF_BUNDLES_ENABLED is not \($name == "operator-b" and $profile.bundles), as the profile says"),
   (["RELAYER_ENABLED", "RELAYER_PARTIAL_PROOFS_ENABLED", "RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID", "RELAYER_RETRY_INITIAL_DELAY_MS",
@@ -92,6 +94,7 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   (if $mode | executes | not then empty else
     need($env.RELAYER_EXECUTION_ROUTE.value == $profile.route; "RELAYER_EXECUTION_ROUTE is not \($profile.route), as the profile says"),
     need($env.RELAYER_EXECUTION_TIMING.value == "l1-checkpoint"; "RELAYER_EXECUTION_TIMING must be l1-checkpoint"),
+    need($env.RELAYER_EXECUTION_TIMING_BY_APP | not; "RELAYER_EXECUTION_TIMING_BY_APP is set, and all the apps must have l1-checkpoint"),
     need($env.RELAYER_MAX_IN_FLIGHT_WEI.value | is_positive; "RELAYER_MAX_IN_FLIGHT_WEI must be more than 0 for whoever executes"),
     need($env.RELAYER_MIN_PROFIT_WEI.value | is_integer; "RELAYER_MIN_PROFIT_WEI must be set"),
     if $profile.route == "protect" then

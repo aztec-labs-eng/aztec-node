@@ -53,6 +53,8 @@ node:
         minProfitWei: "0"
       env:
         RELAYER_APP_SERVERS_ENABLED: "true"
+        RELAYER_CCIP_READ_ENABLED: "true"
+        RELAYER_OXIDE_ENABLED: "false"
         RELAYER_PROOF_BUNDLES_ENABLED: "false"
         # So that a run ends with its claims settled, and not a week later
         RELAYER_SETTLEMENT_MAX_AGE_S: "3600"
