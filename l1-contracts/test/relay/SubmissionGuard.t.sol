@@ -513,14 +513,13 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
   function test_RevertWhen_TheLastCheckIsForAnotherPlan() external {
     SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
     SubmissionPlan memory plan = makePlan(args, 2);
+    SubmissionPlan memory other = makePlan(args, 2);
     bytes memory reason = abi.encodeWithSelector(SubmissionGuard.SubmissionGuard__NoProof.selector);
     checkRejects(plan, reason);
     submit(plan, args);
     this.execute(0, payee);
     this.execute(1, payee);
 
-    SubmissionPlan memory other = makePlan(args, 2);
-    other.provenBefore = PROVEN;
     other.needed = 1;
     checkRejects(other, reason);
     other.needed = plan.needed;

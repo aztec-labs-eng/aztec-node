@@ -156,10 +156,11 @@ abstract contract DeployedRollupFixture is RollupArtifacts {
     vm.blobhashes(new bytes32[](0));
   }
 
-  /// @dev The registry only has to say that this rollup is not the canonical one
+  /// @dev The registry only has to say that this rollup is not the canonical one. This code returns a zero for any
+  /// call.
   function registry() private returns (address mock) {
     mock = makeAddr("registry");
-    vm.mockCall(mock, abi.encodeWithSignature("getCanonicalRollup()"), abi.encode(address(0)));
+    vm.etch(mock, hex"60206000f3");
   }
 
   function blobHash() private pure returns (bytes32) {
