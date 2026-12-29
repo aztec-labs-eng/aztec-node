@@ -219,7 +219,7 @@ All apps draw from the same in-flight budget. An early app can consume capacity 
 The node uses the rollup’s AZTEC price to compare earnings with ETH costs. It checks the request’s gas allowance and simulates the call. You can spend more than the app reimburses.
 
 - **Execution margin.** The node subtracts the L1 transaction and an estimated share of settlement costs from the gas payment and net execution tip. It budgets 200,000 gas for settlement. A single request or a new payee can cost more than this estimate.
-- **Proof margin.** The node subtracts proof publication, recording, settlement and collection costs from eligible latency tips. It leaves compute, hardware and electricity to you. Set a proof floor that covers those costs. The node can start several partial proofs. It counts what each adds and gives shorter jobs priority behind mandatory work.
+- **Proof margin.** The node subtracts proof publication, recording, settlement and collection costs from eligible latency tips. It leaves compute, hardware and electricity to you. Set a proof floor that covers those costs. The node can start several partial proofs. It counts what each adds and gives shorter jobs priority behind mandatory work. Earnings from the exits that a proof would unlock never count toward this margin. In `both` mode, set `RELAYER_PARTIAL_PROOFS_EXITS=measure` to see [how often they would matter](../README.md#exits-that-a-proof-would-make-possible). It only logs and counts them.
 - **Failed transactions.** If the target reverts, the execution reverts and earns no receipt. If a competitor gets there first, your call can also revert. A simulation describes one possible ordering. Private delivery reduces exposure but cannot guarantee success.
 - **Unpaid successes.** An L1 execution can succeed even if the app’s L2 request never gets proven. In that case the L1 action stands and the operator can lose the full gas cost.
 
@@ -526,6 +526,7 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `PROVER_AGENT_COUNT` | 1 | Local agents. Use 0 if all agents connect separately. |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | 0 | Minimum proof margin after estimated L1 costs. Include compute in your chosen floor. |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | 1800 | Expected proof time. The scheduler adds 60 seconds for inclusion. Set from measurements. |
+| `RELAYER_PARTIAL_PROOFS_EXITS` | off | Set measure in both mode to log and count the exits that more fast proofs would make possible. It never starts a proof for them. |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | Execution app list | Override the L2 apps whose tips can justify a fast proof. Omit both lists for all apps. |
 | `PROVER_NODE_MAX_PENDING_JOBS` | 10 | Reserve room for mandatory work. Use at least 2 for fast proving, or 0 for unlimited sessions. |
 | `PROVER_NODE_DISABLE_PROOF_PUBLISH` | false | Keep false to publish proofs and earn tips. |
