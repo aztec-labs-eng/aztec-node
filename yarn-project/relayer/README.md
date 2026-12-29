@@ -572,7 +572,14 @@ RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
 
 Each token of Oxide has one L1 portal, and its notes only come from deposits in that portal and from other notes of the token. So the funds of such a withdrawal entered that token through its portal, however many private transfers there were. That depends on the contracts of the deployment, so list only portals that you trust. It says nothing about who made the deposit, nor about what the withdrawal does next.
 
-`ExecutionPolicy` has these rules, and those for the [apps](#which-apps) and the [hosts](#which-hosts). All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. If one of those transactions was not mined, the next one of that account uses its nonce. Until then it can still be mined. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
+`ExecutionPolicy` has these rules, and those for the [apps](#which-apps) and the [hosts](#which-hosts). All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. A request that cannot be decoded is left out too. If the store cannot be read, the relayer waits and tries again. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
+
+The relayer asks again each time that it starts, and keeps no answer. If you allow more later, it executes the requests that it had left out, if they are not [too old](#when-a-request-is-executed). `aztec.relayer.execution.rejected_count` has those that it leaves out, as `app-not-allowed` or `payload-not-allowed`.
+
+**A transaction that was signed before you changed the rules can still be mined.** The relayer does not cancel it. If it was not mined, the next transaction of that account uses its nonce, and only one of the two can be. To stop it:
+
+- With the route `private` or `builders`, wait until its last block. That is the next L1 block, or the last of `RELAYER_PRIVATE_RPC_MAX_BLOCKS`. The endpoint and the builders were asked not to include it later.
+- With the route `ordinary`, the mempool can keep it. Stop the node, and send a transaction from that account to itself with the same nonce and fees at least 10% higher. Before you start the node again, put another account in its place, since the relayer [stops using an account](#l1-accounts) whose nonce was used by a transaction that it does not know. This also works for the other routes, and is the only way to be certain.
 
 ### When it tries again
 
@@ -859,7 +866,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.proof.wait` | Histogram of the L1 blocks from the checkpoint that an execution needed to the first proof that covers it |
 | `aztec.relayer.execution.proof_delay` | Histogram of the L1 blocks from that proof to the execution. 0 if they are in the same block |
 | `aztec.relayer.execution.queue_count` | Requests that may still be executed |
-| `aztec.relayer.execution.rejected_count` | Times that a request could not be executed, with the code in `aztec.error_type`, such as `unprofitable` |
+| `aztec.relayer.execution.rejected_count` | Times that a request could not be executed, with the code in `aztec.error_type`, such as `unprofitable`. Those that the [operator does not allow](#which-requests) count when the relayer reads them, and again after a restart |
 | `aztec.relayer.execution.sent_count` | Transactions sent, with what the endpoint said in `aztec.status`: `accepted`, `refused` or `unknown` |
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |

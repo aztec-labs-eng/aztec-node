@@ -397,20 +397,30 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
-  /** Returns whether the operator executes a request. If its payload is not there, the store reports it when it is. */
+  /**
+   * Returns whether the operator executes a request. Nothing keeps the answer, so a restart with other rules asks again.
+   * If its payload is not there, the store reports it when it is.
+   * @throws If the store cannot be read, which says nothing about the request.
+   */
   private async isAllowed({ id }: IncludedRelayRequest): Promise<boolean> {
     const { tracker, policy } = this.deps;
-    const candidate = await tracker.requests.getExecutable(id);
-    if (!candidate) {
-      return false;
+    const result = await toRelayResult(async () => {
+      const candidate = await tracker.requests.getExecutable(id);
+      if (candidate) {
+        policy.assertAllows({ app: candidate.request.core.app, payload: candidate.payload });
+      }
+      return candidate !== undefined;
+    });
+    if (result.status === 'ok') {
+      return result.value;
     }
-    const { request, payload } = candidate;
-    const result = await toRelayResult(() => Promise.resolve(policy.assertAllows({ app: request.core.app, payload })));
-    if (result.status === 'rejected') {
-      const { code, message } = result.rejection;
-      this.log.verbose(`Relay request ${id} is not for this relayer: ${message}`, { id, code });
+    const { code, message } = result.rejection;
+    if (code === 'unavailable') {
+      throw new Error(`Cannot read relay request ${id}: ${message}`);
     }
-    return result.status === 'ok';
+    this.log.verbose(`Relay request ${id} is not for this relayer: ${message}`, { id, code });
+    this.metrics.recordRejected(code);
+    return false;
   }
 
   /** Reads the tips of the L2 chain, and notices if it lost blocks since the last time. */

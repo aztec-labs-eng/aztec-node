@@ -9,6 +9,7 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import {
   type ExecutionPayload,
+  RelayCodecError,
   type RelayDeployment,
   RelayFlag,
   RelayPayloadType,
@@ -24,7 +25,9 @@ import {
   type L2TipId,
 } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
+import { Attributes } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
+import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -266,6 +269,13 @@ describe('RelayWorker', () => {
   const expectExecutedOnce = ({ id }: { id: Fr }) =>
     expect(l1.getTransactions(id).filter(({ reverts }) => !reverts)).toHaveLength(1);
 
+  /** Returns how many times requests could not be executed, by the reasons that there were. */
+  const getRejected = async () => {
+    const { 'aztec.relayer.execution.rejected_count': points = [] } = await telemetry.collect();
+    const counted = points.filter(({ value }) => value !== 0);
+    return Object.fromEntries(counted.map(({ value, attributes }) => [attributes[Attributes.ERROR_TYPE], value]));
+  };
+
   describe('timing', () => {
     it('executes a request as soon as an L2 block has it, and only once', async () => {
       const request = await addRequest();
@@ -422,6 +432,16 @@ describe('RelayWorker', () => {
       expectExecutedOnce(request);
     });
 
+    it('counts the requests that it leaves out by the reason, and not again in each block', async () => {
+      const payloadTypes = { [RelayPayloadType.VANILLA]: false };
+      policy = makeExecutionPolicy({ apps: policy.rules.apps, payloadTypes });
+      await start();
+      await addRequest({}, undefined, other);
+      await addRequest({}, undefined, listed);
+      await mine(3);
+      await expect(getRejected()).resolves.toEqual({ 'app-not-allowed': 1, 'payload-not-allowed': 1 });
+    });
+
     it('does not let the others take the work of a block or a place in the queue', async () => {
       await start({ maxWorkPerL1Block: 1 });
       await include(times(50, () => makeRequest({ relayTip: 10n ** 20n }, undefined, other)));
@@ -569,6 +589,50 @@ describe('RelayWorker', () => {
       await mine();
       expect(getSends(request)).toHaveLength(1);
       expect(worker.getHealth()).toMatchObject({ isWorking: true, lastError: expect.anything() });
+    });
+
+    it.each(['when it finds a request', 'when it starts'])('tries again if the store fails %s', async when => {
+      const read = jest.spyOn(RelayRequestStore.prototype, 'getExecutable');
+      try {
+        const request = await addRequest();
+        read.mockRejectedValueOnce(new Error('The disk does not answer'));
+        if (when === 'when it starts') {
+          await start();
+        }
+        await mine(3);
+        expectExecutedOnce(request);
+        expect(worker.getHealth()).toMatchObject({
+          isWorking: true,
+          lastError: { message: expect.stringContaining('The disk does not answer') },
+        });
+        await expect(getRejected()).resolves.toEqual({});
+      } finally {
+        read.mockRestore();
+      }
+    });
+
+    it('leaves out a request whose payload cannot be decoded, and executes the others', async () => {
+      const [broken, other] = [makeRequest(), makeRequest()];
+      const { getExecutable } = RelayRequestStore.prototype;
+      const read = jest.spyOn(RelayRequestStore.prototype, 'getExecutable').mockImplementation(function (
+        this: RelayRequestStore,
+        id,
+      ) {
+        const isBroken = id.equals(broken.id);
+        return isBroken
+          ? Promise.reject(new RelayCodecError('payload_hash_mismatch', 'The payload is another one'))
+          : getExecutable.call(this, id);
+      });
+      try {
+        await include([broken, other]);
+        await mine(3);
+        expectExecutedOnce(other);
+        expect(getSends(broken)).toEqual([]);
+        expect(worker.getHealth()).toEqual({ isWorking: true });
+        await expect(getRejected()).resolves.toEqual({ 'invalid-request': 1 });
+      } finally {
+        read.mockRestore();
+      }
     });
 
     it('blames L1 and not the request if L1 goes down during a simulation', async () => {

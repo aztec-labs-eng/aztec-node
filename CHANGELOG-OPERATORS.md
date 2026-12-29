@@ -80,7 +80,8 @@ RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
 
 - **The list alone is not enough for that.** The call of a request of another kind can also reach a portal, so turn off the other three.
 - **An empty list is an error, and so is an entry that is not an L1 address, or the zero address.** A node with a relayer does not start with them. To allow all the portals, unset the variable.
-- **It only limits executions.** What the relayer proves, settles and collects does not change, also for what it executed before with other settings.
+- **It only limits executions.** What the relayer proves, settles and collects does not change, also for what it executed before with other settings. A transaction that it had already signed can still be mined. The README says how to stop it.
+- `aztec.relayer.execution.rejected_count` counts what the relayer leaves out for these settings as `payload-not-allowed`, and for `RELAYER_ALLOWED_APPS` as `app-not-allowed`.
 - A kind of request that a later release adds is off until the operator turns it on.
 - Requests with the type of an L1 resolver, an app server or Oxide are now left out while that type is off, also if they ask for no arguments. The `aztec` packages do not make such requests.
 

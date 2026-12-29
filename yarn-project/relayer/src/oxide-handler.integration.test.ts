@@ -6,17 +6,24 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
-import { bufferToHex } from '@aztec-labs/foundation/string';
+import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { ROUTER_ERROR_HEADER, TEE_ID_HEADER } from '@aztec-labs/oxide-relay';
 import { FakeEnclave, type FinalizationRequest } from '@aztec-labs/oxide-relay/test';
-import { type ExecutionPayload, type OxideWithdrawal, assembleTargetArgs } from '@aztec-labs/relay-lib';
+import {
+  type ExecutionPayload,
+  OXIDE_RESOLVED_ARGS_LENGTH,
+  type OxideWithdrawal,
+  RELAY_EXECUTOR_ABI,
+  assembleTargetArgs,
+  decodeOxideWithdrawal,
+} from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { TxEffect } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import type { RequestListener } from 'http';
-import { type Hex, concat, numberToHex } from 'viem';
+import { type Hex, concat, decodeFunctionData, numberToHex } from 'viem';
 
 import { AllowedHosts } from './allowed-hosts.js';
 import type { ArgsLookup, FoundArgs } from './args-handler.js';
@@ -28,7 +35,7 @@ import { DEFAULT_OUTBOUND_LIMITS, OutboundClient } from './outbound-client.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { OxideHandler, type OxideHandlerDeps } from './oxide-handler.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
-import { RelayRejectedError } from './rejection.js';
+import { RelayRejectedError, unwrapRelayResult } from './rejection.js';
 import type { RelayCandidate } from './request.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { TestL2Chain } from './test/l2_chain.js';
@@ -214,6 +221,25 @@ describe('withdrawals from Oxide', () => {
     expect(getMethods(otherServer)).toEqual(['attest', 'finalize']);
     expect(server.requests[1].headers[TEE_ID_HEADER]).toBe(oxide.enclave.address.toString());
     expect(attempts).toBe(4);
+  });
+
+  it('only have a call with the withdrawal that the request commits to, which is also in the payload of the call', async () => {
+    const [own, others] = [await addWithdrawal(), await addWithdrawal(other, OTHER_FLEET_URL)];
+    await oxideChain.prove(l1);
+    const state = await getState();
+    const resolvedArgs = Buffer.alloc(OXIDE_RESOLVED_ARGS_LENGTH);
+    const { data, payload } = unwrapRelayResult(await assembler.assemble(own, state, resolvedArgs));
+    const [{ fixedArgs }] = decodeFunctionData({ abi: RELAY_EXECUTOR_ABI, data }).args as [{ fixedArgs: Hex }];
+    expect(decodeOxideWithdrawal(payload).portal).toEqual(oxide.domain.l1Portal);
+    expect(decodeOxideWithdrawal({ ...payload, fixedArgs: hexToBuffer(fixedArgs) }).portal).toEqual(
+      oxide.domain.l1Portal,
+    );
+
+    const swapped = { ...own, payload: { ...others.payload, messages: own.payload.messages } };
+    await expect(assembler.assemble(swapped, state, resolvedArgs)).resolves.toMatchObject({
+      status: 'rejected',
+      rejection: { code: 'invalid-request', retry: 'never', reason: 'payload_hash_mismatch' },
+    });
   });
 
   describe('send nothing to a fleet', () => {
