@@ -989,6 +989,11 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         ['its transaction is in another block', ({ txHash }) => chain.reincludeTx(txHash)],
       ];
 
+      beforeEach(async () => {
+        options.rules = { ...options.rules, timing: 'l1-checkpoint' };
+        await restart();
+      });
+
       it.each(changes)('signs nothing if %s after the simulation', async (_, change) => {
         const request = await addRequest();
         onSimulated = () => change(request);
