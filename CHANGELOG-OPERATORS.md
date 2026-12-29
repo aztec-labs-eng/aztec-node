@@ -146,7 +146,7 @@ These environment variables have the builders. They have no CLI flags, since the
 - **All of them see each proof and execution before L1 has it**, signed and with their accounts, whether or not they build the block. You trust each one not to show them, copy them or keep them to mine them later. To trust fewer, list yours in `L1_BUILDER_IDS`, which replaces all the defaults, also with only one. An empty `L1_BUILDER_IDS` is an error with the bundles on.
 - They only get proofs with executions. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
 - On any other chain there are no defaults. The node does not start if its L1 RPC is not on the chain of `L1_CHAIN_ID`.
-- The node creates a key for each one, to sign the requests, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`. Back them up: BuilderNet pays its refunds to the address of its key.
+- The node creates a key for each one, to sign the requests, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`. The one for BuilderNet can receive funds, since its refunds go to the address of that key: back it up. If `DATA_DIRECTORY` does not last, or to get the refunds at another address, [set the key by hand](./yarn-project/ethereum/src/private_bundles/README.md#default-builders).
 
 The [README](./yarn-project/ethereum/src/private_bundles/README.md#default-builders) has their endpoints and documentation.
 

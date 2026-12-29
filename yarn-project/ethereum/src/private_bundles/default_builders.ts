@@ -8,7 +8,8 @@ export type DefaultL1Builder = Omit<L1Builder, 'authKey'>;
 
 /**
  * The builders that get the proofs with exits if the operator does not list any, by L1 chain. The documentation of the
- * builder, whose pages are above each one, has to say all of this, or it cannot be here:
+ * builder, whose pages are above each one, has to say all of this, or it cannot be here. It is only what they say: nobody
+ * has tested it.
  * - The endpoint is for that chain, and takes `eth_sendBundle` without an account or a permission.
  * - A transaction in `droppingTxHashes` can be left out of a bundle, and is never included if it reverts.
  * - It takes requests signed as those to Flashbots, or says nothing against it.

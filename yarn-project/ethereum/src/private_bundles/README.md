@@ -114,9 +114,24 @@ The documentation of each one said in December 2026 that a transaction in `dropp
 - **They only get proofs with exits.** The defaults never get a proof alone, an exit alone or a proposal, and turn nothing on. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
 - **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders, so the node does not start if the bundles are on.
 - **No other chain has defaults.** The node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
-- **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`. The address of one key for all would tell the builders, without looking at the transactions, that the requests are of the same node. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
+- **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`, with the ID in lowercase. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
+- **Separate keys do not hide the node.** All the builders see the same signed transactions, with the same accounts. The keys only avoid one more name that is the same for all.
+- **The key for BuilderNet can receive funds**: its refunds go to the address of the key, not to the payee. Back up `relayer-builder-key-buildernet`. The documentation of the others does not say that they pay anything to that address.
 
-**All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, and the exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. They can all link the bundles of a node by those accounts, whatever the keys are. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
+Set the key by hand to get the refunds at an address of yours, or if `DATA_DIRECTORY` does not last, since each start would then create other keys and leave the refunds behind. Use a key that no account of the node has. There are two ways:
+
+- Write it in the file, with `0x` and 64 hexadecimal digits, before the node starts. The node never replaces the file.
+- List the builders. The list replaces all the defaults, so it needs every builder that you want, each with all its settings. **Nothing is filled in from the defaults**, so a known ID without its URL is an error too:
+
+```bash
+L1_BUILDER_IDS=BUILDERNET
+L1_BUILDER_BUILDERNET_URL=https://rpc.buildernet.org
+L1_BUILDER_BUILDERNET_AUTH_KEY=0x...
+L1_BUILDER_BUILDERNET_USES=joint
+L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES=true
+```
+
+**All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, and the exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
 
 ### What builders promise
 
