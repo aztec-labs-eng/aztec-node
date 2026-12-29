@@ -363,8 +363,9 @@ type ProvingJobShape = {
    *   messages share it, and it must not wait behind the slot of a later one.
    *
    * A job requested again under another slot keeps the slot it has. Its slot is the one of the request that
-   * created it, or of the request that brought it back after it was cancelled. The only exception is a job that has
-   * {@link SPARE_CAPACITY_SLOT}, which takes the slot of the next request that asks for it under a real one.
+   * created it, or of the request that brought it back after it was cancelled. The only exception is between
+   * {@link SPARE_CAPACITY_SLOT} and a real slot, where the job takes the slot of the last request. So the producer has to
+   * ask for a job with the highest priority of all the proofs that wait for it.
    */
   prioritySlot?: SlotNumber;
 };

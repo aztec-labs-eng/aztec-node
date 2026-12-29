@@ -753,8 +753,6 @@ that epoch's checkpoints that carry the last slot.
 - If the session manager throws while handling a prune, the prune is delivered again, finds no prover left to
   remove, and does not reach the session manager a second time. The next tick still replaces the affected
   sessions. What is lost is the attempt to open a full session for the affected epochs on the prune itself.
-- Cancelling a session aborts its top-tree jobs. A replacement session that already requested the same jobs gets
-  the abort too and ends `failed`.
 - The broker gives the jobs of a lower slot first. An agent with nothing else to do still takes a job of a later
   slot and finishes it. A job of an earlier slot that becomes ready meanwhile waits for an agent, for at most the
   length of one such job. This can happen again each time a proof moves to its next job, so with few agents the

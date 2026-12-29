@@ -779,9 +779,20 @@ describe.each([
         expect(await nextJobIds(3)).toEqual([id, later, undefined]);
       });
 
-      it('does not leave a job to spare capacity once it has a slot', async () => {
+      it('leaves a job to spare capacity again if only that is asked for, also after a restart', async () => {
+        const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT);
+        await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, id);
+        await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        await restartBroker();
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([later, id, undefined]);
+      });
+
+      it('gives a job once, although its priority changed several times', async () => {
         const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5);
         await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, id);
         const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
 
         expect(await nextJobIds(3)).toEqual([id, later, undefined]);

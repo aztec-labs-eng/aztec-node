@@ -308,8 +308,8 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
       // Identity check is metadata-only: `inputsUri` now lives in the database, not memory, and job ids
       // are content-addressed (same id ⇒ same inputs), so a mismatch shows up in id/type/epochNumber.
       // `prioritySlot` is left out: it is not derived from the inputs, so two requests for the same job can carry
-      // different slots. The job keeps the slot of the request that created or revived it, unless it was only going to
-      // run with spare capacity.
+      // different slots. The job keeps the slot of the request that created or revived it, unless it starts or stops
+      // waiting for spare capacity.
       assert.deepStrictEqual(
         { id: job.id, type: job.type, epochNumber: job.epochNumber },
         { id: existing?.id, type: existing?.type, epochNumber: existing?.epochNumber },
@@ -355,8 +355,9 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
           epochNumber: job.epochNumber,
         });
         this.instrumentation.incCachedJobs(job.type);
-        if (existing?.prioritySlot === SPARE_CAPACITY_SLOT && job.prioritySlot !== SPARE_CAPACITY_SLOT) {
-          await this.#prioritizeSpareCapacityJob(job);
+        const isSpare = job.prioritySlot === SPARE_CAPACITY_SLOT;
+        if (isSpare !== (existing?.prioritySlot === SPARE_CAPACITY_SLOT)) {
+          await this.#changePrioritySlot(job);
         }
         // Return the job's current status. This reads the fulfilled proof value from the DB when needed;
         // the await is fine here because this branch does not enqueue, so it is outside the lock span.
@@ -386,8 +387,8 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
     return jobStatus;
   }
 
-  /** Gives a job that waits for spare capacity the slot of a request that does not. */
-  async #prioritizeSpareCapacityJob(job: ProvingJob): Promise<void> {
+  /** Gives a job that did not settle yet the slot of its last request. */
+  async #changePrioritySlot(job: ProvingJob): Promise<void> {
     if (this.resultsCache.has(job.id)) {
       return;
     }
