@@ -71,7 +71,7 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.settlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.settlementMaxGasPriceGwei` | | Most to pay per gas for that, with the priority fee, however long it takes. 20 by default. It also waits for a [low base fee](#when-it-settles) |
 | `RELAYER_PROVER_IDS` | `--relayer.proverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
-| `RELAYER_PARTIAL_PROOFS_EXITS` | `--relayer.partialProofsExits` | | What the executions that such proofs would make possible do, with the mode `both`. `off` by default. `measure` [counts them](#exits-that-a-proof-would-make-possible) and starts no proof. `guarded` lets those that would expire [pay for a proof](#exits-that-pay-for-a-proof), and needs more trust in a builder than anything else here |
+| `RELAYER_PARTIAL_PROOFS_EXITS` | `--relayer.partialProofsExits` | | What the executions that such proofs would make possible do, with the mode `both`. `off` by default. `measure` [counts them](#exits-that-a-proof-would-make-possible) and starts no proof. `guarded` lets them [pay for a proof](#exits-that-pay-for-a-proof), and needs more trust in a builder than anything else here |
 | `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` | `--relayer.partialProofsExitShare` | With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` | How much of what those executions are worth counts to start a proof, above 0 and at most 1. The rest is for what others win or what is lost until the proof is done. There is no default |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei. `0` by default, which does not count the work of the prover. An empty value is an error |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.partialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
@@ -1236,7 +1236,7 @@ At each L1 block, `ExitMeasurement` leaves out the checkpoints of the proofs tha
 
 - Its request needs the proof of its own block, waits for it, and names the executor with ID 0. No other part of the relayer has it.
 - A proof that starts now would land before its deadline, by `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`.
-- It does not lose money by itself. It pays for all the gas that its transaction is signed with, at the fees of now, and earns the most that its request pays, within its limits. It also pays for its settlement, unless its latency tip does.
+- It does not lose money by itself, at the fees of now and [as any other execution](#what-is-worth-it) before its simulation: what is paid back and what is spent are for all the gas that its request pays for. It also pays for its settlement, unless its latency tip does.
 
 It counts exits whose arguments the relayer still has to look up, and does not look at how many accounts are free or if a builder would take them. So the numbers are the most that there could be.
 
@@ -1249,13 +1249,13 @@ Each exit is one of two kinds. It **would expire** if its deadline is before the
 | `aztec.relayer.proof_exit.ended_value` | What those were worth when they were found, in ETH |
 | `aztec.relayer.proof_exit.proof_count` | Proofs that would start if exits could pay for them, up to 8 for each one. `aztec.reason` is `all` with all the exits, and `would_expire` with only those |
 
-The exits that would expire and end as `expired` or `others` are what the operator loses today. If many of them end as `earned`, the estimate is too strict. If those that can wait end as `others`, waiting has a price that it does not see. `earned` and `earned_less` compare the same estimate at the prices of both moments, and not what the transaction paid.
+The exits that would expire and end as `expired` or `others` are what the operator loses today. If many of them end as `earned`, the estimate is too strict. If those that can wait end as `others`, waiting has a price that it does not see. [`guarded`](#exits-that-pay-for-a-proof) takes both kinds. `earned` and `earned_less` compare the same estimate at the prices of both moments, and not what the transaction paid.
 
 The log has each exit and each of those proofs, with what the proof lacks in `needed` and what its exits add in `income`. That is without what it would cost to make sure that they are paid. The relayer follows up to 1000 exits at once, and only in memory, so after a restart it counts again those that still wait.
 
 #### Exits that pay for a proof
 
-With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` and the mode `both`, a proof that latency tips do not pay for can start if the executions that would be lost without it pay for the rest. The prover then offers it only in a private bundle, never anywhere else, with these transactions in this order:
+With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` and the mode `both`, a proof that latency tips do not pay for can start if the executions that it makes possible pay for the rest. The prover then offers it only in a private bundle, never anywhere else, with these transactions in this order:
 
 1. The proof, through the [submission guard](../../l1-contracts/README.md#deploying-the-submission-guard). It fails at a low cost if L1 is not as the relayer planned.
 2. The executions, each from another account of the relayer.
@@ -1270,13 +1270,15 @@ The node does not start without:
 
 The relayer reports an error, and looks again until both are right, if the submission guard of its vault is not on L1, or if an account of the prover has code, such as from an EIP-7702 delegation.
 
-**What an execution adds.** It counts only if it would be lost: its deadline is before the time at which another proof could be on L1, which is the end of the epoch plus `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S`, or the next block if the node is already sending such a proof. It adds what the vault pays at least, less the most that its transaction can cost, its settlement and `RELAYER_MIN_PROFIT_WEI`. The price of AZTEC is the lowest that one proposal can leave. A request whose deadline is more than 7 days ahead does not count, since the protocol fee could change before.
+**What an execution adds.** It counts if this proof is the first one to make it possible, also if a later proof would be in time for it. **The relayer takes what pays now**, and does not work out what it could earn if it waited. One does not count if the relayer already makes another proof with its checkpoint, or if its deadline is more than 7 days ahead, since the protocol fee could change before.
+
+It adds what the vault pays for it, less the gas of its transaction, its settlement and `RELAYER_MIN_PROFIT_WEI`. Before a simulation, its price is [that of any other execution](#what-is-worth-it): what is paid back and what is spent are for the same gas. So the gas alone never adds anything, and what the price limits of the request leave out is taken away. Then it is what the executor charged in a simulation after the proof, less the gas that the transaction used there. The check does not accept less than 90% of that charge. All of it is at the price of AZTEC on L1 now, which can change until the vault pays.
 
 **When a proof pays.** What the executions and the latency tips add has to cover the most that the proof and the check can cost, what it costs to collect the tips, and `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI`. To start, only the share of the executions counts. All of this is worked out again before each signature, with the calls simulated after the proof. The ones that fail are left out if the others are enough.
 
 **What it needs in flight.** The proof, the check and all the executions count in `RELAYER_MAX_IN_FLIGHT_WEI` with the most that they can cost, from before the first signature until final blocks have used both nonces of the prover. The executions then count like any other. **That can be more than the default of 0.2 ETH**, mostly because of the proof, and then none is ever sent: the log says so once, with the most that the proof and the check can cost. The other executions share the same limit, so they can wait while such a proof is offered. The limit is also the most that one of these offers can lose.
 
-**One at a time.** There is one of these proofs at once, and no other is offered while it is not known what became of the last one. It uses two nonces of an account of the prover, which needs ETH for both transactions, and it never takes the last account that the other proofs need.
+**One at a time.** For now, there is one of these proofs at once, also if exits would pay for another one, and no other is offered while it is not known what became of the last one. The proofs that latency tips pay for are not limited by this. It uses two nonces of an account of the prover, which needs ETH for both transactions, and it never takes the last account that the other proofs need.
 
 **After a split.** If L1 has a part of a bundle and not the rest, the node offers no other of these proofs, also after a restart or a reorg, and logs an error with the transaction that it saw, its block and the builders, again at each start. The other proofs go on. **A builder does not have to be the cause**: after an L1 reorg, the transactions of a bundle can be mined apart. Look at what happened, start the node once with `RELAYER_PARTIAL_PROOFS_EXITS` set to `off` or `measure`, and then again with `guarded`. An execution counts by the hash of its transaction. So one that the relayer signs again after the proof is not a split, unless it is the very same transaction.
 

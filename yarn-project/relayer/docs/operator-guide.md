@@ -353,7 +353,7 @@ Both kinds of proof can carry exits, and both wait for planning. The wait ends w
 
 ### Let exits pay for a proof
 
-Some exits expire before the regular proof lands. By default, only latency tips can justify an earlier proof. With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` in the `both` mode, the exits you would otherwise lose can cover what the tips do not.
+Some exits have to wait for a proof. By default, only latency tips can justify an early one. With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` in the `both` mode, the exits that the proof makes possible can cover what the tips do not. The node takes any such proof that pays now, even if the exits could wait for the regular one. For now, it works on one of these proofs at a time.
 
 ```text
 Guarded delivery     Block N   [ proof, exit A, exit B, check ]
@@ -549,7 +549,7 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `PROVER_AGENT_COUNT` | 1 | Local agents. Use 0 if all agents connect separately. |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | 0 | Minimum proof margin after estimated L1 costs. Include compute in your chosen floor. |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | 1800 | Expected proof time. The scheduler adds 60 seconds for inclusion. Set from measurements. |
-| `RELAYER_PARTIAL_PROOFS_EXITS` | off | Set measure to count exits that an earlier proof would save. Set guarded to let them [pay for it](#let-exits-pay-for-a-proof). Needs the both mode. |
+| `RELAYER_PARTIAL_PROOFS_EXITS` | off | Set measure to count exits that an earlier proof would make possible. Set guarded to let them [pay for it](#let-exits-pay-for-a-proof). Needs the both mode. |
 | `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` | Required with guarded | Part of the value of those exits that counts to start a proof. Above 0 and at most 1. |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | Execution app list | Override the L2 apps whose tips can justify a fast proof. Omit both lists for all apps. |
 | `PROVER_NODE_MAX_PENDING_JOBS` | 10 | Reserve room for mandatory work. Use at least 2 for fast proving, or 0 for unlimited sessions. |
