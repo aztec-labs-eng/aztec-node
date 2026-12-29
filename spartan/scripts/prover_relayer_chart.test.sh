@@ -226,10 +226,15 @@ expect_failure "scheduler with one prover publisher" "Set PUBLISHERS_PER_PROVER 
   scheduler <<< 'node: { node: { env: { PUBLISHERS_PER_PROVER: "1" }, relayer: { publisherCount: 1 } } }'
 expect_failure "scheduler that does not publish" "Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" \
   scheduler <<< 'node: { node: { env: { PROVER_NODE_DISABLE_PROOF_PUBLISH: "true" } } }'
-expect_failure "no minimum profit of a partial proof" "relayer.partialProofs.minProfitWei requires an explicit nonnegative integer" \
-  scheduler <<< 'node: { node: { relayer: { partialProofs: { minProfitWei: null } } } }'
-expect_failure "no minimum profit of an execution" "relayer.minProfitWei requires an explicit nonnegative integer" \
-  scheduler <<< 'node: { node: { relayer: { minProfitWei: null } } }'
+expect_node "no minimum profits, which leaves them to the node" \
+  '(.env.RELAYER_MODE == "both") and ([.env, .explicitEnv] | all(has("RELAYER_MIN_PROFIT_WEI") or has("RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI") | not))' \
+  scheduler <<< 'node: { node: { relayer: { minProfitWei: null, partialProofs: { minProfitWei: null } } } }'
+expect_failure "minimum profit of a partial proof that is not an amount" "relayer.partialProofs.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { partialProofs: { minProfitWei: "-1" } } } }'
+expect_failure "minimum profit of an execution that is not an amount" "relayer.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { minProfitWei: "0.1" } } }'
+expect_failure "empty minimum profit" "relayer.minProfitWei requires an explicit nonnegative integer" \
+  scheduler <<< 'node: { node: { relayer: { minProfitWei: "" } } }'
 expect_failure "empty vault" "relayer.vaultAddress is empty" scheduler <<< 'node: { node: { relayer: { vaultAddress: "" } } }'
 expect_failure "no payee for executions" "relayer.payeeAddress is required with relayer.mode both" scheduler <<< 'node: { node: { relayer: { payeeAddress: null } } }'
 expect_failure "vault that is the payee" "relayer.payeeAddress is the vault" \
@@ -263,8 +268,6 @@ expect_node "route to L1 builders on mainnet" '.env.RELAYER_EXECUTION_ROUTE == "
   scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: builders } } } }'
 expect_node "a Secret cannot change the route in the values" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "builders"' \
   scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: builders } } }'
-expect_failure "no route and no minimum profit" "relayer.minProfitWei requires an explicit nonnegative integer" \
-  scheduler <<< 'node: { node: { relayer: { executionRoute: null, minProfitWei: null } } }'
 for route in private ordinary none; do
   expect_failure "route of an earlier version ($route)" "relayer.executionRoute has to be one of protect, builders, public. It is protect if it is not set. To not execute requests, set relayer.mode" \
     scheduler <<< "node: { node: { relayer: { executionRoute: $route } } }"
@@ -275,9 +278,9 @@ expect_failure "mnemonic in the values and in a Secret" "Remove one of them" \
   scheduler existing-secret <<< 'node: { node: { secret: { mnemonic: "test test test test test test test test test test test junk" } } }'
 expect_failure "Secret with the mnemonic that the prover node does not get" "Add prover-keys to node.envFrom.secrets" \
   scheduler existing-secret <<< 'node: { node: { envFrom: { secrets: [] } } }'
-expect_failure "early executions without a limit" "Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once" \
+expect_node "early executions, whose limit has a default in the node" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and (.env | has("RELAYER_MAX_IN_FLIGHT_WEI") | not)' \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block" } } } }'
-expect_node "early executions with a limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_IN_FLIGHT_WEI == "1000"' \
+expect_node "early executions with another limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_IN_FLIGHT_WEI == "1000"' \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block", RELAYER_MAX_IN_FLIGHT_WEI: "1000" } } } }'
 expect_failure "limit of an earlier version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'

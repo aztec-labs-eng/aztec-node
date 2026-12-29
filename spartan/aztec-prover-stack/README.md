@@ -14,7 +14,7 @@ The chart does not render if both are on, or if a setting contradicts another. T
 
 ## Relayer and scheduler
 
-The [README of the relayer](../../yarn-project/relayer/README.md#settings) explains each setting. The chart has no defaults for a network: whoever operates it has to choose the amounts and the accounts.
+The [README of the relayer](../../yarn-project/relayer/README.md#settings) explains each setting. The chart has no defaults for a network: whoever operates it has to choose the accounts. The amounts have [those of the node](../../yarn-project/relayer/README.md#what-is-worth-it).
 
 | `node.node.relayer` | In `PROVER_RELAYER` | What |
 |---|---|---|
@@ -22,10 +22,10 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `vaultAddress` | `vault_address` | Optional with a relayer, if the node version has [a default](../../yarn-project/relayer/README.md#which-vault) for the rollup. The node does not start if it has none. An empty string is an error. L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns. Only optional with `prove` and `collect`, where it is the ID of the prover by default |
 | `executionRoute` | `execution_route` | Optional. `protect` by default, `builders` or `public`. `builders` goes only to [L1 builders](../../yarn-project/relayer/README.md#l1-builders), and on mainnet to all the default ones unless `L1_BUILDER_IDS` lists others. On mainnet and Sepolia, `protect` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
-| `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Only needed with `execute` and `both` |
+| `minProfitWei` | `min_profit_wei` | Optional. Least that an execution has to earn. `0` by default |
 | `publisherKeyIndexStart` | `publisher_mnemonic_start_index` | Mnemonic index of the first L1 account of the relayer. No other role can use these accounts |
 | `publisherCount` | `publishers` | How many accounts. Two or more, so that settlements do not wait for executions |
-| `partialProofs.minProfitWei` | `partial_proofs.min_profit_wei` | Least that a proof of part of an epoch has to earn. Does not include the work of the prover. Only needed with `prove` and `both` |
+| `partialProofs.minProfitWei` | `partial_proofs.min_profit_wei` | Least that a proof of part of an epoch has to earn. Does not include the work of the prover, so choose one that pays for it. Optional, and `0` by default |
 | `partialProofs.provingTimeSeconds` | `partial_proofs.proving_time_seconds` | Optional. Time that this prover takes for such a proof |
 | `proofForwarderAddress` | `proof_forwarder_address` | Optional. Another `RelayProofForwarder` to use. Without it, the prover node finds the one of the vault by itself |
 | `env` | `env` | Optional. Other `RELAYER_*` variables without secrets. `PROVER_LATENCY_TIPS_ALLOWED_APPS` goes in `node.node.env` instead |

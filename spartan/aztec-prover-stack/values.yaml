@@ -46,11 +46,11 @@ node:
     #   vaultAddress: "0x..." # Optional if the node version has a default for the rollup
     #   payeeAddress: "" # Optional with prove and collect
     #   executionRoute: "" # Optional. protect by default, builders or public
-    #   minProfitWei: ""
+    #   minProfitWei: "0" # Optional, and this is the default
     #   publisherKeyIndexStart: 0
     #   publisherCount: 2
     #   partialProofs:
-    #     minProfitWei: ""
+    #     minProfitWei: "0" # Optional, and this is the default
     #     provingTimeSeconds: 1800 # Optional
     #   proofForwarderAddress: "" # Optional
     #   env: {} # Optional

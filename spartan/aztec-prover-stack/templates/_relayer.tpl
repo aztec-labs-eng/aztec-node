@@ -109,7 +109,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "relayer.vaultAddress is empty. Set it to the relay vault, or remove it to use the default of the node version" -}}
 {{- end -}}
 {{- if and $addresses.vaultAddress $addresses.payeeAddress (eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress)) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
-{{- $relayerEnv := $r.env | default dict -}}
 {{- if $executes -}}
 {{- $routes := list "protect" "builders" "public" -}}
 {{- $route := $managed.RELAYER_EXECUTION_ROUTE | default "protect" -}}
@@ -126,15 +125,11 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- if and (eq $route "protect") (not $hasSecret) (not (has (int $chainId) (list 0 1 11155111))) -}}
 {{- fail "relayer.executionRoute protect requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret on this L1 chain. Add the name of that Secret to node.envFrom.secrets, or set another route" -}}
 {{- end -}}
-{{- $timing := $relayerEnv.RELAYER_EXECUTION_TIMING | default "l1-checkpoint" -}}
-{{- if and (ne $timing "l1-checkpoint") (not $relayerEnv.RELAYER_MAX_IN_FLIGHT_WEI) -}}
-{{- fail (printf "RELAYER_EXECUTION_TIMING %s can lose what the executions cost. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once, or remove RELAYER_EXECUTION_TIMING" $timing) -}}
-{{- end -}}
 {{- end -}}
 
 {{- $amounts := dict -}}
-{{- if or $executes $managed.RELAYER_MIN_PROFIT_WEI -}}{{- $_ := set $amounts "minProfitWei" $managed.RELAYER_MIN_PROFIT_WEI -}}{{- end -}}
-{{- if or $scheduler $managed.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $managed.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI -}}{{- end -}}
+{{- if not (kindIs "invalid" $r.minProfitWei) -}}{{- $_ := set $amounts "minProfitWei" $r.minProfitWei -}}{{- end -}}
+{{- if not (kindIs "invalid" $partialProofs.minProfitWei) -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $partialProofs.minProfitWei -}}{{- end -}}
 {{- if $managed.RELAYER_PARTIAL_PROOFS_PROVING_TIME_S -}}{{- $_ := set $amounts "partialProofs.provingTimeSeconds" $managed.RELAYER_PARTIAL_PROOFS_PROVING_TIME_S -}}{{- end -}}
 {{- $_ := set $amounts "publisherKeyIndexStart" $r.publisherKeyIndexStart -}}
 {{- $_ := set $amounts "publisherCount" $r.publisherCount -}}
