@@ -27,7 +27,7 @@
 
 use crate::context::PrivateContext;
 use crate::messages::delivery::{onchain_delivery_secrets::OnchainDeliverySecrets, OnchainDeliveryMode};
-use crate::oracle::notes::get_next_tagging_index;
+use crate::oracle::tags::get_next_tagging_index;
 use crate::protocol::{
     address::AztecAddress,
     constants::{DOM_SEP__CONSTRAINED_MSG_LOG_TAG, DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG},
