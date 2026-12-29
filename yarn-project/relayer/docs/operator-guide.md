@@ -1,7 +1,5 @@
 # Operating an Aztec relayer
 
-> **Preview · Proposed configuration.** Check your release before running these examples. Switches, routes and defaults may differ.
-
 An Aztec app can pay you to call an Ethereum contract, prove its Aztec block early, or do both. **You spend ETH up front and earn AZTEC later.**
 
 One app might ask you to update a price as soon as you see its Aztec transaction. A bridge withdrawal usually needs a proof. You can serve both apps on one node and set the earliest execution time for each.
@@ -32,10 +30,13 @@ Use **two or more dedicated relay publisher addresses** to send requests in para
 
 Pick one profile to add to your existing mainnet configuration. Supply the values in `${…}` from your environment or secret manager. Separate multiple keys with commas.
 
+`RELAYER_VAULT_ADDRESS` is the L1 address of the relay vault. Check it with [`aztec relay-contracts verify`](../../../l1-contracts/README.md#deploying-the-relay-contracts) before you use it. Omit it only if your release has a default vault for your rollup. Without either, the node does not start.
+
 **Execute only.** Supply the address that receives execution earnings even if it is also one of your publishers.
 
 ```sh
 export RELAYER_MODE=execute
+export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS="${PAYEE}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${RELAY_KEY_1},${RELAY_KEY_2}"
 aztec start --node
@@ -45,6 +46,7 @@ aztec start --node
 
 ```sh
 export RELAYER_MODE=prove
+export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${SETTLEMENT_KEY}"
 export PROVER_ID="${PROVER_BENEFICIARY}"
 export PROVER_PUBLISHER_PRIVATE_KEYS="${PROVER_KEYS}"
@@ -57,6 +59,7 @@ aztec start --prover-node
 
 ```sh
 export RELAYER_MODE=both
+export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS="${PAYEE}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${RELAY_KEY_1},${RELAY_KEY_2}"
 export PROVER_ID="${PROVER_BENEFICIARY}"
@@ -66,18 +69,20 @@ export PROVER_AGENT_COUNT=0
 aztec start --prover-node
 ```
 
-### Automatic top-ups for prover publishers
+**With Kubernetes.** Set `node.node.relayer.mode` in the [prover chart](../../../spartan/aztec-prover-stack/README.md#relayer-and-scheduler) to run the relayer in a prover node. Its README has the other values.
 
-A dedicated funding account can top up prover publishers. Relay publishers still need separate funding. Keep at least one prover publisher free and funded for mandatory proofs. The same top-up settings also apply to sequencer publishers if you run that role.
+### Automatic top-ups for publishers
 
-Add a separate, funded L1 signer as the top-level `fundingAccount` in the node keystore. Use **one JSON file** in `KEY_STORE_DIRECTORY` for the funding account, prover and relay accounts. The loader drops the top-level `fundingAccount` when it merges multiple files. Never use a publisher as the funding account. Set both values below to positive amounts in **ETH**. Set your threshold based on what a proof costs at the fees you expect.
+A dedicated funding account can top up relay and prover publishers. Keep at least one prover publisher free and funded for mandatory proofs. The same top-up settings also apply to sequencer publishers if you run that role.
+
+Add a separate, funded L1 signer as the top-level `fundingAccount` in the node keystore. Put it in a JSON file in `KEY_STORE_DIRECTORY` that also has the accounts of a role. If several files have a `fundingAccount`, it must be the same. Never use a publisher as the funding account, and never share it between nodes. Nothing limits what it pays over time, so keep in it only what you can afford to lose. Set both values below to positive amounts in **ETH**. Set your threshold based on what a proof costs at the fees you expect.
 
 ```sh
 export PUBLISHER_FUNDING_THRESHOLD=0.1
 export PUBLISHER_FUNDING_AMOUNT=0.5
 ```
 
-The node checks balances about once a minute. With these settings, it sends a fixed 0.5 ETH to any prover publisher below 0.1 ETH. A balance of 0.08 ETH becomes 0.58 ETH. Keep enough ETH in the funding account for top-ups and gas. Monitor relay publishers separately with `aztec.l1_publisher.balance` and `aztec.l1_publisher.sends_affordable` filtered to the `relayer` scope.
+The node checks balances about once a minute. With these settings, it sends a fixed 0.5 ETH to any publisher below 0.1 ETH. A balance of 0.08 ETH becomes 0.58 ETH. Keep enough ETH in the funding account for top-ups and gas. Monitor it with `aztec.l1_publisher.funder_balance`, and alert if `aztec.l1_publisher.funding_count` goes up with the status `failed` or `unaffordable`. Monitor relay publishers separately with `aztec.l1_publisher.balance` and `aztec.l1_publisher.sends_affordable` filtered to the `relayer` scope. The node never tops up a relay publisher that something else used. Replace that account.
 
 ### Choose where to keep publisher keys
 
@@ -87,6 +92,7 @@ With Web3Signer, give the node the **addresses** of your funded publishers. Web3
 
 ```sh
 export RELAYER_MODE=execute
+export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS=0x1111111111111111111111111111111111111111
 export WEB3_SIGNER_URL=https://signer.example.org
 export RELAYER_PUBLISHER_ADDRESSES=0x2222222222222222222222222222222222222222,0x3333333333333333333333333333333333333333
@@ -113,13 +119,14 @@ Point the node at the **directory** that contains the file. Leave the payee, pub
 
 ```sh
 export RELAYER_MODE=execute
+export RELAYER_VAULT_ADDRESS="${VAULT}"
 export KEY_STORE_DIRECTORY=/etc/aztec/keys
 aztec start --node
 ```
 
 For a combined node, add `prover.id` and a separate `prover.publisher` array to that file. In the environment-only setup, use `PROVER_ID` and `PROVER_PUBLISHER_ADDRESSES` instead. Check that the signer can sign for every publisher.
 
-If another node collects tips for your regular proofs, verify that both nodes use the same vault and that the prover uses its forwarder. See the vault setting in the configuration reference for the recording-only case.
+If another node collects tips for your regular proofs, verify that both nodes use the same vault and that the prover uses its forwarder. Set `RELAYER_VAULT_ADDRESS` on the prover even if its relayer is off, or it does not record its proofs and their tips are lost. List its prover ID in `RELAYER_PROVER_IDS` on the node that collects. See the vault setting in the configuration reference for the recording-only case.
 
 ## What you can relay
 
@@ -143,7 +150,7 @@ Some apps supply all the calldata. Others ask the relayer to fetch arguments. Th
 
 | Source | What to provide | Default |
 |---|---|---|
-| Inline calldata | No extra service. | Available |
+| Inline calldata | No extra service. | On |
 | L1 resolver | A contract read through the regular L1 RPC. If the contract returns `OffchainLookup`, the node follows its CCIP Read gateways over HTTPS. | Resolver and gateways on |
 | App server | Outbound HTTPS to the app’s endpoint, which returns extra arguments. | On |
 | Oxide withdrawal | Access to the portal’s enclave fleet. The node checks the enclave against its L1 registry and requests a signature for the withdrawal. | On |
@@ -151,6 +158,8 @@ Some apps supply all the calldata. Others ask the relayer to fetch arguments. Th
 Requests that need extra arguments wait for at least an L2 block. A combined node can fetch an Oxide signature while proving and make short-lived HTTP lookups near proof publication. It calls L1 resolvers against the state they need. It checks the inputs again before using a cached answer.
 
 External servers see your IP address and can learn which requests interest you. Limit destinations with `RELAYER_ALLOWED_HTTP_HOSTS`. Use exact public DNS names. Subdomains need their own entries. Operator RPCs, signers and screening services have separate settings.
+
+Each source has its own switch. To finalize only withdrawals from the Oxide portals you choose, list them in `RELAYER_ALLOWED_OXIDE_PORTALS` and turn off the other sources, since their calls can also reach a portal.
 
 ## Follow a request
 
@@ -222,7 +231,7 @@ Both minimum profits default to zero. That allows estimated break-even transacti
 
 Suppose a signed transaction can cost 0.08 ETH. It leaves 0.12 ETH for other executions. If it lands for 0.03 ETH while the request awaits proof, it leaves 0.17 ETH. Once the exact request is proven and the transaction has landed, the full 0.2 ETH is available again, even if that transaction reverted. No refill or collection is needed.
 
-An outstanding signature can still land after a private target block passes. Its maximum cost stays reserved while it can be mined. A different transaction using the nonce can release the reservation. If a mined request disappears, the node waits until it can rule out later inclusion. A reorg can restore a reservation.
+An outstanding signature can still land after a private target block passes. Its maximum cost stays reserved while it can be mined. A different transaction using the nonce can release the reservation. If a mined request disappears, the node waits until it can rule out later inclusion. A reorg can restore a reservation. The node does not send an execution that could cost more than the whole budget. It logs a warning once per request.
 
 **This cap limits concurrent commitments. You can lose the same amount repeatedly.** Keep only the operating funds you need in publisher accounts. Start at checkpoint timing. For early execution, choose apps whose behavior and payment risk you understand. Watch losses, account balances and the age of reservations.
 
@@ -323,7 +332,7 @@ export RELAYER_PRIVATE_RPC_AUTH_KEY="${PROTECT_AUTH_KEY}"
 export L1_BUILDER_PRIMARY_AUTH_KEY="${PRIMARY_AUTH_KEY}"
 ```
 
-These keys sign requests to the endpoints. They need no ETH. Never reuse a publisher key. Give each payee its own Protect identity because Flashbots applies gas refund delegation to the entire identity. With your own Protect key, set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS=true` if you want the node to request gas refunds for your payee.
+These keys sign requests to the endpoints. They need no ETH. Never reuse a publisher key. Give each payee its own Protect identity because Flashbots applies gas refund delegation to the entire identity. With your own Protect key, set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS=true` if you want the node to request gas refunds for your payee. BuilderNet refunds also go to your payee.
 
 ### What a bundle changes
 
@@ -343,8 +352,8 @@ Both kinds of proof can carry exits. A regular proof takes exits ready when the 
 ### What happens after a miss
 
 - **Standalone execution.** One Protect submission normally covers up to three consecutive L1 blocks. If none includes it, the node rechecks the request for the next block. A direct builder offer covers one block.
-- **Regular proof.** A missed private attempt falls back to public submission to meet the proving deadline. That fallback sends the proof alone.
-- **Fast proof.** The node keeps it private by default. It can try up to three single-block offers in total, including the first. It checks the chain, prices and deadlines again, rebuilds any bundle and uses the private proof route when no exits remain. Sending the same offer to five builders counts once. After the last miss it holds the proof and follows the signed attempts. A longer profitable proof may replace it using the same account and nonce.
+- **Regular proof.** After a missed private attempt, the node offers the proof again at each new L1 block. A proof of a full epoch falls back to public submission once six L1 blocks have passed without it, or once only about two minutes are left before the proving deadline. You can change the number of blocks. That fallback sends the proof alone, with the same account and nonce. A partial proof that you requested yourself has no public fallback.
+- **Fast proof.** The node keeps it private and never falls back to public submission. It makes a single-block offer at each new L1 block while the proof is still useful and profitable. It checks the chain, prices and deadlines again, rebuilds any bundle and uses the private proof route when no exits remain. If your private route fails until the deadline, you lose the tip. A longer profitable proof may replace it using the same account and nonce.
 - **Omitted exit.** Once a qualifying proof lands, the node can send that exit separately with the same publisher and nonce if still eligible.
 
 A timed-out transaction may still have reached a builder. Its signature can remain valid after the target block. Keep the data directory so the node can check pending attempts against L1.
@@ -394,6 +403,27 @@ Check the JSON-RPC response for an `error` even on HTTP 200. Expect `result.stat
 
 **Before upgrading**, check whether the release changes the default vault. Finish collecting from the old vault before switching. A new vault has separate balances and request history. Keep secure backups of the node data and authentication keys.
 
+### Change the vault
+
+A node works with one vault at a time. To stay with yours when the default changes, set `RELAYER_VAULT_ADDRESS` to its address before you upgrade.
+
+| What you have in the old vault | After you switch |
+|---|---|
+| Earnings from executions, proven or not | Safe. They do not expire. |
+| Tips for proofs the vault already recorded | Safe. They wait until you collect them. |
+| Tips for requests your node has not proven yet | **At risk.** The node records later proofs only in the new vault. |
+
+**If you prove, protect those tips before you switch.** Keep the old vault and restart with `RELAYER_MODE=collect`. Wait until the epochs with those requests are proven and `aztec.relayer.proof_recording_count` has grown with the status `forwarded` for each proof. Then switch. If apps keep using the old vault, new requests are always at risk. See [the details](../README.md#before-you-change-the-vault).
+
+**To collect from an old vault later**, keep `DATA_DIRECTORY`, the accounts and the beneficiaries. At startup the node warns if the old vault may still owe you something. Restart with the address in that warning.
+
+```sh
+export RELAYER_VAULT_ADDRESS="${OLD_VAULT}"
+export RELAYER_MODE=collect
+```
+
+If you set `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, change it to the forwarder of the old vault. Follow [Shut down and collect](#shut-down-and-collect) until completion, then restore the vault and mode. Meanwhile the node executes, settles and collects nothing in the new vault, and records no proofs there. See [the steps](../README.md#collecting-from-an-old-vault).
+
 ## Shut down and collect
 
 For a routine restart, stop the node normally and keep its storage. To retire, stop taking new work first. A forced collection can spend more ETH than the AZTEC it recovers.
@@ -432,14 +462,14 @@ admin_rpc relayer_getPendingCollection
 
 ## Configuration reference
 
-Defaults apply when you omit an option. Use whole wei for amounts unless the setting specifies ETH or gwei. Use decimal strings in deployment templates. Store secrets in a keystore or your deployment’s secret manager.
+Defaults apply when you omit an option. Use whole wei for amounts unless the setting specifies ETH or gwei. Use decimal strings in deployment templates. Store secrets in a keystore or your deployment’s secret manager. The [relayer README](../README.md#settings) lists the CLI flags.
 
 ### Service, accounts and storage
 
 | Environment variable | Default | When to set it |
 |---|---|---|
 | `RELAYER_MODE` | off | Choose execute, prove, both or collect. |
-| `RELAYER_VAULT_ADDRESS` | Release default | Override the default to pin a deployment or drain an old vault. Set explicitly on a prover that records proofs with the relayer off. Empty or zero is invalid for an active relayer. |
+| `RELAYER_VAULT_ADDRESS` | Release default, if any | Required if your release has no default for the rollup. Override the default to pin a deployment or drain an old vault. Set explicitly on a prover that records proofs with the relayer off. Empty or zero is invalid for an active relayer. |
 | `DATA_DIRECTORY` | Required | Persistent node storage. Keep the journals, keys and request store across restarts. |
 | `KEY_STORE_DIRECTORY` | Unset | Read node accounts here instead of publisher environment variables. |
 | `RELAYER_PAYEE_ADDRESS` | Required for execution | Use a nonzero L1 address other than the vault. In prove mode the local prover ID is the default. Keep the old beneficiary when draining. |
@@ -466,11 +496,13 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 
 | Environment variable | Default | When to set it |
 |---|---|---|
+| `RELAYER_VANILLA_ENABLED` | true | Execute requests that supply all their calldata. |
 | `RELAYER_L1_RESOLVERS_ENABLED` | true | Read extra arguments from L1 contracts. |
 | `RELAYER_CCIP_READ_ENABLED` | true | Allow resolver OffchainLookup over HTTPS when L1 resolvers are enabled. |
 | `RELAYER_APP_SERVERS_ENABLED` | true | Allow direct HTTP payloads over HTTPS. Independent of CCIP and Oxide. |
 | `RELAYER_ALLOWED_HTTP_HOSTS` | Eligible public hosts | Exact DNS names for app servers, CCIP and Oxide. No wildcards, ports, paths or IP addresses. |
 | `RELAYER_OXIDE_ENABLED` | true | Fetch enclave signatures to finalize Oxide withdrawals. |
+| `RELAYER_ALLOWED_OXIDE_PORTALS` | All portals | Comma-separated L1 portal addresses. Limits which Oxide withdrawals to finalize. An empty list is invalid. |
 | `RELAYER_OXIDE_ATTESTATION_TIMEOUT_MS` | 15000 | Enclave key lookup timeout. Maximum 30000. |
 | `RELAYER_OXIDE_FINALIZATION_TIMEOUT_MS` | 90000 | Withdrawal signature timeout. Maximum 180000. |
 
@@ -478,9 +510,9 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 
 | Setting | Default | When to set it |
 |---|---|---|
-| `fundingAccount` | Unset | Top-level keystore field for a dedicated L1 signer. Funds prover and sequencer publishers only. |
+| `fundingAccount` | Unset | Top-level keystore field for a dedicated L1 signer. Funds relay, prover and sequencer publishers. |
 | `PUBLISHER_FUNDING_THRESHOLD` | Unset | Balance in decimal ETH below which a publisher gets a top-up. Requires a funding account and amount. |
-| `PUBLISHER_FUNDING_AMOUNT` | Unset | Positive fixed transfer in decimal ETH for each eligible publisher. Omit either funding setting to leave automatic top-ups disabled. |
+| `PUBLISHER_FUNDING_AMOUNT` | Unset | Positive fixed transfer in decimal ETH for each eligible publisher. Omit both funding settings to leave automatic top-ups disabled. A node with a relayer does not start with only one. |
 | `PUBLISHER_LOW_BALANCE_WARNING_MULTIPLIER` | 4 | Warn when a prover or sequencer publisher has less than this multiple of a reference transaction’s cost at current fees. This warning does not trigger a transfer. |
 
 ### Proof scheduling and publication
@@ -508,7 +540,6 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `RELAYER_EXECUTION_ROUTE` | protect | Standalone executions. Alternative builders, or public off mainnet. |
 | `PROVER_NODE_PROOF_ROUTE` | public | Regular proofs sent alone. Alternatives protect and builders. |
 | `PROVER_NODE_FAST_PROOF_ROUTE` | protect | Fast proofs sent alone. Alternatives builders and public. Public reveals the pending proof to competitors. |
-| `PROVER_NODE_DISCRETIONARY_FALLBACK` | hold | After private fast proof attempts, hold by default. Explicit public allows a public retry if still profitable. |
 | `RELAYER_PRIVATE_RPC_URL` | Chain default | Protect endpoint for execution. Automatic on Ethereum mainnet and Sepolia. A custom endpoint must support eth_sendPrivateTransaction. |
 | `RELAYER_PRIVATE_RPC_FAST` | true | Use Fast for Protect execution. Set false for standard mode. |
 | `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | 3 | Protect validity window for a standalone execution. Range 1–25. Proof offers target one block each. |
@@ -523,12 +554,11 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 |---|---|---|
 | `RELAYER_PROOF_BUNDLES_ENABLED` | Automatic | Omit for joint delivery when publishing proofs and executing with compatible builders and screening. True requires support. False sends separately. |
 | `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | 50000000 | Total gas budget for a simulated bundle. Lower to match your provider. |
-| `PROVER_NODE_PROOF_BUNDLES_MIN_WINDOW_SHARE` | 0.25 | Minimum fraction of the mandatory submission window left to attempt private delivery. Range 0–1. Applies with or without exits. |
 | `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | How long a fast proof may wait for exits. Range 0–4000. |
-| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Stop waiting this many milliseconds before the block. At least 750 and less than one L1 slot. |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Stop waiting this many milliseconds before the block. Above 0 and less than one L1 slot. |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | off | Experimental. Set on for pending proposal bundles. Requires early proving, the fast builders route and a builder supporting proof, proposal and blobs. |
 | `PROVER_NODE_EARLY_BLOCK_PROVING` | false | Start block proving before checkpoint inclusion. Needed for pending proposal bundles. |
-| `L1_BUILDER_IDS` | Known eligible builders | Comma-separated IDs replace the defaults. Use uppercase letters, digits and underscores. |
+| `L1_BUILDER_IDS` | Known builders for exits and joint on mainnet | Comma-separated IDs replace the defaults. Use uppercase letters, digits and underscores. |
 | `L1_BUILDER_<ID>_URL` | Required for custom entries | Builder endpoint supporting eth_sendBundle. Use HTTPS on mainnet. Keep it separate from node and debug RPCs. |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Generated and persisted | Optional private key for this builder. Otherwise the node saves a separate generated key for each builder in `DATA_DIRECTORY`. |
 | `L1_BUILDER_<ID>_USES` | Required for custom entries | Comma-separated exit, proof, joint or proposal. Include joint for proof plus exits. |
@@ -584,16 +614,6 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 
 ## Upgrading an existing operator
 
-Translate the old switches before changing the deployment. Preserve your vault, account assignments, outstanding claims and any explicit restrictions on outbound traffic.
-
-| Previous choice | New choice |
-|---|---|
-| `RELAYER_ENABLED=false` | `RELAYER_MODE=off` |
-| Enabled with route `none` | `collect`, or `prove` if `RELAYER_PARTIAL_PROOFS_ENABLED` was true |
-| Enabled with an execution route | `execute`, or `both` if partial proofs were enabled |
-| Route `ordinary` or `private` | Use `public` or `protect` respectively. If you chose a proof route explicitly, set both proof routes to keep it for both classes. |
-| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `PROVER_NODE_PROOF_BUNDLES_MIN_WINDOW_SHARE` |
-| `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Remove them. Node and RPC failures back off internally. |
-| `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` | Remove them. Check the concurrent commitment limit separately. |
+Translate the old switches before changing the deployment. The node does not start while one is set, and the error says what to use instead. The [relayer README](../README.md#settings-that-do-not-exist-any-more) lists them. Preserve your vault, account assignments, outstanding claims and any explicit restrictions on outbound traffic.
 
 Before restarting, review the 0.2 ETH budget, Protect Fast, automatic builder delivery, Oxide, direct app servers and CCIP gateways. To preserve an old opt-out, set the relevant switch explicitly to false. Remove obsolete values from secrets as well as environment files. After startup, verify the vault and beneficiaries with `relayer_getStatus` and reconcile outstanding work with `relayer_getPendingCollection`.

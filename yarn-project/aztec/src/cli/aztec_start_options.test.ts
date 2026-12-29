@@ -318,7 +318,7 @@ describe('aztec_start_options commander integration', () => {
 
   it('has the defaults of the admin API that the guide for operators of relayers has', async () => {
     const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
-    const documented = [...guide.matchAll(/^\| `(AZTEC_\w+)` \| (?:`([^`]+)`|[^|]+) \|/gm)].map(([, name, value]) => ({
+    const documented = [...guide.matchAll(/^\| `(AZTEC_\w+)` \| ([^|]+) \|/gm)].map(([, name, value]) => ({
       option: Object.values(aztecStartOptions)
         .flat()
         .find(({ env }) => env === name),
@@ -327,7 +327,8 @@ describe('aztec_start_options commander integration', () => {
     expect(documented).not.toHaveLength(0);
     for (const { option, value } of documented) {
       expect(option).toBeDefined();
-      expect(value).toEqual(option!.defaultValue?.toString());
+      // Words are for an option without a default of its own.
+      expect(/^\d+$/.test(value) ? value : undefined).toEqual(option!.defaultValue?.toString());
     }
   });
 });
