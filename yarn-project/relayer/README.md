@@ -242,7 +242,7 @@ The node can send ETH to the accounts of the relayer when they have little left,
 
 A node with a relayer does not start if one of the amounts is missing or is not more than 0, if there are amounts and no funding account, or if the funding account is also a publisher of any role. A node without a relayer logs an error in those cases, and does not top up anything.
 
-The node checks the balances when it starts and every minute. It sends one transaction for all the accounts that need it, and no other one until that one is mined or dropped. After a restart, it replaces the one that was on its way instead of adding another. If it cannot read L1, it sends nothing. The relayer never waits for a top-up.
+The node checks the balances when it starts and every minute. It sends one transaction for all the accounts that need it, and no other one until that one is mined or dropped. After a restart, it replaces the one that was on its way instead of adding another. If it cannot read L1, it sends nothing. The relayer never waits for a top-up, and its accounts get none until it finds its vault on L1 and starts.
 
 - **Nothing limits what the funding account pays over time.** An account that keeps losing ETH gets more until the funding account is empty. Keep in it only what you can afford to lose.
 - **An account that something else used is never refilled.** If L1 has a transaction with a nonce that the relayer had signed for, and the relayer did not send it, someone else may have the key. The relayer stops using the account, and logs once that it gets no top-ups. Check who sent that transaction, and give the relayer another account.

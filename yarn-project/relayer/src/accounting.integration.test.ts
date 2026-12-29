@@ -196,6 +196,8 @@ describeWithAnvil('the accounting of an operator', () => {
         );
       const alice = await addOperator('alice', { funder });
       await waitForTopUps(1);
+      // Both windows are complete from now on, unless something is missing after this.
+      await network.passTime(31 * DAY_S);
       const request = await network.addRequest('execution');
       await network.act();
       await network.mine(6);
@@ -207,9 +209,11 @@ describeWithAnvil('the accounting of an operator', () => {
       const totals = await getTotals(alice);
       expect(getAllFees(totals)).toBe((await getSpent(alice)) + 2n * BigInt(alice.accounts.length) * topUp);
       expect(getEarned(totals)).toBe(await getTotalBalance('alice'));
-      await network.passTime(8 * DAY_S);
-      await network.mine(3);
-      expect((await alice.getAccounting()).windows.every(({ isComplete }) => isComplete)).toBe(true);
+      const { windows } = await alice.getAccounting();
+      expect(windows.map(({ window, isComplete }) => ({ window, isComplete }))).toEqual([
+        { window: '7d', isComplete: true },
+        { window: '30d', isComplete: true },
+      ]);
     } finally {
       await funder.stop();
     }

@@ -1,5 +1,5 @@
 import { GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
-import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { type Anvil, describeWithAnvil, startAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
@@ -13,6 +13,7 @@ import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeProofForwarderAddress } from '@aztec-labs/relay-deployment/forwarder-address';
+import { deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -20,7 +21,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, w
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { toHex } from 'viem';
-import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
+import { generatePrivateKey, privateKeyToAccount, privateKeyToAddress } from 'viem/accounts';
 import { foundry, mainnet, sepolia } from 'viem/chains';
 
 import { type AztecNodeConfig, getConfigEnvVars } from './aztec-node/config.js';
@@ -578,6 +579,9 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-funding-test-'));
     const keyStoreDirectory = join(dataDirectory, 'keystore');
     await mkdir(keyStoreDirectory);
+    const deployer = createExtendedL1Client(config.l1RpcUrls, privateKeyToAccount(ANVIL_FUNDED_KEY), foundry);
+    // The relayer only starts to use its accounts once it finds its vault on L1.
+    const { vault } = await deployRelayForTests(deployer, { rollup: config.rollupAddress });
     const publishers = [randomKey(), randomKey()];
     const payee = EthAddress.random().toString();
     const files = {
@@ -597,7 +601,7 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
         relayerMode: 'execute',
         relayerExecutionRoute: 'public',
         relayerMinProfitWei: 0n,
-        relayerVaultAddress: EthAddress.random(),
+        relayerVaultAddress: vault,
         publisherFundingThreshold: 1n,
         publisherFundingAmount: 7n,
       },
