@@ -241,6 +241,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     return mined === pending && !this.isMonitoring && !isLastUnused ? mined : undefined;
   }
 
+  /** Returns the highest nonce of the transactions that this account sent, as far as it remembers, or undefined. */
+  public getHighestSentNonce(): number | undefined {
+    return this.txs.length > 0 ? Math.max(...this.txs.map(({ nonce }) => nonce)) : undefined;
+  }
+
   public getSenderAddress() {
     return this.address;
   }
@@ -537,7 +542,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     gasConfigOverrides?: L1TxConfig,
     blobInputs?: L1BlobInputs,
     stateChange: TxUtilsState = TxUtilsState.SENT,
-    opts: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose'> = {},
+    opts: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose' | 'nonce'> = {},
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     if (!this.privateTransaction) {
       return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, opts);
@@ -559,7 +564,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       spendingControl,
       followUnansweredSend,
       purpose,
-    }: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose'>,
+      nonce: requestedNonce,
+    }: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose' | 'nonce'>,
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     try {
       const gasConfig = merge(this.config, gasConfigOverrides);
@@ -585,7 +591,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       }
       this.logger.trace(`Computed gas limit ${gasLimit}`, { gasLimit, ...request });
 
-      const replaced = await this.findPrivateTransactionToReplace(account);
+      const replaced =
+        requestedNonce === undefined
+          ? await this.findPrivateTransactionToReplace(account)
+          : this.findSentTransaction(requestedNonce);
       const feesPerGas = await this.getInitialFees(gasConfig, !!blobInputs, replaced);
       if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas }))) {
         throw new L1TxNotApprovedError(false);
@@ -599,7 +608,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
       await this.sendMutex.acquire();
       try {
-        nonce = this.guard ? this.guard.getNextNonce() : (replaced?.nonce ?? (await this.chooseNonce(account)));
+        nonce = this.guard
+          ? this.guard.getNextNonce()
+          : (requestedNonce ?? replaced?.nonce ?? (await this.chooseNonce(account)));
 
         baseState = { request, gasLimit, blobInputs, feesPerGas, nonce };
         const txData = this.makeTxData(baseState, { isCancelTx: false });
@@ -708,14 +719,20 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     if (mined > nonce) {
       return undefined;
     }
-    const fees = [this.privateTransaction, ...sent].map(({ feesPerGas }) => feesPerGas);
+    // An L1 reorg can take back earlier transactions too, and then nothing is mined until their nonces are used.
+    return { nonce: Math.min(nonce, pending), feesPerGas: this.getHighestFees([this.privateTransaction, ...sent]) };
+  }
+
+  /** Returns the highest fees of the transactions that this account sent with a nonce, or undefined if it knows none. */
+  private findSentTransaction(nonce: number): L1PrivateTransaction | undefined {
+    const sent = this.txs.filter(tx => tx.nonce === nonce);
+    return sent.length > 0 ? { nonce, feesPerGas: this.getHighestFees(sent) } : undefined;
+  }
+
+  private getHighestFees(transactions: { feesPerGas: FeesPerGas }[]): FeesPerGas {
     return {
-      // An L1 reorg can take back earlier transactions too, and then nothing is mined until their nonces are used.
-      nonce: Math.min(nonce, pending),
-      feesPerGas: {
-        maxFeePerGas: maxBigint(...fees.map(({ maxFeePerGas }) => maxFeePerGas)),
-        maxPriorityFeePerGas: maxBigint(...fees.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas)),
-      },
+      maxFeePerGas: maxBigint(...transactions.map(({ feesPerGas }) => feesPerGas.maxFeePerGas)),
+      maxPriorityFeePerGas: maxBigint(...transactions.map(({ feesPerGas }) => feesPerGas.maxPriorityFeePerGas)),
     };
   }
 
@@ -731,8 +748,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         if (!(err instanceof L1ReplacementFeeCapError)) {
           throw err;
         }
-        // Nodes only need higher fees if they have the other transaction, which was sent to none of them.
-        this.logger.warn(`The fee cap does not allow to replace the private transaction with nonce ${replaced.nonce}`, {
+        // Nodes only need higher fees if they have the other transaction, and those never get a private one.
+        this.logger.warn(`The fee cap does not allow to replace the transaction with nonce ${replaced.nonce}`, {
           account: this.getSenderAddress(),
           nonce: replaced.nonce,
           minimum: err.minimum,

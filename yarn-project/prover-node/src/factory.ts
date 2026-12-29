@@ -3,6 +3,7 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type IL1TxObserver, L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -60,6 +61,8 @@ export type ProverNodeDeps = {
   proofOffers?: ProofOffers;
   /** Is told of the L1 transactions that the prover signs. */
   l1TxObserver?: IL1TxObserver;
+  /** Tops up the publishers of the prover. Whoever creates it starts and stops it. */
+  funder?: PublisherFunder;
 };
 
 /** Creates a new prover node subsystem given a config and dependencies */
@@ -120,19 +123,6 @@ export async function createProverNode(
         { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, observer: deps.l1TxObserver },
       );
 
-  // Create a funder L1TxUtils from the keystore funding account (if configured)
-  const fundingSigner = keyStoreManager?.createFundingSigner();
-  let funderL1TxUtils: L1TxUtils | undefined;
-  if (fundingSigner) {
-    const [funder] = await createL1TxUtilsFromSigners(
-      publicClient,
-      [fundingSigner],
-      { ...config, scope: 'prover' },
-      { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider, observer: deps.l1TxObserver },
-    );
-    funderL1TxUtils = funder;
-  }
-
   const publisherFactory =
     deps.publisherFactory ??
     new ProverPublisherFactory(config, {
@@ -142,7 +132,7 @@ export async function createProverNode(
       relayVault: config.relayerVaultAddress?.isZero() ? undefined : config.relayerVaultAddress,
       publisherManager: new PublisherManager(l1TxUtils, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
-        funder: funderL1TxUtils,
+        funder: deps.funder,
         metrics: new PublisherManagerMetrics(telemetry, 'prover'),
         referenceSend: config.proverNodeDisableProofPublish ? undefined : SUBMIT_EPOCH_PROOF_REFERENCE_SEND,
       }),

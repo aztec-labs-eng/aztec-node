@@ -6,6 +6,7 @@ import { ARCHIVE_HEIGHT, type L1_TO_L2_MSG_TREE_HEIGHT, type NOTE_HASH_TREE_HEIG
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type L1ContractAddresses, pickL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
+import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -150,6 +151,8 @@ export interface AztecNodeServiceDeps {
   relayer?: RelayerService;
   /** What the roles of the node send to L1, for the relayer. Stopped after them. */
   sentTransactions?: SentTransactions;
+  /** Tops up the publishers of every role, so it has to stop after them. */
+  funder?: PublisherFunder;
   slasherClient: SlasherClientInterface | undefined;
   validatorsSentinel: Sentinel | undefined;
   stopStartedWatchers: () => Promise<void>;
@@ -208,6 +211,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly proverNode: ProverNode | undefined;
   private readonly relayer: RelayerService | undefined;
   private readonly sentTransactions: SentTransactions | undefined;
+  private readonly funder: PublisherFunder | undefined;
   protected readonly slasherClient: SlasherClientInterface | undefined;
   protected readonly validatorsSentinel: Sentinel | undefined;
   private readonly stopStartedWatchers: () => Promise<void>;
@@ -244,6 +248,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.proverNode = deps.proverNode;
     this.relayer = deps.relayer;
     this.sentTransactions = deps.sentTransactions;
+    this.funder = deps.funder;
     this.slasherClient = deps.slasherClient;
     this.validatorsSentinel = deps.validatorsSentinel;
     this.stopStartedWatchers = deps.stopStartedWatchers;
@@ -669,6 +674,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     await tryStop(this.automineSequencer);
     await tryStop(this.relayer);
     await tryStop(this.proverNode);
+    await tryStop(this.funder);
     await tryStop(this.sentTransactions);
     await tryStop(this.p2pClient);
     await tryStop(this.nextBlockPredictor);

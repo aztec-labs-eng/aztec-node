@@ -886,6 +886,13 @@ export const L1_FUNDER_BALANCE: MetricDefinition = {
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
+export const L1_PUBLISHER_FUNDING_COUNT: MetricDefinition = {
+  name: 'aztec.l1_publisher.funding_count',
+  description:
+    'Number of times that the funding account had to top up publishers, by whether the transaction worked, it failed, ' +
+    'or the account could not pay for all of them',
+  valueType: ValueType.INT,
+};
 export const PROVER_NODE_PROOF_SUBMISSION_UNAFFORDABLE_COUNT: MetricDefinition = {
   name: 'aztec.prover_node.proof_submission_unaffordable_count',
   description: 'Number of finished epoch proofs held back from submission because no publisher could afford sending it',

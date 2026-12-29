@@ -40,6 +40,11 @@ export type SendAndMonitorOpts = {
   followUnansweredSend?: boolean;
   /** What the tx is for. Only the observer of the transactions, if any, reads it. */
   purpose?: string;
+  /**
+   * Nonce to use, whatever L1 says is the next one. The send fails if L1 has a transaction with it already. If this
+   * account sent others with it, this one pays enough to replace them, so that only one of them can be mined.
+   */
+  nonce?: number;
 };
 
 /** What a signed transaction can cost at most. */

@@ -567,6 +567,24 @@ describeAcrossL1Forks('L1TxUtils', () => {
       expect((await l1Client.getTransaction({ hash: result2.txHash })).nonce).toBe(result2.state.nonce);
     }, 30_000);
 
+    it('sends with the nonce it is given in place of its own tx, and fails once L1 has used it', async () => {
+      await cheatCodes.setIntervalMining(0);
+      const { txHash: replaced, state: sent } = await gasUtils.sendTransaction(request);
+      const { nonce } = sent;
+      const { txHash } = await gasUtils.sendTransaction(request, undefined, undefined, undefined, { nonce });
+      await cheatCodes.evmMine();
+
+      expect((await l1Client.getTransactionReceipt({ hash: txHash })).status).toBe('success');
+      await expect(l1Client.getTransactionReceipt({ hash: replaced })).rejects.toThrow();
+      expect(gasUtils.getHighestSentNonce()).toBe(nonce);
+
+      const failure = await gasUtils
+        .sendTransaction(request, undefined, undefined, undefined, { nonce })
+        .catch(err => err);
+      expect(getErrorCause(failure, RpcRequestError)?.details).toMatch(/nonce too low/i);
+      await expect(l1Client.getTransactionCount({ address: l1Client.account.address })).resolves.toBe(nonce + 1);
+    }, 30_000);
+
     // Regression for TMNT-312
     it('speed-up of blob tx sets non-zero maxFeePerBlobGas', async () => {
       await cheatCodes.setAutomine(false);

@@ -101,6 +101,17 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
     await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_PUBLISHER_PRIVATE_KEYS.*the prover/);
   });
 
+  it('rejects a relayer with settings of top-ups that need a funding account', async () => {
+    const config = {
+      ...baseConfig,
+      dataDirectory: '/data',
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+      publisherFundingThreshold: 1n,
+      publisherFundingAmount: 1n,
+    };
+    await expect(createAztecNodeService(config)).rejects.toThrow(/PUBLISHER_FUNDING_THRESHOLD.*'fundingAccount'/);
+  });
+
   it('rejects a relayer without a data directory', async () => {
     const config = { ...baseConfig, relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
     await expect(createAztecNodeService(config)).rejects.toThrow(/DATA_DIRECTORY/);

@@ -8,7 +8,6 @@ import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { getPublicClient, makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { InboxContract, RegistryContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { pickL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { getEnv } from '@aztec-labs/foundation/config/env';
@@ -82,6 +81,7 @@ import { NodePublicCallsSimulator } from './aztec-node/node_public_calls_simulat
 import { AztecNodeService } from './aztec-node/server.js';
 import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
 import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
+import { createPublisherFunder, resolvePublisherFunding } from './publisher_funding.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -205,6 +205,11 @@ export async function createAztecNodeService(
   const sentTransactions =
     relayerSettings?.accounting &&
     new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
+
+  const publisherFunding = resolvePublisherFunding(config, keyStoreManager, {
+    hasRelayer: relayerSettings !== undefined,
+    log,
+  });
 
   await keyStoreManager?.validateSigners();
 
@@ -662,6 +667,15 @@ export async function createAztecNodeService(
       started.push(slasherClient);
     }
 
+    // Every role asks this one for its top-ups, so that a single sender chooses the nonces of the funding account.
+    const funder =
+      publisherFunding &&
+      (await createPublisherFunder(publicClient, publisherFunding, config, { telemetry, dateProvider, log }));
+    if (funder) {
+      started.push(funder);
+      await funder.start();
+    }
+
     if (!config.disableValidator && validatorClient) {
       const l1TxUtilsDeps = {
         telemetry,
@@ -685,24 +699,6 @@ export async function createAztecNodeService(
             l1TxUtilsDeps,
           );
 
-      // Create a funder L1TxUtils from the keystore funding account (if configured)
-      const fundingSigner = keyStoreManager?.createFundingSigner();
-      let funderL1TxUtils: L1TxUtils | undefined;
-      if (fundingSigner) {
-        const [funder] = await createL1TxUtilsFromSigners(
-          publicClient,
-          [fundingSigner],
-          { ...config, scope: 'sequencer' },
-          {
-            telemetry,
-            logger: log.createChild('l1-tx-utils:funder'),
-            dateProvider,
-            observer: sentTransactions,
-          },
-        );
-        funderL1TxUtils = funder;
-      }
-
       // Create and start the sequencer client
       const checkpointsBuilder = new CheckpointsBuilder(
         { ...config, l1GenesisTime, slotDuration: Number(slotDuration) },
@@ -721,7 +717,7 @@ export async function createAztecNodeService(
         automineSequencer = await createAutomineSequencer({
           config,
           l1TxUtils,
-          funderL1TxUtils,
+          funder,
           publicClient,
           rollupContract,
           epochCache,
@@ -749,7 +745,7 @@ export async function createAztecNodeService(
           l1Client: publicClient,
           epochCache,
           l1TxUtils,
-          funderL1TxUtils,
+          funder,
           validatorClient,
           p2pClient,
           worldStateSynchronizer,
@@ -803,6 +799,7 @@ export async function createAztecNodeService(
           avmSimulator,
           proofOffers,
           l1TxObserver: sentTransactions,
+          funder,
         },
       );
 
@@ -886,6 +883,7 @@ export async function createAztecNodeService(
       proverNode,
       relayer,
       sentTransactions,
+      funder,
       slasherClient,
       validatorsSentinel,
       stopStartedWatchers,

@@ -5,7 +5,6 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { formatEther } from 'viem';
 
-import { Multicall3 } from './contracts/multicall.js';
 import {
   type FeesPerGas,
   INSUFFICIENT_FUNDS_BACKOFF_MS,
@@ -14,6 +13,7 @@ import {
   TxUtilsState,
   computeSendCost,
 } from './l1_tx_utils/index.js';
+import type { PublisherFunder } from './publisher_funder.js';
 import { PublisherLease } from './publisher_lease.js';
 
 export { type PublisherLease, PublisherLeaseError, type PublisherLeaseState } from './publisher_lease.js';
@@ -44,13 +44,17 @@ const LOW_BALANCE_WARNING_INTERVAL_MS = 10 * 60 * 1000;
 const DEFAULT_LOW_BALANCE_WARNING_MULTIPLIER = 4;
 const NO_AFFORDABLE_PUBLISHER_WARNING_KEY = 'no-affordable-publisher';
 
+/** What a manager needs from the funder of its publishers. */
+export type PublisherManagerFunder = Pick<
+  PublisherFunder,
+  'getSenderAddress' | 'getSenderBalance' | 'threshold' | 'sendCount' | 'request'
+>;
+
 export type PublisherFilter<UtilsType extends L1TxUtils> = (utils: UtilsType) => boolean;
 
 /** Config accepted by PublisherManager. */
 type PublisherManagerConfig = {
   publisherAllowInvalidStates?: boolean;
-  publisherFundingThreshold?: bigint;
-  publisherFundingAmount?: bigint;
   /** Warn when a publisher balance is below this multiple of the ETH required for the reference send. */
   publisherLowBalanceWarningMultiplier?: number;
 };
@@ -211,7 +215,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private static readonly BALANCE_CHECK_INTERVAL_MS = 60 * 1000;
   protected log: Logger;
   private config: PublisherManagerConfig;
-  protected funder?: UtilsType;
+  protected readonly funder?: PublisherManagerFunder;
+  private readonly canFund: (publisher: EthAddress) => boolean;
   protected readonly balanceCheckPromise: RunningPromise;
   private started = false;
   private readonly metrics?: IPublisherManagerMetrics;
@@ -227,15 +232,16 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   /** Value of `unleasedSelectionCount` when `getAvailablePublisher` last returned each publisher address. */
   private readonly lastUnleasedSelection = new Map<string, number>();
   private unleasedSelectionCount = 0;
-  /** Times that publishers were funded. */
-  private fundingCount = 0;
 
   constructor(
     protected publishers: UtilsType[],
     config: PublisherManagerConfig,
     opts?: {
       bindings?: LoggerBindings;
-      funder?: UtilsType;
+      /** Tops up the publishers with a low balance. Whoever creates it has to start it before and stop it after. */
+      funder?: PublisherManagerFunder;
+      /** Whether a publisher with a low balance may get a top-up. All of them may by default. */
+      canFund?: (publisher: EthAddress) => boolean;
       metrics?: IPublisherManagerMetrics;
       /**
        * Send the balance check prices to report whether publishers can afford it. Without one, balances are still
@@ -248,32 +254,13 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   ) {
     this.dateProvider = opts?.dateProvider ?? new DateProvider();
     this.funder = opts?.funder;
+    this.canFund = opts?.canFund ?? (() => true);
     this.metrics = opts?.metrics;
     this.referenceSend = opts?.referenceSend;
     this.log = createLogger('publisher:manager', opts?.bindings);
     this.log.info(`PublisherManager initialized with ${publishers.length} publishers.`);
     this.publishers = publishers;
-    this.config = pick(
-      config,
-      'publisherAllowInvalidStates',
-      'publisherFundingThreshold',
-      'publisherFundingAmount',
-      'publisherLowBalanceWarningMultiplier',
-    );
-
-    const hasThreshold = this.config.publisherFundingThreshold !== undefined;
-    const hasAmount = this.config.publisherFundingAmount !== undefined;
-    if (hasThreshold !== hasAmount) {
-      this.log.warn(`Incomplete funding config: both publisherFundingThreshold and publisherFundingAmount must be set`);
-    }
-
-    if (this.funder) {
-      const funderAddress = this.funder.getSenderAddress();
-      if (publishers.some(p => p.getSenderAddress().equals(funderAddress))) {
-        this.log.error(`Funding account ${funderAddress} is also a publisher, disabling funding to avoid self-funding`);
-        this.funder = undefined;
-      }
-    }
+    this.config = pick(config, 'publisherAllowInvalidStates', 'publisherLowBalanceWarningMultiplier');
 
     this.balanceCheckPromise = new RunningPromise(
       () => this.checkBalances(),
@@ -284,8 +271,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
   /**
    * Clears any interrupted flag left by a previous {@link stop} so publishing works again after a restart,
-   * loads the state of all publishers and the funder, and starts the periodic balance check, which also tops up
-   * publishers if funding is configured. Idempotent: a start while already started is a no-op, so it never re-runs
+   * loads the state of all publishers, and starts the periodic balance check, which also asks for top-ups of
+   * publishers if there is a funder. Idempotent: a start while already started is a no-op, so it never re-runs
    * `loadStateAndResumeMonitoring` (which would spawn a duplicate background monitor per pending nonce). Lifecycle
    * calls are expected to be serialized by the caller.
    */
@@ -298,12 +285,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     // Clear the interrupted flag set by a previous stop() so a restarted manager can publish again.
     // On a first start this is a no-op (the flag is already clear).
     this.publishers.forEach(pub => pub.restart());
-    this.funder?.restart();
 
-    await Promise.all([
-      ...this.publishers.map(pub => pub.loadStateAndResumeMonitoring()),
-      this.funder?.loadStateAndResumeMonitoring(),
-    ]);
+    await Promise.all(this.publishers.map(pub => pub.loadStateAndResumeMonitoring()));
 
     this.loggedBalanceSummary = false;
     this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
@@ -322,13 +305,9 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     await this.balanceCheckPromise.stop();
     this.metrics?.recordBalanceSnapshot(undefined);
     this.publishers.forEach(pub => pub.interrupt());
-    this.funder?.interrupt();
     // Wait for in-flight tx monitor loops to observe the interrupt, so no L1 requests are still
     // being issued after shutdown (e.g. against an anvil instance a test is about to tear down).
-    await Promise.all([
-      ...this.publishers.map(pub => pub.waitMonitoringStopped()),
-      this.funder?.waitMonitoringStopped(),
-    ]);
+    await Promise.all(this.publishers.map(pub => pub.waitMonitoringStopped()));
   }
 
   /**
@@ -483,7 +462,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private getActivity(publisher: UtilsType): string {
     const address = publisher.getSenderAddress().toString();
     const lease = this.latestLeases.get(address)?.generation;
-    return [publisher.state, lease, this.lastUnleasedSelection.get(address), this.fundingCount].join();
+    return [publisher.state, lease, this.lastUnleasedSelection.get(address), this.funder?.sendCount].join();
   }
 
   private isLeased(publisher: UtilsType): boolean {
@@ -498,8 +477,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
   /**
    * Reads the balance of every publisher and the funder, prices the reference send at current fees, records metrics,
-   * logs balances that are low or cannot afford the reference send, and tops up publishers below the funding threshold
-   * if funding is configured. Runs once a minute while started.
+   * logs balances that are low or cannot afford the reference send, and asks the funder, if there is one, to top up
+   * the publishers below its threshold. Runs once a minute while started.
    */
   protected async checkBalances(): Promise<void> {
     const funder = this.funder;
@@ -538,7 +517,11 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       this.warnOnLowBalances(withBalance, required);
     }
 
-    await this.fundIfNeeded(withBalance, funderBalance);
+    const threshold = funder?.threshold;
+    if (threshold !== undefined) {
+      const low = withBalance.filter(({ balance }) => balance < threshold);
+      funder?.request(low.map(({ publisher }) => publisher.getSenderAddress()).filter(this.canFund));
+    }
   }
 
   private getBalances(
@@ -611,7 +594,9 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     return publishers;
   }
 
-  private async tryGetBalance(utils: UtilsType): Promise<bigint | undefined> {
+  private async tryGetBalance(
+    utils: Pick<UtilsType, 'getSenderAddress' | 'getSenderBalance'>,
+  ): Promise<bigint | undefined> {
     try {
       return await utils.getSenderBalance();
     } catch (err) {
@@ -718,9 +703,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       }
     }
 
-    const { publisherFundingThreshold } = this.config;
+    const publisherFundingThreshold = this.funder?.threshold;
     if (
-      this.funder &&
       publisherFundingThreshold !== undefined &&
       publisherFundingThreshold < warningLevel &&
       this.shouldWarn('funding-threshold')
@@ -742,55 +726,5 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     }
     this.lastLowBalanceWarningAt.set(key, now);
     return true;
-  }
-
-  /** Funds the publishers below the funding threshold, using the balances read in the same balance check. */
-  private async fundIfNeeded(
-    publishers: PublisherWithBalance<UtilsType>[],
-    funderBalance: bigint | undefined,
-  ): Promise<void> {
-    const { funder, config } = this;
-    const { publisherFundingThreshold, publisherFundingAmount: fundingAmount } = config;
-    if (!funder || publisherFundingThreshold === undefined || fundingAmount === undefined) {
-      return;
-    }
-
-    const lowBalance = publishers.filter(p => p.balance < publisherFundingThreshold);
-    if (lowBalance.length === 0 || funderBalance === undefined) {
-      return;
-    }
-
-    if (funderBalance < 10n * fundingAmount) {
-      this.log.warn(`Funding account balance is low`, { funderBalance, threshold: 10n * fundingAmount });
-    }
-    const affordableCount = Number(funderBalance / fundingAmount);
-    if (affordableCount === 0) {
-      this.log.error(`Funding account balance too low to fund any publisher`, { funderBalance, fundingAmount });
-      return;
-    }
-    if (affordableCount < lowBalance.length) {
-      this.log.warn(`Funder can only afford ${affordableCount}/${lowBalance.length} publishers`, {
-        funderBalance,
-        fundingAmount,
-      });
-    }
-
-    const toFund = lowBalance.slice(0, affordableCount).map(p => p.publisher);
-    await this.fundPublishers(funder, toFund, fundingAmount);
-  }
-
-  /** Fund publishers via a single Multicall3 aggregate3Value transaction. */
-  private async fundPublishers(funder: UtilsType, publishers: UtilsType[], fundingAmount: bigint): Promise<void> {
-    const calls = publishers.map(pub => ({
-      to: pub.getSenderAddress().toString(),
-      value: fundingAmount,
-    }));
-
-    try {
-      await Multicall3.forwardValue(calls, funder, this.log);
-    } finally {
-      this.fundingCount++;
-    }
-    this.log.info(`Funded ${publishers.length} publishers`);
   }
 }

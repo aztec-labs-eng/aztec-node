@@ -29,6 +29,7 @@
     "./l1-types": "./dest/l1_types.js",
     "./private-bundles": "./dest/private_bundles/index.js",
     "./private-endpoint": "./dest/private_endpoint.js",
+    "./publisher-funder": "./dest/publisher_funder.js",
     "./publisher-manager": "./dest/publisher_manager.js",
     "./queries": "./dest/queries.js",
     "./test": "./dest/test/index.js",
