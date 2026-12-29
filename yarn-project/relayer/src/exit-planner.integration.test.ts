@@ -467,6 +467,23 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       await expect(plan()).resolves.toHaveLength(2);
     });
 
+    it('goes without another whose signer is late, and that one is executed later', async () => {
+      await useOperator(2, { signTimeoutMs: 5000 });
+      const requests = await addExits({}, {});
+      const gate = promiseWithResolvers<void>();
+      let signatures = 0;
+      operator.beforeSigning = () => (++signatures === 1 ? gate.promise : Promise.resolve());
+      const exits = await plan();
+      expect(exits).toHaveLength(1);
+      gate.resolve();
+      const receipts = await mineWithProof(exits);
+      expect(receipts.map(({ status }) => status)).toEqual(['success']);
+      await network.mine(6);
+      for (const request of requests) {
+        await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+      }
+    });
+
     it.each([
       [1, 1],
       [9, MAX_BUNDLE_EXITS],

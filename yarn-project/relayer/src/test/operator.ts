@@ -1,4 +1,5 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
+import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
@@ -82,6 +83,8 @@ import type { RelayL1 } from './relay_l1.js';
 const SLOT_S = 12;
 /** Longer than any test, so that the tests say when a relayer acts. Only its pool follows L1 by itself. */
 const POLL_INTERVAL_MS = 24 * 3600 * 1000;
+/** Each signature is saved to disk, which can take much longer on a busy machine than a relayer would wait. */
+const SIGN_TIMEOUT_MS = 60_000;
 
 /** The transactions in the first parameter of `eth_simulateV1`. */
 const simulationSchema = z.object({
@@ -132,6 +135,8 @@ export type TestOperatorOptions = {
   allowedHosts?: AllowedHosts;
   /** Most gas of a simulation with a proof and exits. As much as an L1 block has, by default. */
   maxSimulationGas?: bigint;
+  /** Longest wait for the signatures of executions. By default, longer than any of them takes. */
+  signTimeoutMs?: number;
   /** Decides which calls are safe to send, in place of `screening`. */
   screener?: RelayCallScreener;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
@@ -167,6 +172,8 @@ export class TestOperator {
   public dropsTransactions = false;
   /** Called before its L1 RPC simulates. If it throws, that is the answer. */
   public beforeSimulation: (() => void) | undefined;
+  /** Awaited before one of its accounts signs a transaction. */
+  public beforeSigning: (() => Promise<void>) | undefined;
   private relayer: RunningRelayer | undefined;
 
   private constructor(
@@ -391,7 +398,17 @@ export class TestOperator {
     const { l1ChainId } = deployment;
     const client = getPublicClient({ l1RpcUrls: [this.getRpc().url], l1ChainId, viemPollingIntervalMS: 20 });
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: accounts } });
-    const { signers } = keyStore.createRelayerSigners()!;
+    const signers = keyStore.createRelayerSigners()!.signers.map(
+      (signer): EthSigner => ({
+        address: signer.address,
+        signMessage: message => signer.signMessage(message),
+        signTypedData: typedData => signer.signTypedData(typedData),
+        signTransaction: async transaction => {
+          await this.beforeSigning?.();
+          return await signer.signTransaction(transaction);
+        },
+      }),
+    );
     const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
     const { maxInFlightWei } = this.options;
 
@@ -495,6 +512,7 @@ export class TestOperator {
       log,
       pollIntervalMs,
     });
+    const { signTimeoutMs = SIGN_TIMEOUT_MS } = this.options;
     const { timing = 'l2-block', allowedApps = AllowedApps.ALL, senderAllowedApps = allowedApps } = this.options;
     const workerConfig = resolveRelayWorkerConfig({ timing, allowedApps });
     const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
@@ -536,6 +554,7 @@ export class TestOperator {
         metrics: senderMetrics,
         dateProvider,
         log,
+        signTimeoutMs,
       });
       const simulator = new RelayCallSimulator(this.options.screener ?? screening?.calls);
       const worker = new RelayWorker({
@@ -583,6 +602,7 @@ export class TestOperator {
         blockSource: chain,
         getL1State,
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
+        signTimeoutMs,
         log,
       });
       return { sender, pending, worker, earlyLookups, exitPlanner };
