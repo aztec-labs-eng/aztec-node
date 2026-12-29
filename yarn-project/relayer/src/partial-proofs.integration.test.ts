@@ -1,22 +1,23 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import { compactArray } from '@aztec-labs/foundation/collection';
+import { compactArray, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
-import { buildRelayCall, encodeExecuteCalldata } from '@aztec-labs/relay-lib';
+import { RelayFlag, buildRelayCall, encodeExecuteCalldata } from '@aztec-labs/relay-lib';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { parseEther } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
 import { createRelayer } from './factory.js';
-import type { TestOperator, TestOperatorOptions } from './test/operator.js';
+import type { TestOperator } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
@@ -55,7 +56,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await host.reset();
   });
 
-  const addProver = (name: string, options: Partial<TestOperatorOptions> = {}) =>
+  const addProver = (name: string, options: Parameters<TestRelayNetwork['addOperator']>[1] = {}) =>
     network.addOperator(name, {
       settlement: { proverIds: [prover] },
       provingJobs: proverNode,
@@ -123,6 +124,44 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     await network.act();
     expect(proverNode.requests[1].isReleased).toBe(true);
     await expect(alice.getActions()).resolves.toHaveLength(2);
+  });
+
+  it('pays no more for a proof after it signs exits that no block has', async () => {
+    const count = 8;
+    await alice.stop();
+    const bob = await addProver('bob', { accountCount: count });
+    // The sender of the simulated proof also needs a balance.
+    for (const account of [network.l1.contracts.rollup, ...bob.accounts]) {
+      await network.l1.cheatCodes.setBalance(account, parseEther('100'));
+    }
+    const terms = { latencyTip: TIP };
+    await network.addBlock(
+      times(count, () => network.makeRequest('execution', terms, { flags: RelayFlag.REQUIRE_PROVEN })),
+    );
+    await network.checkpoint();
+    await network.act();
+    const { gasLimit: used } = proverNode.cost!;
+    // In steps smaller than the settlement of one request.
+    const step = VAULT_GAS.settle.marginal / 2n;
+    let [accepted, refused] = [0n, 1n << 24n];
+    await expect(approve({ gasLimit: used + refused * step })).resolves.toBeUndefined();
+    while (refused - accepted > 1n) {
+      const middle = (accepted + refused) / 2n;
+      [accepted, refused] = (await approve({ gasLimit: used + middle * step }))
+        ? [middle, refused]
+        : [accepted, middle];
+    }
+    const highest = used + accepted * step;
+
+    await expect(bob.planExits()).resolves.toHaveLength(count);
+    expect(bob.getAttempts()).toHaveLength(count);
+    await expect(approve({ gasLimit: highest })).resolves.toBeDefined();
+    await expect(approve({ gasLimit: highest + step })).resolves.toBeUndefined();
+    await network.mine();
+    // The base fee changes a little with each block.
+    await expect(
+      approve({ gasLimit: highest + (VAULT_GAS.settle.marginal * BigInt(count)) / 2n }),
+    ).resolves.toBeUndefined();
   });
 
   describe('with a list of addresses that the operator does not pay', () => {

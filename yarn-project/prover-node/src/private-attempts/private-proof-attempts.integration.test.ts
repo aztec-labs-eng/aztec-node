@@ -2476,6 +2476,31 @@ describe('private attempts of proofs', () => {
         await builder.mineHonestly(bundle);
         await expect(outcome).resolves.toEqual('published');
         expect(builder.bundles).toHaveLength(1);
+        // Nobody ever had the first one.
+        expect(observed.map(({ hash }) => hash)).toEqual([keccak256(bundle.txs[0])]);
+      });
+
+      it('goes on replacing a shorter proof that missed its block if a longer one is not sent', async () => {
+        await submitDiscretionary();
+        const [missed] = (await waitForBundle()).txs;
+        await mine();
+        const waitForEndOfAttempt = () =>
+          retryFastUntil(() => !Reflect.get(node!.attempts, 'isAttempting'), 'the end of the attempt');
+        await waitForEndOfAttempt();
+        const recorded = promiseWithResolvers<void>();
+        onRecorded = () => Promise.resolve((isApproved = false)).then(() => recorded.resolve());
+        await setTimeLeft(11_000);
+        await submitDiscretionary(2, 'longer');
+        await recorded.promise;
+        await waitForEndOfAttempt();
+        expect(node!.attempts.getPending()).toMatchObject([{ hash: keccak256(missed) }]);
+
+        planner.hasExit = false;
+        const mandatory = await submit();
+        await expectReplacement();
+        await mine();
+        await expect(mandatory.outcome).resolves.toEqual('published');
+        await waitForNoPending();
       });
 
       it('waits for the next block if there is no time left for this one', async () => {
@@ -2551,6 +2576,9 @@ describe('private attempts of proofs', () => {
           await builder.mineHonestly(bundle);
           await expect(outcome).resolves.toEqual('published');
           expect(builder.bundles).toHaveLength(1);
+          // Only one of those with the same nonce is mined.
+          expect(observed.map(({ nonce }) => nonce)).toEqual([0, 0]);
+          expect(observed.at(-1)!.hash).toEqual(keccak256(bundle.txs[0]));
         },
       );
 

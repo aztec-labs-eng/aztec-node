@@ -1,11 +1,14 @@
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
+import { times } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 
 import { type AccountingTotals, FEE_ROUTES, FEE_STATUSES, FEE_TYPES } from './accounting-ledger.js';
 import type { TestOperator } from './test/operator.js';
+import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, splitTip } from './test/relay_network.js';
 
 const AZTEC = 10n ** 18n;
@@ -129,6 +132,32 @@ describeWithAnvil('the accounting of an operator', () => {
     for (const [i, operator] of operators.entries()) {
       expect(getAllFees(totals[i])).toBe(await getSpent(operator));
     }
+  });
+
+  it('counts each exit of a bundle once, although an earlier bundle with the same ones was in no block', async () => {
+    const { contracts, cheatCodes, publicClient } = network.l1;
+    const alice = await addOperator('alice', { provingJobs: new TestProverJobs(network.chain) });
+    await network.addBlock(times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN })));
+    await network.checkpoint();
+    await network.act();
+    // The sender of the simulated proof.
+    await cheatCodes.setBalance(contracts.rollup, 10n ** 18n);
+    await expect(alice.planExits()).resolves.toHaveLength(2);
+    await network.mine();
+
+    const exits = await alice.planExits();
+    await network.proveInNextBlock(network.addParty('prover'));
+    const hashes = await asyncMap(exits, ({ serializedTransaction }) =>
+      publicClient.sendRawTransaction({ serializedTransaction }),
+    );
+    await network.mineOnly();
+    const receipts = await asyncMap(hashes, hash => publicClient.getTransactionReceipt({ hash }));
+    expect(receipts.map(({ status }) => status)).toEqual(['success', 'success']);
+
+    const totals = await getTotals(alice);
+    const cost = sumBigint(receipts.map(({ gasUsed, effectiveGasPrice }) => gasUsed * effectiveGasPrice));
+    expect(totals.getFees('execution', 'bundle', 'success')).toBe(cost);
+    expect(getAllFees(totals)).toBe(await getSpent(alice));
   });
 
   it('counts an execution that nothing pays for once no L2 block can have its request', async () => {
