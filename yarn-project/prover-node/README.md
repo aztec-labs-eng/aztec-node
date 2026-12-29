@@ -430,7 +430,8 @@ limit is [`RELAYER_MAX_IN_FLIGHT_WEI`](../relayer/README.md#partial-proofs-in-fl
   counts, with its check.
 - **When.** For each transaction, once its account, nonce and fees are known. What it can cost is on disk before an endpoint
   or the pool can have it. In the pool, that is before the signature too. A replacement is asked for again, and only needs
-  room for what it adds to its nonce. If there is none, the pending transaction stays. A cancellation asks for nothing.
+  room for what it adds to its nonce. If there is none, the pending transaction stays, as long as its own cost is still
+  approved. A cancellation asks for nothing.
 - **Without room**, the proof stays in the queue for 12 seconds, or until the next L1 block if private attempts are on. The
   others go meanwhile, and a full proof with the same last block goes instead of it.
 - **If the record does not answer** in 5 seconds or fails, the proof is not sent, and is tried again in the same way.

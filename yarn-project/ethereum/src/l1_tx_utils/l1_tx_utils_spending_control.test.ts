@@ -182,7 +182,9 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     await retryFastUntil(() => getSent().length === 1, 'first send');
     control.isReserved = () => false;
     await stall(20);
-    await retryFastUntil(() => control.reserved.length === 2, 'the replacement to be asked for');
+    // Whoever approves has to know that the pending one is still the one that can land.
+    await retryFastUntil(() => control.asked.length === 3, 'the pending one to be approved again');
+    expect(control.asked[2].cost.feesPerGas.maxFeePerGas).toEqual(getSent()[0].maxFeePerGas);
     control.isReserved = () => true;
     await stall(20);
     await retryFastUntil(() => getSent().length === 2, 'replacement');
@@ -190,6 +192,21 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
 
     expect((await sending).receipt.status).toBe('success');
     expect(getSent().map(isCancellation)).toEqual([false, false]);
+  });
+
+  it('cancels the transaction if its replacement cannot be reserved and it does not pay itself any more', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    const failure = expect(sending).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: true }),
+    );
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    const paid = getSent()[0].maxFeePerGas!;
+    control.isReserved = () => false;
+    control.isApproved = ({ feesPerGas }) => feesPerGas.maxFeePerGas > paid;
+    await stall(20);
+    await failure;
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
   });
 
   it('reserves nothing for a cancellation', async () => {

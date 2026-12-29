@@ -994,18 +994,16 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         ) {
           const newFeesPerGas = await this.getFeesPerGas(gasConfig, isBlobTx, attempts, state.feesPerGas);
 
-          if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas: newFeesPerGas }))) {
+          const canReplace =
+            !spendingControl ||
+            ((await spendingControl.approve({ gasLimit, feesPerGas: newFeesPerGas })) &&
+              ((await spendingControl.reserve?.({ gasLimit, feesPerGas: newFeesPerGas, nonce })) ?? true));
+          if (!canReplace) {
+            // The last cost that is approved is then the one of the transaction that can still land.
             if (!(await spendingControl.approve({ gasLimit, feesPerGas: state.feesPerGas }))) {
               isGivenUp = true;
               break;
             }
-            keepUntil = l1Timestamp + stallTimeMs;
-            continue;
-          }
-          if (
-            spendingControl?.reserve &&
-            !(await spendingControl.reserve({ gasLimit, feesPerGas: newFeesPerGas, nonce }))
-          ) {
             keepUntil = l1Timestamp + stallTimeMs;
             continue;
           }
