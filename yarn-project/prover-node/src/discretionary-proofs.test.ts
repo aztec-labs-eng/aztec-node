@@ -6,7 +6,7 @@ import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type PromiseWithResolvers, promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
-import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import { ManualDateProvider, withTimeout } from '@aztec-labs/foundation/timer';
 import type { EpochProverFactory } from '@aztec-labs/prover-client';
 import type { TopTreeOrchestrator } from '@aztec-labs/prover-client/orchestrator';
 import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
@@ -409,6 +409,43 @@ describe('Discretionary proofs', () => {
       expect(node.l1.sent.map(({ to }) => to)).toEqual([2, 3]);
     });
 
+    describe('and all are ready', () => {
+      /** Asks for the proofs of two checkpoints and of three, which end at the same time. */
+      const makeReady = async (approveLonger?: DiscretionaryProofRequest['approveCost']) => {
+        await node.start({ accounts: 2 });
+        node.holdProofs = true;
+        await node.addCheckpoints(1, 4);
+        const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3, approveLonger)];
+        await retryFastUntil(() => node.trees.length === 2, 'both proofs to start');
+        // The first drain sees both of them.
+        const drain = promiseWithResolvers<BlockNumber>();
+        node.l2BlockSource.getBlockNumber.mockReturnValueOnce(drain.promise);
+        node.finishProofs();
+        const isReady = ({ jobId }: { jobId: string }) => node.stateOf(jobId) === 'publishing-proof';
+        await retryFastUntil(() => isReady(shorter) && isReady(longer), 'both proofs to be ready');
+        drain.resolve(BlockNumber(0));
+        return { shorter, longer };
+      };
+
+      it('only sends the longest one', async () => {
+        const { shorter, longer } = await makeReady();
+        await node.waitForState(longer.jobId, 'completed');
+        await node.waitForState(shorter.jobId, 'superseded');
+        expect(node.l1.sent.map(({ to }) => to)).toEqual([3]);
+      });
+
+      it('sends the shorter one at once if the longest one is refused, and the other one if it pays later', async () => {
+        let pays = false;
+        const { shorter, longer } = await makeReady(() => Promise.resolve(pays ? { minimumNew: 1 } : undefined));
+        // Less than what a refused one waits.
+        await withTimeout(node.waitForState(shorter.jobId, 'completed'), 5_000);
+        expect(node.l1.sent.map(({ to }) => to)).toEqual([2]);
+        pays = true;
+        await retryFastUntil(() => node.stateOf(longer.jobId) === 'completed', 'the longer one', 20);
+        expect(node.l1.sent.map(({ to }) => to)).toEqual([2, 3]);
+      }, 30_000);
+    });
+
     it('stops one without the others', async () => {
       await node.start({ accounts: 2 });
       node.holdProofs = true;
@@ -465,7 +502,7 @@ describe('Discretionary proofs', () => {
       const isHeld = (id: string) => node.sessions.getJobs().find(({ uuid }) => uuid === id)?.isHeld;
       const jobs = [await node.request(EPOCH, 1), await node.request(EPOCH, 2)];
       for (const { jobId } of jobs) {
-        await retryFastUntil(() => isHeld(jobId) || attempts.pending.length > 0, 'an attempt', 20);
+        await retryFastUntil(() => isHeld(jobId) || attempts.pending.length > 0, 'an attempt');
         expect(isHeld(jobId)).toBeUndefined();
         attempts.expire();
         await retryFastUntil(() => isHeld(jobId), 'the proof to be held');
@@ -624,7 +661,7 @@ class TestNode {
   private readonly states = new Map<string, EpochProvingJobState>();
   private readonly checkpoints = new Map<number, Checkpoint>();
   private readonly completeEpochs = new Set<EpochNumber>();
-  private readonly l2BlockSource = mock<L2BlockSource>();
+  public readonly l2BlockSource = mock<L2BlockSource>();
   private store!: CheckpointStore;
 
   public start({

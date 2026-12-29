@@ -380,7 +380,7 @@ There is no RPC method for it, since a check over the network could not stop a t
 The node calls the check right before it signs each transaction with the proof: the first one, each replacement with a
 higher fee, and each new one after running out of gas. The check gets the most that the transaction can cost. If it says
 no, fails, or takes more than 5 seconds, nothing is signed, and the node asks again 12 seconds later, until the proof is
-released or its epoch expires. If a transaction is pending and neither its replacement nor itself is approved any more,
+released or its epoch expires. Meanwhile it sends the next one that is ready. If a transaction is pending and neither its replacement nor itself is approved any more,
 or the proof is released, the node cancels it with a transfer of 21,000 gas. After a restart, the node does not replace a
 transaction of a discretionary proof, and cancels it if it does not land soon.
 
@@ -403,7 +403,9 @@ A discretionary proof never delays or replaces a mandatory one:
   proof makes its own root of each checkpoint, also of those that a shorter one has. This
   needs a broker that knows the priority of these jobs, so if it runs apart, update it before the prover node.
 - **Publishing.** The publishing service sends it next to its queue, and only when no mandatory proof is ready. It does
-  not count when the service chooses the longest proof of an epoch.
+  not count when the service chooses the longest proof of an epoch. Discretionary proofs are sent one at a time, as soon as
+  they are ready. If several of an epoch are, the longest one goes first, since it earns the same as all of them for one
+  transaction.
 - **Accounts.** It is only sent if another publisher account is idle and can pay for a mandatory proof. So the node needs
   at least **two publisher accounts** to send discretionary proofs. If the other account stops working and a mandatory
   proof has no account, the node cancels the transaction of the discretionary one.

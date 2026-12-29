@@ -179,6 +179,8 @@ type DiscretionaryRun = {
   candidate: PublishCandidate;
   /** What to resolve the candidate with once its transaction is given up, if nobody wants it any more. */
   abandonedAs?: 'withdrawn' | 'superseded';
+  /** Whether it had no account to be sent from, so that no other candidate has one either. */
+  lacksAccount?: boolean;
   /** Aborted together with that, or when the service stops. */
   controller: AbortController;
 };
@@ -246,7 +248,10 @@ export class ProofPublishingService {
   /** The discretionary candidate being sent, and the promise of its end. */
   private discretionaryRun: DiscretionaryRun | undefined;
   private discretionaryDone: Promise<void> = Promise.resolve();
+  /** Pending retry of all the discretionary candidates, after one that had no account. */
   private discretionaryRetryTimer: NodeJS.Timeout | undefined;
+  /** Pending retries of the discretionary candidates that were not sent for another reason, by their ID. */
+  private readonly refusedDiscretionary = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   /** Candidates for which the lack of an affordable publisher has already been logged. */
   private readonly unaffordableCandidates = new Set<string>();
@@ -348,6 +353,7 @@ export class ProofPublishingService {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     clearTimeout(this.discretionaryRetryTimer);
+    this.refusedDiscretionary.forEach(timer => clearTimeout(timer));
     this.mandatoryAttempt?.controller.abort();
     this.discretionaryRun?.controller.abort();
     await this.drainQueue.end();
@@ -726,6 +732,7 @@ export class ProofPublishingService {
     const ready = Array.from(this.epochs.values())
       .flatMap(bucket => Array.from(bucket.candidates.values()))
       .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c.epoch))
+      .filter(c => !this.refusedDiscretionary.has(c.id))
       .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
     if (ready.length > 0) {
       const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
@@ -777,10 +784,20 @@ export class ProofPublishingService {
       this.scheduleDrain();
       return;
     }
-    this.discretionaryRetryTimer = setTimeout(() => {
-      this.discretionaryRetryTimer = undefined;
+    if (run.lacksAccount) {
+      this.discretionaryRetryTimer = setTimeout(() => {
+        this.discretionaryRetryTimer = undefined;
+        this.scheduleDrain();
+      }, DISCRETIONARY_RETRY_DELAY_MS);
+      return;
+    }
+    const retryTimer = setTimeout(() => {
+      this.refusedDiscretionary.delete(candidate.id);
       this.scheduleDrain();
     }, DISCRETIONARY_RETRY_DELAY_MS);
+    this.refusedDiscretionary.set(candidate.id, retryTimer);
+    // The others do not wait for it.
+    this.scheduleDrain();
   }
 
   /** Returns undefined if the candidate was not sent, or its transaction was given up. */
@@ -793,10 +810,12 @@ export class ProofPublishingService {
       spare = await this.deps.publisherFactory.tryCreateSpare(this.getPendingAttempts(candidate.epoch).at(0)?.sender);
       if (!spare) {
         this.log.verbose(`No account is free for the discretionary proof ${candidate.id}`, context);
+        run.lacksAccount = true;
         return undefined;
       }
       // A mandatory candidate that started meanwhile may have been given the same account.
       if (this.isPublishingMandatory || run.abandonedAs) {
+        run.lacksAccount = true;
         return undefined;
       }
       this.log.info(`Publishing discretionary candidate ${candidate.id}`, context);
@@ -1183,6 +1202,8 @@ export class ProofPublishingService {
     bucket.resolvers.delete(id);
     this.unaffordableCandidates.delete(id);
     this.retriable.delete(id);
+    clearTimeout(this.refusedDiscretionary.get(id));
+    this.refusedDiscretionary.delete(id);
     if (resolve) {
       this.log.info(`Candidate ${id} resolved as ${outcome}`, { candidateId: id, outcome });
       resolve(outcome);
