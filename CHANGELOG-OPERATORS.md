@@ -117,7 +117,7 @@ A prover node can now offer each proof once to private endpoints before it sends
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
-| `PROVER_NODE_PROOF_ROUTE` | `--proverNode.proverNodeProofRoute` | `ordinary`, `protect` for `PROVER_NODE_PRIVATE_RPC_URL`, or `builders` for the [L1 builders](#relayer_proof_bundles_enabled-offers-each-proof-to-l1-builders-with-a-relay-request-that-waits-for-it-experimental) with the `proof` use. Defaults to `ordinary`. The others need `DATA_DIRECTORY`, and a prover that publishes its proofs. |
+| `PROVER_NODE_PROOF_ROUTE` | `--proverNode.proverNodeProofRoute` | `ordinary`, `protect` for `PROVER_NODE_PRIVATE_RPC_URL`, or `builders` for the [L1 builders](#relayer_proof_bundles_enabled-offers-each-proof-to-l1-builders-with-the-relay-requests-that-wait-for-it-experimental) with the `proof` use. Defaults to `ordinary`. The others need `DATA_DIRECTORY`, and a prover that publishes its proofs. |
 | `PROVER_NODE_PRIVATE_RPC_URL` | `--proverNode.proverNodePrivateRpcUrl` | URL with the API of Flashbots Protect. Required with `protect`, and refused without it. Can hold credentials. |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | `--proverNode.proverNodePrivateRpcFast` | Whether to ask it for the fast mode, which shares each proof with all registered builders and with searchers in secure enclaves. Defaults to `false`. |
 | `PROVER_NODE_DISCRETIONARY_FALLBACK` | `--proverNode.proverNodeDiscretionaryFallback` | What to do after a miss with a proof that only latency tips pay for: `hold` to never send it again, or `ordinary` to send it through the L1 RPC if it still pays. Defaults to `hold`. Also for the bundles of `RELAYER_PROOF_BUNDLES_ENABLED`. Saved with each attempt, so a change only affects later ones. |
@@ -145,7 +145,7 @@ These environment variables have the builders. They have no CLI flags, since the
 **On Ethereum mainnet you do not need them.** If the bundles are on and `L1_BUILDER_IDS` is not set, they go to all the builders that the release knows: Titan, BuilderNet, Quasar, Bombora and Eureka.
 
 - **All of them see each proof and execution before L1 has it**, signed and with their accounts, whether or not they build the block. You trust each one not to show them, copy them or keep them to mine them later. To trust fewer, list yours in `L1_BUILDER_IDS`, which replaces all the defaults, also with only one. An empty `L1_BUILDER_IDS` is an error with the bundles on.
-- They only get proofs with executions. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
+- With this setting they only get proofs with executions. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
 - On any other chain there are no defaults. The node does not start if its L1 RPC is not on the chain of `L1_CHAIN_ID`.
 - The node creates a key for each one, to sign the requests, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`. The one for BuilderNet can receive funds, since its refunds go to the address of that key: back it up. If `DATA_DIRECTORY` does not last, or to get the refunds at another address, [set the key by hand](./yarn-project/ethereum/src/private_bundles/README.md#default-builders).
 
@@ -156,7 +156,7 @@ The [README](./yarn-project/ethereum/src/private_bundles/README.md#default-build
 | `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` and `proof` have an effect for now**. `proof` needs [`PROVER_NODE_PROOF_ROUTE`](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-first-experimental) |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` needs [`RELAYER_EXECUTION_ROUTE=builders`](#relayer_execution_routebuilders-sends-executions-to-l1-builders-experimental). **`proposal` has no effect for now**. `proof` needs [`PROVER_NODE_PROOF_ROUTE`](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-first-experimental) |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 
@@ -165,6 +165,17 @@ After a miss, a proof that the node has to send goes up to three L1 slots later 
 The metrics `aztec.prover_node.private_proof_attempt.count`, `aztec.relayer.exit_plan.count` and `aztec.l1_builder.offer_count` say how it goes. The last one counts what each builder answered, by its ID. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
 **Migration**: none. Nothing changes unless `RELAYER_PROOF_BUNDLES_ENABLED` is set.
+
+### `RELAYER_EXECUTION_ROUTE=builders` sends executions to L1 builders (experimental)
+
+The relayer can now send each execution straight to one or more L1 builders, to all of them at the same time, and not through Flashbots Protect. It works without a prover. Each transaction is only for the next L1 block. If it is not there, the relayer signs another one for the block after it, with the same account and nonce. **It was never tried with a real builder.**
+
+- The executions go to the builders in `L1_BUILDER_IDS` with `exit` in their `L1_BUILDER_<ID>_USES`, and to nobody else.
+- **On Ethereum mainnet, without `L1_BUILDER_IDS`, they go to all the builders that the release knows**: Titan, BuilderNet, Quasar, Bombora and Eureka. All five then see every execution before L1 has it, signed, whether or not they build the block. You trust each one not to copy it, show it or keep it to mine it later. To trust fewer, list yours in `L1_BUILDER_IDS`, which replaces all the defaults.
+- The keys for the default builders are in `DATA_DIRECTORY`, and the node does not start if its L1 RPC is on another chain, as with [`RELAYER_PROOF_BUNDLES_ENABLED`](#relayer_proof_bundles_enabled-offers-each-proof-to-l1-builders-with-the-relay-requests-that-wait-for-it-experimental).
+- The `RELAYER_PRIVATE_RPC_*` settings are only for the `private` route, and errors with this one.
+
+**Migration**: none. The default is still `private`.
 
 ### `node.node.relayer` runs the relayer in the `aztec-prover-stack` chart, and `node.node.oxideSidecar` is deprecated
 
@@ -253,7 +264,7 @@ A node can now run a relayer, which finds the relay requests of the L2 chain and
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | L1 address that receives what the relayer earns. Required unless the keystore sets it. |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | Private keys of its L1 accounts, comma-separated. |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | Its L1 accounts if they sign with `WEB3_SIGNER_URL`, comma-separated. |
-| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | `private` to send executions only to `RELAYER_PRIVATE_RPC_URL`, `ordinary` to send them through `ETHEREUM_HOSTS`, or `none` to only collect what the relayer is owed. Defaults to `private`, and cannot be `ordinary` on mainnet. |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | `private` to send executions only to `RELAYER_PRIVATE_RPC_URL`, `builders` to send them only to [L1 builders](#relayer_execution_routebuilders-sends-executions-to-l1-builders-experimental) (experimental), `ordinary` to send them through `ETHEREUM_HOSTS`, or `none` to only collect what the relayer is owed. Defaults to `private`, and cannot be `ordinary` on mainnet. |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | Endpoint with `eth_sendPrivateTransaction`, for the `private` route, and rejected for the others. Defaults to the relay of Flashbots on mainnet and Sepolia, and is required on other L1 chains. An empty value is an error. Cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`, or have a user or password, and has to use `https` on mainnet. |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | Whether to use the fast mode of Flashbots Protect, which gives each transaction to all its registered builders and to searchers in secure enclaves, not only to the builder of Flashbots. It is mined sooner, more parties could copy it, and MEV refunds are 50% instead of 90%. Rejected for the other routes. Defaults to `true` for the `private` route. Set it to `false` to turn it off. |
 | `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.relayerPrivateRpcMaxBlocks` | In how many consecutive L1 blocks, from the next one on, that endpoint can include each execution. From `1` to `25`, which is how long Flashbots tries and not a limit of L1, so other endpoints can have others. Rejected for the other routes. Defaults to `3` for the `private` route. |

@@ -1,7 +1,11 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import { createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
 import {
+  type BuilderAnswer,
+  type BundleRequest,
+  FakeBundleBuilder,
   FakePrivateEndpoint,
   type RecordingRpcServer,
   describeWithAnvil,
@@ -92,6 +96,7 @@ import { RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
 import { L1ResolverHandler } from './resolver-handler.js';
 import type { RelayScreeningConfig } from './screening-config.js';
+import type { RelayRoute } from './sender-config.js';
 import { burnGasCode } from './test/bytecode.js';
 import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
@@ -157,6 +162,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
   describe.each([
     { route: 'private' as const, chainId: mainnet.id },
+    { route: 'builders' as const, chainId: mainnet.id },
     { route: 'ordinary' as const, chainId: foundry.id },
   ])('on the $route route of chain $chainId', ({ route, chainId }) => {
     const dateProvider = new ManualDateProvider();
@@ -168,6 +174,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     /** The RPC of the node, which is public. */
     let rpc: RecordingRpcServer;
     let endpoint: FakePrivateEndpoint;
+    /** The builder of that route. */
+    let builder: FakeBundleBuilder;
     /** What the builders behind the private endpoint have. They only include it until the last block that it asks for. */
     let bundles: { tx: Hex; maxBlockNumber: bigint }[];
     /** How many of the next blocks are of other builders. */
@@ -247,6 +255,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         bundles.push({ tx, maxBlockNumber: BigInt(maxBlockNumber) });
         return Promise.resolve();
       });
+      builder = await FakeBundleBuilder.start();
+      builder.answer = answerAsBuilder;
       publicBehavior = 'includes';
       publicAnswer = promiseWithResolvers<void>();
       publicReceived = promiseWithResolvers<void>();
@@ -274,6 +284,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await stack.stop();
       await metrics.stop();
       await endpoint.stop();
+      await builder.stop();
       await Promise.all([appServer, ...Object.values(servers)].map(server => server.stop()));
       await rpc.close();
       await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
@@ -298,6 +309,25 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await publicAnswer.promise;
       }
       return hash;
+    };
+
+    /** Does the same as the private endpoint, for a single block. */
+    const answerAsBuilder = ({ id, params: [{ txs, blockNumber }] }: BundleRequest): BuilderAnswer => {
+      const { behavior } = endpoint;
+      if (behavior.startsWith('includes')) {
+        bundles.push(...txs.map(tx => ({ tx, maxBlockNumber: BigInt(blockNumber) })));
+      }
+      switch (behavior) {
+        case 'refuses':
+          return { body: { jsonrpc: '2.0', id, error: { code: -32602, message: `cannot take ${txs[0]}` } } };
+        case 'fails':
+          return { status: 503, body: 'busy' };
+        case 'includes-without-answer':
+          publicReceived.resolve();
+          return undefined;
+        default:
+          return { body: { jsonrpc: '2.0', id, result: { bundleHash: keccak256(txs[0]) } } };
+      }
     };
 
     const setBehavior = (behavior: Behavior) => {
@@ -352,11 +382,26 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         log,
         pollIntervalMs,
       });
-      const url = new SecretValue(endpoint.url);
-      const transport = createRelayTransport(
-        route === 'private' ? { type: route, url, fast: false, maxBlocks: options.maxBlocks } : { type: route },
-        client,
-      );
+      const createBuilders = () =>
+        createPrivateBundleTransport({
+          builders: [builder.getSettings()],
+          accounts: [],
+          // Mainnet would need an endpoint with TLS.
+          l1ChainId: foundry.id,
+          l1RpcUrls: [rpc.url],
+          dateProvider,
+        });
+      const routes: Record<typeof route, () => RelayRoute> = {
+        private: () => ({
+          type: 'private',
+          url: new SecretValue(endpoint.url),
+          fast: false,
+          maxBlocks: options.maxBlocks,
+        }),
+        builders: () => ({ type: 'builders', transport: createBuilders() }),
+        ordinary: () => ({ type: 'ordinary' }),
+      };
+      const transport = createRelayTransport(routes[route](), { client, slotDurationS: SLOT_S, dateProvider });
       const blockSource = { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) };
       const claims = new AccountClaims();
       const vaultSender = new VaultSender({
@@ -379,7 +424,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         allowedApps: AllowedApps.ALL,
         checkpoints: blockSource,
         transport: hookSigner(transport),
-        privateWindow: route === 'private' ? { maxBlocks: options.maxBlocks, slotDurationS: SLOT_S } : undefined,
+        privateWindow: route !== 'ordinary' ? { maxBlocks: options.maxBlocks, slotDurationS: SLOT_S } : undefined,
         signTimeoutMs: options.signTimeoutMs,
         minProfitWei: options.minProfitWei,
         maxSettlementGasPrice: options.maxSettlementGasPrice ?? 0n,
@@ -479,10 +524,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     });
 
     const hookSigner = (transport: RelayTransport): RelayTransport => ({
-      sign: async (lease, tx) => {
+      sign: async (lease, tx, state) => {
         signCount++;
         await signerGate;
-        return transport.sign(lease, tx);
+        return transport.sign(lease, tx, state);
       },
     });
 
@@ -534,7 +579,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     /** Mines a block with the transactions that the relayer sent, if their builders or the mempool have them. */
     const mineOnly = async () => {
       const next = (await l1.publicClient.getBlockNumber({ cacheTime: 0 })) + 1n;
-      if (route === 'private') {
+      if (route !== 'ordinary') {
         bundles = bundles.filter(({ maxBlockNumber }) => maxBlockNumber >= next);
         for (const { tx } of otherBlocks > 0 ? [] : bundles) {
           // Builders leave out what cannot pay the base fee, or was already mined.
@@ -546,7 +591,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await l1.cheatCodes.setNextBlockBaseFeePerGas(fixedBaseFee);
       }
       await l1.cheatCodes.evmMine();
-      if (route === 'private') {
+      if (route !== 'ordinary') {
         await l1.cheatCodes.rpcCall('anvil_dropAllTransactions', []);
       }
       dateProvider.advanceTime(SLOT_S);
@@ -562,6 +607,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     /** The signed transactions that left the process, whoever got them. */
     const getSent = (): Hex[] => [
       ...endpoint.transactions,
+      ...builder.bundles.flatMap(({ txs }) => txs),
       ...rpc.requests.filter(({ method }) => method === 'eth_sendRawTransaction').map(({ params }) => params[0] as Hex),
     ];
 
@@ -630,15 +676,21 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     // The two rules without exceptions, which hold whatever each test does.
     afterEach(async () => {
       // Nobody but the endpoint of the route gets a transaction, and only until the last block in the journal.
-      if (route === 'private') {
+      if (route !== 'ordinary') {
         expect(rpc.methods.filter(method => /send|bundle/i.test(method))).toEqual([]);
+        expect(route === 'private' ? builder.requests : endpoint.requests).toEqual([]);
+        for (const { txs, blockNumber, ...others } of builder.bundles) {
+          expect(txs).toHaveLength(1);
+          expect(getTargets(keccak256(txs[0]))).toContain(BigInt(blockNumber));
+          expect(others).toEqual({});
+        }
         for (const { method, params } of endpoint.requests) {
           expect(method).toEqual('eth_sendPrivateTransaction');
           const targets = getTargets(keccak256(params[0].tx));
           expect(targets).toContain(BigInt(params[0].maxBlockNumber));
         }
       } else {
-        expect(endpoint.requests).toEqual([]);
+        expect([...endpoint.requests, ...builder.requests]).toEqual([]);
       }
 
       const simulations = rpc.requests

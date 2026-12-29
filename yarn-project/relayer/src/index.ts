@@ -38,6 +38,7 @@ export * from './partial-proofs-config.js';
 export * from './pending-requests.js';
 export * from './prepared-call.js';
 export * from './projected-witnesses.js';
+export type { BuildersDeps } from './l1-builders.js';
 export * from './proof-bundles-config.js';
 export * from './proof-latency.js';
 export * from './proof-pricer.js';

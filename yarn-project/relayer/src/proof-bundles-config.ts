@@ -1,31 +1,15 @@
-import {
-  type IL1BuilderMetrics,
-  type L1Builder,
-  PrivateBundleConfigError,
-  type PrivateTransport,
-  createPrivateBundleTransport,
-} from '@aztec-labs/ethereum/private-bundles';
-import { pick } from '@aztec-labs/foundation/collection';
+import type { PrivateTransport } from '@aztec-labs/ethereum/private-bundles';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { RelayerConfig, RelayerL1Config, RelayerProverConfig } from './config.js';
 import { RelayerConfigError } from './errors.js';
+import { type BuildersDeps, createBuildersTransport, getBuilders } from './l1-builders.js';
 
 /** How the prover of the node offers a proof to the L1 builders together with an exit of the relayer. */
 export type ProofBundlesConfig = {
   transport: PrivateTransport;
   /** Most gas that the proof and the exits can have together in a simulation. */
   maxSimulationGas: bigint;
-};
-
-/** Start of the names of the files in the data directory with the key for each default builder. */
-export const BUILDER_KEY_FILE_PREFIX = 'relayer-builder-key-';
-
-/** What the bundles need that is not in the settings. */
-export type ProofBundlesDeps = {
-  /** What `loadDefaultBuilders` returned for the same settings. */
-  defaultBuilders?: L1Builder[];
-  builderMetrics?: IL1BuilderMetrics;
 };
 
 export const DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE = 0.25;
@@ -47,7 +31,7 @@ export function resolveProofBundlesConfig(
     RelayerProverConfig,
   accounts: EthAddress[],
   isScreening: boolean,
-  { defaultBuilders, builderMetrics }: ProofBundlesDeps = {},
+  deps: BuildersDeps = {},
 ): ProofBundlesConfig | undefined {
   if (!config.relayerProofBundlesEnabled) {
     return undefined;
@@ -72,29 +56,11 @@ export function resolveProofBundlesConfig(
   if (!(Number.isSafeInteger(maxGas) && maxGas > 0)) {
     throw new RelayerConfigError('RELAYER_BUNDLE_SIMULATION_MAX_GAS has to be an integer above 0.');
   }
-  const builders = config.l1Builders ?? defaultBuilders ?? [];
-  if (!builders.some(({ uses }) => uses.includes('joint'))) {
+  if (!getBuilders(config, deps).some(({ uses }) => uses.includes('joint'))) {
     throw new RelayerConfigError(
       'RELAYER_PROOF_BUNDLES_ENABLED needs an L1 builder in L1_BUILDER_IDS that has joint in its L1_BUILDER_<ID>_USES. ' +
         'There are only default builders on Ethereum mainnet, if L1_BUILDER_IDS is not set at all.',
     );
   }
-  try {
-    const transport = createPrivateBundleTransport({
-      ...pick(config, 'l1ChainId', 'l1RpcUrls', 'l1DebugRpcUrls'),
-      builders,
-      accounts,
-      metrics: builderMetrics,
-    });
-    return { transport, maxSimulationGas: BigInt(maxGas) };
-  } catch (err) {
-    if (err instanceof PrivateBundleConfigError) {
-      const hint = config.l1Builders
-        ? ''
-        : ` It is a default builder, whose key is in a file of DATA_DIRECTORY that starts with ${BUILDER_KEY_FILE_PREFIX}. ` +
-          'Set L1_BUILDER_IDS to choose the builders.';
-      throw new RelayerConfigError(`${err.message}${hint}`);
-    }
-    throw err;
-  }
+  return { transport: createBuildersTransport(config, accounts, deps), maxSimulationGas: BigInt(maxGas) };
 }

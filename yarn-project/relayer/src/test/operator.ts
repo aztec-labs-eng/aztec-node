@@ -521,7 +521,7 @@ export class TestOperator {
         spendLimit: inFlight,
         pending,
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
-        transport: createRelayTransport({ type: 'ordinary' }, client),
+        transport: createRelayTransport({ type: 'ordinary' }, { client, slotDurationS: SLOT_S, dateProvider }),
         minProfitWei: 0n,
         maxSettlementGasPrice: settlementConfig.maxGasPrice,
         baseFees: ANY_BASE_FEE,

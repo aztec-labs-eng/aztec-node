@@ -7,7 +7,7 @@ import type { L1Builder } from './builder_settings.js';
 export type DefaultL1Builder = Omit<L1Builder, 'authKey'>;
 
 /**
- * The builders that get the proofs with exits if the operator does not list any, by L1 chain. The documentation of the
+ * The builders that get the proofs with exits, and the exits alone, if the operator does not list any, by L1 chain. The documentation of the
  * builder, whose pages are above each one, has to say all of this, or it cannot be here. It is only what they say: nobody
  * has tested it.
  * - The endpoint is for that chain, and takes `eth_sendBundle` without an account or a permission.
@@ -38,15 +38,15 @@ const KNOWN_BUILDERS: { chainId: number; builders: { id: string; url: string }[]
 ];
 
 /**
- * Returns the builders for proofs with exits on an L1 chain if the operator does not list any, which is empty if this
- * release knows none for it. They can have nothing else.
+ * Returns the builders for proofs with exits and for exits alone on an L1 chain if the operator does not list any, which is
+ * empty if this release knows none for it. They can have nothing else.
  */
 export function getDefaultL1Builders(l1ChainId: number): DefaultL1Builder[] {
   const known = KNOWN_BUILDERS.find(({ chainId }) => chainId === l1ChainId)?.builders ?? [];
   return known.map(({ id, url }) => ({
     id,
     url: new SecretValue(url),
-    uses: ['joint'],
+    uses: ['joint', 'exit'],
     droppingTxHashes: true,
     blobs: false,
   }));

@@ -1,15 +1,23 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import { type OfferDelivery, ProtectTransport, toExitOffer } from '@aztec-labs/ethereum/private-bundles';
+import {
+  MIN_DISPATCH_LEAD_MS,
+  type OfferDelivery,
+  type PrivateTransport,
+  ProtectTransport,
+  toExitOffer,
+} from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { redactFromError } from '@aztec-labs/ethereum/utils';
-import { execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
+import { type DateProvider, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
 import { getErrorCause } from '@aztec-labs/foundation/types';
 import { type Hex, RpcRequestError, size } from 'viem';
 import type { PrivateKeyAccount } from 'viem/accounts';
 
 import { describeError } from './errors.js';
+import type { CanonicalL1State } from './l1-state.js';
 import type { RelayPublisherLease, UnsentTransaction } from './publisher-lease.js';
+import { RelayRejectedError } from './rejection.js';
 import type { PrivateRelayRoute, RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
@@ -34,25 +42,39 @@ export type DeliverableTransaction = {
 
 /** Signs the transactions for a route, and takes them there. */
 export interface RelayTransport {
-  /** Signs a transaction and records it in the journal, without sending it. */
+  /**
+   * Signs a transaction and records it in the journal, without sending it.
+   * @param state - The one on which it was simulated.
+   */
   sign(
     lease: Pick<RelayPublisherLease, 'signPrivate' | 'signForMempool'>,
     tx: UnsentTransaction,
+    state: Pick<CanonicalL1State, 'nextBlock'>,
   ): Promise<DeliverableTransaction>;
 }
 
-/**
- * Creates the transport of a route.
- * @param getIdentity - Returns the account that signs the requests to a private endpoint. Defaults to a new one.
- */
+export type RelayTransportDeps = {
+  /** The L1 RPC of the node. Only for the route `ordinary`. */
+  client: ViemPublicClient;
+  /** Returns the account that signs the requests to the endpoint of the route `private`. Defaults to a new one. */
+  getIdentity?: () => PrivateKeyAccount;
+  /** Length of an L1 slot, in seconds. */
+  slotDurationS: number;
+  dateProvider: DateProvider;
+};
+
+/** Creates the transport of a route. */
 export function createRelayTransport(
   route: RelayRoute,
-  client: ViemPublicClient,
-  getIdentity?: () => PrivateKeyAccount,
+  { client, getIdentity, slotDurationS, dateProvider }: RelayTransportDeps,
 ): RelayTransport {
   switch (route.type) {
     case 'private':
-      return new PrivateRelayTransport(route, getIdentity);
+      return createProtectRelayTransport(route, getIdentity);
+    case 'builders':
+      return new PrivateRelayTransport(route.transport, timestamp =>
+        getReachableSlotTimeMs(timestamp, slotDurationS, dateProvider.now()),
+      );
     case 'ordinary':
       return new MempoolTransport(client);
     default: {
@@ -88,36 +110,62 @@ export class MempoolTransport implements RelayTransport {
   }
 }
 
-/** Sends each execution alone to a private endpoint with the API of Flashbots Protect. */
+/** Sends each execution alone to private endpoints. */
 export class PrivateRelayTransport implements RelayTransport {
-  private readonly transport: ProtectTransport;
-
+  /**
+   * @param getTargetTimeMs - Returns until when an endpoint can take a transaction, from the timestamp of the next L1
+   *   block in seconds.
+   */
   constructor(
-    { url, fast, refunds }: Pick<PrivateRelayRoute, 'url' | 'fast' | 'refunds'>,
-    getIdentity?: () => PrivateKeyAccount,
-    timeoutMs?: number,
-  ) {
-    this.transport = new ProtectTransport(
-      { url, fast, getIdentity, mevRefundRecipient: refunds?.recipient },
-      timeoutMs,
-    );
-  }
+    private readonly transport: PrivateTransport,
+    private readonly getTargetTimeMs: (nextTimestamp: bigint) => number,
+  ) {}
 
   public async sign(
     lease: Pick<RelayPublisherLease, 'signPrivate'>,
     tx: UnsentTransaction,
+    { nextBlock }: Pick<CanonicalL1State, 'nextBlock'>,
   ): Promise<DeliverableTransaction> {
-    const endpointIds = this.transport.getEndpointsFor({ type: 'exit', dataBytes: size(tx.data ?? '0x') });
+    const dataBytes = size(tx.data ?? '0x');
+    const endpointIds = this.transport.getEndpointsFor({ type: 'exit', dataBytes });
+    if (endpointIds.length === 0) {
+      throw new RelayRejectedError('unavailable', 'after-error', `No endpoint takes a call with ${dataBytes} bytes`);
+    }
     const { attempt, serializedTransaction } = await lease.signPrivate({ ...tx, endpointIds });
     // Only one, since it gives the signed transaction once.
     const offer = toExitOffer(attempt, serializedTransaction);
     const deliver = async (signal: AbortSignal) => {
-      const { status, reason, endpoints } = await this.transport.submit(offer, { signal });
+      const { status, reason, endpoints } = await this.transport.submit(offer, {
+        targetTimeMs: this.getTargetTimeMs(nextBlock.timestamp),
+        signal,
+      });
       const wasSent = status !== 'refused' || endpoints.some(({ sentAtMs }) => sentAtMs !== undefined);
       return { status: wasSent ? status : ('not-sent' as const), reason };
     };
     return { attempt, deliver };
   }
+}
+
+/** Creates the transport to an endpoint with the API of Flashbots Protect. */
+export function createProtectRelayTransport(
+  { url, fast, refunds }: Pick<PrivateRelayRoute, 'url' | 'fast' | 'refunds'>,
+  getIdentity?: () => PrivateKeyAccount,
+  timeoutMs?: number,
+): PrivateRelayTransport {
+  const endpoint = { url, fast, getIdentity, mevRefundRecipient: refunds?.recipient };
+  // The endpoint tries until the last block of each transaction, so it does not matter when the next one is.
+  return new PrivateRelayTransport(new ProtectTransport(endpoint, timeoutMs), () => Infinity);
+}
+
+/**
+ * Returns the time of the first L1 slot that a transaction for the next block can still reach. If slots are missed, or the
+ * next one is too close, the block can be in a later one.
+ */
+function getReachableSlotTimeMs(nextTimestamp: bigint, slotDurationS: number, nowMs: number): number {
+  const nextMs = Number(nextTimestamp) * 1000;
+  const slotMs = slotDurationS * 1000;
+  const missingMs = nowMs + MIN_DISPATCH_LEAD_MS - nextMs;
+  return nextMs + Math.max(0, Math.ceil(missingMs / slotMs)) * slotMs;
 }
 
 /** Says what became of a request, without the transaction or any URL, which an error can mention. */

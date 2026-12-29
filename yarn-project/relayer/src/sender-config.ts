@@ -1,4 +1,4 @@
-import { getFlashbotsRelayUrl, isFlashbotsRelay } from '@aztec-labs/ethereum/private-bundles';
+import { type PrivateTransport, getFlashbotsRelayUrl, isFlashbotsRelay } from '@aztec-labs/ethereum/private-bundles';
 import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -8,6 +8,7 @@ import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
 import { RelayerConfigError } from './errors.js';
+import { type BuildersDeps, createBuildersTransport, getBuilders } from './l1-builders.js';
 
 const DEFAULT_PRIVATE_RPC_MAX_BLOCKS = 3;
 
@@ -15,7 +16,14 @@ const DEFAULT_PRIVATE_RPC_MAX_BLOCKS = 3;
 const MAX_PRIVATE_RPC_MAX_BLOCKS = 25;
 
 /** Where the transactions that execute requests go, and nowhere else. */
-export type RelayRoute = { type: 'ordinary' } | PrivateRelayRoute;
+export type RelayRoute = { type: 'ordinary' } | PrivateRelayRoute | BuildersRelayRoute;
+
+/** Sends each execution at the same time to all the builders that can have it, and only to them, for one block. */
+export type BuildersRelayRoute = {
+  type: 'builders';
+  /** Only has the builders with the `exit` use as endpoints for an execution. */
+  transport: PrivateTransport;
+};
 
 /** Sends the executions only to an endpoint with the API of Flashbots Protect. */
 export type PrivateRelayRoute = {
@@ -42,6 +50,10 @@ export function describeRelayRoute(route: RelayRoute | undefined): string {
   }
   if (route.type === 'ordinary') {
     return 'The relayer sends executions through the L1 RPC of the node, where everyone can see them';
+  }
+  if (route.type === 'builders') {
+    const ids = route.transport.getEndpointsFor({ type: 'exit', dataBytes: 0 }).join(', ');
+    return `The relayer sends each execution to these L1 builders, for the next L1 block, and nowhere else: ${ids}`;
   }
   const blocks = route.maxBlocks === 1 ? 'the next L1 block' : `the next ${route.maxBlocks} L1 blocks at most`;
   return (
@@ -83,9 +95,10 @@ type RelaySenderAccounts = {
 export function resolveRelaySenderConfig(
   config: RelayRouteConfig & Pick<RelayerConfig, 'relayerMinProfitWei'>,
   accounts: RelaySenderAccounts,
+  buildersDeps: BuildersDeps = {},
 ): RelaySenderConfig | undefined {
   const { relayerMinProfitWei: minProfitWei } = config;
-  const route = resolveRoute(config, accounts);
+  const route = resolveRoute(config, accounts, buildersDeps);
   if (!route) {
     return undefined;
   }
@@ -114,7 +127,11 @@ export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL
 }
 
 function resolveRoute(
-  {
+  config: RelayRouteConfig,
+  { payee, accounts }: RelaySenderAccounts,
+  buildersDeps: BuildersDeps,
+): RelayRoute | undefined {
+  const {
     relayerExecutionRoute: type = 'private',
     relayerPrivateRpcUrl: url,
     relayerPrivateRpcFast: fast,
@@ -124,9 +141,7 @@ function resolveRoute(
     l1ChainId,
     l1RpcUrls,
     l1DebugRpcUrls,
-  }: RelayRouteConfig,
-  { payee, accounts }: RelaySenderAccounts,
-): RelayRoute | undefined {
+  } = config;
   if (type === 'ordinary' && l1ChainId === mainnet.id) {
     throw new RelayerConfigError(
       "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
@@ -145,7 +160,14 @@ function resolveRoute(
     if (unused) {
       throw new RelayerConfigError(`${unused[0]} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
-    return type === 'none' ? undefined : { type };
+    switch (type) {
+      case 'none':
+        return undefined;
+      case 'ordinary':
+        return { type };
+      case 'builders':
+        return resolveBuildersRoute(config, accounts, buildersDeps);
+    }
   }
 
   if (url?.getValue().trim() === '') {
@@ -193,4 +215,18 @@ function resolveRoute(
     authKey,
     refunds: isFlashbots ? { recipient: payee, delegatesGas } : undefined,
   };
+}
+
+function resolveBuildersRoute(
+  config: RelayRouteConfig,
+  accounts: EthAddress[],
+  buildersDeps: BuildersDeps,
+): BuildersRelayRoute {
+  if (!getBuilders(config, buildersDeps).some(({ uses }) => uses.includes('exit'))) {
+    throw new RelayerConfigError(
+      "RELAYER_EXECUTION_ROUTE is 'builders', which needs an L1 builder in L1_BUILDER_IDS that has exit in its " +
+        'L1_BUILDER_<ID>_USES. There are only default builders on Ethereum mainnet, if L1_BUILDER_IDS is not set at all.',
+    );
+  }
+  return { type: 'builders', transport: createBuildersTransport(config, accounts, buildersDeps) };
 }

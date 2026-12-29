@@ -181,7 +181,11 @@ export async function createAztecNodeService(
   });
   const builderIds = (config.l1Builders ?? defaultBuilders ?? []).map(({ id }) => id);
   const builderMetrics = new L1BuilderMetrics(telemetry.getMeter('L1Builders'), builderIds);
-  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, { defaultBuilders, builderMetrics });
+  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, {
+    defaultBuilders,
+    builderMetrics,
+    dateProvider,
+  });
   const proofOffers = config.enableProverNode
     ? resolveProofOffers(config, {
         getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],

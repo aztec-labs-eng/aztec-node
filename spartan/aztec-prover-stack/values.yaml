@@ -45,7 +45,7 @@ node:
     #   enabled: true
     #   vaultAddress: "0x..." # Optional if the node version has a default for the rollup
     #   payeeAddress: ""
-    #   executionRoute: "" # Optional. private by default, ordinary or none
+    #   executionRoute: "" # Optional. private by default, builders, ordinary or none
     #   minProfitWei: ""
     #   publisherKeyIndexStart: 0
     #   publisherCount: 2

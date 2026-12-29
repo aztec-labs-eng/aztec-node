@@ -53,13 +53,13 @@ export class TransactionDispatcher {
   public async dispatch(
     lease: RelayPublisherLease,
     tx: UnsentTransaction,
-    state: Pick<CanonicalL1State, 'isLatest'>,
+    state: Pick<CanonicalL1State, 'isLatest' | 'nextBlock'>,
     signal: AbortSignal,
     confirm?: () => Promise<void>,
   ): Promise<Delivery | undefined> {
     const signed = await this.sign(
       tx,
-      () => this.transport.sign(lease, tx),
+      () => this.transport.sign(lease, tx, state),
       signal,
       late => this.giveUp(late.attempt.hash),
     );

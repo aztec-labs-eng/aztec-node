@@ -21,7 +21,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
 | `vaultAddress` | `vault_address` | Optional with a relayer, if the node version has [a default](../../yarn-project/relayer/README.md#which-vault) for the rollup. The node does not start if it has none. An empty string is an error. L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
-| `executionRoute` | `execution_route` | Optional. `private` by default, `ordinary`, or `none`, which only settles and collects. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
+| `executionRoute` | `execution_route` | Optional. `private` by default, `builders`, `ordinary`, or `none`, which only settles and collects. `builders` goes only to [L1 builders](../../yarn-project/relayer/README.md#l1-builders), and on mainnet to all the default ones unless `L1_BUILDER_IDS` lists others. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
 | `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
 | `publisherKeyIndexStart` | `publisher_mnemonic_start_index` | Mnemonic index of the first L1 account of the relayer. No other role can use these accounts |
 | `publisherCount` | `publishers` | How many accounts. Two or more, so that settlements do not wait for executions |
@@ -57,7 +57,7 @@ You need the relay vault of the network with its [proof forwarder](../../l1-cont
        "enabled": true,
        "vault_address": "<relay vault>",
        "payee_address": "<who gets the earnings>",
-       "execution_route": "<private, ordinary or none>",
+       "execution_route": "<private, builders, ordinary or none>",
        "min_profit_wei": "<wei>",
        "publisher_mnemonic_start_index": <first index that nothing else uses>,
        "publishers": 2,

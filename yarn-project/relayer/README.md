@@ -21,7 +21,7 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PAYEE_ADDRESS` | `--relayer.relayerPayeeAddress` | `relayer.payee` | Required. L1 address that receives what the relayer earns |
 | `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.relayerPublisherPrivateKeys` | `relayer.publisher` | Comma-separated |
 | `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.relayerPublisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
-| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
+| `RELAYER_EXECUTION_ROUTE` | `--relayer.relayerExecutionRoute` | | `private` by default, `builders`, `ordinary` or `none`. Cannot be `ordinary` on mainnet. See [Routes](#routes) |
 | `RELAYER_PRIVATE_RPC_URL` | `--relayer.relayerPrivateRpcUrl` | | Endpoint of the `private` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains. An empty value is an error |
 | `RELAYER_PRIVATE_RPC_FAST` | `--relayer.relayerPrivateRpcFast` | | `true` by default for the `private` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.relayerPrivateRpcMaxBlocks` | | `3` by default for the `private` route: in how many consecutive L1 blocks the endpoint can include [each transaction](#several-blocks-for-each-transaction). From `1` to `25`, which is how long Flashbots tries and not a limit of L1. Rejected for the other routes |
@@ -579,12 +579,24 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 | `RELAYER_EXECUTION_ROUTE` | Where the transactions go |
 |---|---|
 | `private`, the default | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
+| `builders` | Only to the [L1 builders](#l1-builders) of the operator with the `exit` use. **Experimental** |
 | `ordinary` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
 | `none` | The relayer does not execute requests. It still settles and collects what it is owed, for which it needs its accounts |
 
 **If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. Nothing is executed just because of a default: without `RELAYER_MIN_PROFIT_WEI`, the node does not start either. When the node starts, its log says the route and whether it is fast.
 
 The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction in one of [the next blocks](#several-blocks-for-each-transaction), and to show nothing but its hash to searchers.
+
+#### L1 builders
+
+**Experimental: it was never tried with a real builder.** With `RELAYER_EXECUTION_ROUTE` set to `builders`, each execution goes alone to one or more [builders](../ethereum/src/private_bundles/README.md#builders), to all of them at the same time, as a bundle with one transaction. No relay is in between. It needs no prover, and does not depend on `RELAYER_PROOF_BUNDLES_ENABLED`.
+
+- **They are the ones in `L1_BUILDER_IDS` with `exit` in their `L1_BUILDER_<ID>_USES`.** The node does not start without any.
+- **On Ethereum mainnet, without `L1_BUILDER_IDS`, they are all the [default builders](../ethereum/src/private_bundles/README.md#default-builders)**: Titan, BuilderNet, Quasar, Bombora and Eureka. **Each of them then sees every execution before L1 has it**, with its call, its payee and its account, also if another one builds the block. You trust all five not to copy it, show it to others, or keep it to mine it later. A list in `L1_BUILDER_IDS` replaces them all.
+- **Each transaction is only for the next L1 block.** If none of those builders makes it, the relayer simulates the call again and signs another transaction for the block after it, with the same account and nonce. `RELAYER_PRIVATE_RPC_MAX_BLOCKS` and the other settings of the private endpoint are errors with this route.
+- The bundle does not let its transaction revert, so a builder that follows it leaves out an execution that fails, which then costs nothing.
+- An execution goes to nobody else, whatever the builders answer. If one accepts it, the relayer waits for the block. If none does, or the answer is not clear, it waits longer before each new try, as with the private endpoint.
+- The refunds of BuilderNet go to the key that signs its requests, not to the payee.
 
 #### Fast mode
 
@@ -624,7 +636,7 @@ A restart tries again as soon as the last block passes, whatever the endpoint sa
 - **Prices, L2 and the target have more time to change** after the only simulation. The relayer does not simulate again until the last block passes.
 - **Each transaction takes more of `RELAYER_MAX_IN_FLIGHT_WEI`** until it is mined, since it counts at its highest price.
 
-With `1`, each transaction is only for the next block, and the relayer makes another one for each block that it misses. Only executions that go alone to the private endpoint have several blocks. [Those that go with a proof](#exits-in-the-block-of-the-proof), the proofs, the settlements and the `ordinary` route always have one.
+With `1`, each transaction is only for the next block, and the relayer makes another one for each block that it misses. Only executions that go alone to the private endpoint have several blocks. [Those that go with a proof](#exits-in-the-block-of-the-proof), the proofs, the settlements and the routes `builders` and `ordinary` always have one.
 
 #### Identity and refunds
 

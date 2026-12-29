@@ -100,7 +100,7 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "relayer.vaultAddress is empty. Set it to the relay vault, or remove it to use the default of the node version" -}}
 {{- end -}}
 {{- if and $addresses.vaultAddress (eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress)) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
-{{- $routes := list "private" "ordinary" "none" -}}
+{{- $routes := list "private" "builders" "ordinary" "none" -}}
 {{- $route := $managed.RELAYER_EXECUTION_ROUTE -}}
 {{- if not (has $route $routes) -}}{{- fail (printf "relayer.executionRoute has to be one of %s. It is private if it is not set" (join ", " $routes)) -}}{{- end -}}
 {{- $chainId := .Values.global.customAztecNetwork.l1ChainId | default $env.L1_CHAIN_ID | default 0 -}}

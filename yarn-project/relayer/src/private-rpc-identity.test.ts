@@ -16,7 +16,7 @@ import { type Hex, keccak256 } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
-import { PrivateRelayTransport } from './relay-transport.js';
+import { createProtectRelayTransport } from './relay-transport.js';
 import type { PrivateRelayRoute } from './sender-config.js';
 
 describe('PrivateRpcIdentity', () => {
@@ -66,8 +66,10 @@ describe('PrivateRpcIdentity', () => {
       signPrivate: () => Promise.resolve({ attempt, serializedTransaction }),
       signForMempool: () => Promise.reject(new Error('This is not for the mempool')),
     };
-    const transport = new PrivateRelayTransport(route, () => identity!.getAccount());
-    const { deliver } = await transport.sign(lease, { ...attempt, to: '0x' } as Parameters<typeof transport.sign>[1]);
+    const transport = createProtectRelayTransport(route, () => identity!.getAccount());
+    const { deliver } = await transport.sign(lease, { ...attempt, to: '0x' } as Parameters<typeof transport.sign>[1], {
+      nextBlock: { number: 5n, timestamp: 60n, baseFee: 1n },
+    });
     await expect(deliver(new AbortController().signal)).resolves.toEqual({ status: 'accepted' });
     const { body, headers } = endpoint.requests.at(-1)!;
     return recoverEndpointSigner(body, headers);

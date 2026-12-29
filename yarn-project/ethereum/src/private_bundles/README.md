@@ -1,6 +1,6 @@
 # Private bundles
 
-**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED` turns on the bundles with exits: the [prover node](../../../prover-node/README.md#private-attempts) sends them, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits. `PROVER_NODE_PROOF_ROUTE` turns on the ones with only a proof, which need no relayer.
+**Experimental, off by default, and never tried with a real builder.** The tests use a fake builder that follows the public documentation. `RELAYER_PROOF_BUNDLES_ENABLED` turns on the bundles with exits: the [prover node](../../../prover-node/README.md#private-attempts) sends them, and the [relayer](../../../relayer/README.md#exits-in-the-block-of-the-proof) prepares the exits. `PROVER_NODE_PROOF_ROUTE` turns on the ones with only a proof, which need no relayer. `RELAYER_EXECUTION_ROUTE=builders` turns on the ones with only an exit, which need no prover.
 
 A bundle has the L1 transaction with the proof of an epoch and the exits that need it, if there are any, in that order. It asks one or more builders to put all of them in the same block, so that the exits do not wait for the next one. This module writes a bundle down, offers it once, and follows its transactions until L1 decides. It does not choose, price or sign transactions, take nonces, or decide what to do after a miss.
 
@@ -82,7 +82,7 @@ The operator lists the builders that the node can use, and what each can get. Th
 | `L1_BUILDER_IDS` | Without it, only the [default builders](#default-builders) can get something. Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` and `proof` have an effect for now** |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` is for the [route of the executions](../../../relayer/README.md#routes). **`proposal` has no effect for now** |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 
@@ -99,7 +99,7 @@ These need other settings of the node, so they are only checked if something use
 
 ### Default builders
 
-If `RELAYER_PROOF_BUNDLES_ENABLED` is on, the node is on Ethereum mainnet and `L1_BUILDER_IDS` is not set, the proofs with exits go to all the builders that `default_builders.ts` has:
+On Ethereum mainnet, if `L1_BUILDER_IDS` is not set, the proofs with exits of `RELAYER_PROOF_BUNDLES_ENABLED` and the executions of `RELAYER_EXECUTION_ROUTE=builders` go to all the builders that `default_builders.ts` has:
 
 | ID | Endpoint | Documentation | Signed requests |
 |---|---|---|---|
@@ -111,8 +111,8 @@ If `RELAYER_PROOF_BUNDLES_ENABLED` is on, the node is on Ethereum mainnet and `L
 
 The documentation of each one said in December 2026 that a transaction in `droppingTxHashes` can be left out but not revert, and asked for no account or permission to use the endpoint. **Nobody has checked with this node that they do it.** A builder without both in its documentation cannot be in the list.
 
-- **They only get proofs with exits.** The defaults never get a proof alone, an exit alone or a proposal, and turn nothing on. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
-- **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders, so the node does not start if the bundles are on.
+- **They only get proofs with exits, and exits alone**, each only if its setting is on. The defaults never get a proof alone or a proposal, and turn nothing on. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
+- **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders, so the node does not start if one of those settings is on.
 - **No other chain has defaults.** The node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
 - **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`, with the ID in lowercase. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
 - **Separate keys do not hide the node.** All the builders see the same signed transactions, with the same accounts. The keys only avoid one more name that is the same for all.
@@ -131,7 +131,7 @@ L1_BUILDER_BUILDERNET_USES=joint
 L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES=true
 ```
 
-**All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, and the exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
+**All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, if there is one, and each exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
 
 ### What builders promise
 

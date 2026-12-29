@@ -40,7 +40,7 @@ export { RelayerConfigError } from './errors.js';
  */
 export type RelayRouteType = (typeof RELAY_ROUTE_TYPES)[number];
 
-export const RELAY_ROUTE_TYPES = ['private', 'ordinary', 'none'] as const;
+export const RELAY_ROUTE_TYPES = ['private', 'builders', 'ordinary', 'none'] as const;
 
 /** Settings of the relayer. Everything else that it needs comes from the node. */
 export type RelayerConfig = {
@@ -216,9 +216,12 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerExecutionRoute: {
     env: 'RELAYER_EXECUTION_ROUTE',
     description:
-      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, 'ordinary' for " +
-      "through the L1 RPC of the node, which is not available on mainnet, or 'none' to only settle requests and collect " +
-      'what the relayer is owed.',
+      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, 'builders' for " +
+      'only to the builders in L1_BUILDER_IDS with the exit use, each transaction to all of them at the same time ' +
+      '(experimental). Without that setting on Ethereum mainnet, those are all the default builders of this release: ' +
+      'Titan, BuilderNet, Quasar, Bombora and Eureka, which then see every execution before it is on L1. A list replaces ' +
+      "them. Use 'ordinary' to send through the L1 RPC of the node, which is not available on mainnet, or 'none' to only " +
+      'settle requests and collect what the relayer is owed.',
     ...enumConfigHelper<RelayRouteType>([...RELAY_ROUTE_TYPES], 'private'),
   },
   relayerPrivateRpcUrl: {

@@ -23,9 +23,10 @@ import {
 } from './config.js';
 import { describeError } from './errors.js';
 import { resolveMaxInFlightWei } from './in-flight-config.js';
+import type { BuildersDeps } from './l1-builders.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
-import { type ProofBundlesConfig, type ProofBundlesDeps, resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
@@ -91,7 +92,7 @@ export type RelayerSettings = RelayerAccounts & {
 export function resolveRelayerSettings(
   config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config & RelayerProverConfig,
   keyStoreManager: KeystoreManager | undefined,
-  proofBundlesDeps: ProofBundlesDeps = {},
+  buildersDeps: BuildersDeps = {},
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
     return undefined;
@@ -130,14 +131,14 @@ export function resolveRelayerSettings(
       : undefined,
   };
   const allAccounts = keyStoreManager!.getAllAddresses();
-  const sender = resolveRelaySenderConfig(config, { payee: accounts.payee, accounts: allAccounts });
+  const sender = resolveRelaySenderConfig(config, { payee: accounts.payee, accounts: allAccounts }, buildersDeps);
   const maxInFlightWei = resolveMaxInFlightWei(config);
   const partialProofs = resolvePartialProofsConfig(config, tipApps, settlement.proverIds, {
     id: nodeProverId,
     isProving: config.enableProverNode ?? false,
   });
   const screening = resolveRelayScreeningConfig(config);
-  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined, proofBundlesDeps);
+  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined, buildersDeps);
   return {
     ...accounts,
     id,

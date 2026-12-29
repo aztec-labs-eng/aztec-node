@@ -742,6 +742,42 @@ describe('relayer configuration', () => {
       expect(route).toMatchObject({ type: 'private', maxBlocks });
     });
 
+    describe('through L1 builders', () => {
+      const makeBuilder = (overrides: Partial<L1Builder> = {}): L1Builder => ({
+        id: 'A',
+        url: new SecretValue('https://builder.example/secret-path'),
+        authKey: new SecretValue(randomKey()),
+        uses: ['exit'],
+        droppingTxHashes: false,
+        blobs: false,
+        ...overrides,
+      });
+      const enabled: Partial<NodeConfig> = {
+        relayerExecutionRoute: 'builders',
+        l1ChainId: mainnet.id,
+        l1Builders: [makeBuilder()],
+      };
+
+      it('only goes to those that can have executions', () => {
+        const other = makeBuilder({ id: 'B', url: new SecretValue('https://other.example'), uses: ['joint'] });
+        const { route } = resolve({ ...enabled, l1Builders: [makeBuilder(), other] }).sender!;
+        expect(route.type === 'builders' && route.transport.getEndpointsFor({ type: 'exit', dataBytes: 1 })).toEqual([
+          'A',
+        ]);
+      });
+
+      it.each<[string, Partial<NodeConfig>, RegExp]>([
+        ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
+        ['no builder for executions', { l1Builders: [makeBuilder({ uses: ['proof', 'joint'] })] }, /exit/],
+        ['an insecure endpoint', { l1Builders: [makeBuilder({ url: new SecretValue('http://a.example') })] }, /https/],
+        ['the key of the relayer', { l1Builders: [makeBuilder({ authKey: new SecretValue(key) })] }, /_AUTH_KEY/],
+        ['a private endpoint', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /RELAYER_PRIVATE_RPC_URL/],
+        ['several blocks', { relayerPrivateRpcMaxBlocks: 3 }, /RELAYER_PRIVATE_RPC_MAX_BLOCKS/],
+      ])('rejects %s', (_, overrides, message) => {
+        expect(() => resolve({ ...enabled, ...overrides })).toThrow(message);
+      });
+    });
+
     it('sends as the operator says on other networks', () => {
       expect(resolve({}).sender!.route).toEqual({ type: 'ordinary' });
       expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');

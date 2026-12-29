@@ -317,11 +317,19 @@ export async function createRelayer(
       spendLimit: inFlight,
       pending,
       checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
-      transport: createRelayTransport(senderConfig.route, l1Client, identity && (() => identity.getAccount())),
+      transport: createRelayTransport(senderConfig.route, {
+        client: l1Client,
+        getIdentity: identity && (() => identity.getAccount()),
+        slotDurationS: publisherConfig.ethereumSlotDuration,
+        dateProvider,
+      }),
       privateWindow:
-        senderConfig.route.type === 'private'
-          ? { maxBlocks: senderConfig.route.maxBlocks, slotDurationS: publisherConfig.ethereumSlotDuration }
-          : undefined,
+        senderConfig.route.type === 'ordinary'
+          ? undefined
+          : {
+              maxBlocks: senderConfig.route.type === 'private' ? senderConfig.route.maxBlocks : 1,
+              slotDurationS: publisherConfig.ethereumSlotDuration,
+            },
       minProfitWei: senderConfig.minProfitWei,
       maxSettlementGasPrice: maxGasPrice,
       baseFees,

@@ -165,6 +165,12 @@ describe('createAztecNodeService with the default L1 builders of mainnet', () =>
 
   it('does not start if L1 is another chain, and creates no keys for them', async () => {
     await expect(start(sepolia.id)).rejects.toThrow(/L1_CHAIN_ID is 1.*chain 11155111/);
+    const onlyExecutions: Partial<AztecNodeConfig> = {
+      relayerProofBundlesEnabled: false,
+      relayerExecutionRoute: 'builders',
+      relayerPrivateRpcUrl: undefined,
+    };
+    await expect(start(sepolia.id, onlyExecutions)).rejects.toThrow(/L1_CHAIN_ID is 1.*chain 11155111/);
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
 

@@ -11,14 +11,14 @@ describe('getDefaultL1Builders', () => {
     process.env = originalEnv;
   });
 
-  it('has builders for mainnet that pass the checks of those of an operator, and only get proofs with exits', () => {
+  it('has builders for mainnet that pass the checks of those of an operator, and get no proofs without exits', () => {
     const builders = getDefaultL1Builders(mainnet.id);
     expect(builders.length).toBeGreaterThan(0);
 
     const env: Record<string, string> = { L1_BUILDER_IDS: builders.map(({ id }) => id).join() };
     for (const { id, url, uses, droppingTxHashes } of builders) {
       expect(new URL(url.getValue()).protocol).toEqual('https:');
-      expect(uses).toEqual(['joint']);
+      expect([...uses].sort()).toEqual(['exit', 'joint']);
       env[`L1_BUILDER_${id}_URL`] = url.getValue();
       env[`L1_BUILDER_${id}_AUTH_KEY`] = generatePrivateKey();
       env[`L1_BUILDER_${id}_USES`] = uses.join();

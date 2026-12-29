@@ -9,14 +9,18 @@ import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry, hoodi, mainnet, sepolia } from 'viem/chains';
 
+import type { RelayRouteType } from './config.js';
 import { loadDefaultBuilders } from './default-builders.js';
 import { RelayerConfigError } from './errors.js';
-import { BUILDER_KEY_FILE_PREFIX, resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { BUILDER_KEY_FILE_PREFIX } from './l1-builders.js';
+import { resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { describeRelayRoute, resolveRelaySenderConfig } from './sender-config.js';
 
 describe('default builders', () => {
   const log = createLogger('relayer:test:default-builders');
   const accounts = [EthAddress.random(), EthAddress.random()];
   const joint: OfferShape = { type: 'proof', hasExits: true, dataBytes: 100 };
+  const exit: OfferShape = { type: 'exit', dataBytes: 100 };
   const defaultIds = getDefaultL1Builders(mainnet.id).map(({ id }) => id);
 
   let dataDirectory: string;
@@ -33,7 +37,8 @@ describe('default builders', () => {
     relayerEnabled: true,
     relayerProofBundlesEnabled: true,
     relayerBundleSimulationMaxGas: 50_000_000,
-    relayerExecutionRoute: 'private' as const,
+    relayerExecutionRoute: 'private' as RelayRouteType,
+    relayerMinProfitWei: 0n,
     relayerScreeningMethod: 'simulateV1' as const,
     enableProverNode: true,
     dataDirectory,
@@ -54,6 +59,17 @@ describe('default builders', () => {
     return resolveProofBundlesConfig(config, accounts, false, { defaultBuilders: await load(overrides) });
   };
 
+  /** The same for the route of the executions. */
+  const resolveRoute = async (overrides: Overrides = {}) => {
+    const routed = { relayerProofBundlesEnabled: false, relayerExecutionRoute: 'builders' as const, ...overrides };
+    const { route } = resolveRelaySenderConfig(
+      { ...makeConfig(), ...routed },
+      { payee: EthAddress.random(), accounts },
+      { defaultBuilders: await load(routed) },
+    )!;
+    return route;
+  };
+
   const makeBuilder = (id: string): L1Builder => ({
     id,
     url: new SecretValue('https://builder.example'),
@@ -63,15 +79,29 @@ describe('default builders', () => {
     blobs: false,
   });
 
-  it('get the proofs with exits on mainnet, and nothing else', async () => {
+  it('get the proofs with exits on mainnet, and no proof alone nor a proposal', async () => {
     const { transport } = (await resolve())!;
     expect(transport.getEndpointsFor(joint)).toEqual(defaultIds);
     const others: OfferShape[] = [
       { type: 'proof', dataBytes: 100 },
-      { type: 'exit', dataBytes: 100 },
       { ...joint, hasProposal: true },
     ];
     others.forEach(shape => expect(transport.getEndpointsFor(shape)).toEqual([]));
+  });
+
+  it('all get each execution if the operator chooses that route, and the log says so', async () => {
+    const route = await resolveRoute();
+    expect(route.type === 'builders' && route.transport.getEndpointsFor(exit)).toEqual(defaultIds);
+    defaultIds.forEach(id => expect(describeRelayRoute(route)).toContain(id));
+  });
+
+  it('get no executions if the operator lists any builder', async () => {
+    const route = await resolveRoute({ l1Builders: [{ ...makeBuilder('MINE'), uses: ['exit'] }] });
+    expect(route.type === 'builders' && route.transport.getEndpointsFor(exit)).toEqual(['MINE']);
+    await expect(resolveRoute({ l1Builders: [makeBuilder('MINE')] })).rejects.toThrow(/L1_BUILDER_<ID>_USES/);
+    await expect(resolveRoute({ l1Builders: [] })).rejects.toThrow(/L1_BUILDER_IDS/);
+    await expect(resolveRoute({ l1ChainId: sepolia.id })).rejects.toThrow(/L1_BUILDER_IDS/);
+    await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
 
   it('get nothing if the operator lists any builder, also only one', async () => {
@@ -90,6 +120,7 @@ describe('default builders', () => {
   it.each<[string, Overrides]>([
     ['the bundles', { relayerProofBundlesEnabled: false }],
     ['the relayer', { relayerEnabled: false }],
+    ['the relayer, whatever its route', { relayerEnabled: false, relayerExecutionRoute: 'builders' }],
   ])('do not turn on %s', async (_, overrides) => {
     await expect(load(overrides)).resolves.toBeUndefined();
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
@@ -110,6 +141,8 @@ describe('default builders', () => {
 
   it('get nothing if the node is set to mainnet and L1 is another chain', async () => {
     await expect(load({}, sepolia.id)).rejects.toThrow(RelayerConfigError);
+    const executions = { relayerProofBundlesEnabled: false, relayerExecutionRoute: 'builders' as const };
+    await expect(load(executions, sepolia.id)).rejects.toThrow(RelayerConfigError);
     await expect(readdir(dataDirectory)).resolves.toEqual([]);
   });
 
