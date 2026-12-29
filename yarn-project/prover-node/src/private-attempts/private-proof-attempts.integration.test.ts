@@ -2835,6 +2835,27 @@ describe('private attempts of proofs', () => {
         expect(timer.ms()).toBeLessThan(2500);
       });
 
+      it('does not wait for exits if the wait is set to 0', async () => {
+        route = { ...route, proverNodeMaxExitPlanningMs: 0 };
+        await restartNode();
+        planner.before = () => new Promise(() => {});
+        await setTimeLeft(11_000);
+        const timer = new Timer();
+        await submit();
+        expect((await waitForBundle()).txs).toHaveLength(1);
+        expect(timer.ms()).toBeLessThan(2500);
+      });
+
+      it('does not wait for exits if mandatory proofs of two epochs can go', async () => {
+        planner.before = signal => new Promise(resolve => signal.addEventListener('abort', () => resolve()));
+        await setTimeLeft(11_000);
+        const candidates = [await makeCandidate(), await makeOfEpoch(1)];
+        const timer = new Timer();
+        candidates.forEach(candidate => void node!.service.submit(candidate));
+        await waitForBundle();
+        expect(timer.ms()).toBeLessThan(2500);
+      });
+
       it('sends it at once if an exit is ready early', async () => {
         await setTimeLeft(11_000);
         const timer = new Timer();
@@ -2844,10 +2865,15 @@ describe('private attempts of proofs', () => {
         expect(timer.ms()).toBeLessThan(4000);
       });
 
-      it.each<[string, () => Promise<unknown>]>([
-        ['there is another block', () => mine()],
-        ['a reorg replaces the last block', () => chain.cheatCodes.reorgWithReplacement(1)],
-      ])('prepares it again if %s meanwhile', async (_, change) => {
+      it.each<[string, () => Promise<unknown>, () => Promise<{ outcome: Promise<unknown> }>]>([
+        ['there is another block', () => mine(), () => submitDiscretionary()],
+        [
+          'a reorg replaces the last block',
+          () => chain.cheatCodes.reorgWithReplacement(1),
+          () => submitDiscretionary(),
+        ],
+        ['there is another block, for a mandatory one,', () => mine(), () => submit(CHECKPOINTS, { kind: 'partial' })],
+      ])('prepares it again if %s meanwhile', async (_, change, submitProof) => {
         planner.before = async () => {
           planner.before = () => {};
           await change();
@@ -2855,7 +2881,7 @@ describe('private attempts of proofs', () => {
         };
         // So that a reorg does not take back the contracts.
         await mine();
-        const { outcome } = await submitDiscretionary();
+        const { outcome } = await submitProof();
         const bundle = await waitForBundle();
         const { number, hash } = await client.getBlock();
         expect(BigInt(bundle.blockNumber)).toEqual(number + 1n);
