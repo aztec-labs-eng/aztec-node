@@ -14,7 +14,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 | `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [its own key](../../../relayer/README.md#identity-and-refunds) |
 | `getL1BuildersFromEnv`, `createPrivateBundleTransport` | Read the settings of the builders, check them, and return their transport |
 
-A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. Only a prover with `PROVER_NODE_SAME_BLOCK_PUBLISH` makes such bundles, without exits. Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
+A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. Only a prover with `PROVER_NODE_SAME_BLOCK_PUBLISH` makes such bundles, with or without exits. Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
 
 ## Rules
 

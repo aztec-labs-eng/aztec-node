@@ -523,8 +523,10 @@ experimental, and `off` by default. Then nothing here runs, and such a proof is 
 2. The publisher prepares the proof over the state that the proposal leaves, by simulating both in the target block, in that
    order. The limit of the proof is the gas that it uses there, with what the forwarder keeps for the vault and the usual
    margin. A second simulation confirms it. If that one fails, the proof is not offered with the proposal.
-3. The attempt asks for the proposal again right before it signs. If it is not pending any more, nothing is signed.
-4. The bundle has the proposal as its proposer signed it, and then the proof. The proposal is only kept in memory.
+3. The attempt asks for the proposal again right before it signs, and once more before it sends the bundle. If it is not
+   pending any more, nobody gets the proof.
+4. The bundle has the proposal as its proposer signed it, then the proof, and then the exits, if the relayer has any that
+   work after both. The proposal is only kept in memory.
 
 This attempt does not count as the only one of the proof, but there is one for each proof too, also after a restart. Once L1
 has the checkpoint, the proof goes on as any other, and replaces the earlier transaction with the same account and nonce.

@@ -2346,14 +2346,34 @@ describe('private attempts of proofs', () => {
 
       afterEach(() => forget());
 
-      it('is published in the block of the proposal, which goes first as it was signed', async () => {
+      it.each([
+        ['alone', false],
+        ['with an exit', true],
+      ])('is published %s in the block of the proposal, which goes first as it was signed', async (_, hasExit) => {
+        planner.hasExit = hasExit;
         const { outcome } = await submitWithProposal();
         const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(hasExit ? 3 : 2);
         expect(bundle.txs[0]).toEqual(proposal.serializedTransaction);
+        const { sender, call } = proposal;
+        expect(planner.planned).toMatchObject([{ bundle: { proposal: { sender, ...call } } }]);
+        await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(bundle.txs.length);
+        await expect(outcome).resolves.toEqual('published');
+        await expect(getProven()).resolves.toEqual(LENGTH);
+        // The proposal is of another node, and its proof never goes alone.
+        expect(observed).toMatchObject([
+          { hash: keccak256(bundle.txs[1]), channel: 'bundle', purpose: 'discretionary_proof' },
+        ]);
+      });
+
+      it('is published without an exit that fails', async () => {
+        planner.overrides = { to: chain.rollup.address, data: '0x12345678' };
+        const { outcome } = await submitWithProposal();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(3);
         await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(2);
         await expect(outcome).resolves.toEqual('published');
         await expect(getProven()).resolves.toEqual(LENGTH);
-        expect(planner.planned).toEqual([]);
       });
 
       it('counts as published if it is withdrawn right after its block', async () => {
@@ -2657,6 +2677,33 @@ describe('private attempts of proofs', () => {
         await restartNode();
         await submitDiscretionary();
         expect((await waitForBundle()).txs).toHaveLength(2);
+      });
+
+      it('sends nothing if the proposal that it needs is not pending any more, and can offer it later', async () => {
+        const { proposal, forget } = await chain.signProposal();
+        let isPending = true;
+        const submitWithProposal = () =>
+          submit(CHECKPOINTS + 1, {
+            id: 'with-proposal',
+            discretionary: { approveCost: approveAll },
+            pendingProposal: { proposal, isPending: () => Promise.resolve(isPending) },
+          });
+        try {
+          onRecorded = () => Promise.resolve((isPending = false));
+          await submitWithProposal();
+          await retryFastUntil(() => !isPending, 'the bundle to be recorded');
+          await sleep(1000);
+          expect(builder.requests).toEqual([]);
+          expect(node!.attempts.getPending()).toEqual([]);
+          expect(observed).toEqual([]);
+
+          isPending = true;
+          await restartNode();
+          await submitWithProposal();
+          expect((await waitForBundle()).txs).toHaveLength(3);
+        } finally {
+          forget();
+        }
       });
 
       it('sends nothing if nobody wants it any more', async () => {

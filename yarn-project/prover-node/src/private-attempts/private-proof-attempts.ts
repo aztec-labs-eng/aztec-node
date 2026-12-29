@@ -9,6 +9,7 @@ import {
   type OfferShape,
   type PlannedBundle,
   type PlannedProof,
+  type PlannedProposal,
   type PrivateTransport,
   type RecordedOffer,
   type SignedBundleTransaction,
@@ -30,6 +31,7 @@ import { type Block, type Hex, type TransactionReceipt, size } from 'viem';
 
 import type { DiscretionaryFallback } from '../config.js';
 import { PrivateProofAttemptMetrics } from '../metrics.js';
+import type { PendingProposalSource } from '../pending-proposals/pending-proposal.js';
 import {
   type EpochProofSubmission,
   type ProverNodePublisher,
@@ -134,6 +136,17 @@ type ExitPlanning = {
 };
 
 type L1Head = Pick<Block<bigint, false, 'latest'>, 'number' | 'hash' | 'timestamp'>;
+
+/** Why a bundle that is ready cannot be sent. */
+type OfferProblem = 'unwanted' | 'not-approved' | 'proposal-changed' | 'l1-moved' | 'l1-unknown' | 'too-late';
+
+const PROPOSAL_CHANGED = 'the proposal that it needs is not pending any more';
+
+/** Those that another try for the next block would not solve, with what to say about them. */
+const FINAL_PROBLEMS: Partial<Record<OfferProblem, string>> = {
+  'not-approved': 'its cost is not approved any more',
+  'proposal-changed': PROPOSAL_CHANGED,
+};
 
 /** What was read from disk when it started. */
 type Journals = {
@@ -484,8 +497,7 @@ export class PrivateProofAttempts {
     const joint = this.getJointTransport();
     const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
     const aloneIds = alone?.getEndpointsFor(shape) ?? [];
-    // The planner only knows the checkpoints that L1 has.
-    const jointIds = pendingProposal ? [] : (joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? []);
+    const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
     if (aloneIds.length === 0 && jointIds.length === 0) {
       return { type: 'not-sent', reason: 'no endpoint can take it' };
     }
@@ -499,7 +511,7 @@ export class PrivateProofAttempts {
       jointIds.length > 0
         ? this.startPlanning(
             { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
-            { id, endpointIds: jointIds, target },
+            { id, endpointIds: jointIds, target, proposal: pendingProposal && toPlannedProposal(pendingProposal) },
             signal,
           )
         : undefined;
@@ -517,7 +529,7 @@ export class PrivateProofAttempts {
         return undefined;
       }
       if (pendingProposal && !(await pendingProposal.isPending())) {
-        return { type: 'not-sent', reason: 'the proposal that it needs is not pending any more' };
+        return { type: 'not-sent', reason: PROPOSAL_CHANGED };
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
@@ -587,10 +599,11 @@ export class PrivateProofAttempts {
       if (!(await this.tryDiscard(id, recorded))) {
         return { type: 'missed', reason: 'abandoned' };
       }
-      return problem === 'not-approved' ? { type: 'not-sent', reason: 'its cost is not approved any more' } : undefined;
+      const reason = FINAL_PROBLEMS[problem];
+      return reason ? { type: 'not-sent', reason } : undefined;
     }
     this.tieAccounts();
-    const channel = exits.length > 0 ? 'bundle' : 'private';
+    const channel = exits.length > 0 || pendingProposal ? 'bundle' : 'private';
     l1TxUtils.reportPrivate({ hash, nonce, channel, purpose: getProofPurpose(submission) });
     // An endpoint that does not answer must not hide that its block has the proof, or that it was mined without it.
     const refused = new AbortController();
@@ -649,10 +662,14 @@ export class PrivateProofAttempts {
     { parent, timestamp }: BundleTarget,
     request: PrivateProofRequest,
     isApproved: () => Promise<boolean>,
-  ): Promise<'unwanted' | 'not-approved' | 'l1-moved' | 'l1-unknown' | 'too-late' | undefined> {
+  ): Promise<OfferProblem | undefined> {
+    const { pendingProposal } = request.submission;
     try {
       if (!(await isApproved())) {
         return 'not-approved';
+      }
+      if (pendingProposal && !(await pendingProposal.isPending())) {
+        return 'proposal-changed';
       }
       // Last, since it is what changes most often.
       const { hash } = await this.sync();
@@ -899,6 +916,11 @@ function getHighestFees(
 /** Returns whether an attempt has to end if its proof was not offered yet. */
 function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 'isWanted'>): boolean {
   return signal.aborted || isWanted?.() === false;
+}
+
+/** Leaves out the signed bytes, since a planner only simulates. */
+function toPlannedProposal({ proposal: { sender, call } }: PendingProposalSource): PlannedProposal {
+  return { sender, ...call };
 }
 
 function toObligation(
