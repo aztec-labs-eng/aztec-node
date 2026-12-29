@@ -176,8 +176,7 @@ export function finalizeWithdrawal(options: WithdrawalOptions & SignerOptions): 
 async function openWithdrawal(options: WithdrawalOptions): Promise<OpenWithdrawal> {
   const { l1RpcUrls, nodeUrl, withdrawal: path, fromBlock } = options;
   const saved = path === undefined ? undefined : parseRelayWithdrawalRecord(await readFile(path, 'utf8'));
-  const l1 = await getReadingClient(l1RpcUrls, saved?.deployment.l1ChainId);
-  const manifest = await findManifest(options, saved?.deployment.l1ChainId ?? (await l1.getChainId()));
+  const manifest = await findManifest(options, saved?.deployment.l1ChainId);
   const record = saved ?? makeRecord(options, manifest);
   if (saved && manifest) {
     assertSameDeployment(saved, manifest);
@@ -185,9 +184,9 @@ async function openWithdrawal(options: WithdrawalOptions): Promise<OpenWithdrawa
   if (saved && options.vault && !options.vault.equals(saved.deployment.vault)) {
     throw new Error(`The withdrawal is from vault ${saved.deployment.vault} and not from ${options.vault}.`);
   }
+  const l1 = await getReadingClient(l1RpcUrls, record.deployment.l1ChainId);
   const clients: WithdrawalClients = { l1, node: createNodeClient(nodeUrl) };
-  const { transaction } = manifest ?? {};
-  const firstBlock = fromBlock ?? (transaction && BigInt(transaction.blockNumber));
+  const firstBlock = fromBlock ?? (manifest && BigInt(manifest.transaction?.blockNumber ?? manifest.preparedAtBlock));
   return {
     record,
     readStatus: statusOptions =>
@@ -197,13 +196,16 @@ async function openWithdrawal(options: WithdrawalOptions): Promise<OpenWithdrawa
 
 /** Returns the manifest of the deployment that the options name, if they do and it is known. */
 async function findManifest(
-  { manifest: path, vault }: WithdrawalOptions,
-  l1ChainId: number,
+  { l1RpcUrls, manifest: path, vault }: WithdrawalOptions,
+  l1ChainId: number | undefined,
 ): Promise<RelayManifest | undefined> {
   if (path !== undefined) {
     return await readManifestFile(path);
   }
-  return vault && findKnownDeployment(l1ChainId, vault);
+  if (!vault) {
+    return undefined;
+  }
+  return findKnownDeployment(l1ChainId ?? (await (await getReadingClient(l1RpcUrls)).getChainId()), vault);
 }
 
 function makeRecord(
@@ -257,7 +259,7 @@ async function prepareTransaction(
   if ((await client.getTransactionCount({ address, blockTag: 'pending' })) > nonce) {
     throw new Error(
       `Account ${address} has transactions that are not included yet, and one of them can be the one that finalizes ` +
-        `this withdrawal. Run this again once they are included, or use another account.`,
+        `this withdrawal. Run this again once they are included.`,
     );
   }
   const { to, data, value } = call;
@@ -312,15 +314,17 @@ async function sendOnce(
 ): Promise<TransactionReceipt> {
   const serializedTransaction = await client.signTransaction({ ...transaction, type: 'eip1559' });
   const hash = keccak256(serializedTransaction);
-  const howToContinue = `Run this again to continue: it sends nothing if the withdrawal is finalized.`;
+  const howToContinue =
+    'Look for it before anything else. Then run this again with the same account: it sends nothing if the withdrawal ' +
+    'is finalized, and L1 cannot include both transactions, since they have the same nonce.';
   log(`Sending transaction ${hash}.`);
   try {
     await client.sendRawTransaction({ serializedTransaction });
   } catch (err) {
-    // The RPC may have accepted it anyway.
+    // The RPC may have accepted it anyway. If it does not say so, that is not known either.
     if (!(await isTransactionKnown(client, hash))) {
       throw new Error(
-        `Sending transaction ${hash} failed, and the RPC does not have it: ${describeErrorWithoutUrls(err)} ${howToContinue}`,
+        `Transaction ${hash} may have been sent, but the RPC failed: ${describeErrorWithoutUrls(err)}. ${howToContinue}`,
       );
     }
   }
@@ -328,7 +332,7 @@ async function sendOnce(
     return await client.waitForTransactionReceipt({ hash, timeout: INCLUSION_TIMEOUT_MS });
   } catch (err) {
     throw new Error(
-      `Transaction ${hash} was sent, but it is not known if it was included: ${describeErrorWithoutUrls(err)} ${howToContinue}`,
+      `Transaction ${hash} was sent, but it is not known if it was included: ${describeErrorWithoutUrls(err)}. ${howToContinue}`,
     );
   }
 }

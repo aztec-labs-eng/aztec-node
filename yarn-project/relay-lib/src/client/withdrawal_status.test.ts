@@ -287,6 +287,9 @@ describe('getWithdrawalStatus', () => {
     const reverted = await getStatus();
     expect(reverted).toMatchObject({ status: 'mismatch', reason: 'reverted' });
     expect(describeWithdrawalStatus(record, reverted)).toMatch(/reverted/);
+    expect(describeWithdrawalStatus(record, reverted)).not.toMatch(/can still change/);
+    receipt = mine(TxStatus.PROPOSED, [], TxExecutionResult.REVERTED);
+    expect(describeWithdrawalStatus(record, await getStatus())).toMatch(/can still change/);
 
     prove(4);
     const wrong = {
@@ -385,6 +388,8 @@ describe('getWithdrawalStatus', () => {
       expect(describe(notLooked)).toContain(withdrawalId);
       expect(describe(notLooked)).toContain(deployment.vault.toString());
 
+      // RPCs answer that there are no events after the last block.
+      expect(await getStatus({ fromBlock: l1Block.number + 1n })).toMatchObject({ hasNoPayment: false });
       failingMethods.add('eth_getLogs');
       expect(await getStatus({ fromBlock: 100n })).toMatchObject({ status: 'unknown', hasNoPayment: false });
     });
@@ -394,6 +399,11 @@ describe('getWithdrawalStatus', () => {
       canonicalHash = Fr.random().toString();
       expect(await getStatus({ fromBlock: 100n })).toMatchObject({ status: 'unknown', hasNoPayment: false });
     });
+  });
+
+  it('rejects a withdrawal that the ledger would not accept', async () => {
+    const invalid = { ...record, withdrawal: { ...withdrawal, recipient: deployment.vault } };
+    await expect(getStatus({}, invalid)).rejects.toMatchObject({ reason: 'invalid_recipient' });
   });
 
   it('rejects a vault or a node of another deployment', async () => {

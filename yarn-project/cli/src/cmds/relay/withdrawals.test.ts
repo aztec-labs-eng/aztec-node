@@ -383,6 +383,13 @@ describe('relay-withdrawals commands', () => {
       }
     });
 
+    it('needs the L1 RPC to tell the status, and not to read the values', async () => {
+      failingAfter.add('eth_chainId');
+      const { code, text } = await execute('status', ...getValues(), '--manifest', manifestPath);
+      expect(code).toEqual(4);
+      expect(text).toMatch(/The L1 RPC did not answer/);
+    });
+
     it('never picks a deployment', async () => {
       await expect(execute('status', ...getValues())).rejects.toThrow(/Pass the deployment/);
     });
@@ -417,6 +424,11 @@ describe('relay-withdrawals commands', () => {
       await expect(execute('status', ...getValues(), '--amount', '0', ...manifest)).rejects.toThrow(/zero amount/);
       await writeFile(withdrawalPath, '{}');
       await expect(run('status')).rejects.toThrow(/Cannot read the record/);
+      // Such as the file with the key of the account.
+      await writeFile(withdrawalPath, `PRIVATE_KEY=${key}`);
+      const error = await run('status').catch(err => err);
+      expect(error.message).toMatch(/Cannot read the record/);
+      expect(error.message).not.toContain('PRIVATE');
     });
   });
 
@@ -541,7 +553,7 @@ describe('relay-withdrawals commands', () => {
     try {
       failingAfter.add('eth_sendRawTransaction');
       failingAfter.add('eth_getTransactionByHash');
-      await expect(finalize()).rejects.toThrow(/Sending transaction 0x[0-9a-f]{64} failed.*Run this again/s);
+      await expect(finalize()).rejects.toThrow(/Transaction 0x[0-9a-f]{64} may have been sent/);
       failingAfter.clear();
       await expect(finalize()).rejects.toThrow(/transactions that are not included yet/);
     } finally {

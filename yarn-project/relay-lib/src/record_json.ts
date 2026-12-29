@@ -20,13 +20,17 @@ export const relayDeploymentSchema: ZodFor<RelayDeployment> = z.object({
  * @param version - The version that the schema is for, which is also the last one.
  */
 export function parseRecordJson<T>(json: string, schema: ZodFor<T>, name: string, version: number): T {
+  let value: unknown;
   try {
-    assertKnownVersion(JSON.parse(json), name, version);
+    value = JSON.parse(json);
+  } catch {
+    // The error would quote the file, which could be another one, with secrets.
+    throw new RelayCodecError('invalid_record', `Cannot read the record of ${name}: it is not JSON`);
+  }
+  assertKnownVersion(value, name, version);
+  try {
     return jsonParseWithSchema(json, schema);
   } catch (err) {
-    if (err instanceof RelayCodecError) {
-      throw err;
-    }
     throw new RelayCodecError('invalid_record', `Cannot read the record of ${name}: ${err}`);
   }
 }

@@ -217,7 +217,9 @@ import { getWithdrawalStatus } from '@aztec-labs/relay-lib/client';
 
 const status = await getWithdrawalStatus(parseRelayWithdrawalRecord(text), { l1: publicClient, node });
 if (status.status === 'ready') {
-  await wallet.sendTransaction(status.call);
+  const { chainId, to, data, value } = status.call;
+  await wallet.switchChain({ id: chainId });
+  await wallet.sendTransaction({ to, data, value });
 }
 ```
 

@@ -13,7 +13,12 @@ import { type RelayDeployment, computeWithdrawalId } from '../commitments.js';
 import { RELAY_DEPLOYMENTS } from '../deployments.js';
 import { RelayCodecError } from '../errors.js';
 import { computeWithdrawalMessage } from '../withdrawal.js';
-import { type RelayWithdrawalRecord, type UnsignedL1Call, buildFinalizationCall } from '../withdrawal_record.js';
+import {
+  type RelayWithdrawalRecord,
+  type UnsignedL1Call,
+  buildFinalizationCall,
+  createRelayWithdrawalRecord,
+} from '../withdrawal_record.js';
 import { assertWitness, toOutboxWitness } from '../witness.js';
 
 const OUTBOX_ABI = parseAbi([
@@ -97,7 +102,13 @@ export type WithdrawalStatus =
       call: UnsignedL1Call;
     }
   | { status: 'waiting'; l1Block: StatusL1Block; reason: WithdrawalWaitReason }
-  | { status: 'mismatch'; l1Block: StatusL1Block; reason: WithdrawalMismatchReason }
+  | {
+      status: 'mismatch';
+      l1Block: StatusL1Block;
+      reason: WithdrawalMismatchReason;
+      /** Whether the block of the transaction is proven. If not, another block can still have it with other effects. */
+      isProven: boolean;
+    }
   | {
       status: 'unknown';
       /** Undefined if L1 could not be read. */
@@ -139,6 +150,7 @@ export async function getWithdrawalStatus(
   { l1, node }: WithdrawalClients,
   { blockHash, fromBlock = findDeploymentBlock(record.deployment) }: WithdrawalStatusOptions = {},
 ): Promise<WithdrawalStatus> {
+  createRelayWithdrawalRecord(record.deployment, record.withdrawal, record.txHash);
   const message = computeWithdrawalMessage(record.withdrawal, record.deployment);
   let block: StatusL1Block | undefined;
   let status: WithdrawalStatus;
@@ -176,14 +188,17 @@ export function describeWithdrawalStatus(record: RelayWithdrawalRecord, status: 
       return status.reason === 'not-included'
         ? `Transaction ${txHash} is in the mempool of the node, and not in a block yet. Try again later.`
         : `Transaction ${txHash} is in a block that is not proven on L1 yet. Try again later.`;
-    case 'mismatch':
-      return status.reason === 'reverted'
-        ? `Transaction ${txHash} reverted, and does not have the message of the withdrawal, so it withdrew nothing. The ` +
+    case 'mismatch': {
+      const explanation =
+        status.reason === 'reverted'
+          ? `Transaction ${txHash} reverted, and does not have the message of the withdrawal, so it withdrew nothing. The ` +
             `balance of the app in the ledger tells if it is still there.`
-        : `Transaction ${txHash} worked, but does not have the message of the withdrawal, so some value is not the one ` +
+          : `Transaction ${txHash} worked, but does not have the message of the withdrawal, so some value is not the one ` +
             `of the withdrawal. The message depends on the app, the salt, the amount and the recipient, and on the L1 ` +
             `chain, the rollup version, the ledger and the vault of the deployment. The transaction hash can also be of ` +
             `another transaction.`;
+      return status.isProven ? explanation : `${explanation} Its block is not proven yet, so this can still change.`;
+    }
     case 'unknown':
       return `${describeUnknownReason(record, status)} ${describePayment(deployment, withdrawal, status)}`;
   }
@@ -241,7 +256,8 @@ async function readStatus(
     throw new UnknownStatusError('node-failed', new Error('The receipt does not have the effects of the transaction'));
   }
   if (!receipt.txEffect.l2ToL1Msgs.some(hash => hash.equals(message))) {
-    return { status: 'mismatch', l1Block, reason: receipt.hasExecutionReverted() ? 'reverted' : 'wrong-data' };
+    const reason = receipt.hasExecutionReverted() ? 'reverted' : 'wrong-data';
+    return { status: 'mismatch', l1Block, reason, isProven: isProven(receipt) };
   }
 
   const witness = await ask('node-failed', () => node.getL2ToL1MembershipWitness(txHash, message));
@@ -343,14 +359,14 @@ async function assertNodeIsSynced(node: WithdrawalNode, { timestamp }: StatusL1B
 }
 
 /** Fails if the block of a transaction is proven for L1, or for the node, although the node has no witness for it. */
-async function assertNotProven(
-  node: WithdrawalNode,
-  view: L1View,
-  { blockNumber, status }: MinedTxReceipt,
-): Promise<void> {
-  const block = await ask('node-failed', () => node.getBlockData(blockNumber));
+async function assertNotProven(node: WithdrawalNode, view: L1View, receipt: MinedTxReceipt): Promise<void> {
+  // By hash, since the chain of the node can change after it gives the receipt.
+  const block = await ask('node-failed', () => node.getBlockData(receipt.blockHash));
   if (!block) {
-    throw new UnknownStatusError('node-failed', new Error(`The node does not have block ${blockNumber}`));
+    throw new UnknownStatusError(
+      'node-failed',
+      new Error(`The node does not have block ${receipt.blockHash} any more`),
+    );
   }
   const provenCheckpoint = await ask('l1-failed', () =>
     view.l1.readContract({
@@ -363,9 +379,13 @@ async function assertNotProven(
   if (provenCheckpoint >= BigInt(block.checkpointNumber)) {
     throw new UnknownStatusError('node-behind');
   }
-  if (status === TxStatus.PROVEN || status === TxStatus.FINALIZED) {
+  if (isProven(receipt)) {
     throw new UnknownStatusError('rpcs-disagree');
   }
+}
+
+function isProven({ status }: MinedTxReceipt): boolean {
+  return status === TxStatus.PROVEN || status === TxStatus.FINALIZED;
 }
 
 /** Fails if a witness is not valid for the root that it has. */
@@ -392,6 +412,9 @@ async function findPayment(
   fromBlock: bigint,
   status: Extract<WithdrawalStatus, { status: 'unknown' | 'mismatch' }>,
 ): Promise<WithdrawalStatus> {
+  if (fromBlock > l1Block.number) {
+    return status;
+  }
   try {
     const [payment] = await l1.getLogs({
       address: deployment.vault.toString(),
