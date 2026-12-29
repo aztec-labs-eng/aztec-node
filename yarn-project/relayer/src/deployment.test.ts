@@ -100,8 +100,9 @@ describe('relayer deployment', () => {
     overrides: Partial<RelayerSettings> = {},
     relayerVault: RelayerVault = { address: vault, source: 'setting' },
     privateRpcIdentity?: PrivateRpcIdentity,
+    prover?: EthAddress,
   ) => {
-    const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
+    const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher }, prover };
     const config = {
       relayerMode: 'execute' as const,
       relayerVaultAddress: relayerVault.source === 'setting' ? relayerVault.address : undefined,
@@ -195,6 +196,20 @@ describe('relayer deployment', () => {
       new KeystoreManager({ schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } });
     expect(() => relayer!.validateReloadedKeyStore(makeKeyStore(vault))).toThrow(RelayerConfigError);
     expect(() => relayer!.validateReloadedKeyStore(makeKeyStore(payee))).not.toThrow();
+  });
+
+  it('looks at the code of the accounts of the prover only if exits can pay for its proofs', async () => {
+    const prover = EthAddress.random();
+    l1.setContract(vault, bindings);
+    l1.setContract(prover, bindings);
+    for (const measuresExits of [false, true]) {
+      await waitForState(await startRelayer({ measuresExits }, undefined, undefined, prover), 'running');
+      await relayer!.stop();
+    }
+    const guarded = await startRelayer({ exitShare: 0.5 }, undefined, undefined, prover);
+    const { lastError } = await waitForState(guarded, 'misconfigured');
+    expect(lastError!.message).toMatch(/RELAYER_PARTIAL_PROOFS_EXITS.*there is no contract.*code/);
+    expect(lastError!.message).toContain(prover.toString());
   });
 
   it('runs without executing requests', async () => {

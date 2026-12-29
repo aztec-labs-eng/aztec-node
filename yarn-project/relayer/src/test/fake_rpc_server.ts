@@ -4,7 +4,7 @@ import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 import { Buffer } from 'buffer';
 import { type ServerResponse, createServer } from 'http';
 import type { AddressInfo } from 'net';
-import { type Hex, numberToHex, padHex, toFunctionSelector } from 'viem';
+import { type Hex, encodeFunctionData, numberToHex, padHex, toFunctionSelector } from 'viem';
 
 import { isSimulationProbe, makeProbeAnswer } from './probe_answer.js';
 
@@ -18,6 +18,13 @@ type SimulationParams = {
 };
 type RpcRequest = { id: number; method: string; params?: [{ to: Hex; data: Hex }] | [SimulationParams] | [Hex] };
 type RpcResponse = { result: unknown } | { error: { code: number; message: string } };
+
+const EXECUTOR_SELECTOR = encodeFunctionData({
+  abi: RELAY_VAULT_ABI,
+  functionName: 'getExecutionAuthority',
+  args: [0],
+}).slice(0, 10);
+const EXECUTOR = 0xe0n;
 
 /** JSON-RPC server that answers the calls that a relayer makes to L1 and to its remote signer. */
 export class FakeRpcServer {
@@ -125,6 +132,8 @@ export class FakeRpcServer {
     // What the relayer reads in each block, even if it has nothing to do.
     if (data === toFunctionSelector('getEthPerFeeAsset()')) {
       return { result: numberToHex(10_000_000n, { size: 32 }) };
+    } else if (data.startsWith(EXECUTOR_SELECTOR)) {
+      return { result: numberToHex(EXECUTOR, { size: 32 }) };
     } else if (data.startsWith(toFunctionSelector('claimable(address)'))) {
       return { result: numberToHex(0n, { size: 32 }) };
     }
