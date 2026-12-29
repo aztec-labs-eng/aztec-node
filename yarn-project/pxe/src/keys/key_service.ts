@@ -43,12 +43,13 @@ export class KeyService {
 
   /**
    * Returns whether the keys of `account` are held. They are not for e.g. a registered but non-owned account.
+   * @throws If `account` is not in the allowed scopes list.
    */
   public async hasAccountKeys(account: AztecAddress): Promise<boolean> {
+    assertAllowedScope(account, this.scopes);
+
     return (
-      isAllowedScope(account, this.scopes) &&
-      (await this.addressStore.getCompleteAddress(account)) !== undefined &&
-      (await this.keyStore.hasAccount(account))
+      (await this.addressStore.getCompleteAddress(account)) !== undefined && (await this.keyStore.hasAccount(account))
     );
   }
 

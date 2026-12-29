@@ -254,7 +254,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       recipient,
       deliveryMode,
       existingHandshake: existingHandshake.value,
-      recipientTskAvailable: await this.keyService.hasAccountKeys(recipient),
+      recipientTskAvailable:
+        isAllowedScope(recipient, this.scopes) && (await this.keyService.hasAccountKeys(recipient)),
       recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
     });
     return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient);

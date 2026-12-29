@@ -62,8 +62,8 @@ describe('KeyService', () => {
       expect(await keyService.hasAccountKeys(accountInScope.address)).toBe(true);
     });
 
-    it('is false for a disallowed scope', async () => {
-      expect(await keyService.hasAccountKeys(accountOutOfScope.address)).toBe(false);
+    it('rejects a disallowed scope', async () => {
+      await expect(keyService.hasAccountKeys(accountOutOfScope.address)).rejects.toThrow(/not in the allowed scopes/);
     });
 
     it('is false for an account in scope whose keys are not held', async () => {

@@ -67,7 +67,7 @@ import type { LogService, RetrievedTaggedLog, RetrievedTaggedLogWithMessagingSec
 import { type TxOnchainContext, TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService, NoteValidationTxData } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
-import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
+import { isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import { FactCollectionKey, FactCollectionTypeKey } from '../../storage/fact_store/index.js';
 import type { BlockReference, FactScope, FactService } from '../../storage/fact_store/index.js';
@@ -1133,8 +1133,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   ): Promise<EphemeralArray<Fr>> {
     this.#assertOwnContract(contractAddress);
 
-    assertAllowedScope(address, this.scopes);
-
     if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
         `Computing shared secrets for address ${address} whose keys are not held - returning no secrets`,
@@ -1215,8 +1213,6 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     contractAddress: AztecAddress,
   ): Promise<Option<Fr>> {
     this.#assertOwnContract(contractAddress);
-
-    assertAllowedScope(address, this.scopes);
 
     if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
