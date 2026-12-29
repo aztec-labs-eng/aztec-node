@@ -14,7 +14,7 @@ import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelayTransport } from './relay-transport.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
 import { VAULT_GAS, computeVaultGasLimit } from './vault-costs.js';
-import { type VaultTask, getVaultTask, getVaultWorkKey } from './work-keys.js';
+import { type VaultTask, getVaultTask, getVaultWorkKey, isAttemptFor } from './work-keys.js';
 
 /** Longest wait before a transaction that was not mined is replaced, in L1 blocks. */
 const MAX_BLOCKS_BETWEEN_TRIES = 16n;
@@ -439,8 +439,7 @@ export class VaultSender {
       .getAttempts()
       .filter(
         attempt =>
-          attempt.deployment.vault.equals(deployment.vault) &&
-          attempt.deployment.rollupVersion === deployment.rollupVersion &&
+          isAttemptFor(attempt, deployment) &&
           attempt.work.some(({ key }) => getVaultTask(key) === task) &&
           !isIrreversibleAttempt(attempt) &&
           !this.hasUnknownWinner(attempt.sender),

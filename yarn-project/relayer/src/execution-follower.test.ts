@@ -3,6 +3,8 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { Hex } from 'viem';
 
 import { ExecutionFollower, type ExecutionFollowerDeps } from './execution-follower.js';
@@ -11,13 +13,20 @@ import type { ExecutionOutcome } from './metrics.js';
 describe('ExecutionFollower', () => {
   const id = Fr.random();
   const hash: Hex = `0x${'ab'.repeat(32)}`;
+  const deployment: RelayDeployment = {
+    l1ChainId: 1,
+    rollupVersion: 6,
+    ledger: AztecAddress.fromNumberUnsafe(2),
+    vault: EthAddress.random(),
+  };
   let attempts: L1Attempt[];
   let outcomes: ExecutionOutcome[];
 
   beforeEach(() => {
     outcomes = [];
     const state = { type: 'mined', irreversible: true, status: 'success', blockNumber: 5n, blockHash: hash, cost: 1n };
-    attempts = [{ hash, sender: EthAddress.random(), nonce: 0, state } as Partial<L1Attempt> as L1Attempt];
+    const attempt = { hash, sender: EthAddress.random(), nonce: 0, state, deployment: { ...deployment, ledger: '' } };
+    attempts = [attempt as Partial<L1Attempt> as L1Attempt];
   });
 
   const makeFollower = (overrides: Partial<ExecutionFollowerDeps>) =>
@@ -61,7 +70,7 @@ describe('ExecutionFollower', () => {
     };
     const latency = { start: () => {}, stop: () => Promise.resolve(), add: () => {} };
     const follower = makeFollower({ tracker: { requests }, latency });
-    await follower.start();
+    await follower.start(deployment);
     await follower.sync();
     expect(outcomes).toEqual(['included']);
     expect(attempts).toEqual([]);
@@ -82,7 +91,7 @@ describe('ExecutionFollower', () => {
       },
     };
     const follower = makeFollower({ inFlight });
-    await follower.start();
+    await follower.start(deployment);
     await follower.sync();
     expect(attempts).toHaveLength(1);
     isFull = false;
@@ -90,6 +99,35 @@ describe('ExecutionFollower', () => {
     expect(saved).toEqual([hash]);
     expect(attempts).toEqual([]);
     expect(outcomes).toEqual(['included']);
+    await follower.stop();
+  });
+
+  it.each(['success', 'reverted'] as const)('keeps a %s of another vault, and still reports it once', async status => {
+    const attempt = attempts[0];
+    // Becomes final after the relayer moved to a vault whose store does not have the request.
+    attempts = [{ ...attempt, state: { type: 'live' } }];
+    const follower = makeFollower({});
+    await follower.start({ ...deployment, vault: EthAddress.random() });
+    attempts = [{ ...attempt, state: { ...attempt.state, status } as L1Attempt['state'] }];
+    await follower.sync();
+    await follower.sync();
+    expect(attempts).toHaveLength(1);
+    expect(outcomes).toEqual([status === 'success' ? 'included' : 'reverted']);
+    await follower.stop();
+
+    // Back in the first vault, it goes once its request is over.
+    await follower.start(deployment);
+    await follower.sync();
+    expect(attempts).toEqual([]);
+    await follower.stop();
+  });
+
+  it('does not report again what was final in another vault before it started', async () => {
+    const follower = makeFollower({});
+    await follower.start({ ...deployment, vault: EthAddress.random() });
+    await follower.sync();
+    expect(attempts).toHaveLength(1);
+    expect(outcomes).toEqual([]);
     await follower.stop();
   });
 });

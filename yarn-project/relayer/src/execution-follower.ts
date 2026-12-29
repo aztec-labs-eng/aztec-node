@@ -4,7 +4,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { Hex } from 'viem';
 
 import { describeError } from './errors.js';
@@ -17,6 +17,7 @@ import type { RelayerComponent, RelayerComponentHealth } from './relayer-service
 import type { RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayCandidate, RelayRequest } from './request.js';
+import { isAttemptFor } from './work-keys.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 /** About 10 minutes. */
@@ -60,11 +61,15 @@ const NOT_EXECUTED: Execution = { status: 'none', income: 0n };
  * The journal keeps a transaction that failed for good until the store says that its request is over, since that is how
  * the worker knows not to try it again. The mark in the store stays on every request that was executed or failed, because
  * whoever settles them needs it.
+ *
+ * The transactions for another vault stay in the journal, since the open store does not have their requests. The worker
+ * needs to know which ones failed if the operator goes back to that vault.
  */
 export class ExecutionFollower implements RelayerComponent {
   public readonly name = 'execution-follower';
 
   private running: RunningPromise | undefined;
+  private deployment: RelayDeployment | undefined;
   /** Failed transactions that are already in the metrics, but still in the journal. */
   private readonly reported = new Set<Hex>();
   /** Nonces with an old transaction that the operator knows about. */
@@ -76,14 +81,15 @@ export class ExecutionFollower implements RelayerComponent {
 
   constructor(private readonly deps: ExecutionFollowerDeps) {}
 
-  public start(): Promise<void> {
+  public start(deployment: RelayDeployment): Promise<void> {
     const { pool, latency, dateProvider, log, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
+    this.deployment = deployment;
     latency?.start();
     // The metrics start at zero with the process. What failed for good before is not counted twice, but a failure that
-    // became final while the node was down is not counted at all.
+    // became final while the node was down is not counted at all, nor is anything of another vault from before.
     pool.attempts
       .getAttempts()
-      .filter(attempt => isIrreversibleAttempt(attempt) && hasFailed(attempt))
+      .filter(attempt => isIrreversibleAttempt(attempt) && (hasFailed(attempt) || !isAttemptFor(attempt, deployment)))
       .forEach(({ hash }) => this.reported.add(hash));
     this.lastFreeAccountAt = dateProvider.now();
     this.isFailing = false;
@@ -137,7 +143,8 @@ export class ExecutionFollower implements RelayerComponent {
     }
     try {
       const request = await tracker.requests.get(id);
-      const isOver = !request || isClosed(request);
+      const isOfOtherVault = !this.deployment || !isAttemptFor(attempts[0], this.deployment);
+      const isOver = !isOfOtherVault && (!request || isClosed(request));
       const pending = attempts.filter(({ hash }) => !this.reported.has(hash));
       if (pending.length === 0 && !isOver) {
         return;
@@ -164,7 +171,9 @@ export class ExecutionFollower implements RelayerComponent {
         await tracker.requests.closeExecution([id]);
       }
       const canForget = isOver || execution.status === 'final';
-      const forgotten = attempts.filter(attempt => canForget || !hasFailed(attempt)).map(({ hash }) => hash);
+      const forgotten = attempts
+        .filter(attempt => !isOfOtherVault && (canForget || !hasFailed(attempt)))
+        .map(({ hash }) => hash);
       await inFlight.recordOutcomes(id, attempts);
       await pool.attempts.forget(forgotten);
 

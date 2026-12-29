@@ -77,7 +77,7 @@ A rollup can have several vaults, as each release of the relay contracts has its
 
 **An update of the node can bring another default.** The relayer then works with the new vault, and leaves what the old one owes it:
 
-- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. What a vault owes does not expire.
+- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire.
 - Each time that it starts, the relayer logs a warning with both addresses if it had something to settle or collect in the old vault. It says what it knew when it last worked with that one, without asking L1.
 - To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. To go back for what is left, set it to the old address, with `RELAYER_EXECUTION_ROUTE` set to `none` to not execute more there, until `aztec.relayer.settlement.is_done` has been 1 for an hour. Apps can go on using the old vault, so this can be worth more than moving.
 

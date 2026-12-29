@@ -434,7 +434,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pollIntervalMs,
       });
       await pool.start(deployment);
-      await follower.start();
+      await follower.start(deployment);
       await worker.start();
       const stop = async () => {
         await worker.stop();

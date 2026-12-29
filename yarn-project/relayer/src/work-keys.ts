@@ -1,8 +1,15 @@
+import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import type { Hex } from 'viem';
 
 const EXECUTION_PREFIX = 'execute:';
+
+/** Returns whether an attempt was for a deployment. The journal also has those for the vaults that the relayer used before. */
+export function isAttemptFor(attempt: L1Attempt, { vault, rollupVersion }: RelayDeployment): boolean {
+  return attempt.deployment.vault.equals(vault) && attempt.deployment.rollupVersion === rollupVersion;
+}
 
 /** Returns the key with which the journal of L1 attempts records the execution of a request. */
 export function getExecutionWorkKey(id: Fr): string {
