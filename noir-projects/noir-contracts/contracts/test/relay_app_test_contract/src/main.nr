@@ -62,8 +62,8 @@ pub contract RelayAppTest {
     use relay_request_lib::{
         ledger::{request_encoded_relay, request_proof, request_relay},
         payload::{
-            L1_RESOLVER_PAYLOAD_TYPE, MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, RESOLVED_ARGS_FLAG,
-            VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
+            L1_RESOLVER_PAYLOAD_TYPE, MAX_PAYLOAD_BUCKET, MessageReference, RelayPayload, REQUIRE_PROVEN_FLAG,
+            RESOLVED_ARGS_FLAG, VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
         },
         request::RelayDeployment,
         terms::RelayTerms,
@@ -157,6 +157,30 @@ pub contract RelayAppTest {
             self.context.version(),
             self.context.chain_id(),
         );
+        request_relay(self.context, ledger, terms, salt, payload)
+    }
+
+    /// Same as `exit_and_request_relay`, but the L1 call also needs the proof of the L2 block that has the request.
+    #[external("private")]
+    fn exit_and_request_proven_relay(
+        ledger: AztecAddress,
+        terms: RelayTerms,
+        salt: Field,
+        portal: EthAddress,
+        contents: [Field; 2],
+    ) -> Field {
+        for content in contents {
+            self.context.message_portal(portal, content);
+        }
+        let mut payload = exit_payload(
+            self.address,
+            portal,
+            contents,
+            Option::none(),
+            self.context.version(),
+            self.context.chain_id(),
+        );
+        payload.flags += REQUIRE_PROVEN_FLAG;
         request_relay(self.context, ledger, terms, salt, payload)
     }
 

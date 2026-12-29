@@ -160,11 +160,16 @@ describe('single-node/relayer/realtime_exits', () => {
     const last = await startEpoch();
     // Without the last block, that node would not take the transactions.
     await t.waitForLastBlock([relayerNode], last);
-    const terms = await t.makeTerms({ fixedArgsLength: 96, flags: RelayFlag.WITNESSES, messageCount: 2 }, 300_000);
+    // Without the second flag, the relayer waits until L1 has the checkpoint.
+    const flags = RelayFlag.WITNESSES | RelayFlag.REQUIRE_PROVEN;
+    const terms = await t.makeTerms({ fixedArgsLength: 96, flags, messageCount: 2 }, 300_000);
     const { address: ledger } = t.ledger;
     const exits: TxHash[] = await timesAsync(count, async () => {
       const { txHash } = await t.app.methods
-        .exit_and_request_relay(ledger, relayTermsToNoir(terms), Fr.random(), t.portal, [Fr.random(), Fr.random()])
+        .exit_and_request_proven_relay(ledger, relayTermsToNoir(terms), Fr.random(), t.portal, [
+          Fr.random(),
+          Fr.random(),
+        ])
         .send({ from: t.user, wait: NO_WAIT });
       return txHash;
     });
