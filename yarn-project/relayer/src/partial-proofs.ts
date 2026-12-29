@@ -136,6 +136,8 @@ export class PartialProofs implements RelayerComponent {
   /** Proofs that were sent, until L1 shows which tips they won. */
   private published: { offer: ProofOffer; publishedAtMs: number }[] = [];
   private readonly wanted = new Map<string, WantedProof>();
+  /** Tips that a transaction was approved for since the last try to start a proof. */
+  private readonly approvedTips = new Set<string>();
   private running: RunningPromise | undefined;
   private stopping = new AbortController();
   /** The last L1 block that was looked at, unless something changed since. */
@@ -351,8 +353,8 @@ export class PartialProofs implements RelayerComponent {
     this.wanted.set(key, wanted);
     const context = { epoch, toCheckpoint, income: offer.income, cost: offer.cost };
     try {
-      const tips = offer.tips.map(({ id, checkpoint }) => ({ id: Fr.fromHexString(id), checkpoint }));
-      const selected = await requests.selectTips(tips);
+      this.approvedTips.clear();
+      const selected = await this.selectTips(offer);
       if (!selected) {
         this.wanted.delete(key);
         // The store changed since the offer was made.
@@ -392,10 +394,19 @@ export class PartialProofs implements RelayerComponent {
     this.log[this.failures.has(key) ? 'verbose' : 'info'](message, context);
   }
 
-  /** Whether a proof that the prover was asked for counts a tip. */
+  /** Saves which tips justify a proof, before anything is spent on it. Returns nothing if the store has others by now. */
+  private selectTips({ tips }: ProofOffer): Promise<Fr[] | undefined> {
+    const { requests } = this.deps.tracker;
+    return requests.selectTips(tips.map(({ id, checkpoint }) => ({ id: Fr.fromHexString(id), checkpoint })));
+  }
+
+  /** Whether a proof that the prover was asked for, or a transaction that it signed since, counts a tip. */
   private isTipInUse(id: string): boolean {
     const counts = (offer: ProofOffer | undefined) => !!offer?.tips.some(tip => tip.id === id);
-    return Array.from(this.wanted.values()).some(({ offer, signedOffer }) => counts(offer) || counts(signedOffer));
+    return (
+      this.approvedTips.has(id) ||
+      Array.from(this.wanted.values()).some(({ offer, signedOffer }) => counts(offer) || counts(signedOffer))
+    );
   }
 
   /** Forgets the proofs that are over, and gives up the ones whose checkpoints are not in the chain any more. */
@@ -442,7 +453,10 @@ export class PartialProofs implements RelayerComponent {
   /** Says on what terms the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
   private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
     const terms = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
-    if (!terms || !this.isWanted(wanted)) {
+    terms?.offer.tips.forEach(({ id }) => this.approvedTips.add(id));
+    // They can be others than when the proof started.
+    const isSaved = !!terms && !!(await this.selectTips(terms.offer));
+    if (!isSaved || !this.isWanted(wanted)) {
       this.forgetApproval(wanted);
       return undefined;
     }

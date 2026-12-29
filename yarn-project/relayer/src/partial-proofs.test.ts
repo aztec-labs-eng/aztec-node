@@ -580,6 +580,18 @@ describe('PartialProofs', () => {
       await expect(approve(highest + 1n)).resolves.toBeUndefined();
     });
 
+    it('only after it saves the tips that pay for the transaction by then', async () => {
+      const before = getSelected();
+      const late = addTip(2, ETH);
+      isStoreBroken = true;
+      await expect(approve()).rejects.toThrow('disk full');
+      expect(getSelected()).toEqual(before);
+      isStoreBroken = false;
+      await expect(approve()).resolves.toBeDefined();
+      await expect(approve()).resolves.toBeDefined();
+      expect(getSelected()).toEqual([...before, late]);
+    });
+
     it('a transaction whose tips stay, although the prover then refuses another proof that counted them', async () => {
       // As many as a proof counts, so that the next one needs a proof of its own.
       const [first] = times(48, () => addTip(3, ETH / 2n));
@@ -594,6 +606,22 @@ describe('PartialProofs', () => {
       await mine();
       expect(isApproved).toBe(true);
       expect(getAsked()).toEqual([3]);
+      expect(getSelected()).toContainEqual(late);
+    });
+
+    it('a transaction whose tips stay, although this stops while the prover refuses another proof', async () => {
+      const [first] = times(48, () => addTip(3, ETH / 2n));
+      const late = addTip(2, ETH / 4n);
+      prover.refusal = 'busy';
+      let stopped: Promise<void> | undefined;
+      prover.beforeAnswer = async () => {
+        prover.update(prover.requests[0].jobId, 'publishing-proof');
+        removeTip(first);
+        await expect(approve()).resolves.toBeDefined();
+        stopped = partialProofs.stop();
+      };
+      await mine();
+      await stopped;
       expect(getSelected()).toContainEqual(late);
     });
 

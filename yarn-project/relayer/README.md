@@ -198,7 +198,7 @@ Two marks keep a request in the store when it is full. They are apart, so that n
 | Mark | Says that | Set | Taken away |
 |---|---|---|---|
 | `attempted` | The relayer may have signed an execution. It also keeps the payload, above any limit | Before the signature | If nothing was signed |
-| `isTipSelected` | The relayer asked the prover for a [proof that it does not have to make](#proofs-of-part-of-an-epoch), and the [latency tip](#latency-tips) was one of those that paid for it. It does not keep the payload, nor stop an execution | Before the prover is asked for the proof | If the prover refuses to start, except for the tips that another proof counts. Otherwise, once a final L1 block says that another prover was first |
+| `isTipSelected` | The relayer asked the prover for a [proof that it does not have to make](#proofs-of-part-of-an-epoch), and the [latency tip](#latency-tips) was one of those that paid for it. It does not keep the payload, nor stop an execution | Before the prover is asked for the proof, and before each signature for the tips that pay for the transaction by then | If the prover refuses to start, except for the tips that another proof counts. Otherwise, once a final L1 block says that another prover was first |
 
 Neither depends on deadlines, on the price of gas, on [what is in flight](#what-the-relayer-has-in-flight), on a reorg or on a restart. Both are above any limit of the store. A request with a mark is only [forgotten](#when-it-forgets-a-request) once a final L1 block says that nothing is owed for it. What it needs for that is small: the relayer has where the payment message is, and asks the node only for the witness of that message. It reads neither the payload, nor the transaction, nor the L2 block.
 
@@ -1037,7 +1037,7 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
 - It is one of the 50 highest that the proof can win. The rest would only add to the profit.
 
-Before it asks for the proof, the relayer saves which tips count for it, and [never drops them](#what-may-be-owed). If it cannot save that, or the store is [full](#a-store-full-of-requests-to-settle), it asks for nothing.
+Before it asks for the proof, the relayer saves which tips count for it, and [never drops them](#what-may-be-owed). If it cannot save that, or the store is [full](#a-store-full-of-requests-to-settle), it asks for nothing. It does the same with the tips that count when the prover asks if it can sign, and says no if it cannot save them.
 
 A proof can also win tips that do not count, such as those of other apps. They never start it nor keep it going, and they are recorded, settled and collected as any other. The list does not change the proofs that the node has to make.
 
