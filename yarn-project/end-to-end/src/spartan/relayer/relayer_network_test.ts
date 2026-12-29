@@ -1,6 +1,12 @@
 import { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { type Logger, createLogger } from '@aztec-labs/aztec.js/log';
-import { createNodeClient, getReleaseProtocol, getSigningClient, readManifestFile } from '@aztec-labs/cli/relay/shared';
+import {
+  createNodeClient,
+  getReleaseProtocol,
+  getSigningClient,
+  readManifestFile,
+  withSafeErrors,
+} from '@aztec-labs/cli/relay/shared';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import {
   type LiveOperators,
@@ -39,7 +45,8 @@ type RequestOptions = Omit<LiveRunOptions, 'windowS' | 'operators'> & { windowS?
 
 /**
  * The relayers of two operators on a live network that somebody else deployed. `aztec relay-test setup` has to be done.
- * Operator `a` only has a relayer, and operator `b` also has a prover.
+ * Operator `a` only has a relayer, and operator `b` also has a prover. Jest prints the causes of an error, so none that has
+ * the URL of an RPC gets out of here.
  */
 export class RelayerNetworkTest {
   private constructor(
@@ -59,13 +66,16 @@ export class RelayerNetworkTest {
         throw new Error(`The file of RELAY_TEST_OPERATORS does not have operator ${name}`);
       }
     }
-    const session = await openSession(config, log);
-    try {
-      await assertReady(session);
-    } catch (err) {
-      await session.close();
-      throw err;
-    }
+    const session = await withSafeErrors(async () => {
+      const session = await openSession(config, log);
+      try {
+        await assertReady(session);
+      } catch (err) {
+        await session.close();
+        throw err;
+      }
+      return session;
+    });
     return new RelayerNetworkTest(config, operators, session, log);
   }
 
@@ -76,26 +86,31 @@ export class RelayerNetworkTest {
   /** Opens everything again, as another process would. */
   public async reopen(): Promise<void> {
     await this.close();
-    this.session = await openSession(this.config, this.log);
+    this.session = await withSafeErrors(() => openSession(this.config, this.log));
   }
 
   /** Requests something, or goes on with the request of an earlier test that stopped halfway. */
   public async request({ windowS = 6 * HOUR, ...options }: RequestOptions): Promise<LiveRun> {
     const { session, operators, log } = this;
-    const run =
-      findOpenRun(session, options.scenario, options.app) ??
-      (await createRun(session, { ...options, windowS, operators }));
-    log.info(`Run ${run.id} has request ${run.requestId} of app ${run.app}`);
-    await sendRequest(session, run);
-    return run;
+    return await withSafeErrors(async () => {
+      const run =
+        findOpenRun(session, options.scenario, options.app) ??
+        (await createRun(session, { ...options, windowS, operators }));
+      log.info(`Run ${run.id} has request ${run.requestId} of app ${run.app}`);
+      await sendRequest(session, run);
+      return run;
+    });
   }
 
   /** Waits until a request is settled, saves its report, and checks what is always true. */
   public async waitUntilSettled(run: LiveRun): Promise<RunReport> {
     const { session, log } = this;
-    const facts = await followRun(session, run, RUN_TIMEOUT_S);
-    const report = await this.report(run, facts);
-    log.info(`Report of run ${run.id}: ${await session.journal.saveReport(run.id, jsonStringify(report, true))}`);
+    const report = await withSafeErrors(async () => {
+      const facts = await followRun(session, run, RUN_TIMEOUT_S);
+      const report = await this.report(run, facts);
+      log.info(`Report of run ${run.id}: ${await session.journal.saveReport(run.id, jsonStringify(report, true))}`);
+      return report;
+    });
     expect(report.outcome.isSettled).toBe(true);
     // Executed once at most, the recipient got its tokens, and the vault paid all that the app had reserved.
     expect(report.problems).toEqual([]);
