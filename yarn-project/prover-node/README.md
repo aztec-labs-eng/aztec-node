@@ -2,6 +2,8 @@
 
 The prover node works on generating epoch proofs for checkpoints that have been sequenced (submitted to L1). The proofs get submitted to the L1 rollup contract. The prover node needs an Aztec validator/full-node to access the canonical chain view. The prover node starts proving work on a checkpoint immediately when it lands on L1, it doesn't wait for the epoch to close. This is called **optimistic proving**.
 
+To earn latency tips with a prover, start with the [guide for operators of relayers](../relayer/docs/operator-guide.md).
+
 This document describes the internal architecture. Paths are relative to `yarn-project/prover-node/src`.
 
 ## Contents

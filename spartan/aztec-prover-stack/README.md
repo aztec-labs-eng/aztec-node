@@ -14,7 +14,7 @@ The chart does not render if both are on, or if a setting contradicts another. T
 
 ## Relayer and scheduler
 
-The [README of the relayer](../../yarn-project/relayer/README.md#settings) explains each setting. The chart has no defaults for a network: whoever operates it has to choose the accounts. The amounts have [those of the node](../../yarn-project/relayer/README.md#what-is-worth-it).
+The [guide for operators](../../yarn-project/relayer/docs/operator-guide.md) says how to run a relayer, and its [README](../../yarn-project/relayer/README.md#settings) explains each setting. The chart has no defaults for a network: whoever operates it has to choose the accounts. The amounts have [those of the node](../../yarn-project/relayer/README.md#what-is-worth-it).
 
 | `node.node.relayer` | In `PROVER_RELAYER` | What |
 |---|---|---|
