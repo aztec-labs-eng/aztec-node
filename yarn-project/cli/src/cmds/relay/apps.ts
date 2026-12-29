@@ -447,7 +447,8 @@ function describeFunding(result: FundingResult, path: string | undefined): strin
       return (
         `Nobody can tell whether the deposit was made: ${UNKNOWN_DEPOSIT_REASONS[result.reason]}. ` +
         (result.cause ? `The RPC failed with: ${describeErrorWithoutUrls(result.cause)}. ` : '') +
-        `Look at the history of the account before making another one. Transactions that can be the deposit: ` +
+        `Look for its transaction in the history of the account before making another one, and go on with it with ` +
+        `--deposit-tx. Transactions that can be the deposit: ` +
         `${result.candidates.join(', ') || 'none'}.`
       );
   }
