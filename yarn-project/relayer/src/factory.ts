@@ -34,7 +34,7 @@ import { RelayCallAssembler } from './call-assembler.js';
 import { CallScreener } from './call-screener.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { CallTracer } from './call-tracer.js';
-import type { RelayerAccountSourceConfig, RelayerAccountsConfig } from './config.js';
+import type { RelayerAccountSourceConfig, RelayerAccountsConfig, RelayerProverConfig } from './config.js';
 import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
@@ -65,16 +65,21 @@ import { ProvableCheckpoints } from './provable-checkpoints.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
-import { computeRelayerId, getRelayerRole } from './relayer-identity.js';
+import { computeRelayerId } from './relayer-identity.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
 import { type FullTxSource, RelayRequestTracker } from './request-tracker.js';
 import type { RelayScreeningConfig } from './screening-config.js';
 import { ScreeningService } from './screening-service.js';
-import { type RelaySenderConfig, describeRelayRoute } from './sender-config.js';
+import { describeRelayRoute } from './sender-config.js';
 import { SentTransactions } from './sent-transactions.js';
-import { type RelayerSettings, checkPayeeIsNotVault, resolveRelayerAccounts } from './settings.js';
+import {
+  type ExecutionSettings,
+  type RelayerSettings,
+  checkPayeeIsNotVault,
+  resolveRelayerAccounts,
+} from './settings.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
 import { VaultSender } from './vault-sender.js';
@@ -129,7 +134,11 @@ export type RelayerDeps = {
  * @throws If it cannot read what it signed before, what that can cost, or its requests.
  */
 export async function createRelayer(
-  config: RelayerAccountsConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
+  config: RelayerAccountsConfig &
+    RelayerAccountSourceConfig &
+    Pick<RelayerProverConfig, 'proverId'> &
+    Omit<DataStoreConfig, 'rollupAddress'> &
+    L1TxUtilsConfig,
   settings: RelayerSettings,
   vault: RelayerVault,
   node: NodeDeployment,
@@ -152,7 +161,7 @@ export async function createRelayer(
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
-  const { maxInFlightWei } = settings;
+  const maxInFlightWei = settings.execution?.maxInFlightWei;
   const { proverIds, maxGasPrice } = settings.settlement;
   const id = settings.id ?? computeRelayerId(node, { vault: vault.address, payee: settings.payee, proverIds });
   const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
@@ -232,7 +241,7 @@ export async function createRelayer(
   const reservations = new RequestReservations(requestTracker, publisherPool);
   const claims = new AccountClaims();
   const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
-  const { timing } = settings.worker;
+  const timing = settings.execution?.worker.timing;
   if (timing === 'mempool' && !(pendingTxSource && maxInFlightWei !== undefined)) {
     throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
   }
@@ -273,9 +282,9 @@ export async function createRelayer(
   });
   const screening =
     settings.screening && createScreening(settings.screening, { dateProvider, log: log.createChild('screening') });
-  const route = settings.sender?.route;
+  const route = settings.execution?.sender.route;
   const identity =
-    route?.type === 'private'
+    route?.type === 'protect'
       ? new PrivateRpcIdentity({
           route,
           keyFile: join(config.dataDirectory!, IDENTITY_KEY_FILE),
@@ -283,15 +292,17 @@ export async function createRelayer(
           log: log.createChild('private-rpc-identity'),
         })
       : undefined;
-  const createWorker = (senderConfig: RelaySenderConfig) => {
-    const {
-      lookups: { appServers, oxide },
-      policy,
-    } = settings;
-    const hasProofBundles = settings.proofBundles !== undefined;
-    const earlySource = appServers || oxide || hasProofBundles ? provingJobs : undefined;
+  const createWorker = ({
+    policy,
+    worker: workerConfig,
+    sender: senderConfig,
+    lookups: lookupConfig,
+    proofBundles,
+  }: ExecutionSettings) => {
+    const hasProofBundles = proofBundles !== undefined;
+    const earlySource = lookupConfig.appServers || lookupConfig.oxide || hasProofBundles ? provingJobs : undefined;
     // Has the only client for the servers of apps, since its limits are for all the requests to them together.
-    const lookups = createArgsLookups(settings.lookups, {
+    const lookups = createArgsLookups(lookupConfig, {
       policy,
       tracker: requestTracker,
       chain: new OxideChain({ blockSource, worldState, messageSource }),
@@ -308,7 +319,7 @@ export async function createRelayer(
         ? new PendingRequests({
             txSource: pendingTxSource,
             blockSource,
-            executionAuthorityIds: settings.worker.executionAuthorityIds,
+            executionAuthorityIds: workerConfig.executionAuthorityIds,
             policy,
             canExecuteNew: () => inFlight.hasRoom() && !requestTracker.requests.isFull,
             isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
@@ -331,10 +342,10 @@ export async function createRelayer(
         dateProvider,
       }),
       privateWindow:
-        senderConfig.route.type === 'ordinary'
+        senderConfig.route.type === 'public'
           ? undefined
           : {
-              maxBlocks: senderConfig.route.type === 'private' ? senderConfig.route.maxBlocks : 1,
+              maxBlocks: senderConfig.route.type === 'protect' ? senderConfig.route.maxBlocks : 1,
               slotDurationS: publisherConfig.ethereumSlotDuration,
             },
       minProfitWei: senderConfig.minProfitWei,
@@ -356,7 +367,7 @@ export async function createRelayer(
       sender,
       blockSource,
       getL1State,
-      config: settings.worker,
+      config: workerConfig,
       telemetry,
       dateProvider,
       log: log.createChild('worker'),
@@ -380,7 +391,7 @@ export async function createRelayer(
         log: log.createChild('early-lookups'),
       });
     const exitPlanner =
-      settings.proofBundles &&
+      proofBundles &&
       new RelayExitPlanner({
         tracker: requestTracker,
         reservations,
@@ -395,17 +406,16 @@ export async function createRelayer(
         waitsForCheckpoint: timing === 'l1-checkpoint',
         blockSource,
         getL1State,
-        maxSimulationGas: settings.proofBundles.maxSimulationGas,
+        maxSimulationGas: proofBundles.maxSimulationGas,
         dateProvider,
         telemetry,
         log: log.createChild('exit-planner'),
       });
     return { sender, pending, worker, earlyLookups, exitPlanner };
   };
-  const execution = settings.sender && createWorker(settings.sender);
+  const execution = settings.execution && createWorker(settings.execution);
   const worker: RelayWorker | undefined = execution?.worker;
 
-  const { executionAuthorityIds } = settings.worker;
   const vaultSender = new VaultSender({
     pool: publisherPool,
     claims,
@@ -445,7 +455,7 @@ export async function createRelayer(
     settings.partialProofs && provingJobs && prover
       ? new PartialProofs({
           tracker: requestTracker,
-          executionAuthorityIds,
+          executionAuthorityIds: settings.executionAuthorityIds,
           provingJobs,
           prover,
           pricer: new ProofPricer({
@@ -467,7 +477,7 @@ export async function createRelayer(
 
   new RelayerInfoMetrics(
     telemetry,
-    { role: getRelayerRole(settings), rollupVersion: node.rollupVersion, maxSettlementGasPrice: maxGasPrice },
+    { mode: settings.mode, rollupVersion: node.rollupVersion, maxSettlementGasPrice: maxGasPrice },
     () => ({ head: settlementWorker.getHead(), lowBaseFee: baseFees.getRecent() }),
     dateProvider,
   );
@@ -507,10 +517,22 @@ export async function createRelayer(
     vaultSource: vault.source,
   });
 
-  log.info(describeRelayRoute(route), {
-    route: route?.type ?? 'none',
-    fast: route?.type === 'private' ? route.fast : undefined,
+  log.info(`${MODE_DESCRIPTIONS[settings.mode]}. RELAYER_MODE is '${settings.mode}'`, {
+    mode: settings.mode,
+    payee: settings.payee,
+    publishers: settings.publishers,
   });
+  if (route) {
+    log.info(describeRelayRoute(route), {
+      route: route.type,
+      fast: route.type === 'protect' ? route.fast : undefined,
+    });
+  }
+  if (settings.inactive.length > 0) {
+    log.info(`These settings do nothing with that mode, and can stay: ${settings.inactive.join(', ')}`, {
+      inactive: settings.inactive,
+    });
+  }
 
   return new RelayerService({
     settings,
@@ -527,6 +549,13 @@ export async function createRelayer(
     log,
   });
 }
+
+const MODE_DESCRIPTIONS: Record<RelayerSettings['mode'], string> = {
+  execute: 'The relayer executes requests, settles them and collects what it is owed',
+  prove: 'The relayer asks for proofs that latency tips pay for, settles requests and collects what it is owed',
+  both: 'The relayer executes requests, asks for proofs that latency tips pay for, settles and collects what it is owed',
+  collect: 'The relayer starts no new work, and only settles requests and collects what it is owed',
+};
 
 /** Returns the transactions as a part of the relayer that starts with nothing to do, for one without other roles. */
 function toComponent(sentTransactions: SentTransactions): RelayerComponent {

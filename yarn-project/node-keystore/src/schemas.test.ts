@@ -176,9 +176,17 @@ describe('Keystore Schema Validation', () => {
     });
   });
 
-  it.each(['payee', 'publisher'])('should reject a relayer without %s', field => {
+  it('should accept a relayer without a payee', () => {
     const keystore = loadExample('simple-relayer.json');
-    delete keystore.relayer[field];
+    delete keystore.relayer.payee;
+    const { relayer } = keystoreSchema.parse(keystore);
+    expect(relayer!.payee).toBeUndefined();
+    expect(relayer!.publisher).toHaveLength(2);
+  });
+
+  it('should reject a relayer without accounts', () => {
+    const keystore = loadExample('simple-relayer.json');
+    delete keystore.relayer.publisher;
     expect(() => keystoreSchema.parse(keystore)).toThrow();
   });
 

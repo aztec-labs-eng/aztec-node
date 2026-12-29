@@ -30,6 +30,7 @@ import {
   createKeyStoreForRelayer,
   relayerConfigMappings,
 } from './config.js';
+import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
 import { resolveRelayerSettings, resolveRelayerVault } from './settings.js';
 
 const vault = EthAddress.random();
@@ -49,10 +50,10 @@ const addressOf = (key: EthPrivateKey) => EthAddress.fromString(privateKeyToAddr
 function makeConfig(overrides: Partial<NodeConfig> = {}) {
   return {
     ...getDefaultConfig(relayerConfigMappings),
-    relayerEnabled: true,
+    relayerMode: 'execute' as RelayerMode,
     relayerVaultAddress: vault,
     relayerPayeeAddress: payee,
-    relayerExecutionRoute: 'ordinary' as const,
+    relayerExecutionRoute: 'public' as const,
     relayerMinProfitWei: 0n,
     dataDirectory: '/data',
     l1ChainId: sepolia.id,
@@ -81,22 +82,22 @@ function resolveFromFiles(
 }
 
 describe('relayer configuration', () => {
-  it('is disabled by default and then needs no other setting', () => {
+  it('is off by default and then needs no other setting', () => {
     const config = { ...getDefaultConfig(relayerConfigMappings), l1ChainId: mainnet.id, l1RpcUrls: [] };
     expect(createKeyStoreForRelayer(config)).toBeUndefined();
     expect(resolveRelayerSettings(config, undefined)).toBeUndefined();
   });
 
-  it('ignores its accounts while disabled, even if another role uses them', () => {
+  it('ignores its accounts while it is off, even if another role uses them', () => {
     const key = randomKey();
-    const config = makeConfig({ relayerEnabled: false, relayerPublisherPrivateKeys: [new SecretValue(key)] });
+    const config = makeConfig({ relayerMode: 'off', relayerPublisherPrivateKeys: [new SecretValue(key)] });
     expect(resolveFromEnv(config, { schemaVersion: 1, prover: key })).toBeUndefined();
   });
 
   it('sends nothing to the servers of apps unless the operator says so', () => {
     const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
-    expect(resolveFromEnv(config)!.lookups.appServers).toBe(false);
-    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.appServers).toBe(true);
+    expect(resolveFromEnv(config)!.execution!.lookups.appServers).toBe(false);
+    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.execution!.lookups.appServers).toBe(true);
   });
 
   describe('kinds of requests', () => {
@@ -115,7 +116,7 @@ describe('relayer configuration', () => {
           'relayerOxideEnabled',
           'relayerAllowedOxidePortals',
         );
-        return resolveFromEnv(makeConfig({ ...keys, ...read }))!;
+        return resolveFromEnv(makeConfig({ ...keys, ...read }))!.execution!;
       } finally {
         process.env = original;
       }
@@ -178,7 +179,8 @@ describe('relayer configuration', () => {
     const allow = (value: string | undefined) => {
       const hosts = value === undefined ? undefined : relayerConfigMappings.relayerAllowedHttpHosts.parseEnv!(value);
       const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
-      const { allowedHosts } = resolveFromEnv(makeConfig({ ...keys, relayerAllowedHttpHosts: hosts }))!.lookups;
+      const { allowedHosts } = resolveFromEnv(makeConfig({ ...keys, relayerAllowedHttpHosts: hosts }))!.execution!
+        .lookups;
       return (host: string) => allowedHosts.has(new URL(`https://${host}/`));
     };
 
@@ -240,17 +242,19 @@ describe('relayer configuration', () => {
 
     it('do not turn on the requests to them', () => {
       const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
-      const { lookups } = resolveFromEnv(makeConfig({ ...keys, relayerAllowedHttpHosts: ['quotes.example'] }))!;
+      const { lookups } = resolveFromEnv(
+        makeConfig({ ...keys, relayerAllowedHttpHosts: ['quotes.example'] }),
+      )!.execution!;
       expect([lookups.appServers, lookups.oxide]).toEqual([false, undefined]);
     });
   });
 
   it('does not finalize withdrawals from Oxide unless the operator says so', () => {
     const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
-    expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
-    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.lookups.oxide).toBeUndefined();
+    expect(resolveFromEnv(config)!.execution!.lookups.oxide).toBeUndefined();
+    expect(resolveFromEnv({ ...config, relayerAppServersEnabled: true })!.execution!.lookups.oxide).toBeUndefined();
     const times = { relayerOxideAttestationTimeoutMs: 2000, relayerOxideFinalizationTimeoutMs: 3000 };
-    expect(resolveFromEnv({ ...config, ...times, relayerOxideEnabled: true })!.lookups).toMatchObject({
+    expect(resolveFromEnv({ ...config, ...times, relayerOxideEnabled: true })!.execution!.lookups).toMatchObject({
       appServers: false,
       oxide: { attestationTimeoutMs: 2000, finalizationTimeoutMs: 3000 },
     });
@@ -264,7 +268,7 @@ describe('relayer configuration', () => {
   ])('does not wait for the enclaves of Oxide for any time: %s %o', (name, overrides) => {
     const config = makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())], ...overrides });
     expect(() => resolveFromEnv({ ...config, relayerOxideEnabled: true })).toThrow(`RELAYER_OXIDE_${name}_TIMEOUT_MS`);
-    expect(resolveFromEnv(config)!.lookups.oxide).toBeUndefined();
+    expect(resolveFromEnv(config)!.execution!.lookups.oxide).toBeUndefined();
   });
 
   it('checks the name of the relayer', () => {
@@ -280,7 +284,7 @@ describe('relayer configuration', () => {
     });
     expect(() => resolveFromEnv(config)).toThrow(RelayerConfigError);
     expect(() => resolveFromEnv(config)).toThrow(/DATA_DIRECTORY/);
-    expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
+    expect(resolveFromEnv({ ...config, relayerMode: 'off' })).toBeUndefined();
   });
 
   describe('vault', () => {
@@ -332,7 +336,7 @@ describe('relayer configuration', () => {
       });
       expect(() => resolveFromEnv(config)).toThrow(/RELAYER_VAULT_ADDRESS is empty or zero/);
       expect(() => resolveRelayerVault(config, payee, rollup, defaults)).toThrow(RelayerConfigError);
-      expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
+      expect(resolveFromEnv({ ...config, relayerMode: 'off' })).toBeUndefined();
     });
 
     it('is read from the environment also if it is empty', () => {
@@ -425,6 +429,28 @@ describe('relayer configuration', () => {
       expect(() => resolveFromFiles({ relayerPayeeAddress: EthAddress.random() }, keyStore)).toThrow(
         /RELAYER_PAYEE_ADDRESS.*'relayer.payee'/,
       );
+    });
+
+    it('uses the prover of the node as payee if it does not execute requests and has no payee', () => {
+      const relayer = { publisher: randomKey() };
+      const id = EthAddress.random();
+      const prover = { id, publisher: [randomKey(), randomKey()] };
+      const overrides = { enableProverNode: true, relayerPartialProofsMinProfitWei: 0n };
+      const resolve = (relayerMode: RelayerMode, keyStore: Partial<KeyStore>, payee?: EthAddress) =>
+        resolveFromFiles(
+          { ...overrides, relayerMode, relayerPayeeAddress: payee },
+          { schemaVersion: 1, relayer, ...keyStore },
+        )!.payee;
+      for (const mode of ['prove', 'collect'] as const) {
+        expect(resolve(mode, { prover })).toEqual(id);
+        expect(resolve(mode, { prover }, payee)).toEqual(payee);
+        expect(resolve(mode, { prover, relayer: { ...relayer, payee } })).toEqual(payee);
+        expect(() => resolve(mode, {})).toThrow(/'relayer.payee'.*prover/);
+      }
+      for (const mode of ['execute', 'both'] as const) {
+        expect(() => resolve(mode, { prover })).toThrow(/'relayer.payee'/);
+        expect(resolve(mode, { prover }, payee)).toEqual(payee);
+      }
     });
 
     it('rejects the vault as payee', () => {
@@ -597,12 +623,17 @@ describe('relayer configuration', () => {
   describe('proofs of part of an epoch', () => {
     const relayer = { payee, publisher: randomKey() };
     const [id, otherId] = [EthAddress.random(), EthAddress.random()];
-    const enabled = { enableProverNode: true, relayerPartialProofsEnabled: true, relayerPartialProofsMinProfitWei: 5n };
-    const resolve = (overrides: Partial<NodeConfig>, prover: KeyStore['prover'] = { id, publisher: randomKey() }) =>
+    const enabled: Partial<NodeConfig> = {
+      relayerMode: 'prove',
+      enableProverNode: true,
+      relayerPartialProofsMinProfitWei: 5n,
+    };
+    const makeProver = () => ({ id, publisher: [randomKey(), randomKey()] });
+    const resolve = (overrides: Partial<NodeConfig>, prover: KeyStore['prover'] = makeProver()) =>
       resolveFromFiles(overrides, { schemaVersion: 1, prover, relayer })!.partialProofs;
 
-    it('are off unless the operator says so', () => {
-      expect(resolve({ enableProverNode: true })).toBeUndefined();
+    it.each(['execute', 'collect'] as const)('are off with the mode %s', relayerMode => {
+      expect(resolve({ ...enabled, relayerMode })).toBeUndefined();
     });
 
     it('are for the prover of the node', () => {
@@ -615,15 +646,30 @@ describe('relayer configuration', () => {
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
-      ['a node that does not prove', { enableProverNode: false }, /RELAYER_PARTIAL_PROOFS_ENABLED/],
+      ['a node that does not prove', { enableProverNode: false }, /needs a prover node in the same node/],
+      ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /PROVER_NODE_DISABLE_PROOF_PUBLISH/],
+      [
+        'proofs that the vault does not record',
+        { proofSubmissionTargetAddress: EthAddress.random() },
+        /PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS/,
+      ],
+      ['a prover with room for one job', { proverNodeMaxPendingJobs: 1 }, /PROVER_NODE_MAX_PENDING_JOBS/],
       ['a prover whose tips are not collected', { relayerProverIds: [otherId] }, /RELAYER_PROVER_IDS/],
       ['no minimum profit', { relayerPartialProofsMinProfitWei: undefined }, /MIN_PROFIT_WEI/],
       ['a minimum loss', { relayerPartialProofsMinProfitWei: -1n }, /MIN_PROFIT_WEI/],
       ['a negative time', { relayerPartialProofsProvingTimeS: -1 }, /PROVING_TIME_S/],
       ['a time that is not a number', { relayerPartialProofsProvingTimeS: NaN }, /PROVING_TIME_S/],
     ])('reject %s', (_, overrides, message) => {
-      expect(() => resolve({ ...enabled, ...overrides })).toThrow(RelayerConfigError);
-      expect(() => resolve({ ...enabled, ...overrides })).toThrow(message);
+      for (const relayerMode of ['prove', 'both'] as const) {
+        expect(() => resolve({ ...enabled, relayerMode, ...overrides })).toThrow(RelayerConfigError);
+        expect(() => resolve({ ...enabled, relayerMode, ...overrides })).toThrow(message);
+      }
+    });
+
+    it('reject a prover with one account, also if it has it twice', () => {
+      const key = randomKey();
+      expect(() => resolve(enabled, key)).toThrow(/PROVER_PUBLISHER_PRIVATE_KEYS.*PROVER_ID/);
+      expect(() => resolve(enabled, { id, publisher: [key, key] })).toThrow(/PROVER_PUBLISHER_PRIVATE_KEYS/);
     });
   });
 
@@ -644,7 +690,7 @@ describe('relayer configuration', () => {
     };
     const insecureOnMainnet: Partial<NodeConfig> = {
       l1ChainId: mainnet.id,
-      relayerExecutionRoute: 'private',
+      relayerExecutionRoute: 'protect',
       relayerPrivateRpcUrl: new SecretValue('https://private.example'),
       l1Builders: [makeBuilder({ url: 'http://builder.example/secret-path' })],
     };
@@ -657,7 +703,7 @@ describe('relayer configuration', () => {
       )!;
 
     it('are off unless the operator says so', () => {
-      expect(resolve({ ...enabled, relayerProofBundlesEnabled: false }).proofBundles).toBeUndefined();
+      expect(resolve({ ...enabled, relayerProofBundlesEnabled: false }).execution!.proofBundles).toBeUndefined();
     });
 
     it('go to the builders that can have them', () => {
@@ -667,14 +713,13 @@ describe('relayer configuration', () => {
           makeBuilder(),
           { ...makeBuilder({ url: 'https://other.example', uses: ['proof', 'exit'] }), id: 'B' },
         ],
-      }).proofBundles!;
+      }).execution!.proofBundles!;
       expect(transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: 1 })).toEqual(['A']);
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([
       ['a node that does not prove', { enableProverNode: false }, /prover node/],
       ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
-      ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
       ['a limit without gas', { relayerBundleSimulationMaxGas: 0 }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
       ['a limit that is not a number', { relayerBundleSimulationMaxGas: NaN }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
       ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
@@ -710,7 +755,7 @@ describe('relayer configuration', () => {
     const key = randomKey();
     const privateUrl = 'https://private.example/secret-key';
     const resolve = (overrides: Partial<NodeConfig>) =>
-      resolveFromEnv(makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], ...overrides }))!;
+      resolveFromEnv(makeConfig({ relayerPublisherPrivateKeys: [new SecretValue(key)], ...overrides }))!.execution!;
     /** What the node reads for the route if the operator only sets these variables. */
     const getConfigFromEnv = (env: Record<string, string>) => {
       const originalEnv = process.env;
@@ -732,12 +777,12 @@ describe('relayer configuration', () => {
       }
     };
     const privateRoute = (url: string): Partial<NodeConfig> => ({
-      relayerExecutionRoute: 'private',
+      relayerExecutionRoute: 'protect',
       relayerPrivateRpcUrl: new SecretValue(url),
     });
     const getPrivateRoute = (overrides: Partial<NodeConfig>) => {
-      const { route } = resolve({ relayerExecutionRoute: 'private', ...overrides }).sender!;
-      if (route.type !== 'private') {
+      const { route } = resolve({ relayerExecutionRoute: 'protect', ...overrides }).sender;
+      if (route.type !== 'protect') {
         throw new Error(`The route is ${route.type}`);
       }
       return route;
@@ -745,9 +790,9 @@ describe('relayer configuration', () => {
 
     it('sends only to the private endpoint on mainnet', () => {
       const { sender } = resolve({ l1ChainId: mainnet.id, relayerMinProfitWei: 5n, ...privateRoute(privateUrl) });
-      expect(sender).toMatchObject({ route: { type: 'private' }, minProfitWei: 5n });
+      expect(sender).toMatchObject({ route: { type: 'protect' }, minProfitWei: 5n });
       expect(getPrivateRoute(privateRoute(privateUrl)).url.getValue()).toEqual(privateUrl);
-      expect(`${inspect(sender)} ${JSON.stringify(sender!.route)}`).not.toContain('secret-key');
+      expect(`${inspect(sender)} ${JSON.stringify(sender.route)}`).not.toContain('secret-key');
     });
 
     it.each([
@@ -761,13 +806,13 @@ describe('relayer configuration', () => {
 
     it('is private if the config does not come from the environment and has no route', () => {
       const { type, url } = getPrivateRoute({ relayerExecutionRoute: undefined });
-      expect({ type, url: url.getValue() }).toEqual({ type: 'private', url: 'https://relay-sepolia.flashbots.net' });
+      expect({ type, url: url.getValue() }).toEqual({ type: 'protect', url: 'https://relay-sepolia.flashbots.net' });
     });
 
     it.each(['', ' '])('does not take an endpoint that is set to "%s" for one that is not set', value => {
       const config = getConfigFromEnv({ RELAYER_PRIVATE_RPC_URL: value });
       expect(() => resolve(config)).toThrow(/RELAYER_PRIVATE_RPC_URL is empty/);
-      expect(resolveFromEnv(makeConfig({ ...config, relayerEnabled: false }))).toBeUndefined();
+      expect(resolveFromEnv(makeConfig({ ...config, relayerMode: 'off' }))).toBeUndefined();
     });
 
     it.each(['relayerMinProfitWei', 'relayerPartialProofsMinProfitWei'] as const)(
@@ -804,8 +849,8 @@ describe('relayer configuration', () => {
       ['0', false],
       ['', true],
     ])('shares the transactions with more, unless the operator turns that off: "%s"', (value, fast) => {
-      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_FAST: value })).sender!;
-      expect(route).toMatchObject({ type: 'private', fast });
+      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_FAST: value })).sender;
+      expect(route).toMatchObject({ type: 'protect', fast });
     });
 
     it.each([
@@ -813,8 +858,8 @@ describe('relayer configuration', () => {
       ['1', 1],
       ['25', 25],
     ])('asks the private endpoint for some blocks: %s', (value, maxBlocks) => {
-      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_MAX_BLOCKS: value })).sender!;
-      expect(route).toMatchObject({ type: 'private', maxBlocks });
+      const { route } = resolve(getConfigFromEnv({ RELAYER_PRIVATE_RPC_MAX_BLOCKS: value })).sender;
+      expect(route).toMatchObject({ type: 'protect', maxBlocks });
     });
 
     describe('through L1 builders', () => {
@@ -835,7 +880,7 @@ describe('relayer configuration', () => {
 
       it('only goes to those that can have executions', () => {
         const other = makeBuilder({ id: 'B', url: new SecretValue('https://other.example'), uses: ['joint'] });
-        const { route } = resolve({ ...enabled, l1Builders: [makeBuilder(), other] }).sender!;
+        const { route } = resolve({ ...enabled, l1Builders: [makeBuilder(), other] }).sender;
         expect(route.type === 'builders' && route.transport.getEndpointsFor({ type: 'exit', dataBytes: 1 })).toEqual([
           'A',
         ]);
@@ -854,8 +899,8 @@ describe('relayer configuration', () => {
     });
 
     it('sends as the operator says on other networks', () => {
-      expect(resolve({}).sender!.route).toEqual({ type: 'ordinary' });
-      expect(resolve(privateRoute('http://localhost:1234')).sender!.route.type).toEqual('private');
+      expect(resolve({}).sender.route).toEqual({ type: 'public' });
+      expect(resolve(privateRoute('http://localhost:1234')).sender.route.type).toEqual('protect');
     });
 
     it('waits for the checkpoint, without a limit, unless the operator says otherwise', () => {
@@ -873,36 +918,16 @@ describe('relayer configuration', () => {
       },
     );
 
-    describe('with settings of earlier versions', () => {
-      const originalEnv = process.env;
-
-      afterEach(() => {
-        process.env = originalEnv;
-      });
-
-      it.each(['RELAYER_MAX_EXPOSURE_WEI', 'RELAYER_EXPOSURE_REFILL_ID'])(
-        'does not start with %s, and says what to set instead',
-        name => {
-          process.env = { ...originalEnv, [name]: '1' };
-          for (const overrides of [{}, { relayerMaxInFlightWei: 5n }]) {
-            expect(() => resolve(overrides)).toThrow(new RegExp(`${name} .*Set RELAYER_MAX_IN_FLIGHT_WEI`));
-          }
-          process.env = { ...originalEnv, [name]: '' };
-          expect(resolve({ relayerMaxInFlightWei: 5n }).maxInFlightWei).toEqual(5n);
-        },
-      );
-    });
-
     it.each<[string, Partial<NodeConfig>, RegExp]>([
-      ['the ordinary route on mainnet', { l1ChainId: mainnet.id }, /not available on mainnet/],
+      ['the public route on mainnet', { l1ChainId: mainnet.id }, /not available on mainnet/],
       [
-        'the ordinary route on mainnet with a private endpoint',
+        'the public route on mainnet with a private endpoint',
         { l1ChainId: mainnet.id, relayerPrivateRpcUrl: new SecretValue(privateUrl) },
         /not available on mainnet/,
       ],
       [
-        'a private route without an endpoint on another chain',
-        { relayerExecutionRoute: 'private', l1ChainId: foundry.id },
+        'the protect route without an endpoint on another chain',
+        { relayerExecutionRoute: 'protect', l1ChainId: foundry.id },
         /RELAYER_PRIVATE_RPC_URL/,
       ],
       ['an endpoint that is not used', { relayerPrivateRpcUrl: new SecretValue(privateUrl) }, /no effect/],
@@ -952,37 +977,14 @@ describe('relayer configuration', () => {
         { relayerExecutionTiming: 'mempool', relayerMaxInFlightWei: 0n },
         /RELAYER_MAX_IN_FLIGHT_WEI/,
       ],
-      [
-        'the mempool without a route',
-        {
-          relayerExecutionTiming: 'mempool',
-          relayerMaxInFlightWei: 1n,
-          relayerExecutionRoute: 'none',
-          relayerMinProfitWei: undefined,
-        },
-        /RELAYER_EXECUTION_ROUTE/,
-      ],
       ['a limit of nothing', { relayerMaxInFlightWei: 0n }, /RELAYER_MAX_IN_FLIGHT_WEI/],
-      [
-        'a limit without a route',
-        { relayerMaxInFlightWei: 1n, relayerExecutionRoute: 'none', relayerMinProfitWei: undefined },
-        /RELAYER_MAX_IN_FLIGHT_WEI has no effect/,
-      ],
       ['a window that is too long', { relayerMonitoringWindowS: 30 * 24 * 3600 }, /monitoring window/],
-      ['a first delay above the longest', { relayerRetryInitialDelayMs: 2, relayerRetryMaxDelayMs: 1 }, /retry delay/],
       ['no executors', { relayerExecutionAuthorityIds: [] }, /authority IDs/],
       ['an executor that cannot exist', { relayerExecutionAuthorityIds: [0, 65_536] }, /authority IDs/],
     ])('rejects %s', (_, overrides, message) => {
       expect(() => resolve(overrides)).toThrow(RelayerConfigError);
       expect(() => resolve(overrides)).toThrow(message);
       expect(() => resolve(overrides)).not.toThrow(/secret-key|some-key/);
-    });
-
-    it('can only collect, without a route nor a minimum profit', () => {
-      const overrides = { relayerExecutionRoute: 'none' as const, relayerMinProfitWei: undefined };
-      expect(resolve(overrides).sender).toBeUndefined();
-      expect(resolve({ ...overrides, l1ChainId: mainnet.id }).sender).toBeUndefined();
-      expect(() => resolve({ ...overrides, relayerPrivateRpcUrl: new SecretValue(privateUrl) })).toThrow(/no effect/);
     });
 
     it('parses the IDs of the executors', () => {
@@ -996,17 +998,17 @@ describe('relayer configuration', () => {
     const [listed, other, third] = [5, 6, 7].map(AztecAddress.fromNumberUnsafe);
     const proving = {
       enableProverNode: true,
-      relayerPartialProofsEnabled: true,
       relayerPartialProofsMinProfitWei: 5n,
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
     };
     /** Returns which apps the relayer executes, and which ones can pay for a proof with their tips. */
     const getAllowed = (overrides: Partial<NodeConfig>) => {
-      const prover = { id: EthAddress.random(), publisher: randomKey() };
-      const settings = resolveFromEnv(makeConfig({ ...proving, ...overrides }), { schemaVersion: 1, prover })!;
+      const prover = { id: EthAddress.random(), publisher: [randomKey(), randomKey()] };
+      const config = makeConfig({ relayerMode: 'both', ...proving, ...overrides });
+      const settings = resolveFromEnv(config, { schemaVersion: 1, prover })!;
       const apps = [listed, other, third];
       return {
-        executed: apps.filter(app => settings.policy.rules.apps.has({ app })),
+        executed: apps.filter(app => settings.execution?.policy.rules.apps.has({ app })),
         tips: apps.filter(app => settings.partialProofs!.allowedApps.has({ app })),
       };
     };
@@ -1041,20 +1043,18 @@ describe('relayer configuration', () => {
     });
 
     it('can pay for proofs on a relayer that does not execute requests', () => {
-      const route = { relayerExecutionRoute: 'none' as const };
-      expect(getAllowed({ ...route, relayerAllowedApps: [listed] }).tips).toEqual([listed]);
-      expect(getAllowed({ ...route, proverLatencyTipsAllowedApps: [other] }).tips).toEqual([other]);
+      const mode = { relayerMode: 'prove' as const };
+      expect(getAllowed({ ...mode, relayerAllowedApps: [listed] })).toEqual({ executed: [], tips: [listed] });
+      expect(getAllowed({ ...mode, proverLatencyTipsAllowedApps: [other] })).toEqual({ executed: [], tips: [other] });
     });
 
     describe.each(['RELAYER_ALLOWED_APPS', 'PROVER_LATENCY_TIPS_ALLOWED_APPS'])('in %s', setting => {
       it.each(['', ' ', ',', ' , '])('cannot be an empty list: "%s"', value => {
-        const config = makeConfig({ ...proving, ...readEnv({ [setting]: value }) });
-        expect(() => resolveFromEnv(config)).toThrow(RelayerConfigError);
-        expect(() => resolveFromEnv(config)).toThrow(setting);
-        // Even if nothing uses the list.
-        const unused = { relayerExecutionRoute: 'none' as const, relayerPartialProofsEnabled: false };
-        expect(() => resolveFromEnv({ ...config, ...unused })).toThrow(setting);
-        expect(resolveFromEnv({ ...config, relayerEnabled: false })).toBeUndefined();
+        const config = makeConfig({ relayerMode: 'both', ...proving, ...readEnv({ [setting]: value }) });
+        const prover: KeyStore = { schemaVersion: 1, prover: { id: payee, publisher: [randomKey(), randomKey()] } };
+        expect(() => resolveFromEnv(config, prover)).toThrow(RelayerConfigError);
+        expect(() => resolveFromEnv(config, prover)).toThrow(setting);
+        expect(resolveFromEnv({ ...config, relayerMode: 'off' })).toBeUndefined();
       });
 
       it.each([
@@ -1167,6 +1167,177 @@ describe('relayer configuration', () => {
       const overrides = { relayerScreeningListFile: listFile, relayerScreeningUrl };
       expect(() => resolve(overrides)).toThrow(/RELAYER_SCREENING_LIST_FILE.*line 2/);
       expect(() => resolve(overrides)).not.toThrow(/secret-/);
+    });
+  });
+
+  describe('mode', () => {
+    const authKey = randomKey();
+    const [publisher, ...proverKeys] = [randomKey(), randomKey(), randomKey()];
+    const prover: KeyStore = { schemaVersion: 1, prover: { id: EthAddress.random(), publisher: proverKeys } };
+    const builder: L1Builder = {
+      id: 'A',
+      url: new SecretValue('https://builder.example/secret-path'),
+      authKey: new SecretValue(authKey),
+      uses: ['exit', 'joint'],
+      droppingTxHashes: true,
+      blobs: false,
+    };
+    /** All that a relayer needs to spend, for both kinds of work. */
+    const complete: Partial<NodeConfig> = {
+      relayerPublisherPrivateKeys: [new SecretValue(publisher)],
+      relayerExecutionRoute: 'protect',
+      relayerPrivateRpcUrl: new SecretValue('https://private.example/secret-path'),
+      relayerPrivateRpcAuthKey: new SecretValue(randomKey()),
+      relayerMinProfitWei: 7n,
+      relayerExecutionTiming: 'mempool',
+      relayerMaxInFlightWei: 5n,
+      relayerAppServersEnabled: true,
+      relayerOxideEnabled: true,
+      relayerAllowedApps: [AztecAddress.fromNumberUnsafe(5)],
+      relayerProofBundlesEnabled: true,
+      l1Builders: [builder],
+      enableProverNode: true,
+      relayerPartialProofsMinProfitWei: 3n,
+      proverLatencyTipsAllowedApps: [AztecAddress.fromNumberUnsafe(6)],
+    };
+    const resolve = (overrides: Partial<NodeConfig>) => resolveFromEnv(makeConfig(overrides), prover);
+    const getWork = (settings: ReturnType<typeof resolve>) => ({
+      runs: settings !== undefined,
+      executes: settings?.execution !== undefined,
+      provesForTips: settings?.partialProofs !== undefined,
+    });
+
+    it.each<[RelayerMode, ReturnType<typeof getWork>]>([
+      ['off', { runs: false, executes: false, provesForTips: false }],
+      ['execute', { runs: true, executes: true, provesForTips: false }],
+      ['prove', { runs: true, executes: false, provesForTips: true }],
+      ['both', { runs: true, executes: true, provesForTips: true }],
+      ['collect', { runs: true, executes: false, provesForTips: false }],
+    ])('is all that chooses the work: %s', (relayerMode, work) => {
+      expect(getWork(resolve({ ...complete, relayerMode }))).toEqual(work);
+    });
+
+    it('is the only setting that a relayer needs to change to only collect', () => {
+      const both = resolve({ ...complete, relayerMode: 'both' })!;
+      const collect = resolve({ ...complete, relayerMode: 'collect' })!;
+      expect(collect).toEqual({
+        ...both,
+        mode: 'collect',
+        execution: undefined,
+        partialProofs: undefined,
+        inactive: expect.any(Array),
+      });
+    });
+
+    it.each(RELAYER_MODES)('does not start other work because of one more setting: %s', relayerMode => {
+      const needed: Record<RelayerMode, (keyof NodeConfig)[]> = {
+        off: [],
+        collect: ['relayerPublisherPrivateKeys'],
+        execute: ['relayerPublisherPrivateKeys', 'relayerMinProfitWei'],
+        prove: ['relayerPublisherPrivateKeys', 'enableProverNode', 'relayerPartialProofsMinProfitWei'],
+        both: [
+          'relayerPublisherPrivateKeys',
+          'relayerMinProfitWei',
+          'enableProverNode',
+          'relayerPartialProofsMinProfitWei',
+        ],
+      };
+      const base = { relayerMode, relayerMinProfitWei: undefined, ...pick(complete, ...needed[relayerMode]) };
+      const work = getWork(resolve(base));
+      const others = (Object.keys(complete) as (keyof NodeConfig)[]).filter(name => !(name in base));
+      expect(others).not.toEqual([]);
+      for (const name of others) {
+        try {
+          expect({ name, ...getWork(resolve({ ...base, ...pick(complete, name) })) }).toEqual({ name, ...work });
+        } catch (err) {
+          // One that needs others does not start anything either.
+          if (!(err instanceof RelayerConfigError)) {
+            throw err;
+          }
+        }
+      }
+    });
+
+    it('needs the settings of its own work only', () => {
+      const keys = { relayerPublisherPrivateKeys: [new SecretValue(publisher)] };
+      const minimal = { ...keys, relayerMinProfitWei: undefined, relayerExecutionRoute: undefined };
+      expect(resolve({ ...minimal, relayerMode: 'collect', l1ChainId: foundry.id })).toMatchObject({ mode: 'collect' });
+      expect(() => resolve({ ...minimal, relayerMode: 'execute' })).toThrow(/RELAYER_MIN_PROFIT_WEI.*'collect'/s);
+      expect(() => resolve({ ...minimal, relayerMode: 'prove' })).toThrow(/RELAYER_MODE is 'prove'.*prover node/s);
+      expect(() => resolve({ ...minimal, relayerMode: 'prove', enableProverNode: true })).toThrow(
+        /RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI/,
+      );
+    });
+
+    it('says which settings do nothing, without their values', () => {
+      const getInactive = (relayerMode: RelayerMode, overrides = complete) =>
+        resolve({ ...overrides, relayerMode })!.inactive;
+      expect(getInactive('both')).toEqual([]);
+      expect(getInactive('execute')).toEqual([
+        'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',
+        'PROVER_LATENCY_TIPS_ALLOWED_APPS',
+      ]);
+      const ofExecutions = [
+        'RELAYER_PRIVATE_RPC_URL',
+        'RELAYER_PRIVATE_RPC_AUTH_KEY',
+        'RELAYER_MIN_PROFIT_WEI',
+        'RELAYER_EXECUTION_TIMING',
+        'RELAYER_MAX_IN_FLIGHT_WEI',
+        'RELAYER_APP_SERVERS_ENABLED',
+        'RELAYER_OXIDE_ENABLED',
+        'RELAYER_PROOF_BUNDLES_ENABLED',
+      ];
+      // The apps also limit the tips.
+      expect(getInactive('prove')).toEqual(ofExecutions);
+      expect(new Set(getInactive('collect'))).toEqual(
+        new Set([...ofExecutions, ...getInactive('execute'), 'RELAYER_ALLOWED_APPS']),
+      );
+      const unset = { relayerMinProfitWei: undefined, relayerExecutionRoute: 'protect' as const };
+      expect(getInactive('collect', { ...pick(complete, 'relayerPublisherPrivateKeys'), ...unset })).toEqual([]);
+    });
+
+    describe('from the environment', () => {
+      const originalEnv = process.env;
+
+      afterEach(() => {
+        process.env = originalEnv;
+      });
+
+      const read = (env: Record<string, string>) => {
+        process.env = env;
+        return getConfigFromMappings(pick(relayerConfigMappings, 'relayerMode', 'relayerExecutionRoute'));
+      };
+
+      it('is off if it is not set', () => {
+        expect(read({}).relayerMode).toEqual('off');
+        expect(read({ RELAYER_MODE: 'collect' }).relayerMode).toEqual('collect');
+        expect(() => read({ RELAYER_MODE: 'true' })).toThrow();
+      });
+
+      it.each<[string, RegExp]>([
+        ['private', /'protect'/],
+        ['ordinary', /'public'/],
+        ['none', /RELAYER_MODE to 'collect'/],
+      ])('says what to set instead of the route %s', (value, message) => {
+        expect(() => read({ RELAYER_EXECUTION_ROUTE: value })).toThrow(message);
+      });
+
+      it.each<[string, RegExp]>([
+        ['RELAYER_ENABLED', /Set RELAYER_MODE/],
+        ['RELAYER_PARTIAL_PROOFS_ENABLED', /Set RELAYER_MODE/],
+        ['RELAYER_MAX_EXPOSURE_WEI', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
+        ['RELAYER_EXPOSURE_REFILL_ID', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
+        ['RELAYER_RETRY_INITIAL_DELAY_MS', /remove it/],
+        ['RELAYER_RETRY_MAX_DELAY_MS', /remove it/],
+      ])('does not start any node with %s, and says what to do', (name, message) => {
+        for (const relayerMode of RELAYER_MODES) {
+          process.env = { ...originalEnv, [name]: '1' };
+          expect(() => resolve({ ...complete, relayerMode })).toThrow(RelayerConfigError);
+          expect(() => resolve({ ...complete, relayerMode })).toThrow(new RegExp(`^.*${name} .*${message.source}`));
+          process.env = { ...originalEnv, [name]: '' };
+          expect(() => resolve({ ...complete, relayerMode })).not.toThrow();
+        }
+      });
     });
   });
 

@@ -58,15 +58,24 @@ export function resolveRelayWorkerConfig(overrides: Partial<RelayWorkerConfig> =
   if (!(initialRetryDelayMs > 0 && initialRetryDelayMs <= maxRetryDelayMs && Number.isFinite(maxRetryDelayMs))) {
     throw new RelayerConfigError('the first retry delay has to be above 0, and not above the longest one.');
   }
-  if (executionAuthorityIds.length === 0 || !executionAuthorityIds.every(isExecutionAuthorityId)) {
-    throw new RelayerConfigError(
-      `the execution authority IDs have to be one or more integers between 0 and ${MAX_EXECUTION_AUTHORITY_ID}.`,
-    );
-  }
+  checkExecutionAuthorityIds(executionAuthorityIds);
   if (!(maxWorkPerL1Block >= 1)) {
     throw new RelayerConfigError('the work per L1 block has to be at least 1.');
   }
   return config;
+}
+
+/**
+ * Returns the IDs of the executors that the relayer uses, once checked.
+ * @throws RelayerConfigError if one is not valid, or if there are none.
+ */
+export function checkExecutionAuthorityIds(ids: number[]): number[] {
+  if (ids.length === 0 || !ids.every(isExecutionAuthorityId)) {
+    throw new RelayerConfigError(
+      `the execution authority IDs have to be one or more integers between 0 and ${MAX_EXECUTION_AUTHORITY_ID}.`,
+    );
+  }
+  return ids;
 }
 
 function isExecutionAuthorityId(id: number): boolean {

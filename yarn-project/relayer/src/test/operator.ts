@@ -241,9 +241,10 @@ export class TestOperator {
     this.options.rules = rules;
   }
 
-  /** Lets the relayer start with or without executing requests the next time, as the route `none` does. */
-  public setExecuting(isExecuting: boolean): void {
-    this.options.isExecuting = isExecuting;
+  /** Lets the relayer start without any new work the next time, as the mode `collect` does. */
+  public onlyCollect(): void {
+    this.options.isExecuting = false;
+    this.options.partialProofs = undefined;
   }
 
   /** What an operator can ask about what the vault owes, and to collect it. */
@@ -550,7 +551,7 @@ export class TestOperator {
         spendLimit: inFlight,
         pending,
         checkpoints: timing === 'l1-checkpoint' ? blockSource : undefined,
-        transport: createRelayTransport({ type: 'ordinary' }, { client, slotDurationS: SLOT_S, dateProvider }),
+        transport: createRelayTransport({ type: 'public' }, { client, slotDurationS: SLOT_S, dateProvider }),
         minProfitWei: 0n,
         maxSettlementGasPrice: settlementConfig.maxGasPrice,
         baseFees: ANY_BASE_FEE,

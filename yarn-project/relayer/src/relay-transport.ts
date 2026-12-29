@@ -17,7 +17,7 @@ import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { RelayPublisherLease, UnsentTransaction } from './publisher-lease.js';
 import { RelayRejectedError } from './rejection.js';
-import type { PrivateRelayRoute, RelayRoute } from './sender-config.js';
+import type { ProtectRelayRoute, RelayRoute } from './sender-config.js';
 
 /** Short enough for the relayer to stop in time, and for the transaction to reach the next block. */
 const DELIVERY_TIMEOUT_MS = 3000;
@@ -68,13 +68,13 @@ export function createRelayTransport(
   { client, getIdentity, slotDurationS, dateProvider }: RelayTransportDeps,
 ): RelayTransport {
   switch (route.type) {
-    case 'private':
+    case 'protect':
       return createProtectRelayTransport(route, getIdentity);
     case 'builders':
       return new PrivateRelayTransport(route.transport, timestamp =>
         getReachableSlotTimeMs(timestamp, slotDurationS, dateProvider.now()),
       );
-    case 'ordinary':
+    case 'public':
       return new MempoolTransport(client);
     default: {
       // So that a route that the types do not know never makes a transaction public.
@@ -147,7 +147,7 @@ export class PrivateRelayTransport implements RelayTransport {
 
 /** Creates the transport to an endpoint with the API of Flashbots Protect. */
 export function createProtectRelayTransport(
-  { url, fast, refunds }: Pick<PrivateRelayRoute, 'url' | 'fast' | 'refunds'>,
+  { url, fast, refunds }: Pick<ProtectRelayRoute, 'url' | 'fast' | 'refunds'>,
   getIdentity?: () => PrivateKeyAccount,
   timeoutMs?: number,
 ): PrivateRelayTransport {

@@ -344,8 +344,8 @@ export class KeystoreManager {
     return relayer !== undefined && this.getValidatorCount() === 0 && !prover && !slasher && !fundingAccount;
   }
 
-  /** Create the signers of the relayer's publisher accounts and return them with its payee, if it is configured. */
-  createRelayerSigners(): { payee: EthAddress; signers: EthSigner[] } | undefined {
+  /** Create the signers of the relayer's publisher accounts and return them with its payee, if they are configured. */
+  createRelayerSigners(): { payee?: EthAddress; signers: EthSigner[] } | undefined {
     if (!this.keystore.relayer) {
       return undefined;
     }

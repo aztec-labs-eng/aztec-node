@@ -1652,7 +1652,7 @@ describe('aztec node', () => {
         const enableRelayer = async () => {
           const vault = EthAddress.random();
           const config = {
-            relayerEnabled: true,
+            relayerMode: 'execute' as const,
             relayerVaultAddress: vault,
             keyStoreDirectory: keyStoreDir,
             dataDirectory: keyStoreDir,
@@ -1663,11 +1663,16 @@ describe('aztec node', () => {
             {
               payee: relayer.payee,
               publishers: [],
-              policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
-              worker: resolveRelayWorkerConfig(),
-              sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
-              lookups: { l1Resolvers: true, appServers: false, allowedHosts: AllowedHosts.ALL },
+              mode: 'execute',
+              executionAuthorityIds: [0],
+              execution: {
+                policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
+                worker: resolveRelayWorkerConfig(),
+                sender: { route: { type: 'public' }, minProfitWei: 0n },
+                lookups: { l1Resolvers: true, appServers: false, allowedHosts: AllowedHosts.ALL },
+              },
               settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
+              inactive: [],
             },
             { address: vault, source: 'setting' },
             { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },

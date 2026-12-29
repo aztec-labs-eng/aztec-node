@@ -1,7 +1,8 @@
+import { uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { AllowedApps } from './allowed-apps.js';
-import type { RelayerConfig } from './config.js';
+import type { RelayerConfig, RelayerProverConfig } from './config.js';
 import { RelayerConfigError } from './errors.js';
 
 /** When the relayer asks the prover of its node to prove part of an epoch. */
@@ -16,34 +17,62 @@ export type PartialProofsConfig = {
   allowedApps: AllowedApps;
 };
 
+/** The prover in the accounts of the node. */
+export type NodeProver = { id: EthAddress; publishers: EthAddress[] };
+
 export const DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S = 1800;
 
+/** One proves the parts of an epoch, and the other stays free for the proofs of whole epochs. */
+const MIN_PROVER_PUBLISHERS = 2;
+
 /**
- * Checks the settings of the proofs of part of an epoch. Returns undefined if they are off.
+ * Checks the settings of the proofs of part of an epoch, for a relayer that asks for them, and that the prover of the node
+ * can earn latency tips with them.
  * @param allowedApps - The apps whose latency tips can pay for a proof.
  * @param collectedProverIds - IDs of the provers whose tips the relayer collects.
- * @param prover - The prover of the node: its ID, if its accounts have one, and whether the node runs it.
+ * @param prover - The prover in the accounts of the node, if they have one.
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolvePartialProofsConfig(
-  config: Pick<
-    RelayerConfig,
-    'relayerPartialProofsEnabled' | 'relayerPartialProofsMinProfitWei' | 'relayerPartialProofsProvingTimeS'
-  >,
+  config: Pick<RelayerConfig, 'relayerMode' | 'relayerPartialProofsMinProfitWei' | 'relayerPartialProofsProvingTimeS'> &
+    RelayerProverConfig,
   allowedApps: AllowedApps,
   collectedProverIds: EthAddress[],
-  { id: proverId, isProving }: { id?: EthAddress; isProving: boolean },
-): PartialProofsConfig | undefined {
-  if (!config.relayerPartialProofsEnabled) {
-    return undefined;
-  }
+  prover: NodeProver | undefined,
+): PartialProofsConfig {
   const { relayerPartialProofsMinProfitWei: minProfitWei, relayerPartialProofsProvingTimeS: provingTimeS } = config;
-  if (!isProving || !proverId) {
-    throw new RelayerConfigError('RELAYER_PARTIAL_PROOFS_ENABLED needs a prover node in the same node.');
+  const mode = `RELAYER_MODE is '${config.relayerMode}'`;
+  if (!config.enableProverNode || !prover) {
+    throw new RelayerConfigError(`${mode}, which needs a prover node in the same node.`);
   }
+  if (config.proverNodeDisableProofPublish) {
+    throw new RelayerConfigError(
+      `${mode}, which needs a prover that publishes its proofs. Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false.`,
+    );
+  }
+  if (config.proofSubmissionTargetAddress) {
+    throw new RelayerConfigError(
+      `${mode}, and PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS sends the proofs to a contract that does not record them ` +
+        'for the vault, so they would earn no latency tips. Remove it.',
+    );
+  }
+  if (config.proverNodeMaxPendingJobs === 1) {
+    throw new RelayerConfigError(
+      `${mode}, and PROVER_NODE_MAX_PENDING_JOBS is 1, which only has room for the proofs of whole epochs. Set it to 2 ` +
+        'or more, or to 0 for no limit.',
+    );
+  }
+  if (uniqueBy(prover.publishers, String).length < MIN_PROVER_PUBLISHERS) {
+    throw new RelayerConfigError(
+      `${mode}, which needs ${MIN_PROVER_PUBLISHERS} L1 accounts or more for the prover, since one stays free for the ` +
+        "proofs of whole epochs. Set more in PROVER_PUBLISHER_PRIVATE_KEYS, PROVER_PUBLISHER_ADDRESSES or 'prover' in the " +
+        'keystore. The first two also need PROVER_ID: without it, the prover only uses the first key.',
+    );
+  }
+  const { id: proverId } = prover;
   if (!collectedProverIds.some(id => id.equals(proverId))) {
     throw new RelayerConfigError(
-      `RELAYER_PARTIAL_PROOFS_ENABLED needs the prover of the node, ${proverId}, in RELAYER_PROVER_IDS to collect its tips.`,
+      `${mode}, which needs the prover of the node, ${proverId}, in RELAYER_PROVER_IDS to collect its tips.`,
     );
   }
   if (minProfitWei === undefined || minProfitWei < 0n) {

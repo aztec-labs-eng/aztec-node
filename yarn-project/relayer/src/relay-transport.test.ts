@@ -27,14 +27,14 @@ describe('createRelayTransport', () => {
   const deps = { client: {} as ViemPublicClient, slotDurationS: 12, dateProvider: new ManualDateProvider() };
 
   it('sends in public only if the route says so', () => {
-    expect(createRelayTransport({ type: 'ordinary' }, deps)).toBeInstanceOf(MempoolTransport);
+    expect(createRelayTransport({ type: 'public' }, deps)).toBeInstanceOf(MempoolTransport);
     const url = new SecretValue('https://private.example');
-    const route = { type: 'private' as const, url, fast: true, maxBlocks: 1 };
+    const route = { type: 'protect' as const, url, fast: true, maxBlocks: 1 };
     expect(createRelayTransport(route, deps)).toBeInstanceOf(PrivateRelayTransport);
   });
 
   it.each([undefined, 'none', 'Private'])('does not send anywhere with the route %s', type => {
-    const route: RelayRoute = Object.assign({ type: 'ordinary' as const }, { type });
+    const route: RelayRoute = Object.assign({ type: 'public' as const }, { type });
     expect(() => createRelayTransport(route, deps)).toThrow(/route/);
   });
 });

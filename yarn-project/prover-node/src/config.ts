@@ -307,6 +307,17 @@ function createKeyStoreFromPublisherKeys(config: ProverNodeConfig): KeyStore | u
   return keyStore;
 }
 
+/**
+ * Returns how many of the keys in the environment `createKeyStoreForProver` leaves out. Without an ID, the prover has the
+ * address of the first one, and only sends from that account.
+ */
+export function countIgnoredPublisherKeys({
+  proverId,
+  proverPublisherPrivateKeys: keys,
+}: Pick<ProverNodeConfig, 'proverId' | 'proverPublisherPrivateKeys'>): number {
+  return proverId === undefined ? Math.max(0, (keys?.length ?? 0) - 1) : 0;
+}
+
 export function createKeyStoreForProver(config: ProverNodeConfig): KeyStore | undefined {
   if (config.web3SignerUrl !== undefined && config.web3SignerUrl.length > 0) {
     const keyStore = createKeyStoreFromWeb3Signer(config);

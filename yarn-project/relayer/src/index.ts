@@ -49,6 +49,7 @@ export * from './rejection.js';
 export * from './relay-sender.js';
 export * from './relay-transport.js';
 export * from './relay-worker.js';
+export * from './relayer-mode.js';
 export * from './relayer-service.js';
 export * from './request.js';
 export * from './request-reservations.js';

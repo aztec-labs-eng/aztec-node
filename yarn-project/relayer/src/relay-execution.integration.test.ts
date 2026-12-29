@@ -397,13 +397,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         });
       const routes: Record<typeof route, () => RelayRoute> = {
         private: () => ({
-          type: 'private',
+          type: 'protect',
           url: new SecretValue(endpoint.url),
           fast: false,
           maxBlocks: options.maxBlocks,
         }),
         builders: () => ({ type: 'builders', transport: createBuilders() }),
-        ordinary: () => ({ type: 'ordinary' }),
+        ordinary: () => ({ type: 'public' }),
       };
       const transport = createRelayTransport(routes[route](), { client, slotDurationS: SLOT_S, dateProvider });
       const blockSource = { getL2Tips, getBlockData: (query: BlockQuery) => chain.getBlockData(query) };

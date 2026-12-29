@@ -29,7 +29,8 @@ import { createRelayer } from './factory.js';
 import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
 import type { RelayerService } from './relayer-service.js';
 import { openRelayRequestDatabase } from './request-store.js';
-import type { RelayerSettings } from './settings.js';
+import type { RelayRoute } from './sender-config.js';
+import type { ExecutionSettings, RelayerSettings } from './settings.js';
 import { resolveRelaySettlementConfig } from './settlement-config.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
 import { makeExecutionPolicy } from './test/policy.js';
@@ -85,26 +86,33 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
+  const makeExecution = (route: RelayRoute): ExecutionSettings => ({
+    policy: makeExecutionPolicy(),
+    worker: resolveRelayWorkerConfig(),
+    sender: { route, minProfitWei: 0n },
+    lookups: { l1Resolvers: true, appServers: true, allowedHosts: AllowedHosts.ALL },
+  });
+
   const startRelayer = async (
     overrides: Partial<RelayerSettings> = {},
     relayerVault: RelayerVault = { address: vault, source: 'setting' },
   ) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
-      relayerEnabled: true,
+      relayerMode: 'execute' as const,
       relayerVaultAddress: relayerVault.source === 'setting' ? relayerVault.address : undefined,
       keyStoreDirectory: '/keystore',
       dataDirectory,
       dataStoreMapSizeKb: 1024,
     };
     const settings: RelayerSettings = {
+      mode: 'execute',
       payee,
       publishers: [publisher],
-      policy: makeExecutionPolicy(),
-      worker: resolveRelayWorkerConfig(),
-      sender: { route: { type: 'ordinary' }, minProfitWei: 0n },
-      lookups: { l1Resolvers: true, appServers: true, allowedHosts: AllowedHosts.ALL },
+      executionAuthorityIds: [0],
+      execution: makeExecution({ type: 'public' }),
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
+      inactive: [],
       ...overrides,
     };
     const created = await createRelayer(config, settings, relayerVault, node, {
@@ -158,7 +166,7 @@ describe('relayer deployment', () => {
     expect(info).toMatchObject([
       {
         value: 1,
-        attributes: { [Attributes.ROLE]: 'executor', [Attributes.AZTEC_ROLLUP_VERSION]: node.rollupVersion },
+        attributes: { [Attributes.ROLE]: 'execute', [Attributes.AZTEC_ROLLUP_VERSION]: node.rollupVersion },
       },
     ]);
     const sources = valid.map(({ attributes }) => attributes[Attributes.SOURCE]);
@@ -186,7 +194,7 @@ describe('relayer deployment', () => {
 
   it('runs without executing requests', async () => {
     l1.setContract(vault, bindings);
-    await waitForState(await startRelayer({ sender: undefined }), 'running');
+    await waitForState(await startRelayer({ mode: 'collect', execution: undefined }), 'running');
   });
 
   it('works without its accounting if it cannot read it', async () => {
@@ -208,10 +216,10 @@ describe('relayer deployment', () => {
     const endpoint = await FakePrivateEndpoint.start();
     try {
       const url = new SecretValue(endpoint.url);
-      const route = { type: 'private' as const, url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
+      const route = { type: 'protect' as const, url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
       for (let i = 0; i < 2; i++) {
         await relayer?.stop();
-        await waitForState(await startRelayer({ sender: { route, minProfitWei: 0n } }), 'running');
+        await waitForState(await startRelayer({ execution: makeExecution(route) }), 'running');
         await retryFastUntil(() => endpoint.delegationRequests.length > i, 'the delegation of the gas refunds');
       }
       const key = (await readFile(join(dataDirectory, IDENTITY_KEY_FILE), 'utf-8')).trim();
@@ -236,7 +244,7 @@ describe('relayer deployment', () => {
   it('does not simulate if it does not execute requests', async () => {
     l1.setContract(vault, bindings);
     l1.canSimulate = false;
-    await waitForState(await startRelayer({ sender: undefined }), 'running');
+    await waitForState(await startRelayer({ mode: 'collect', execution: undefined }), 'running');
     await expect(waitForState(relayer!, 'retrying', 2)).rejects.toThrow();
   });
 

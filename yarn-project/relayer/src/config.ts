@@ -21,6 +21,7 @@ import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
 import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS } from './proof-bundles-config.js';
+import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
 import {
   DEFAULT_RELAY_SCREENING_CONFIG,
   MAX_SCREENED_ADDRESSES,
@@ -34,25 +35,25 @@ export { RelayerConfigError } from './errors.js';
 
 /**
  * How the relayer sends the transactions that execute requests:
- * - `private`: only to a private endpoint, which does not show them before they are mined.
- * - `ordinary`: through the L1 RPC of the node, where anyone can see and copy them. Not available on mainnet.
- * - `none`: it does not execute requests, and only gets paid for what it is owed.
+ * - `protect`: only to an endpoint with the API of Flashbots Protect, which does not show them before they are mined.
+ * - `builders`: only to L1 builders.
+ * - `public`: through the L1 RPC of the node, where anyone can see and copy them. Not available on mainnet.
  */
 export type RelayRouteType = (typeof RELAY_ROUTE_TYPES)[number];
 
-export const RELAY_ROUTE_TYPES = ['private', 'builders', 'ordinary', 'none'] as const;
+export const RELAY_ROUTE_TYPES = ['protect', 'builders', 'public'] as const;
 
 /** Settings of the relayer. Everything else that it needs comes from the node. */
 export type RelayerConfig = {
-  /** Whether the node runs a relayer. */
-  relayerEnabled: boolean;
+  /** What the relayer of the node does, if it has one. */
+  relayerMode: RelayerMode;
   /** Name of the relayer in its metrics. By default, one that depends on its deployment, payee and provers. */
   relayerId?: string;
   /** Whether to add up what the operator earns and pays. */
   relayerAccountingEnabled: boolean;
   /** L1 contract that holds the funds of relay requests. */
   relayerVaultAddress?: EthAddress;
-  /** L1 address that receives what the relayer earns. */
+  /** L1 address that receives what the relayer earns. Defaults to the prover of the node if it executes nothing. */
   relayerPayeeAddress?: EthAddress;
   /** Keys of the L1 accounts that send the transactions of the relayer. */
   relayerPublisherPrivateKeys?: SecretValue<EthPrivateKey>[];
@@ -78,9 +79,6 @@ export type RelayerConfig = {
   relayerMaxInFlightWei?: bigint;
   /** How long to try to execute a request, in seconds. */
   relayerMonitoringWindowS: number;
-  /** Time to wait after a failure of L1 or of the node, in milliseconds. Doubles with each one in a row. */
-  relayerRetryInitialDelayMs: number;
-  relayerRetryMaxDelayMs: number;
   /** IDs of the executors in the vault that the relayer uses. */
   relayerExecutionAuthorityIds: number[];
   /** L2 apps whose requests the relayer executes. All of them if it is not set. */
@@ -109,9 +107,7 @@ export type RelayerConfig = {
   relayerSettlementAmountWei: bigint;
   /** IDs of the provers whose latency tips the relayer settles and collects. Defaults to the prover of the node. */
   relayerProverIds?: EthAddress[];
-  /** Whether to ask the prover of the node to prove part of an epoch when latency tips pay for it. */
-  relayerPartialProofsEnabled: boolean;
-  /** Least that the operator has to earn with such a proof, in wei. */
+  /** Least that the operator has to earn with a proof of part of an epoch that latency tips pay for, in wei. */
   relayerPartialProofsMinProfitWei?: bigint;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
@@ -142,7 +138,7 @@ export type RelayerConfig = {
 /** The settings that say which contract and accounts the relayer uses. */
 export type RelayerAccountsConfig = Pick<
   RelayerConfig,
-  | 'relayerEnabled'
+  | 'relayerMode'
   | 'relayerVaultAddress'
   | 'relayerPayeeAddress'
   | 'relayerPublisherPrivateKeys'
@@ -160,6 +156,8 @@ export type RelayerProverConfig = {
   enableProverNode?: boolean;
   proverId?: EthAddress;
   proverNodeDisableProofPublish?: boolean;
+  proofSubmissionTargetAddress?: EthAddress;
+  proverNodeMaxPendingJobs?: number;
   proverNodeSameBlockPublish?: 'off' | 'on';
 };
 
@@ -167,10 +165,14 @@ export type RelayerProverConfig = {
 export type RelayerStorageConfig = { dataDirectory?: string };
 
 export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
-  relayerEnabled: {
-    env: 'RELAYER_ENABLED',
-    description: 'Whether to run a relayer in the node.',
-    ...booleanConfigHelper(false),
+  relayerMode: {
+    env: 'RELAYER_MODE',
+    description:
+      "What the relayer of the node does: 'execute' for executing requests, 'prove' for proofs of part of an epoch when " +
+      "the latency tips of requests pay for their L1 transactions, 'both', or 'collect' for only settling requests and " +
+      "collecting what it is owed, which the other three also do. It does nothing with 'off'. No other setting starts any " +
+      'of this.',
+    ...enumConfigHelper<RelayerMode>([...RELAYER_MODES], 'off'),
   },
   relayerId: {
     env: 'RELAYER_ID',
@@ -197,7 +199,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerPayeeAddress: {
     env: 'RELAYER_PAYEE_ADDRESS',
     description:
-      'L1 address that receives what the relayer earns. Required to run a relayer, unless the keystore sets it.',
+      'L1 address that receives what the relayer earns. Required to execute requests, unless the keystore sets it. A ' +
+      'relayer that does not execute them uses the ID of the prover of the node if it is not set.',
     parseEnv: (val: string) => parseAddress('RELAYER_PAYEE_ADDRESS', val),
   },
   relayerPublisherPrivateKeys: {
@@ -219,18 +222,18 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerExecutionRoute: {
     env: 'RELAYER_EXECUTION_ROUTE',
     description:
-      "How to send the transactions that execute requests: 'private' for only to RELAYER_PRIVATE_RPC_URL, 'builders' for " +
+      "How to send the transactions that execute requests: 'protect' for only to RELAYER_PRIVATE_RPC_URL, 'builders' for " +
       'only to the builders in L1_BUILDER_IDS with the exit use, each transaction to all of them at the same time ' +
       '(experimental). Without that setting on Ethereum mainnet, those are all the default builders of this release: ' +
       'Titan, BuilderNet, Quasar, Bombora and Eureka, which then see every execution before it is on L1. A list replaces ' +
-      "them. Use 'ordinary' to send through the L1 RPC of the node, which is not available on mainnet, or 'none' to only " +
-      'settle requests and collect what the relayer is owed.',
-    ...enumConfigHelper<RelayRouteType>([...RELAY_ROUTE_TYPES], 'private'),
+      "them. Use 'public' to send through the L1 RPC of the node, which is not available on mainnet.",
+    parseEnv: parseRoute,
+    defaultValue: 'protect',
   },
   relayerPrivateRpcUrl: {
     env: 'RELAYER_PRIVATE_RPC_URL',
     description:
-      'URL of a private endpoint with eth_sendPrivateTransaction, for the private route. Defaults to the relay of ' +
+      'URL of a private endpoint with eth_sendPrivateTransaction, for the protect route. Defaults to the relay of ' +
       'Flashbots on mainnet and Sepolia, and is required on other L1 chains. An empty value is an error.',
     ...secretStringConfigHelper(),
     parseEmptyEnv: true,
@@ -239,7 +242,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PRIVATE_RPC_FAST',
     description:
       'Whether to ask the private endpoint for the fast mode of Flashbots Protect, which shares each transaction ' +
-      'with all registered builders and with searchers in secure enclaves. True for the private route if it is not set.',
+      'with all registered builders and with searchers in secure enclaves. True for the protect route if it is not set.',
     // Not marked as a boolean, so that its flag takes a value and can turn it off.
     parseEnv: booleanConfigHelper().parseEnv,
   },
@@ -247,7 +250,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PRIVATE_RPC_MAX_BLOCKS',
     description:
       'Most consecutive L1 blocks, from the next one on, in which the private endpoint can include each execution. 3 for ' +
-      'the private route if it is not set. From 1 to 25, which is how long Flashbots tries, and not a limit of L1: ' +
+      'the protect route if it is not set. From 1 to 25, which is how long Flashbots tries, and not a limit of L1: ' +
       'other endpoints can have others.',
     parseEnv: numberConfigHelper(0).parseEnv,
   },
@@ -294,18 +297,6 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'How long to try to execute a request, in seconds since the L2 block that its transaction was built on.',
     ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.monitoringWindowS),
-  },
-  relayerRetryInitialDelayMs: {
-    env: 'RELAYER_RETRY_INITIAL_DELAY_MS',
-    description:
-      'Time to wait before trying a request again after a failure of L1 or of the node, in milliseconds. Doubles with ' +
-      'each failure in a row.',
-    ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.initialRetryDelayMs),
-  },
-  relayerRetryMaxDelayMs: {
-    env: 'RELAYER_RETRY_MAX_DELAY_MS',
-    description: 'Longest time to wait before trying a request again after a failure, in milliseconds.',
-    ...numberConfigHelper(DEFAULT_RELAY_WORKER_CONFIG.maxRetryDelayMs),
   },
   relayerExecutionAuthorityIds: {
     env: 'RELAYER_EXECUTION_AUTHORITY_IDS',
@@ -406,18 +397,11 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'has one.',
     parseEnv: (val: string) => val.split(',').map((address, i) => parseAddress('RELAYER_PROVER_IDS', address, i)),
   },
-  relayerPartialProofsEnabled: {
-    env: 'RELAYER_PARTIAL_PROOFS_ENABLED',
-    description:
-      'Whether the prover of this node also proves part of an epoch when the latency tips of relay requests pay for the ' +
-      'L1 transactions. Needs a prover node in the same node, with two publisher accounts or more.',
-    ...booleanConfigHelper(false),
-  },
   relayerPartialProofsMinProfitWei: {
     env: 'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',
     description:
       'Least that a proof of part of an epoch has to earn after the most that its L1 transactions can cost, in wei. Does ' +
-      'not include the work of the prover. Required with RELAYER_PARTIAL_PROOFS_ENABLED.',
+      "not include the work of the prover. Required if RELAYER_MODE is 'prove' or 'both'.",
     parseEnv: (val: string) => parseWei('RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI', val),
   },
   relayerPartialProofsProvingTimeS: {
@@ -510,8 +494,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
 };
 
 /**
- * Creates a keystore with the relayer accounts set in the environment. Returns undefined if the relayer is disabled or
- * no accounts are set.
+ * Creates a keystore with the relayer accounts set in the environment. Returns undefined if the relayer is off or no
+ * accounts are set.
  * @throws RelayerConfigError if the accounts are incomplete or ambiguous.
  */
 export function createKeyStoreForRelayer(
@@ -521,7 +505,7 @@ export function createKeyStoreForRelayer(
   const addresses = config.relayerPublisherAddresses ?? [];
   const { relayerPayeeAddress: payee, web3SignerUrl } = config;
 
-  if (!config.relayerEnabled || (privateKeys.length === 0 && addresses.length === 0)) {
+  if (config.relayerMode === 'off' || (privateKeys.length === 0 && addresses.length === 0)) {
     return undefined;
   }
   if (privateKeys.length > 0 && addresses.length > 0) {
@@ -529,9 +513,6 @@ export function createKeyStoreForRelayer(
   }
   if (addresses.length > 0 && !web3SignerUrl) {
     throw new RelayerConfigError('RELAYER_PUBLISHER_ADDRESSES needs a remote signer. Set WEB3_SIGNER_URL.');
-  }
-  if (!payee) {
-    throw new RelayerConfigError('set RELAYER_PAYEE_ADDRESS to the L1 address that receives what the relayer earns.');
   }
 
   // The accounts carry the signer URL because the keystore-level default is shared with the other roles.
@@ -550,6 +531,21 @@ function parseAddress(env: EnvVar, value: string, index?: number): EthAddress {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not an L1 address.`);
   }
   return EthAddress.fromString(trimmed);
+}
+
+/** Says what to set instead of the values of earlier versions, which a node cannot take for others. */
+const REMOVED_ROUTES: Record<string, string> = {
+  private: "It is called 'protect' now",
+  ordinary: "It is called 'public' now",
+  none: "Remove it, and set RELAYER_MODE to 'collect', or to 'prove' to also ask for proofs that latency tips pay for",
+};
+
+function parseRoute(value: string): RelayRouteType {
+  const removed = REMOVED_ROUTES[value.trim().toLowerCase()];
+  if (removed) {
+    throw new RelayerConfigError(`RELAYER_EXECUTION_ROUTE cannot be '${value.trim()}'. ${removed}.`);
+  }
+  return enumConfigHelper<RelayRouteType>([...RELAY_ROUTE_TYPES]).parseEnv!(value)!;
 }
 
 /** Parses an amount that the operator has to choose, so a blank one is not 0. */

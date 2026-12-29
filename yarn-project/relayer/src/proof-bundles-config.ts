@@ -16,14 +16,15 @@ export type ProofBundlesConfig = {
 export const DEFAULT_BUNDLE_SIMULATION_MAX_GAS = 50_000_000;
 
 /**
- * Checks the settings of the bundles with a proof and an exit. Returns undefined if they are off.
+ * Checks the settings of the bundles with a proof and an exit, for a relayer that executes requests. Returns undefined if
+ * they are off.
  * @param accounts - The L1 accounts of all the roles of the node.
  * @throws RelayerConfigError with the setting to fix. It never has a URL nor a key.
  */
 export function resolveProofBundlesConfig(
   config: Pick<
     RelayerConfig,
-    'relayerProofBundlesEnabled' | 'relayerBundleSimulationMaxGas' | 'relayerExecutionRoute' | 'relayerScreeningMethod'
+    'relayerProofBundlesEnabled' | 'relayerBundleSimulationMaxGas' | 'relayerScreeningMethod'
   > &
     RelayerL1Config &
     RelayerProverConfig,
@@ -37,11 +38,6 @@ export function resolveProofBundlesConfig(
   if (!config.enableProverNode || config.proverNodeDisableProofPublish) {
     throw new RelayerConfigError(
       'RELAYER_PROOF_BUNDLES_ENABLED needs a prover node in the same node, which publishes its proofs.',
-    );
-  }
-  if (config.relayerExecutionRoute === 'none') {
-    throw new RelayerConfigError(
-      "RELAYER_PROOF_BUNDLES_ENABLED needs a relayer that executes requests, and RELAYER_EXECUTION_ROUTE is 'none'.",
     );
   }
   if (isScreening && config.relayerScreeningMethod === 'trace') {

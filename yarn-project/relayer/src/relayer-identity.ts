@@ -3,16 +3,6 @@ import { keccak256, stringToHex } from 'viem';
 
 import type { NodeDeployment } from './deployment.js';
 import { RelayerConfigError } from './errors.js';
-import type { RelayerSettings } from './settings.js';
-
-/**
- * What a relayer does, apart from collecting what it is owed:
- * - `executor`: it executes requests.
- * - `fast_prover`: it asks the prover of the node for proofs that latency tips pay for.
- * - `combined`: both.
- * - `settler`: nothing else.
- */
-export type RelayerRole = 'executor' | 'fast_prover' | 'combined' | 'settler';
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -37,14 +27,4 @@ export function computeRelayerId(
   const provers = proverIds.map(String).sort();
   const identity = [l1ChainId, rollupAddress, vault, payee, ...provers].map(String).join(':');
   return `relayer-${keccak256(stringToHex(identity)).slice(2, 12)}`;
-}
-
-export function getRelayerRole({
-  sender,
-  partialProofs,
-}: Pick<RelayerSettings, 'sender' | 'partialProofs'>): RelayerRole {
-  if (sender) {
-    return partialProofs ? 'combined' : 'executor';
-  }
-  return partialProofs ? 'fast_prover' : 'settler';
 }

@@ -8,7 +8,7 @@ import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 import { describeError } from './errors.js';
 import { loadIdentityKey } from './key-file.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
-import type { PrivateRelayRoute } from './sender-config.js';
+import type { ProtectRelayRoute } from './sender-config.js';
 
 /** Name of the file in the data directory with the key that the relayer creates. */
 export const IDENTITY_KEY_FILE = 'relayer-private-rpc-key';
@@ -18,7 +18,7 @@ const DELEGATION_TIMEOUT_MS = 10_000;
 const DELEGATION_RETRY_DELAYS_MS = { first: 60_000, longest: 3_600_000 };
 
 type PrivateRpcIdentityDeps = {
-  route: Pick<PrivateRelayRoute, 'url' | 'authKey' | 'refunds'>;
+  route: Pick<ProtectRelayRoute, 'url' | 'authKey' | 'refunds'>;
   /** File with the key to use if the route has none. It is created if it does not exist. */
   keyFile: string;
   dateProvider: DateProvider;

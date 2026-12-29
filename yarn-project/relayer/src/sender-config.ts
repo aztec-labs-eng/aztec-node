@@ -16,7 +16,7 @@ const DEFAULT_PRIVATE_RPC_MAX_BLOCKS = 3;
 const MAX_PRIVATE_RPC_MAX_BLOCKS = 25;
 
 /** Where the transactions that execute requests go, and nowhere else. */
-export type RelayRoute = { type: 'ordinary' } | PrivateRelayRoute | BuildersRelayRoute;
+export type RelayRoute = { type: 'public' } | ProtectRelayRoute | BuildersRelayRoute;
 
 /** Sends each execution at the same time to all the builders that can have it, and only to them, for one block. */
 export type BuildersRelayRoute = {
@@ -26,8 +26,8 @@ export type BuildersRelayRoute = {
 };
 
 /** Sends the executions only to an endpoint with the API of Flashbots Protect. */
-export type PrivateRelayRoute = {
-  type: 'private';
+export type ProtectRelayRoute = {
+  type: 'protect';
   url: SecretValue<string>;
   /** Whether the endpoint can share the transactions with more builders and searchers. */
   fast: boolean;
@@ -44,11 +44,8 @@ export type PrivateRelayRoute = {
 };
 
 /** Says where the executions go, for the logs. Does not have the URL, which can hold credentials. */
-export function describeRelayRoute(route: RelayRoute | undefined): string {
-  if (!route) {
-    return 'The relayer does not execute requests, and only collects what it is owed';
-  }
-  if (route.type === 'ordinary') {
+export function describeRelayRoute(route: RelayRoute): string {
+  if (route.type === 'public') {
     return 'The relayer sends executions through the L1 RPC of the node, where everyone can see them';
   }
   if (route.type === 'builders') {
@@ -88,24 +85,20 @@ type RelaySenderAccounts = {
 };
 
 /**
- * Checks the settings of the sender.
- * @returns Undefined if the relayer does not execute requests.
+ * Checks the settings of the sender, for a relayer that executes requests.
  * @throws RelayerConfigError with the setting to fix. It never has the URL, which can hold credentials.
  */
 export function resolveRelaySenderConfig(
   config: RelayRouteConfig & Pick<RelayerConfig, 'relayerMinProfitWei'>,
   accounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps = {},
-): RelaySenderConfig | undefined {
+): RelaySenderConfig {
   const { relayerMinProfitWei: minProfitWei } = config;
   const route = resolveRoute(config, accounts, buildersDeps);
-  if (!route) {
-    return undefined;
-  }
   if (minProfitWei === undefined) {
     throw new RelayerConfigError(
       'set RELAYER_MIN_PROFIT_WEI to the least that an execution has to earn. With 0, it only has to cover its costs. To ' +
-        "only collect what the relayer is owed, set RELAYER_EXECUTION_ROUTE to 'none' instead.",
+        "only collect what the relayer is owed, set RELAYER_MODE to 'collect' instead.",
     );
   }
   if (minProfitWei < 0n) {
@@ -130,9 +123,9 @@ function resolveRoute(
   config: RelayRouteConfig,
   { payee, accounts }: RelaySenderAccounts,
   buildersDeps: BuildersDeps,
-): RelayRoute | undefined {
+): RelayRoute {
   const {
-    relayerExecutionRoute: type = 'private',
+    relayerExecutionRoute: type = 'protect',
     relayerPrivateRpcUrl: url,
     relayerPrivateRpcFast: fast,
     relayerPrivateRpcMaxBlocks: configuredMaxBlocks,
@@ -142,13 +135,13 @@ function resolveRoute(
     l1RpcUrls,
     l1DebugRpcUrls,
   } = config;
-  if (type === 'ordinary' && l1ChainId === mainnet.id) {
+  if (type === 'public' && l1ChainId === mainnet.id) {
     throw new RelayerConfigError(
-      "RELAYER_EXECUTION_ROUTE is 'ordinary', which is not available on mainnet, where others would copy the " +
-        "transactions. Remove it to use the 'private' route.",
+      "RELAYER_EXECUTION_ROUTE is 'public', which is not available on mainnet, where others would copy the " +
+        "transactions. Remove it to use the 'protect' route.",
     );
   }
-  if (type !== 'private') {
+  if (type !== 'protect') {
     const settings: Partial<Record<EnvVar, unknown>> = {
       RELAYER_PRIVATE_RPC_URL: url,
       RELAYER_PRIVATE_RPC_FAST: fast,
@@ -160,14 +153,7 @@ function resolveRoute(
     if (unused) {
       throw new RelayerConfigError(`${unused[0]} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
-    switch (type) {
-      case 'none':
-        return undefined;
-      case 'ordinary':
-        return { type };
-      case 'builders':
-        return resolveBuildersRoute(config, accounts, buildersDeps);
-    }
+    return type === 'public' ? { type } : resolveBuildersRoute(config, accounts, buildersDeps);
   }
 
   if (url?.getValue().trim() === '') {
@@ -179,8 +165,8 @@ function resolveRoute(
   const endpointUrl = url?.getValue() ?? getFlashbotsRelayUrl(l1ChainId);
   if (!endpointUrl) {
     throw new RelayerConfigError(
-      "RELAYER_EXECUTION_ROUTE is 'private', and there is no default endpoint for this L1 chain. Set " +
-        "RELAYER_PRIVATE_RPC_URL, or set the route to 'ordinary', or to 'none' to only collect what the relayer is owed.",
+      "RELAYER_EXECUTION_ROUTE is 'protect', and there is no default endpoint for this L1 chain. Set " +
+        "RELAYER_PRIVATE_RPC_URL, or set the route to 'public'.",
     );
   }
   const problem = getPrivateEndpointUrlProblem(endpointUrl, { l1ChainId, l1RpcUrls, l1DebugRpcUrls });

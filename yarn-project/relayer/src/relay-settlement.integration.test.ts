@@ -292,7 +292,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     });
     new RelayerInfoMetrics(
       metrics,
-      { role: 'settler', rollupVersion: deployment.rollupVersion, maxSettlementGasPrice: options.maxGasPrice },
+      { mode: 'collect', rollupVersion: deployment.rollupVersion, maxSettlementGasPrice: options.maxGasPrice },
       () => ({ head: worker.getHead() }),
       dateProvider,
     );

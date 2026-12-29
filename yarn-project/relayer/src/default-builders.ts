@@ -7,16 +7,18 @@ import type { RelayerConfig, RelayerL1Config, RelayerStorageConfig } from './con
 import { RelayerConfigError } from './errors.js';
 import { loadIdentityKey } from './key-file.js';
 import { BUILDER_KEY_FILE_PREFIX } from './l1-builders.js';
+import { getRelayerWork } from './relayer-mode.js';
 
 /**
  * Returns the builders that get the proofs with exits, or the executions alone, if the operator turned one of them on
- * without a list. Each has a key of its own that stays in the data directory. Returns undefined if both are off, if the
- * operator has a list, also an empty one, or if this release knows no builders for the L1 chain.
+ * without a list. Each has a key of its own that stays in the data directory. Returns undefined if the relayer does not
+ * execute requests, if both are off, if the operator has a list, also an empty one, or if this release knows no builders
+ * for the L1 chain.
  * @param deps.getL1ChainId - Asks the L1 RPC which chain it is on. Only called if there are defaults for that of the node.
  * @throws RelayerConfigError if the L1 RPC is on another chain, whose transactions the builders must not get.
  */
 export async function loadDefaultBuilders(
-  config: Pick<RelayerConfig, 'relayerEnabled' | 'relayerProofBundlesEnabled' | 'relayerExecutionRoute'> &
+  config: Pick<RelayerConfig, 'relayerMode' | 'relayerProofBundlesEnabled' | 'relayerExecutionRoute'> &
     RelayerStorageConfig &
     Pick<RelayerL1Config, 'l1ChainId'> &
     L1BuildersConfig,
@@ -24,7 +26,7 @@ export async function loadDefaultBuilders(
 ): Promise<L1Builder[] | undefined> {
   const { l1ChainId, dataDirectory } = config;
   const areUsed = config.relayerProofBundlesEnabled || config.relayerExecutionRoute === 'builders';
-  if (!config.relayerEnabled || !areUsed || config.l1Builders || !dataDirectory) {
+  if (!getRelayerWork(config.relayerMode).executes || !areUsed || config.l1Builders || !dataDirectory) {
     return undefined;
   }
   const known = getDefaultL1Builders(l1ChainId);

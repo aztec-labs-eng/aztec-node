@@ -165,6 +165,52 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
     ).resolves.toBeUndefined();
   });
 
+  it('starts nothing new once it only collects, and gets paid for what it had started', async () => {
+    const exit = (relayTip: bigint) =>
+      network.makeRequest('execution', { relayTip }, { flags: RelayFlag.REQUIRE_PROVEN });
+    const executed = await network.addRequest('execution');
+    await network.checkpoint();
+    await network.act();
+    await network.mineUntil(() => network.isExecuted(executed), 'the execution');
+    const tip = await addTip();
+    const [mined, missed] = await network.addBlock([exit(2000n * AZTEC), exit(1000n * AZTEC)]);
+    await network.checkpoint();
+    await network.act();
+    expect(proverNode.requests).toHaveLength(1);
+    // The sender of the simulated proof needs a balance.
+    for (const account of [network.l1.contracts.rollup, ...alice.accounts]) {
+      await network.l1.cheatCodes.setBalance(account, parseEther('100'));
+    }
+    const exits = await alice.planExits();
+    expect(exits).toHaveLength(2);
+
+    alice.onlyCollect();
+    await alice.restart();
+    const actions = await alice.getActions();
+
+    // A builder still has the exit that pays most, which goes first.
+    await network.proveWithForwarder(prover);
+    const { serializedTransaction } = exits[0];
+    await network.l1.publicClient.sendRawTransaction({ serializedTransaction });
+    await network.mineOnly();
+    await expect(network.isExecuted(mined)).resolves.toBe(true);
+    const later = await network.addRequest('execution', { latencyTip: TIP });
+    await network.checkpoint();
+    for (const request of [executed, mined, tip]) {
+      await network.mineUntil(() => network.isSettled(request), 'the settlement');
+    }
+    await network.mineUntil(async () => (await network.getClaimable(prover)) === 0n, 'the collection');
+    await network.mine(10);
+
+    await expect(network.isExecuted(missed)).resolves.toBe(false);
+    await expect(network.isExecuted(later)).resolves.toBe(false);
+    expect(proverNode.requests).toHaveLength(1);
+    const newActions = (await alice.getActions()).slice(actions.length);
+    expect(new Set(newActions)).toEqual(new Set(['settle', 'collect']));
+    const { payment } = await network.getTotalShares([executed, mined]);
+    expect((await network.getBalances()).earned).toMatchObject({ alice: payment, prover: splitTip(TIP).net });
+  });
+
   describe('with a list of addresses that the operator does not pay', () => {
     const refused = EthAddress.random();
     const screening = { maxAddresses: 20, denylist: new Set([refused.toString()]) };
@@ -213,7 +259,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
       });
       const relayer = await createRelayer(
         {
-          relayerEnabled: true,
+          relayerMode: 'prove',
           relayerVaultAddress: contracts.vault,
           keyStoreDirectory: undefined,
           dataDirectory,
@@ -221,14 +267,14 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
           ethereumSlotDuration: 12,
         },
         {
+          mode: 'prove',
           payee,
           publishers: [EthAddress.fromString(privateKeyToAddress(publisher))],
-          policy: makeExecutionPolicy(),
-          worker: resolveRelayWorkerConfig(),
-          lookups: { l1Resolvers: false, appServers: false, allowedHosts: AllowedHosts.ALL },
+          executionAuthorityIds: [0],
           settlement: { maxGasPrice: 10n ** 11n, maxAgeS: 0, minAmountWei: 0n, proverIds: [prover] },
           screening,
           partialProofs: { proverId: prover, minProfitWei: 1n, provingTimeS: 600, allowedApps: AllowedApps.ALL },
+          inactive: [],
         },
         { address: contracts.vault, source: 'setting' },
         {

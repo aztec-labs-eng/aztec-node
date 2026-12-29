@@ -181,7 +181,7 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
     const request = await network.addRequest('execution');
     await network.act();
     await network.mineUntil(() => network.isExecuted(request), 'the execution');
-    alice.setExecuting(false);
+    alice.onlyCollect();
     await alice.restart();
     const later = await network.addRequest('execution');
     await network.prove(prover);

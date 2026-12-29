@@ -555,11 +555,11 @@ export class RelayerTest extends SingleNodeTestContext {
 
   private getRelayerConfig({ keys, payee }: RelayerOperator): Partial<AztecNodeConfig> {
     return {
-      relayerEnabled: true,
+      relayerMode: 'execute',
       relayerVaultAddress: this.deployment.vault,
       relayerPayeeAddress: payee,
       relayerPublisherPrivateKeys: keys.map(key => new SecretValue(ethPrivateKeySchema.parse(key))),
-      relayerExecutionRoute: 'ordinary',
+      relayerExecutionRoute: 'public',
       relayerMinProfitWei: 10n ** 12n,
     };
   }

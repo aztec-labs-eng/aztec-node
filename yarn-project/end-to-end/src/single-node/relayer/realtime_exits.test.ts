@@ -89,7 +89,7 @@ describe('single-node/relayer/realtime_exits', () => {
           new SecretValue(bufferToHex(getPrivateKeyFromIndex(SECOND_PROVER_ACCOUNT_INDEX)!)),
         ],
         l1Builders: [miner.getSettings({ id: 'MINER' }), otherBuilder.getSettings({ id: 'OTHER' })],
-        relayerPartialProofsEnabled: true,
+        relayerMode: 'both',
         relayerPartialProofsMinProfitWei: MIN_PROFIT,
         relayerProofBundlesEnabled: true,
         // It only settles when the test asks for it, so its accounts are free for the executions.

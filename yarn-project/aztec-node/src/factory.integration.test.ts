@@ -78,10 +78,10 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
     l1RpcUrls: ['http://127.0.0.1:1'],
     l1ChainId: foundry.id,
     disableValidator: true,
-    relayerEnabled: true,
+    relayerMode: 'execute',
     relayerVaultAddress: EthAddress.random(),
     relayerPayeeAddress: EthAddress.random(),
-    relayerExecutionRoute: 'ordinary',
+    relayerExecutionRoute: 'public',
     relayerMinProfitWei: 0n,
   };
 
@@ -113,6 +113,22 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
     };
     await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_EXECUTION_ROUTE.*mainnet/);
+  });
+
+  it('rejects a prover for latency tips whose keys are ignored, because it has no ID', async () => {
+    const config: AztecNodeConfig = {
+      ...baseConfig,
+      relayerMode: 'prove',
+      dataDirectory: '/data',
+      enableProverNode: true,
+      proverPublisherPrivateKeys: [new SecretValue(randomKey()), new SecretValue(randomKey())],
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+      relayerPartialProofsMinProfitWei: 0n,
+    };
+    await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_MODE is 'prove'.*PROVER_ID/);
+    // With an ID, only L1 is missing.
+    const withId = { ...config, proverId: EthAddress.random(), l1ChainId: 0 };
+    await expect(createAztecNodeService(withId)).rejects.toThrow(/chain id/);
   });
 
   it('does not take the accounts of the relayer for those of a validator', async () => {
@@ -149,11 +165,11 @@ describe('createAztecNodeService with the default L1 builders of mainnet', () =>
         disableValidator: true,
         enableProverNode: true,
         proverPublisherPrivateKeys: [new SecretValue(randomKey())],
-        relayerEnabled: true,
+        relayerMode: 'execute',
         relayerProofBundlesEnabled: true,
         relayerPayeeAddress: EthAddress.random(),
         relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
-        relayerExecutionRoute: 'private',
+        relayerExecutionRoute: 'protect',
         relayerPrivateRpcUrl: new SecretValue('https://private.example'),
         relayerMinProfitWei: 0n,
         ...overrides,
@@ -200,10 +216,10 @@ describe('settings of createAztecNodeService for each combination of roles', () 
     proverPublisherPrivateKeys: [new SecretValue(randomKey())],
   };
   const relayerConfig: Partial<AztecNodeConfig> = {
-    relayerEnabled: true,
+    relayerMode: 'execute',
     relayerVaultAddress: EthAddress.random(),
     relayerPayeeAddress: EthAddress.random(),
-    relayerExecutionRoute: 'ordinary',
+    relayerExecutionRoute: 'public',
     relayerMinProfitWei: 0n,
     relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
   };
@@ -322,8 +338,8 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     const publisher = randomKey();
     const payee = EthAddress.random();
     const relayerConfig: Partial<AztecNodeConfig> = {
-      relayerEnabled: true,
-      relayerExecutionRoute: 'ordinary',
+      relayerMode: 'execute',
+      relayerExecutionRoute: 'public',
       relayerMinProfitWei: 0n,
       ...timing,
       relayerVaultAddress: EthAddress.random(),
@@ -360,8 +376,8 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
 
   describe('with stores of what it signed before', () => {
     const relayerRole: Partial<AztecNodeConfig> = {
-      relayerEnabled: true,
-      relayerExecutionRoute: 'ordinary',
+      relayerMode: 'execute',
+      relayerExecutionRoute: 'public',
       relayerMinProfitWei: 0n,
       relayerVaultAddress: EthAddress.random(),
       relayerPayeeAddress: EthAddress.random(),
@@ -560,8 +576,8 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     });
 
     const relayer = () => ({
-      relayerEnabled: true,
-      relayerExecutionRoute: 'ordinary' as const,
+      relayerMode: 'execute',
+      relayerExecutionRoute: 'public' as const,
       relayerMinProfitWei: 0n,
       relayerPayeeAddress: EthAddress.random(),
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],

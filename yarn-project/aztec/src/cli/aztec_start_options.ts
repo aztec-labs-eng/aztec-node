@@ -29,6 +29,8 @@ import { DefaultMnemonic } from '../mnemonic.js';
 // Define an interface for options
 export interface AztecStartOption {
   flag: string;
+  /** Name of the value among the parsed options. Defaults to that of the flag. */
+  attributeName?: string;
   description: string;
   defaultValue: any;
   printDefault?: (val: any) => string;
@@ -87,6 +89,16 @@ const configToFlag = (
 
   return flagConfig;
 };
+
+/** Returns the options of the relayer, whose flags do not repeat the `relayer` that starts most keys of its config. */
+function getRelayerOptions(): AztecStartOption[] {
+  return getOptions('relayer', relayerConfigMappings).map(option => {
+    // Those of the booleans have no value yet, and then a flag could not turn off what is on by default.
+    const [name, value = '[value]'] = option.flag.slice('--'.length).split(' ');
+    const shortName = name.replace(/^relayer\.relayer(.)/, (_, first: string) => `relayer.${first.toLowerCase()}`);
+    return { ...option, flag: `--${shortName} ${value}`, attributeName: name };
+  });
+}
 
 // These are options used by multiple modules so should be inputted once
 export const universalOptions = [
@@ -291,10 +303,7 @@ export const aztecStartOptions: { [key: string]: AztecStartOption[] } = {
     },
     ...getOptions('proverAgent', proverAgentConfigMappings),
   ],
-  RELAYER: [
-    configToFlag('--relayer-enabled [value]', relayerConfigMappings.relayerEnabled),
-    ...getOptions('relayer', omitConfigMappings(relayerConfigMappings, ['relayerEnabled'])),
-  ],
+  RELAYER: [...getRelayerOptions()],
   'P2P SUBSYSTEM': [
     {
       flag: '--p2p-enabled [value]',

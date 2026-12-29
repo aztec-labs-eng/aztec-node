@@ -99,7 +99,7 @@ const proverKeyStoreSchema = z.union([
 // Relayer keystore schema
 const relayerKeyStoreSchema = z
   .object({
-    payee: schemas.EthAddress,
+    payee: optional(schemas.EthAddress),
     publisher: ethAccountsSchema,
   })
   .strict();

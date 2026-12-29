@@ -82,7 +82,7 @@ describe('single-node/relayer/partial_proofs', () => {
     relayerNode = await t.startRelayer({
       proverNodeDisableFullEpochProving: true,
       proverPublisherPrivateKeys: [new SecretValue(bufferToHex(getPrivateKeyFromIndex(SECOND_PROVER_ACCOUNT_INDEX)!))],
-      relayerPartialProofsEnabled: true,
+      relayerMode: 'both',
       relayerPartialProofsMinProfitWei: MIN_PROFIT,
       relayerSettlementAmountWei: 0n,
     });

@@ -81,8 +81,11 @@ export type ProverKeyStoreWithId = {
 export type ProverKeyStore = ProverKeyStoreWithId | EthAccount;
 
 export type RelayerKeyStore = {
-  /** L1 address that receives what the relayer earns. It does not have to be one of the publishers. */
-  payee: EthAddress;
+  /**
+   * L1 address that receives what the relayer earns. It does not have to be one of the publishers. A relayer that does not
+   * execute requests can use the ID of the prover instead.
+   */
+  payee?: EthAddress;
   /** One or more EOAs used only for sending the L1 txs of the relayer. No other role may send from them. */
   publisher: EthAccounts;
 };

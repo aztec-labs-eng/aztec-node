@@ -3,7 +3,12 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
-import { type ProverNodeConfig, createKeyStoreForProver, proverNodeConfigMappings } from './config.js';
+import {
+  type ProverNodeConfig,
+  countIgnoredPublisherKeys,
+  createKeyStoreForProver,
+  proverNodeConfigMappings,
+} from './config.js';
 
 describe('createKeyStoreForProver', () => {
   const mockKey1 = generatePrivateKey() as EthPrivateKey;
@@ -67,6 +72,13 @@ describe('createKeyStoreForProver', () => {
       remoteSigner: undefined,
       validators: undefined,
     });
+  });
+
+  it('should say how many publisher keys the keystore leaves out', () => {
+    expect(countIgnoredPublisherKeys(createMockConfig([mockKey1, mockKey2]))).toEqual(1);
+    expect(countIgnoredPublisherKeys(createMockConfig([mockKey1, mockKey2], mockProverId))).toEqual(0);
+    expect(countIgnoredPublisherKeys(createMockConfig([mockKey1]))).toEqual(0);
+    expect(countIgnoredPublisherKeys(createMockConfig([]))).toEqual(0);
   });
 
   it('should create keystore with proverId and single publisher key', () => {

@@ -5,7 +5,7 @@ import type { LogFn } from '@aztec-labs/foundation/log';
 import type { ProverConfig } from '@aztec-labs/stdlib/interfaces/server';
 import type { EmbeddedWallet } from '@aztec-labs/wallets/embedded';
 import chalk from 'chalk';
-import type { Command } from 'commander';
+import { type Command, Option } from 'commander';
 
 import { type AztecStartOption, aztecStartOptions } from './aztec_start_options.js';
 
@@ -152,14 +152,29 @@ const getDefaultOrEnvValue = (opt: AztecStartOption) =>
     opt.parseEmptyEnv,
   );
 
+/** An option whose value can have another name than its flag. */
+class NamedOption extends Option {
+  constructor(
+    flags: string,
+    description: string,
+    private readonly valueName?: string,
+  ) {
+    super(flags, description);
+  }
+
+  public override attributeName(): string {
+    return this.valueName ?? super.attributeName();
+  }
+}
+
 // Function to add options dynamically
 export const addOptions = (cmd: Command, options: AztecStartOption[]) => {
   options.forEach(opt => {
-    cmd.option(
-      opt.flag,
-      `${opt.description} (default: ${opt.defaultValue}) ($${opt.env})`,
-      opt.parseVal ? opt.parseVal : val => val,
-      getDefaultOrEnvValue(opt),
+    const description = `${opt.description} (default: ${opt.defaultValue}) ($${opt.env})`;
+    cmd.addOption(
+      new NamedOption(opt.flag, description, opt.attributeName)
+        .default(getDefaultOrEnvValue(opt))
+        .argParser(opt.parseVal ? opt.parseVal : val => val),
     );
   });
 };

@@ -14,6 +14,7 @@ import { loadDefaultBuilders } from './default-builders.js';
 import { RelayerConfigError } from './errors.js';
 import { BUILDER_KEY_FILE_PREFIX } from './l1-builders.js';
 import { resolveProofBundlesConfig } from './proof-bundles-config.js';
+import type { RelayerMode } from './relayer-mode.js';
 import { describeRelayRoute, resolveRelaySenderConfig } from './sender-config.js';
 
 describe('default builders', () => {
@@ -34,10 +35,10 @@ describe('default builders', () => {
   });
 
   const makeConfig = () => ({
-    relayerEnabled: true,
+    relayerMode: 'execute' as RelayerMode,
     relayerProofBundlesEnabled: true,
     relayerBundleSimulationMaxGas: 50_000_000,
-    relayerExecutionRoute: 'private' as RelayRouteType,
+    relayerExecutionRoute: 'protect' as RelayRouteType,
     relayerMinProfitWei: 0n,
     relayerScreeningMethod: 'simulateV1' as const,
     enableProverNode: true,
@@ -119,8 +120,10 @@ describe('default builders', () => {
 
   it.each<[string, Overrides]>([
     ['the bundles', { relayerProofBundlesEnabled: false }],
-    ['the relayer', { relayerEnabled: false }],
-    ['the relayer, whatever its route', { relayerEnabled: false, relayerExecutionRoute: 'builders' }],
+    ['the relayer', { relayerMode: 'off' }],
+    ['the relayer, whatever its route', { relayerMode: 'off', relayerExecutionRoute: 'builders' }],
+    ['the executions, for only proofs', { relayerMode: 'prove', relayerExecutionRoute: 'builders' }],
+    ['the executions, for only collecting', { relayerMode: 'collect', relayerExecutionRoute: 'builders' }],
   ])('do not turn on %s', async (_, overrides) => {
     await expect(load(overrides)).resolves.toBeUndefined();
     await expect(readdir(dataDirectory)).resolves.toEqual([]);

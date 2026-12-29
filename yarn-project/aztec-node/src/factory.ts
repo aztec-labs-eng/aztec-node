@@ -20,7 +20,7 @@ import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from 
 import { L1BuilderMetrics } from '@aztec-labs/node-lib/metrics';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
-import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
+import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
 import {
   type PendingTxSource,
@@ -164,6 +164,13 @@ export async function createAztecNodeService(
       if (proverKeyStore) {
         rawKeyStores.push(proverKeyStore);
       }
+      const ignoredKeys = countIgnoredPublisherKeys(config);
+      if (ignoredKeys > 0) {
+        log.warn(
+          `The prover only uses the first key in PROVER_PUBLISHER_PRIVATE_KEYS, and ignores the other ${ignoredKeys}. Set ` +
+            'PROVER_ID to the address that gets its rewards to use all of them.',
+        );
+      }
     }
     const relayerKeyStore = createKeyStoreForRelayer(config);
     if (relayerKeyStore) {
@@ -189,7 +196,7 @@ export async function createAztecNodeService(
   const proofOffers = config.enableProverNode
     ? resolveProofOffers(config, {
         getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],
-        joint: relayerSettings?.proofBundles?.transport,
+        joint: relayerSettings?.execution?.proofBundles?.transport,
         builderMetrics,
         dateProvider,
       })
@@ -848,7 +855,7 @@ export async function createAztecNodeService(
             log: log.createChild('relayer-world-state'),
           }),
           txSource: p2pClient,
-          pendingTxSource: relayerSettings.worker.timing === 'mempool' ? createPendingTxSource() : undefined,
+          pendingTxSource: relayerSettings.execution?.worker.timing === 'mempool' ? createPendingTxSource() : undefined,
           provingJobs: proverNode,
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),

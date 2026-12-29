@@ -1,4 +1,5 @@
 import { compactArray, times, uniqueBy } from '@aztec-labs/foundation/collection';
+import type { EnvVar } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import {
@@ -24,17 +25,20 @@ import {
 import { describeError } from './errors.js';
 import { type ExecutionPolicy, resolveExecutionPolicy } from './execution-policy.js';
 import { resolveMaxInFlightWei } from './in-flight-config.js';
+import { getInactiveSettings } from './inactive-settings.js';
 import type { BuildersDeps } from './l1-builders.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
-import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
+import { type NodeProver, type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
 import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
+import { type RelayerMode, getRelayerWork } from './relayer-mode.js';
+import { assertNoRemovedSettings } from './removed-settings.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
-import { type RelayWorkerConfig, resolveRelayWorkerConfig } from './worker-config.js';
+import { type RelayWorkerConfig, checkExecutionAuthorityIds, resolveRelayWorkerConfig } from './worker-config.js';
 
-/** Accounts of an enabled relayer, once checked. */
+/** Accounts of a relayer that is not off, once checked. */
 export type RelayerAccounts = {
   /** L1 address that receives what the relayer earns. */
   payee: EthAddress;
@@ -63,34 +67,47 @@ export type RelayAccountingConfig = {
   hasOtherProvers: boolean;
 };
 
-/** Settings of an enabled relayer, once checked. Its vault is apart, since the node has to know its rollup first. */
-export type RelayerSettings = RelayerAccounts & {
-  /** Name of the relayer in its metrics. Unset if the operator did not choose one. */
-  id?: string;
-  /** Unset if the relayer does not add up what the operator earns and pays. */
-  accounting?: RelayAccountingConfig;
+/** What a relayer that executes requests needs for it. */
+export type ExecutionSettings = {
   /** Says which requests the relayer executes. */
   policy: ExecutionPolicy;
   worker: RelayWorkerConfig;
-  /** Unset if the relayer does not execute requests. */
-  sender?: RelaySenderConfig;
+  sender: RelaySenderConfig;
   /** Most that the relayer can have committed to executions at once, in wei. Unset if nothing limits it. */
   maxInFlightWei?: bigint;
-  /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
-  screening?: RelayScreeningConfig;
   lookups: RelayLookupConfig;
-  settlement: RelaySettlementConfig;
-  /** Whether the prover can offer a proof in the same block as the proposal of its last checkpoint. */
-  provesNextCheckpoint?: boolean;
-  /** Unset if the relayer does not ask for proofs. */
-  partialProofs?: PartialProofsConfig;
   /** Unset if the prover does not offer its proofs in bundles with exits. */
   proofBundles?: ProofBundlesConfig;
 };
 
 /**
+ * Settings of a relayer that is not off, once checked. Each kind of work that its mode does not have is missing, so
+ * nothing else has to look at the mode. The vault is apart, since the node has to know its rollup first.
+ */
+export type RelayerSettings = RelayerAccounts & {
+  mode: Exclude<RelayerMode, 'off'>;
+  /** Name of the relayer in its metrics. Unset if the operator did not choose one. */
+  id?: string;
+  /** Unset if the relayer does not add up what the operator earns and pays. */
+  accounting?: RelayAccountingConfig;
+  /** IDs of the executors in the vault that the relayer uses. */
+  executionAuthorityIds: number[];
+  /** Unset if the relayer does not execute requests. */
+  execution?: ExecutionSettings;
+  /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
+  screening?: RelayScreeningConfig;
+  settlement: RelaySettlementConfig;
+  /** Whether the prover can offer a proof in the same block as the proposal of its last checkpoint. */
+  provesNextCheckpoint?: boolean;
+  /** Unset if the relayer does not ask for proofs. */
+  partialProofs?: PartialProofsConfig;
+  /** Names of the settings that the operator changed, and that do nothing with this mode. */
+  inactive: EnvVar[];
+};
+
+/**
  * Checks everything about the configuration of the relayer that does not need L1 or a remote signer. Returns undefined
- * if the relayer is disabled.
+ * if the relayer is off.
  * @param keyStoreManager - The accounts of all the roles of the node.
  * @throws RelayerConfigError with the setting to fix.
  */
@@ -99,9 +116,12 @@ export function resolveRelayerSettings(
   keyStoreManager: KeystoreManager | undefined,
   buildersDeps: BuildersDeps = {},
 ): RelayerSettings | undefined {
-  if (!config.relayerEnabled) {
+  assertNoRemovedSettings();
+  const { relayerMode: mode } = config;
+  if (mode === 'off') {
     return undefined;
   }
+  const { executes, provesForTips } = getRelayerWork(mode);
 
   const accounts = resolveRelayerAccounts(config, keyStoreManager);
   if (!config.dataDirectory) {
@@ -110,89 +130,98 @@ export function resolveRelayerSettings(
     );
   }
   const id = resolveRelayerId(config.relayerId);
-  const policy = resolveExecutionPolicy(config);
-  const tipApps = config.proverLatencyTipsAllowedApps
-    ? AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', config.proverLatencyTipsAllowedApps)
-    : policy.rules.apps;
-  const worker = resolveRelayWorkerConfig({
-    timing: config.relayerExecutionTiming,
-    monitoringWindowS: config.relayerMonitoringWindowS,
-    initialRetryDelayMs: config.relayerRetryInitialDelayMs,
-    maxRetryDelayMs: config.relayerRetryMaxDelayMs,
-    executionAuthorityIds: config.relayerExecutionAuthorityIds,
-  });
-  const nodeProverId = getNodeProverId(config.proverId, keyStoreManager);
-  const settlement = resolveRelaySettlementConfig(config, nodeProverId);
-  const lookups = {
-    l1Resolvers: config.relayerL1ResolversEnabled,
-    appServers: config.relayerAppServersEnabled,
-    allowedHosts: policy.rules.hosts,
-    oxide: config.relayerOxideEnabled
-      ? resolveOxideLookupConfig({
-          attestationTimeoutMs: config.relayerOxideAttestationTimeoutMs,
-          finalizationTimeoutMs: config.relayerOxideFinalizationTimeoutMs,
-        })
-      : undefined,
-  };
-  const allAccounts = keyStoreManager!.getAllAddresses();
-  const sender = resolveRelaySenderConfig(config, { payee: accounts.payee, accounts: allAccounts }, buildersDeps);
-  const maxInFlightWei = resolveMaxInFlightWei(config);
-  const partialProofs = resolvePartialProofsConfig(config, tipApps, settlement.proverIds, {
-    id: nodeProverId,
-    isProving: config.enableProverNode ?? false,
-  });
+  const prover = getNodeProver(config.proverId, keyStoreManager);
+  const settlement = resolveRelaySettlementConfig(config, prover?.id);
   const screening = resolveRelayScreeningConfig(config);
-  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined, buildersDeps);
   return {
     ...accounts,
+    mode,
     id,
-    accounting: config.relayerAccountingEnabled
-      ? resolveAccounting(config, accounts, settlement.proverIds, keyStoreManager)
+    accounting: config.relayerAccountingEnabled ? resolveAccounting(config, accounts, settlement, prover) : undefined,
+    executionAuthorityIds: checkExecutionAuthorityIds(config.relayerExecutionAuthorityIds),
+    execution: executes
+      ? resolveExecutionSettings(
+          config,
+          { payee: accounts.payee, accounts: keyStoreManager!.getAllAddresses() },
+          screening !== undefined,
+          buildersDeps,
+        )
       : undefined,
-    policy,
-    worker,
-    sender,
-    maxInFlightWei,
     screening,
-    lookups,
     settlement,
     provesNextCheckpoint: config.enableProverNode && config.proverNodeSameBlockPublish === 'on',
-    partialProofs,
-    proofBundles,
+    partialProofs: provesForTips
+      ? resolvePartialProofsConfig(config, resolveTipApps(config), settlement.proverIds, prover)
+      : undefined,
+    inactive: getInactiveSettings(config),
   };
+}
+
+function resolveExecutionSettings(
+  config: RelayerConfig & RelayerL1Config & RelayerProverConfig,
+  accounts: { payee: EthAddress; accounts: EthAddress[] },
+  isScreening: boolean,
+  buildersDeps: BuildersDeps,
+): ExecutionSettings {
+  const policy = resolveExecutionPolicy(config);
+  return {
+    policy,
+    worker: resolveRelayWorkerConfig({
+      timing: config.relayerExecutionTiming,
+      monitoringWindowS: config.relayerMonitoringWindowS,
+      executionAuthorityIds: config.relayerExecutionAuthorityIds,
+    }),
+    sender: resolveRelaySenderConfig(config, accounts, buildersDeps),
+    maxInFlightWei: resolveMaxInFlightWei(config),
+    lookups: {
+      l1Resolvers: config.relayerL1ResolversEnabled,
+      appServers: config.relayerAppServersEnabled,
+      allowedHosts: policy.rules.hosts,
+      oxide: config.relayerOxideEnabled
+        ? resolveOxideLookupConfig({
+            attestationTimeoutMs: config.relayerOxideAttestationTimeoutMs,
+            finalizationTimeoutMs: config.relayerOxideFinalizationTimeoutMs,
+          })
+        : undefined,
+    },
+    proofBundles: resolveProofBundlesConfig(config, accounts.accounts, isScreening, buildersDeps),
+  };
+}
+
+/** Returns the apps whose latency tips can pay for proofs, which are those of the executions unless they have a list. */
+function resolveTipApps({ proverLatencyTipsAllowedApps: tipApps, relayerAllowedApps: apps }: RelayerConfig) {
+  return tipApps
+    ? AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', tipApps)
+    : AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', apps);
 }
 
 function resolveAccounting(
-  { enableProverNode: isProving, proverId }: RelayerProverConfig,
+  { enableProverNode: isProving }: RelayerProverConfig,
   { publishers }: RelayerAccounts,
-  proverIds: EthAddress[],
-  keyStoreManager: KeystoreManager | undefined,
+  { proverIds }: RelaySettlementConfig,
+  prover: NodeProver | undefined,
 ): RelayAccountingConfig {
-  const signers = isProving
-    ? createSigners('prover', () => keyStoreManager?.createProverSigners())?.signers
-    : undefined;
-  const ownProverId = isProving ? getNodeProverId(proverId, keyStoreManager) : undefined;
+  const own = isProving ? prover : undefined;
   return {
-    accounts: uniqueBy([...publishers, ...(signers ?? []).map(({ address }) => address)], String),
-    ownProverId,
-    hasOtherProvers: proverIds.some(id => !ownProverId?.equals(id)),
+    accounts: uniqueBy([...publishers, ...(own?.publishers ?? [])], String),
+    ownProverId: own?.id,
+    hasOtherProvers: proverIds.some(id => !own?.id.equals(id)),
   };
 }
 
-/** Returns the ID with which the prover in the accounts of the node proves, or undefined if they have none. */
-function getNodeProverId(
+/** Returns the prover in the accounts of the node, with the ID with which it proves, or undefined if they have none. */
+function getNodeProver(
   configured: EthAddress | undefined,
   keyStoreManager: KeystoreManager | undefined,
-): EthAddress | undefined {
+): NodeProver | undefined {
   const prover = createSigners('prover', () => keyStoreManager?.createProverSigners());
-  if (!prover) {
-    return undefined;
-  }
-  return prover.id ?? (configured?.isZero() ? undefined : configured) ?? prover.signers.at(0)?.address;
+  const publishers = prover?.signers.map(({ address }) => address) ?? [];
+  const id = prover && (prover.id ?? (configured?.isZero() ? undefined : configured) ?? publishers.at(0));
+  return id && { id, publishers };
 }
 
 /**
- * Returns the vault that an enabled relayer works with: the one that the operator set, or else the default of this release
+ * Returns the vault that a relayer works with: the one that the operator set, or else the default of this release
  * for the rollup of the node. The prover next to the relayer has to use the same one.
  * @param payee - The payee of the relayer, which cannot be the vault.
  * @param rollup - The rollup of the node.
@@ -246,26 +275,37 @@ function getPayeeSetting({ keyStoreDirectory }: RelayerAccountSourceConfig): str
 }
 
 /**
- * Checks the accounts of an enabled relayer, and its vault if the operator set one.
+ * Checks the accounts of a relayer that is not off, and its vault if the operator set one.
  * @throws RelayerConfigError with the setting to fix.
  */
 export function resolveRelayerAccounts(
-  config: RelayerAccountsConfig & RelayerAccountSourceConfig,
+  config: RelayerAccountsConfig & RelayerAccountSourceConfig & Pick<RelayerProverConfig, 'proverId'>,
   keyStoreManager: KeystoreManager | undefined,
 ): RelayerAccounts {
+  const { executes } = getRelayerWork(config.relayerMode);
   const vault = getConfiguredVault(config);
   const accounts = createSigners('relayer.publisher', () => keyStoreManager?.createRelayerSigners());
   checkAccountSource(config, accounts !== undefined);
   if (!accounts || accounts.signers.length === 0) {
     throw new RelayerConfigError(
       config.keyStoreDirectory
-        ? "add a 'relayer' with a 'payee' and a 'publisher' to the keystore in KEY_STORE_DIRECTORY."
+        ? "add a 'relayer' with a 'publisher' to the keystore in KEY_STORE_DIRECTORY."
         : 'the relayer has no L1 accounts. Set RELAYER_PUBLISHER_PRIVATE_KEYS, set RELAYER_PUBLISHER_ADDRESSES and ' +
           "WEB3_SIGNER_URL, or add a 'relayer' to a keystore in KEY_STORE_DIRECTORY.",
     );
   }
 
-  const { payee } = accounts;
+  // Without executions, all that it earns is for a prover, which gets it at its ID anyway.
+  const payee =
+    accounts.payee ??
+    config.relayerPayeeAddress ??
+    (executes ? undefined : getNodeProver(config.proverId, keyStoreManager)?.id);
+  if (!payee) {
+    throw new RelayerConfigError(
+      `set ${getPayeeSetting(config)} to the L1 address that receives what the relayer earns.` +
+        (executes ? '' : ' It can only be missing if the node has the accounts of a prover, whose ID is used then.'),
+    );
+  }
   if (payee.isZero()) {
     throw new RelayerConfigError(`${getPayeeSetting(config)} is the zero address.`);
   }

@@ -35,7 +35,7 @@ import { RELEASE_REASONS, type ReleaseReason } from './in-flight-ledger.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
 import { RELAY_REJECTION_CODES, type RelayRejectionCode } from './rejection.js';
-import type { RelayerRole } from './relayer-identity.js';
+import type { RelayerMode } from './relayer-mode.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
 
 /** Telemetry of the relayer. Reads the state when metrics are exported. */
@@ -57,7 +57,7 @@ export class RelayerMetrics {
 
 /** What does not change while a relayer runs. */
 export type RelayerInfo = {
-  role: RelayerRole;
+  mode: RelayerMode;
   rollupVersion: number;
   /** Most that it pays per gas to settle and collect, in wei. */
   maxSettlementGasPrice: bigint;
@@ -75,7 +75,7 @@ export type L1Prices = {
 export class RelayerInfoMetrics {
   constructor(
     client: TelemetryClient,
-    { role, rollupVersion, maxSettlementGasPrice }: RelayerInfo,
+    { mode, rollupVersion, maxSettlementGasPrice }: RelayerInfo,
     getPrices: () => L1Prices,
     dateProvider: DateProvider,
   ) {
@@ -90,7 +90,7 @@ export class RelayerInfoMetrics {
     meter.addBatchObservableCallback(
       observer => {
         const { head, lowBaseFee: low } = getPrices();
-        observer.observe(info, 1, { [Attributes.ROLE]: role, [Attributes.AZTEC_ROLLUP_VERSION]: rollupVersion });
+        observer.observe(info, 1, { [Attributes.ROLE]: mode, [Attributes.AZTEC_ROLLUP_VERSION]: rollupVersion });
         observer.observe(exportedAt, dateProvider.now() / 1000);
         observer.observe(maxGasPrice, Number(maxSettlementGasPrice));
         // A gauge that is not observed goes on with its last value, so these have to say when the others are not known.

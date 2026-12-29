@@ -17,7 +17,7 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { IDENTITY_KEY_FILE, PrivateRpcIdentity } from './private-rpc-identity.js';
 import { createProtectRelayTransport } from './relay-transport.js';
-import type { PrivateRelayRoute } from './sender-config.js';
+import type { ProtectRelayRoute } from './sender-config.js';
 
 describe('PrivateRpcIdentity', () => {
   const payee = EthAddress.random();
@@ -27,7 +27,7 @@ describe('PrivateRpcIdentity', () => {
   let endpoint: FakePrivateEndpoint;
   let directory: string;
   let keyFile: string;
-  let route: PrivateRelayRoute;
+  let route: ProtectRelayRoute;
   let identity: PrivateRpcIdentity | undefined;
 
   beforeEach(async () => {
@@ -36,7 +36,7 @@ describe('PrivateRpcIdentity', () => {
     directory = await mkdtemp(join(tmpdir(), 'relayer-identity-'));
     keyFile = join(directory, 'data', IDENTITY_KEY_FILE);
     const url = new SecretValue(endpoint.url);
-    route = { type: 'private', url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
+    route = { type: 'protect', url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
   });
 
   afterEach(async () => {
@@ -46,7 +46,7 @@ describe('PrivateRpcIdentity', () => {
   });
 
   /** Starts the identity as a node that restarts does. */
-  const start = async (overrides: Partial<PrivateRelayRoute> = {}, retryDelaysMs = { first: 10, longest: 20 }) => {
+  const start = async (overrides: Partial<ProtectRelayRoute> = {}, retryDelaysMs = { first: 10, longest: 20 }) => {
     await identity?.stop();
     const deps = { keyFile, dateProvider: new DateProvider(), log, retryDelaysMs };
     identity = new PrivateRpcIdentity({ ...deps, route: { ...route, ...overrides } });
@@ -200,7 +200,7 @@ describe('PrivateRpcIdentity', () => {
       await expect(waitForDelegation(address)).resolves.toEqual(payee.toChecksumString());
     });
 
-    it.each<[string, () => Partial<PrivateRelayRoute>]>([
+    it.each<[string, () => Partial<ProtectRelayRoute>]>([
       ['the operator says no', () => ({ refunds: { recipient: payee, delegatesGas: false } })],
       ['the endpoint is not of Flashbots', () => ({ refunds: undefined })],
     ])('stay as they are if %s', async (_, getOverrides) => {
