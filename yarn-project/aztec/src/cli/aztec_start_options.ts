@@ -93,10 +93,12 @@ const configToFlag = (
 /** Returns the options of the relayer, whose flags do not repeat the `relayer` that starts most keys of its config. */
 function getRelayerOptions(): AztecStartOption[] {
   return getOptions('relayer', relayerConfigMappings).map(option => {
-    // Those of the booleans have no value yet, and then a flag could not turn off what is on by default.
-    const [name, value = '[value]'] = option.flag.slice('--'.length).split(' ');
-    const shortName = name.replace(/^relayer\.relayer(.)/, (_, first: string) => `relayer.${first.toLowerCase()}`);
-    return { ...option, flag: `--${shortName} ${value}`, attributeName: name };
+    const [attributeName] = option.flag.slice('--'.length).split(' ');
+    const flag = option.flag.replace(
+      /^--relayer\.relayer(.)/,
+      (_, first: string) => `--relayer.${first.toLowerCase()}`,
+    );
+    return { ...option, flag, attributeName };
   });
 }
 
@@ -303,7 +305,7 @@ export const aztecStartOptions: { [key: string]: AztecStartOption[] } = {
     },
     ...getOptions('proverAgent', proverAgentConfigMappings),
   ],
-  RELAYER: [...getRelayerOptions()],
+  RELAYER: getRelayerOptions(),
   'P2P SUBSYSTEM': [
     {
       flag: '--p2p-enabled [value]',

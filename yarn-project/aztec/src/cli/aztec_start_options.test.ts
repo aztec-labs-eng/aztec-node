@@ -88,9 +88,9 @@ describe('aztec_start_options commander integration', () => {
     expect(parse('--relayer.mode', 'both')).toEqual({});
   });
 
-  it('turns off with a flag what the relayer does by default', () => {
+  it('turns on and off with a flag what the relayer does', () => {
     const cmd = buildCommandWith(['RELAYER']);
-    cmd.parse(['node', 'cli', '--relayer.vanillaEnabled', 'false', '--relayer.oxideEnabled']);
+    cmd.parse(['node', 'cli', '--relayer.vanillaEnabled', 'false', '--relayer.oxideEnabled', 'true']);
     expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
       relayerVanillaEnabled: false,
       relayerOxideEnabled: true,
