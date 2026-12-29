@@ -60,9 +60,8 @@ impl MessageReference {
     /// References the message that a contract sends in the transaction that makes the request.
     ///
     /// Use [`in_tx`](Self::in_tx) for a message of an earlier transaction, and [`at_index`](Self::at_index) if the
-    /// transaction repeats it. The app has to make sure that `sender` did send the message: without it nobody can
-    /// execute
-    /// the request.
+    /// transaction repeats it. The app has to make sure that `sender` did send the message: without it nobody
+    /// can execute the request.
     ///
     /// ## Arguments
     /// * `sender` - The contract that sends the message, which may not be the one that pays for the request.
@@ -108,8 +107,8 @@ impl MessageReference {
 ///
 /// Create one with [`vanilla`](RelayPayload::vanilla), [`exit`](RelayPayload::exit),
 /// [`with_resolver`](RelayPayload::with_resolver) or [`with_server`](RelayPayload::with_server). They take the
-/// arguments of
-/// the call that have a fixed size, encoded as ABI words of 32 bytes. For a call with other arguments, set the fields.
+/// arguments of the call that have a fixed size, encoded as ABI words of 32 bytes. For a call with other arguments,
+/// set the fields.
 ///
 /// Neither this library nor the ledger checks that a relayer can execute the call. If none can, the funds of the
 /// request are locked until its deadline.
@@ -124,11 +123,9 @@ impl MessageReference {
 ///
 /// ## Repeated calls
 ///
-/// Nothing here stops an app from requesting the same call twice, or anyone from making the call without the request.
-/// The
-/// target has to reject what must not happen again. For an exit, the app has to make each message unique, and the
-/// target
-/// has to consume it in the call.
+/// Nothing here stops an app from requesting the same call twice, or anyone from making the call without the
+/// request. The target has to reject what must not happen again. For an exit, the app has to make each message
+/// unique, and the target has to consume it in the call.
 #[derive(Eq)]
 pub struct RelayPayload<let ArgsLen: u32, let MessageCount: u32, let HandlerDataLen: u32> {
     /// The kind of handler that the payload needs, such as [`VANILLA_PAYLOAD_TYPE`].
