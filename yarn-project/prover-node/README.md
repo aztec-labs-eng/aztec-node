@@ -474,9 +474,15 @@ epoch, since the other account is kept for the mandatory ones.
 
 ### Timing
 
-An attempt is for the block after the last one that the node has seen, since the node can only simulate on a block that
-exists. If less than 750 ms are left before that block, or if L1 moves on while the proof is prepared, the node starts again on
-the new block. It does so for one L1 slot at most, and only as long as it has recorded nothing.
+An attempt is only for the block after the last one that the node has seen. The fees, the exits, their simulation and the
+approval of the cost are all for that block. If its time is close, the node still sends the proof at once: the endpoint needs
+about 750 ms, and may answer after the block. A late answer or none does not mean a miss, since only L1 says what happened.
+
+**The node checks everything again right before it sends**, once the journals have the transactions: that L1 has no other
+block, that a discretionary proof is still worth its cost, that somebody still wants the proof, and that there are 750 ms
+left. If not, nobody got anything, so the node forgets the attempt and prepares another one for the new block, with other
+fees and exits. It does so for one L1 slot at most. A mandatory proof goes the ordinary way instead if it has no
+route for proofs alone, or if not enough of the window is left for another attempt.
 
 - **No planner, no wait.** A proof is signed and sent as soon as it can be.
 - **A mandatory proof never waits for an exit.** It only takes one that is ready by the time the proof is signed. So it
@@ -515,7 +521,7 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | --- | --- | --- | --- |
 | Planned | Nothing | The proof is about to be signed, with the exit if there is one | The epoch still has its attempt, if there is time |
 | Signed | The attempt | Its bundle is written | It was never sent. The proof goes the ordinary way, from any account |
-| Recorded | The attempt and the bundle | The bundle is offered to the endpoint once | It may have been sent, so it counts as unknown |
+| Recorded | The attempt and the bundle | The node checks everything again. Then it offers the bundle to the endpoint once, or deletes both records if something changed. If it cannot delete them, the epoch had its attempt | It may have been sent, so it counts as unknown |
 | Refused | Both | A mandatory proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
 | Accepted or unknown | Both | The node looks at L1 until the target block passes, or its slot does without a block. It stops earlier if another mandatory proof can go | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
 | Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |

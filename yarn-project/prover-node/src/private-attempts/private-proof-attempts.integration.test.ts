@@ -39,6 +39,7 @@ import {
   TimeoutError as ViemTimeoutError,
   keccak256,
   parseEther,
+  parseGwei,
   parseTransaction,
 } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -2377,6 +2378,136 @@ describe('private attempts of proofs', () => {
         const bundle = await waitForBundle();
         expect(bundle.txs).toHaveLength(1);
         expect(timer.ms()).toBeLessThan(2500);
+      });
+    });
+
+    describe('when something changes once the bundle is recorded', () => {
+      /** Runs once, after the bundle is on disk and before the node checks it for the last time. */
+      let onRecorded: (() => Promise<unknown>) | undefined;
+      /** Whether the node can delete the attempt. */
+      let canDelete: boolean;
+
+      const storeConfig = () => ({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+
+      const openBundleStore = async (): Promise<IL1BundleStore> => {
+        const store = await createL1BundleStore(storeConfig());
+        const save = store.saveBundles.bind(store);
+        store.saveBundles = async bundles => {
+          await save(bundles);
+          const run = onRecorded;
+          onRecorded = undefined;
+          await run?.();
+        };
+        return store;
+      };
+
+      const openAttemptStore = async (): Promise<IPrivateProofAttemptStore> => {
+        const store = await createPrivateProofAttemptStore(storeConfig());
+        const remove = store.delete.bind(store);
+        store.delete = ids => (canDelete ? remove(ids) : Promise.reject(new Error('Disk full')));
+        return store;
+      };
+
+      const setTimeLeft = async (ms: number) => {
+        const { timestamp } = await client.getBlock();
+        chain.dateProvider.setTime((Number(timestamp) + SLOT_SECONDS) * 1000 - ms);
+      };
+
+      beforeEach(async () => {
+        canDelete = true;
+        route = { proverNodeProofRoute: 'builders' };
+        await restartNode({ openBundleStore, openAttemptStore });
+        // So that a reorg does not take back the contracts.
+        await mine();
+        await setTimeLeft(11_000);
+      });
+
+      it.each<[string, () => Promise<unknown>]>([
+        ['another block', () => mine()],
+        ['a reorg of the same height', () => chain.cheatCodes.reorgWithReplacement(1)],
+      ])('prepares it again after %s, with new fees and a new approval', async (_, change) => {
+        onRecorded = async () => {
+          await chain.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('30'));
+          await change();
+          await setTimeLeft(11_000);
+        };
+        const { outcome } = await submitDiscretionary();
+        const bundle = await waitForBundle();
+        const { number, hash } = await client.getBlock();
+        expect(BigInt(bundle.blockNumber)).toEqual(number + 1n);
+        const [first, second] = planner.planned;
+        expect(second.bundle.target.parent).toEqual({ number, hash });
+        expect(second.proof.maxFeePerGas).toBeGreaterThan(first.proof.maxFeePerGas);
+        expect(costs.at(-1)!.maxFeePerGas).toEqual(second.proof.maxFeePerGas);
+        await builder.mineHonestly(bundle);
+        await expect(outcome).resolves.toEqual('published');
+        expect(builder.bundles).toHaveLength(1);
+      });
+
+      it('waits for the next block if there is no time left for this one', async () => {
+        onRecorded = () => setTimeLeft(500);
+        await submitDiscretionary();
+        await sleep(2000);
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+        await mine();
+        await setTimeLeft(11_000);
+        const bundle = await waitForBundle();
+        expect(BigInt(bundle.blockNumber)).toEqual((await client.getBlockNumber({ cacheTime: 0 })) + 1n);
+      });
+
+      it('sends nothing if its cost is not approved any more, and can offer it later', async () => {
+        onRecorded = () => Promise.resolve((isApproved = false));
+        await submitDiscretionary();
+        await retryFastUntil(() => onRecorded === undefined, 'the bundle to be recorded');
+        await sleep(1000);
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+
+        isApproved = true;
+        await restartNode();
+        await submitDiscretionary();
+        expect((await waitForBundle()).txs).toHaveLength(2);
+      });
+
+      it('sends nothing if nobody wants it any more', async () => {
+        const recorded = promiseWithResolvers<void>();
+        onRecorded = () => Promise.resolve(recorded.resolve()).then(() => node!.service.withdraw('discretionary'));
+        const { outcome } = await submitDiscretionary();
+        await recorded.promise;
+        await expect(outcome).resolves.toEqual('withdrawn');
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+      });
+
+      it('counts as sent if that cannot be taken back on disk, also after a restart', async () => {
+        canDelete = false;
+        onRecorded = () => mine();
+        await submitDiscretionary();
+        await sleep(2000);
+        await restartNode();
+        await submitDiscretionary();
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+        expect(planner.planned).toHaveLength(1);
+      });
+
+      it('sends a mandatory proof the ordinary way if there is no time for another attempt', async () => {
+        onRecorded = async () => {
+          await mine();
+          await setTimeLeft(11_000);
+          deadline.setTime(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS * 0.2);
+        };
+        const { outcome } = await submit();
+        const [account] = await Promise.race(
+          node!.accounts.map(account => waitForOrdinary(account).then(() => [account])),
+        );
+        expect(account).toEqual(getPlannedAccount());
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+        expect(builder.requests).toEqual([]);
+        expect(planner.planned).toHaveLength(1);
       });
     });
 

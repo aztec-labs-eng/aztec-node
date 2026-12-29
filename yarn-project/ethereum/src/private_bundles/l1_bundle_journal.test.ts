@@ -254,6 +254,20 @@ describe('L1BundleJournal', () => {
     });
   });
 
+  it('discards a bundle that nobody got, whose accounts can then be in another one, and only then', async () => {
+    const recorded = await journal.record(makeBundle('a'));
+    await journal.discard(recorded);
+    expect(() => recorded.takeSignedTransactions()).toThrow(/already offered/);
+    await restart();
+    expect(journal.getBundles()).toEqual([]);
+
+    const sent = await journal.record(makeBundle('b'));
+    sent.takeSignedTransactions();
+    await expect(journal.discard(sent)).rejects.toThrow(/already offered/);
+    await restart();
+    expect(journal.getBundles()).toHaveLength(1);
+  });
+
   describe('after a bundle is recorded', () => {
     beforeEach(async () => {
       await journal.record(makeBundle('a'));

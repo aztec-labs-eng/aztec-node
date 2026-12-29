@@ -187,6 +187,22 @@ export class L1BundleJournal {
     });
   }
 
+  /**
+   * Deletes a bundle that nobody got, and makes sure that nobody can get it later. If it throws, the bundle still counts
+   * as one that may have been sent.
+   * @throws If something took its signed transactions, since then an endpoint may have them.
+   */
+  public discard(recorded: RecordedOffer): Promise<void> {
+    return this.queue.put(async () => {
+      // Throws if they were taken before.
+      recorded.takeSignedTransactions();
+      const { id } = recorded.offer;
+      await this.store.deleteBundles([id]);
+      this.bundles.delete(id);
+      this.log.verbose(`Discarded L1 bundle ${id}, which was not sent`, { bundleId: id });
+    });
+  }
+
   /** Deletes settled bundles, once their owner no longer needs them. */
   public forget(ids: string[]): Promise<void> {
     return this.queue.put(async () => {

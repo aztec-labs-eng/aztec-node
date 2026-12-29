@@ -333,9 +333,17 @@ export class PrivateProofAttempts {
     if (isBlocked) {
       return false;
     }
-    const { ethereumSlotDuration } = this.deps.config;
-    const attemptTimeMs = offers.maxExitPlanningMs + MAX_ATTEMPT_SLOTS * ethereumSlotDuration * 1000;
-    const shareMs = discretionary ? 0 : offers.minWindowShare * (await this.deps.getSubmissionWindowMs());
+    return await this.hasTimeFor(submission, deadline, offers);
+  }
+
+  /** Returns whether a proof can still go the ordinary way after an attempt that starts now and misses. */
+  private async hasTimeFor(
+    { discretionary }: Pick<EpochProofSubmission, 'discretionary'>,
+    deadline: Date,
+    { maxExitPlanningMs, minWindowShare }: ProofOffers,
+  ): Promise<boolean> {
+    const attemptTimeMs = maxExitPlanningMs + MAX_ATTEMPT_SLOTS * this.deps.config.ethereumSlotDuration * 1000;
+    const shareMs = discretionary ? 0 : minWindowShare * (await this.deps.getSubmissionWindowMs());
     return deadline.getTime() - this.deps.dateProvider.now() >= Math.max(shareMs, attemptTimeMs + MIN_ORDINARY_TIME_MS);
   }
 
@@ -388,6 +396,9 @@ export class PrivateProofAttempts {
         break;
       }
       await sleep(ATTEMPT_POLL_INTERVAL_MS);
+      if (!(await this.hasTimeFor(submission, submission.deadline, offers))) {
+        return { type: 'not-sent', reason: 'there is not enough of the window left for another attempt' };
+      }
     }
     const reason = signal.aborted
       ? 'something else has to be sent first'
@@ -396,7 +407,7 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was recorded.
+   * Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was sent.
    * @param replaced - The pending attempts that this one is for replacing.
    */
   private async tryAttemptFor(
@@ -538,6 +549,18 @@ export class PrivateProofAttempts {
       );
       return { type: 'missed', reason: 'not-recorded' };
     }
+
+    // Signing and saving took time. Nobody has the transactions until this passes.
+    const problem = await this.findProblem(target, signal, () =>
+      discretionary ? isApprovedWithMinimum(discretionary, cost, minimumNew) : Promise.resolve(true),
+    );
+    if (problem) {
+      this.log.info(`Not sending the private proof of epoch ${epoch}: ${problem}`, { ...context, id });
+      if (!(await this.tryDiscard(id, recorded))) {
+        return { type: 'missed', reason: 'abandoned' };
+      }
+      return problem === 'not-approved' ? { type: 'not-sent', reason: 'its cost is not approved any more' } : undefined;
+    }
     this.tieAccounts();
     const channel = exits.length > 0 ? 'bundle' : 'private';
     l1TxUtils.reportPrivate({ hash, nonce, channel, purpose: getProofPurpose(submission) });
@@ -585,6 +608,53 @@ export class PrivateProofAttempts {
       return { type: 'published' };
     }
     return { type: 'missed', reason: outcome === 'without-proof' ? outcome : 'reverted' };
+  }
+
+  /** Returns why a bundle that is ready cannot be sent, or undefined if it can. Never throws. */
+  private async findProblem(
+    { parent, timestamp }: BundleTarget,
+    signal: AbortSignal,
+    isApproved: () => Promise<boolean>,
+  ): Promise<'unwanted' | 'not-approved' | 'l1-moved' | 'l1-unknown' | 'too-late' | undefined> {
+    try {
+      if (!(await isApproved())) {
+        return 'not-approved';
+      }
+      // Last, since it is what changes most often.
+      const { hash } = await this.sync();
+      if (hash !== parent.hash) {
+        return 'l1-moved';
+      }
+    } catch (err) {
+      this.log.warn(`Cannot check a private proof before sending it: ${describeErrorWithoutUrls(err)}`);
+      return 'l1-unknown';
+    }
+    if (signal.aborted) {
+      return 'unwanted';
+    }
+    return Number(timestamp) * 1000 - this.deps.dateProvider.now() < MIN_DISPATCH_LEAD_MS ? 'too-late' : undefined;
+  }
+
+  /**
+   * Forgets an attempt that was recorded and not sent, so that its obligation can have another one. Returns false if that
+   * is not certain or cannot be saved, and then it goes on counting as one that was sent. Never throws.
+   */
+  private async tryDiscard(id: string, recorded: RecordedOffer): Promise<boolean> {
+    const { bundles, attemptStore } = this.journals!;
+    try {
+      await bundles.discard(recorded);
+      await attemptStore.delete([id]);
+      // A sync can have tied the account already.
+      const { sender } = this.attempts.get(id)!;
+      this.attempts.delete(id);
+      this.deps.findAccount(sender)?.setPrivateTransaction(undefined);
+      return true;
+    } catch (err) {
+      this.log.warn(`Cannot forget a private proof that was not sent: ${describeErrorWithoutUrls(err)}`, { id });
+      return false;
+    } finally {
+      this.tieAccounts();
+    }
   }
 
   /** Returns where proofs with exits go, or undefined while nobody prepares any. */
