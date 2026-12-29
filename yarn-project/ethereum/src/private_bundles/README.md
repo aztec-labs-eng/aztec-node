@@ -79,7 +79,7 @@ The operator lists the builders that the node can use, and what each can get. Th
 
 | Environment variable | Value |
 |---|---|
-| `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
+| `L1_BUILDER_IDS` | Without it, only the [default builders](#default-builders) can get something. Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
 | `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. **Only `joint` and `proof` have an effect for now** |
@@ -97,12 +97,35 @@ These need other settings of the node, so they are only checked if something use
 - On mainnet, a URL has to use `https`. It cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`.
 - The key that signs the requests cannot be the one of an account that sends transactions.
 
+### Default builders
+
+If `RELAYER_PROOF_BUNDLES_ENABLED` is on, the node is on Ethereum mainnet and `L1_BUILDER_IDS` is not set, the proofs with exits go to all the builders that `default_builders.ts` has:
+
+| ID | Endpoint | Documentation | Signed requests |
+|---|---|---|---|
+| `TITAN` | `https://rpc.titanbuilder.xyz` | [`eth_sendBundle`](https://docs.titanbuilder.xyz/api/eth_sendbundle) | Its documentation of the method does not mention them |
+| `BUILDERNET` | `https://rpc.buildernet.org` | [`eth_sendBundle`](https://buildernet.org/docs/api), [requests](https://buildernet.org/docs/send-orderflow) | Required |
+| `QUASAR` | `https://rpc.quasar.win` | [`eth_sendBundle`](https://docs.quasar.win/api/eth_sendbundle), [requests](https://docs.quasar.win/authentication) | Optional. They get priority if the key stays the same and its bundles are included |
+| `BOMBORA` | `https://rpc.bombora.build` | [`eth_sendBundle`](https://bombora.build/docs/eth-sendBundle), [requests](https://bombora.build/docs/authentication) | Optional |
+| `EUREKA` | `https://rpc.eurekabuilder.xyz` | [`eth_sendBundle`](https://docs.eurekalabs.xyz/order-flow/api/eth_sendbundle), [requests](https://docs.eurekalabs.xyz) | Optional |
+
+The documentation of each one said in December 2026 that a transaction in `droppingTxHashes` can be left out but not revert, and asked for no account or permission to use the endpoint. **Nobody has checked with this node that they do it.** A builder without both in its documentation cannot be in the list.
+
+- **They only get proofs with exits.** The defaults never get a proof alone, an exit alone or a proposal, and turn nothing on. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
+- **A list of the operator replaces all of them**, also a list of one builder. An empty `L1_BUILDER_IDS` is a list without builders, so the node does not start if the bundles are on.
+- **No other chain has defaults.** The node also asks its L1 RPC for the chain ID, and does not start if that is not the one in `L1_CHAIN_ID`.
+- **Each one has a key of its own**, which the node creates in `relayer-builder-key-<id>` of `DATA_DIRECTORY`. The address of one key for all would tell the builders, without looking at the transactions, that the requests are of the same node. If a key is lost or stolen, that only matters for one builder. If a file cannot be read or saved, the node logs an error and signs with a temporary key until it restarts.
+
+**All of them see each bundle before it is on L1, whether or not they build the block.** That is the proof with its calldata, and the exit with its call, its payee and the account that sends it, all signed. BuilderNet also gives it to all its nodes, in every region. They can all link the bundles of a node by those accounts, whatever the keys are. Nothing but trust keeps a builder from showing them to others, from copying the exit to be paid for it, or from keeping them to mine them later. More builders reach more blocks, and are more to trust. List only some in `L1_BUILDER_IDS` to trust fewer.
+
 ### What builders promise
 
 BuilderNet documents that a transaction in `droppingTxHashes` can be removed but not revert. **It does not say what happens if the transaction would revert**: the builder could leave out only that one, or the whole bundle. In the code of [rbuilder](https://github.com/flashbots/rbuilder), as of December 2026, it leaves out only that one. That is not a promise and can change. Both are safe: no exit reverts on L1, and a proof that misses its block can be sent the ordinary way.
 
 An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer. The `RELAYER_PRIVATE_RPC_URL` of the relayer takes single transactions, and may not take bundles.
 
-Each builder sees the address of the key that signs the requests. BuilderNet pays its refunds to that address, so keep the key.
+Each builder sees the address of the key that signs the requests. BuilderNet pays its refunds to that address, so back up the key, also the one that the node creates.
+
+The metric `aztec.l1_builder.offer_count` counts the bundles sent to each builder, by its ID in `aztec.l1.builder_id` and by its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none in time or it was not clear. A builder that accepts a bundle can still not include it.
 
 Errors and logs never have the signed transactions, the URL or the signature of a request. For that reason they only have the ID of the endpoint, and the code and the HTTP status of its error, but not its message.

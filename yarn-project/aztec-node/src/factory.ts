@@ -5,7 +5,7 @@ import { createBlobClientWithFileStores } from '@aztec-labs/blob-client/client';
 import { Blob, getKzg } from '@aztec-labs/blob-lib';
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
-import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
+import { getPublicClient, makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { InboxContract, RegistryContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { pickL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
@@ -17,6 +17,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
+import { L1BuilderMetrics } from '@aztec-labs/node-lib/metrics';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode, resolveProofOffers } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
@@ -26,6 +27,7 @@ import {
   type RelayerService,
   SentTransactions,
   createRelayer,
+  loadDefaultBuilders,
   resolveRelayerSettings,
   resolveRelayerVault,
 } from '@aztec-labs/relayer';
@@ -173,11 +175,18 @@ export async function createAztecNodeService(
   }
 
   // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
-  const relayerSettings = resolveRelayerSettings(config, keyStoreManager);
+  const defaultBuilders = await loadDefaultBuilders(config, {
+    getL1ChainId: () => getPublicClient(config).getChainId(),
+    log: log.createChild('l1-builders'),
+  });
+  const builderIds = (config.l1Builders ?? defaultBuilders ?? []).map(({ id }) => id);
+  const builderMetrics = new L1BuilderMetrics(telemetry.getMeter('L1Builders'), builderIds);
+  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, { defaultBuilders, builderMetrics });
   const proofOffers = config.enableProverNode
     ? resolveProofOffers(config, {
         getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],
         joint: relayerSettings?.proofBundles?.transport,
+        builderMetrics,
         dateProvider,
       })
     : undefined;

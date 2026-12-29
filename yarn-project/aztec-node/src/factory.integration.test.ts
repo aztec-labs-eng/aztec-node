@@ -18,8 +18,9 @@ import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { toHex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
-import { foundry } from 'viem/chains';
+import { foundry, mainnet, sepolia } from 'viem/chains';
 
 import { type AztecNodeConfig, getConfigEnvVars } from './aztec-node/config.js';
 import type { AztecNodeService } from './aztec-node/server.js';
@@ -122,6 +123,55 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
     };
     await expect(createAztecNodeService(config)).rejects.toThrow(/requirement for running a validator/);
+  });
+});
+
+describe('createAztecNodeService with the default L1 builders of mainnet', () => {
+  let dataDirectory: string;
+
+  beforeEach(async () => {
+    dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-builders-test-'));
+  });
+
+  afterEach(async () => {
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  /** Starts a node of mainnet that offers proofs with exits, and whose L1 RPC says that it is on the given chain. */
+  const start = async (actualChainId: number, overrides: Partial<AztecNodeConfig> = {}) => {
+    const l1 = await startRecordingRpcServer({ answer: () => toHex(actualChainId) });
+    try {
+      return await createAztecNodeService({
+        ...getConfigEnvVars(),
+        l1RpcUrls: [l1.url],
+        l1ChainId: mainnet.id,
+        dataDirectory,
+        disableValidator: true,
+        enableProverNode: true,
+        proverPublisherPrivateKeys: [new SecretValue(randomKey())],
+        relayerEnabled: true,
+        relayerProofBundlesEnabled: true,
+        relayerPayeeAddress: EthAddress.random(),
+        relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+        relayerExecutionRoute: 'private',
+        relayerPrivateRpcUrl: new SecretValue('https://private.example'),
+        relayerMinProfitWei: 0n,
+        ...overrides,
+      });
+    } finally {
+      await l1.close();
+    }
+  };
+
+  it('does not start if L1 is another chain, and creates no keys for them', async () => {
+    await expect(start(sepolia.id)).rejects.toThrow(/L1_CHAIN_ID is 1.*chain 11155111/);
+    await expect(readdir(dataDirectory)).resolves.toEqual([]);
+  });
+
+  it('does not start if the proofs without exits need builders, since the default ones cannot have them', async () => {
+    await expect(start(mainnet.id, { proverNodeProofRoute: 'builders' })).rejects.toThrow(
+      /PROVER_NODE_PROOF_ROUTE.*L1_BUILDER_IDS/,
+    );
   });
 });
 

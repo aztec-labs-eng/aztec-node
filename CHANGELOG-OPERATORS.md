@@ -134,12 +134,21 @@ A node that runs both a relayer and a prover can now try to put a proof and one 
 
 | Environment variable | CLI flag | Value |
 |---|---|---|
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, an execution route other than `none`, and a builder with the `joint` use. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | Whether to offer these bundles. Defaults to `false`. Needs `ENABLE_PROVER_NODE` in the same node, a prover that publishes its proofs, an execution route other than `none`, and a builder with the `joint` use, which can be a default one on Ethereum mainnet. Does not work with `RELAYER_SCREENING_METHOD=trace`. |
 | `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | Part of the proof submission window that has to be left to offer a proof that the node has to send, from 0 to 1. With less time, it is sent as usual at once. Defaults to `0.25`. Also for the proofs that `PROVER_NODE_PROOF_ROUTE` offers alone. |
 | `PROVER_NODE_MAX_EXIT_PLANNING_MS` | `--proverNode.proverNodeMaxExitPlanningMs` | Most time that a proof that only latency tips pay for waits for an execution, in milliseconds, from 0 to 4000. Defaults to `4000`. |
 | `PROVER_NODE_DISPATCH_LEAD_MS` | `--proverNode.proverNodeDispatchLeadMs` | Time before the next L1 block at which that wait ends in any case, in milliseconds. At least 750, and less than an L1 slot. Defaults to `2000`. |
 
 These environment variables have the builders. They have no CLI flags, since their names have the IDs that you choose. The node does not start if one is missing or misspelled, or if two builders are on the same server. The list alone sends nothing.
+
+**On Ethereum mainnet you do not need them.** If the bundles are on and `L1_BUILDER_IDS` is not set, they go to all the builders that the release knows: Titan, BuilderNet, Quasar, Bombora and Eureka.
+
+- **All of them see each proof and execution before L1 has it**, signed and with their accounts, whether or not they build the block. You trust each one not to show them, copy them or keep them to mine them later. To trust fewer, list yours in `L1_BUILDER_IDS`, which replaces all the defaults, also with only one. An empty `L1_BUILDER_IDS` is an error with the bundles on.
+- They only get proofs with executions. `PROVER_NODE_PROOF_ROUTE=builders` still needs a list.
+- On any other chain there are no defaults. The node does not start if its L1 RPC is not on the chain of `L1_CHAIN_ID`.
+- The node creates a key for each one, to sign the requests, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`. Back them up: BuilderNet pays its refunds to the address of its key.
+
+The [README](./yarn-project/ethereum/src/private_bundles/README.md#default-builders) has their endpoints and documentation.
 
 | Environment variable | Value |
 |---|---|
@@ -152,7 +161,7 @@ These environment variables have the builders. They have no CLI flags, since the
 
 After a miss, a proof that the node has to send goes up to three L1 slots later than without bundles, and with higher fees. One that only latency tips pay for is not sent again, unless `PROVER_NODE_DISCRETIONARY_FALLBACK` is `ordinary`. The prover stops waiting at once if there is another proof that it has to send. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node, and also if you turn the bundles off: the prover still reads them, so that its next proofs replace what a builder could have. After a bundle that misses and whose proof nobody needs any more, one account of the prover sends no optional proofs, except a longer one of the same epoch, until the next proof that the node has to send.
 
-The metrics `aztec.prover_node.private_proof_attempt.count` and `aztec.relayer.exit_plan.count` say how it goes. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
+The metrics `aztec.prover_node.private_proof_attempt.count`, `aztec.relayer.exit_plan.count` and `aztec.l1_builder.offer_count` say how it goes. The last one counts what each builder answered, by its ID. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
 **Migration**: none. Nothing changes unless `RELAYER_PROOF_BUNDLES_ENABLED` is set.
 

@@ -11,6 +11,7 @@ export * from './call-screener.js';
 export * from './call-simulator.js';
 export * from './call-tracer.js';
 export * from './config.js';
+export * from './default-builders.js';
 export * from './deployment.js';
 export * from './early-lookups.js';
 export * from './factory.js';

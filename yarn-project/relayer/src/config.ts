@@ -416,7 +416,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description:
       'Experimental. Whether the prover of this node first offers each proof to L1 builders in a private bundle with a relay ' +
       'request that waits for it, so that both land in the same L1 block. If they do not, the proof is sent as usual. ' +
-      'Needs a prover node in the same node, and an endpoint in L1_BUILDER_IDS with the joint use.',
+      'Needs a prover node in the same node. They go to the builders in L1_BUILDER_IDS with the joint use or, without that ' +
+      'setting on Ethereum mainnet, to all the default builders of this release, which then see each proof and request first.',
     ...booleanConfigHelper(false),
   },
   relayerProofBundlesMinWindowShare: {

@@ -52,7 +52,8 @@ const IDS_VARIABLE = 'L1_BUILDER_IDS';
 
 /**
  * Reads the builders of the node from its environment variables: `L1_BUILDER_IDS` has their IDs, and `L1_BUILDER_<ID>_URL`,
- * `_AUTH_KEY`, `_USES`, `_DROPPING_TX_HASHES` and `_BLOBS` have the settings of each. Returns undefined if there are none.
+ * `_AUTH_KEY`, `_USES`, `_DROPPING_TX_HASHES` and `_BLOBS` have the settings of each. Returns undefined if there is no list,
+ * and no builders if the list is empty, which is not the same: only without a list can the node choose others.
  * @throws PrivateBundleConfigError with the variable to fix.
  */
 export function getL1BuildersFromEnv(): L1Builder[] | undefined {
@@ -84,7 +85,7 @@ export function getL1BuildersFromEnv(): L1Builder[] | undefined {
   if (duplicate) {
     throw new PrivateBundleConfigError(`${PREFIX}_${duplicate.id}_URL is on the same server as another builder.`);
   }
-  return builders.length > 0 ? builders : undefined;
+  return env[IDS_VARIABLE] === undefined ? undefined : builders;
 }
 
 function compactIds(list: string): string[] {

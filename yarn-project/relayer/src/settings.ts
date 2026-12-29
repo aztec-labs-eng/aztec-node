@@ -25,7 +25,7 @@ import { describeError } from './errors.js';
 import { resolveMaxInFlightWei } from './in-flight-config.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
 import { type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
-import { type ProofBundlesConfig, resolveProofBundlesConfig } from './proof-bundles-config.js';
+import { type ProofBundlesConfig, type ProofBundlesDeps, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
@@ -91,6 +91,7 @@ export type RelayerSettings = RelayerAccounts & {
 export function resolveRelayerSettings(
   config: RelayerConfig & RelayerAccountSourceConfig & RelayerStorageConfig & RelayerL1Config & RelayerProverConfig,
   keyStoreManager: KeystoreManager | undefined,
+  proofBundlesDeps: ProofBundlesDeps = {},
 ): RelayerSettings | undefined {
   if (!config.relayerEnabled) {
     return undefined;
@@ -136,7 +137,7 @@ export function resolveRelayerSettings(
     isProving: config.enableProverNode ?? false,
   });
   const screening = resolveRelayScreeningConfig(config);
-  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined);
+  const proofBundles = resolveProofBundlesConfig(config, allAccounts, screening !== undefined, proofBundlesDeps);
   return {
     ...accounts,
     id,

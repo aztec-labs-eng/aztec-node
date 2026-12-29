@@ -601,6 +601,7 @@ describe('relayer configuration', () => {
       ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
       ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
       ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
+      ['an empty list of builders', { l1Builders: [] }, /L1_BUILDER_IDS/],
       ['no builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],
       ['an insecure endpoint on mainnet', insecureOnMainnet, /https/],
       ['the L1 RPC', { l1Builders: [makeBuilder({ url: 'http://l1-node:8545/secret-path' })] }, /L1_BUILDER_A_URL/],

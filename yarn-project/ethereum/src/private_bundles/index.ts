@@ -1,5 +1,6 @@
 export * from './builder_settings.js';
 export * from './bundle.js';
+export * from './default_builders.js';
 export * from './exit_planner.js';
 export * from './flashbots.js';
 export {

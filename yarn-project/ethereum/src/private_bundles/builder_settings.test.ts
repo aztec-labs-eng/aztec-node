@@ -41,7 +41,12 @@ describe('getL1BuildersFromEnv', () => {
 
   it('has no builders by default', () => {
     expect(read({})).toBeUndefined();
-    expect(read({ L1_BUILDER_IDS: '', L1_BUILDER_A_URL: '' })).toBeUndefined();
+    expect(read({ L1_BUILDER_A_URL: '' })).toBeUndefined();
+  });
+
+  it('tells an empty list from none', () => {
+    expect(read({ L1_BUILDER_IDS: '' })).toEqual([]);
+    expect(read({ L1_BUILDER_IDS: ' ' })).toEqual([]);
   });
 
   it.each<[string, Record<string, string | undefined>, string]>([

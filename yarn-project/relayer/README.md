@@ -691,8 +691,8 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 **Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and one execution to one or more builders as a bundle, so that both can be in the same block. It is off by default, and needs:
 
 - **A prover node in the same node** that publishes its proofs, and a route other than `none`.
-- **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time.
-- A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so keep it.
+- **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time. **On Ethereum mainnet, without `L1_BUILDER_IDS`, they are all the [default builders](../ethereum/src/private_bundles/README.md#default-builders)**: Titan, BuilderNet, Quasar, Bombora and Eureka. Each of them then sees every proof and execution of a bundle before L1 has it, also if another one builds the block. Set `L1_BUILDER_IDS` to trust fewer.
+- A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so back it up. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
 The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it a signed execution. **A proof that the node has to send does not wait for one**: it only takes an execution that is ready by the time the proof is signed, which is seldom the case. A [proof of part of an epoch](#proofs-of-part-of-an-epoch) waits up to `PROVER_NODE_MAX_EXIT_PLANNING_MS`. It takes the request with the highest tip among those that wait for that proof, and checks it as any other: what it pays, the screening, and a simulation right after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that the transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).
@@ -710,6 +710,7 @@ What it can cost:
 | Metric | What it says |
 |---|---|
 | `aztec.prover_node.private_proof_attempt.count` | Proofs that could go to a private endpoint first, by `aztec.status`: `published`, `already-submitted` if L1 had it, `not-sent` if there was no execution or no time, or why it missed: `refused`, `not-included`, `reverted`, `without-proof`, `unconfirmed`, `abandoned` or `not-recorded` |
+| `aztec.l1_builder.offer_count` | Bundles sent to each builder, by its ID in `aztec.l1.builder_id` and its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none or it was not clear. Also counts the proofs that `PROVER_NODE_PROOF_ROUTE` sends to builders |
 | `aztec.relayer.exit_plan.count` | Times that the prover asked for an execution, by `aztec.status`: `signed`, `none` or `failed` |
 
 ### Executions from the mempool

@@ -1,4 +1,6 @@
 import {
+  type IL1BuilderMetrics,
+  type L1Builder,
   PrivateBundleConfigError,
   type PrivateTransport,
   createPrivateBundleTransport,
@@ -14,6 +16,16 @@ export type ProofBundlesConfig = {
   transport: PrivateTransport;
 };
 
+/** Start of the names of the files in the data directory with the key for each default builder. */
+export const BUILDER_KEY_FILE_PREFIX = 'relayer-builder-key-';
+
+/** What the bundles need that is not in the settings. */
+export type ProofBundlesDeps = {
+  /** What `loadDefaultBuilders` returned for the same settings. */
+  defaultBuilders?: L1Builder[];
+  builderMetrics?: IL1BuilderMetrics;
+};
+
 export const DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE = 0.25;
 
 /**
@@ -27,8 +39,8 @@ export function resolveProofBundlesConfig(
     RelayerProverConfig,
   accounts: EthAddress[],
   isScreening: boolean,
+  { defaultBuilders, builderMetrics }: ProofBundlesDeps = {},
 ): ProofBundlesConfig | undefined {
-  const { l1Builders = [] } = config;
   if (!config.relayerProofBundlesEnabled) {
     return undefined;
   }
@@ -48,21 +60,28 @@ export function resolveProofBundlesConfig(
         'what a call does after a proof that is not on L1. Turn the bundles off to keep that method.',
     );
   }
-  if (!l1Builders.some(({ uses }) => uses.includes('joint'))) {
+  const builders = config.l1Builders ?? defaultBuilders ?? [];
+  if (!builders.some(({ uses }) => uses.includes('joint'))) {
     throw new RelayerConfigError(
-      'RELAYER_PROOF_BUNDLES_ENABLED needs an L1 builder in L1_BUILDER_IDS that has joint in its L1_BUILDER_<ID>_USES.',
+      'RELAYER_PROOF_BUNDLES_ENABLED needs an L1 builder in L1_BUILDER_IDS that has joint in its L1_BUILDER_<ID>_USES. ' +
+        'There are only default builders on Ethereum mainnet, if L1_BUILDER_IDS is not set at all.',
     );
   }
   try {
     const transport = createPrivateBundleTransport({
       ...pick(config, 'l1ChainId', 'l1RpcUrls', 'l1DebugRpcUrls'),
-      builders: l1Builders,
+      builders,
       accounts,
+      metrics: builderMetrics,
     });
     return { transport };
   } catch (err) {
     if (err instanceof PrivateBundleConfigError) {
-      throw new RelayerConfigError(err.message);
+      const hint = config.l1Builders
+        ? ''
+        : ` It is a default builder, whose key is in a file of DATA_DIRECTORY that starts with ${BUILDER_KEY_FILE_PREFIX}. ` +
+          'Set L1_BUILDER_IDS to choose the builders.';
+      throw new RelayerConfigError(`${err.message}${hint}`);
     }
     throw err;
   }
