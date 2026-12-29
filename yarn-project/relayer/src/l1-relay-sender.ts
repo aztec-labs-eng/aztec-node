@@ -1,4 +1,5 @@
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
+import type { SharedPublisherReads } from '@aztec-labs/ethereum/publisher-manager';
 import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -93,7 +94,7 @@ export interface RelayBundleSlot extends Disposable {
   sign(call: PreparedBundledCall, signal: AbortSignal): Promise<RelayResult<SignedBundleTransaction>>;
 }
 
-type BundleReserveOptions = { account?: EthAddress; plannedSpend?: bigint };
+type BundleReserveOptions = { account?: EthAddress; plannedSpend?: bigint; reads?: SharedPublisherReads };
 
 /** What an execution costs in the next L1 block, and what its settlement will cost later. */
 type ExecutionCosts = { fees: L1Fees; settlement: SettlementCost };
@@ -213,6 +214,7 @@ export class L1RelaySender implements RelaySender {
    * returns `busy` if no account can sign it now. Never throws.
    * @param opts.account - The only account to use, because an earlier transaction for the same request can still be mined.
    * @param opts.plannedSpend - The most that the calls before it in the bundle can cost, in wei.
+   * @param opts.reads - The balances and fees that the calls before it in the bundle read, to use them for this one too.
    */
   public async tryReserveForBundle(
     call: RelayCall,
@@ -231,7 +233,7 @@ export class L1RelaySender implements RelaySender {
     call: RelayCall,
     proof: PlannedProof,
     bundle: PlannedBundle,
-    { account, plannedSpend = 0n }: BundleReserveOptions,
+    { account, plannedSpend = 0n, reads }: BundleReserveOptions,
   ): Promise<RelayBundleSlot | undefined> {
     if (this.isSigning(call.request.id)) {
       return undefined;
@@ -240,7 +242,7 @@ export class L1RelaySender implements RelaySender {
     const market = await this.getMarket(block.hash);
     const getFees = (sender: EthAddress) =>
       computeFeesAfterProof(market, nextBlock.baseFee, proof, this.getReplaced(sender, block.number));
-    const lease = await this.tryLease(call, [getFees], account);
+    const lease = await this.tryLease(call, [getFees], { account, reads });
     if (!lease) {
       return undefined;
     }
@@ -308,7 +310,7 @@ export class L1RelaySender implements RelaySender {
     const getWindow = (sender: EthAddress, blocks: number) => this.getWindow(market, call.state, sender, blocks);
     // From the longest window to the next block alone.
     const options = times(maxBlocks, i => (sender: EthAddress) => getWindow(sender, maxBlocks - i).fees);
-    const lease = await this.tryLease(call, options, account, givesWay);
+    const lease = await this.tryLease(call, options, { account, givesWay });
     if (!lease) {
       return undefined;
     }
@@ -427,13 +429,17 @@ export class L1RelaySender implements RelaySender {
    * Leases an account. If possible, one whose nonce has nothing in the mempool that could be mined instead of the
    * execution. But if only the limit of what is in flight allows it, one that replaces something that already counts.
    * @param options - Each returns what an account has to pay per gas, or throws if it cannot. The first ones are better.
-   * @param account - The only one to use, which no other work can take unless the call gives way.
+   * @param opts.account - The only one to use, which no other work can take unless the call gives way.
+   * @param opts.reads - The balances and fees that other calls right before this one read, to use them here too.
    */
   private async tryLease(
     call: RelayCall,
     options: ((sender: EthAddress) => L1Fees)[],
-    account?: EthAddress,
-    givesWay = false,
+    {
+      account,
+      givesWay = false,
+      reads,
+    }: { account?: EthAddress; givesWay?: boolean; reads?: SharedPublisherReads } = {},
   ): Promise<RelayPublisherLease | undefined> {
     const { pool, spendLimit } = this.deps;
     await spendLimit.refresh(call.state);
@@ -442,6 +448,7 @@ export class L1RelaySender implements RelaySender {
         requirement: { gasLimit: call.gasLimit, blobCount: 0 },
         expiresInMs: LEASE_EXPIRY_MS,
         filter,
+        reads,
       });
     if (account) {
       return tryAcquire(address => address.equals(account) && (!givesWay || this.canUseAccount(address)));

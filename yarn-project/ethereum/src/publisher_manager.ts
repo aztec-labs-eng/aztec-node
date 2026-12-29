@@ -163,6 +163,37 @@ type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint }
 /** A send priced at the given fees, with the ETH it requires. */
 type SendCost = { requirement: SendCostRequirement; fees: FeesPerGas; required: bigint };
 
+/**
+ * What several calls to {@link PublisherManager.tryAcquireLease} read from L1, so that each thing is only read once. Only for
+ * calls that go one right after the other, since nothing is read again.
+ */
+export class SharedPublisherReads {
+  private readonly balances = new Map<string, Promise<bigint>>();
+  private readonly fees = new Map<boolean, Promise<FeesPerGas>>();
+
+  public getBalance(publisher: Pick<L1TxUtils, 'getSenderAddress' | 'getSenderBalance'>): Promise<bigint> {
+    return shareRead(this.balances, publisher.getSenderAddress().toString(), () => publisher.getSenderBalance());
+  }
+
+  public getFees(hasBlobs: boolean, read: () => Promise<FeesPerGas>): Promise<FeesPerGas> {
+    return shareRead(this.fees, hasBlobs, read);
+  }
+}
+
+/** Returns the read of a key that is there or that starts now. One that fails is not kept. */
+function shareRead<K, V>(reads: Map<K, Promise<V>>, key: K, read: () => Promise<V>): Promise<V> {
+  const shared = reads.get(key);
+  if (shared) {
+    return shared;
+  }
+  const started = read().catch(err => {
+    reads.delete(key);
+    throw err;
+  });
+  reads.set(key, started);
+  return started;
+}
+
 export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private static readonly BALANCE_CHECK_INTERVAL_MS = 60 * 1000;
   protected log: Logger;
@@ -369,13 +400,15 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    *
    * @param opts.requirement - Send that the publisher must be able to afford.
    * @param opts.expiresInMs - Time the holder has to start signing before the lease expires. Must be positive.
+   * @param opts.reads - What other calls right before this one read, to use it here too. By default, reads everything.
    */
   public async tryAcquireLease(opts: {
     requirement: SendCostRequirement;
     expiresInMs: number;
     filter?: PublisherFilter<UtilsType>;
+    reads?: SharedPublisherReads;
   }): Promise<PublisherLease<UtilsType> | undefined> {
-    const { requirement, expiresInMs, filter = () => true } = opts;
+    const { requirement, expiresInMs, filter = () => true, reads = new SharedPublisherReads() } = opts;
     if (!Number.isFinite(expiresInMs) || expiresInMs <= 0) {
       throw new RangeError(`Invalid publisher lease expiry of ${expiresInMs}ms`);
     }
@@ -392,8 +425,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       return undefined;
     }
 
-    const balances = await this.getBalances(eligible);
-    const cost = await this.getSendCost(eligible[0], requirement);
+    const balances = await this.getBalances(eligible, reads);
+    const cost = await this.getSendCost(eligible[0], requirement, reads);
 
     // Eligibility may have changed during the reads above. There must be no awaits from here until the lease is taken.
     const candidates = balances.filter(p => isEligible(p.publisher) && this.canAfford(p, cost.required));
@@ -486,16 +519,24 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     await this.fundIfNeeded(withBalance, funderBalance);
   }
 
-  private getBalances(publishers: UtilsType[]): Promise<PublisherWithBalance<UtilsType>[]> {
-    return Promise.all(publishers.map(async publisher => ({ publisher, balance: await publisher.getSenderBalance() })));
+  private getBalances(
+    publishers: UtilsType[],
+    reads = new SharedPublisherReads(),
+  ): Promise<PublisherWithBalance<UtilsType>[]> {
+    return Promise.all(publishers.map(async publisher => ({ publisher, balance: await reads.getBalance(publisher) })));
   }
 
   /**
    * Prices a send at current fees, read through the given publisher. All publishers share the L1 network, so fees are
    * fetched once rather than per publisher.
    */
-  private async getSendCost(publisher: UtilsType, requirement: SendCostRequirement): Promise<SendCost> {
-    const fees = await publisher.getFeesPerGas(undefined, requirement.blobCount > 0, 0);
+  private async getSendCost(
+    publisher: UtilsType,
+    requirement: SendCostRequirement,
+    reads = new SharedPublisherReads(),
+  ): Promise<SendCost> {
+    const hasBlobs = requirement.blobCount > 0;
+    const fees = await reads.getFees(hasBlobs, () => publisher.getFeesPerGas(undefined, hasBlobs, 0));
     return { requirement, fees, required: computeSendCost(fees, requirement) };
   }
 

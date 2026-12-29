@@ -14,6 +14,7 @@ import {
   type PublisherBalanceSnapshot,
   PublisherLeaseError,
   PublisherManager,
+  SharedPublisherReads,
 } from './publisher_manager.js';
 
 /** Encode the expected aggregate3Value calldata for the given addresses and funding amount. */
@@ -487,6 +488,31 @@ describe('PublisherManager', () => {
       expect((await acquireOrFail()).address).toEqual(mockPublishers[1].senderAddress);
       await expect(acquire()).resolves.toBeUndefined();
     });
+
+    it('reads the balances once for several leases that share them, each of another publisher', async () => {
+      mockPublishers[1].balance = required - 1n;
+      const reads = new SharedPublisherReads();
+      const acquireShared = () => publisherManager.tryAcquireLease({ requirement, expiresInMs, reads });
+      const leases = [await acquireShared(), await acquireShared(), await acquireShared()];
+      const { senderAddress: first } = mockPublishers[0];
+      const { senderAddress: last } = mockPublishers[2];
+      expect(leases.map(lease => lease?.address)).toEqual([first, last, undefined]);
+      expect(mockPublishers.map(({ balanceReads }) => balanceReads)).toEqual([1, 1, 1]);
+    });
+
+    it.each(['failBalanceRead', 'failFeeRead'] as const)(
+      'reads again what failed for an earlier lease (%s)',
+      async fail => {
+        setPublishers(1);
+        const reads = new SharedPublisherReads();
+        mockPublishers[0][fail] = true;
+        await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs, reads })).rejects.toThrow(
+          'read failed',
+        );
+        mockPublishers[0][fail] = false;
+        await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs, reads })).resolves.toBeDefined();
+      },
+    );
 
     it('does not lease a publisher that stopped being eligible while reading balances', async () => {
       setPublishers(2);

@@ -8,7 +8,11 @@ import {
   type SendCostRequirement,
   toEffectiveFeeCapWei,
 } from '@aztec-labs/ethereum/l1-tx-utils';
-import { type IPublisherManagerMetrics, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import {
+  type IPublisherManagerMetrics,
+  PublisherManager,
+  type SharedPublisherReads,
+} from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -155,13 +159,15 @@ export class RelayPublisherPool implements RelayerComponent {
    * without waiting for one.
    * @param opts.expiresInMs - Time to use the lease before it expires.
    * @param opts.filter - Accounts to choose from. Work that is tied to an account can only be attempted with that one.
+   * @param opts.reads - The balances and fees that other calls right before this one read, to use them here too.
    */
   public async tryAcquireLease(opts: {
     requirement: SendCostRequirement;
     expiresInMs: number;
     filter?: (address: EthAddress) => boolean;
+    reads?: SharedPublisherReads;
   }): Promise<RelayPublisherLease | undefined> {
-    const { requirement, expiresInMs, filter = () => true } = opts;
+    const { requirement, expiresInMs, filter = () => true, reads } = opts;
     const { pool } = this;
     if (!pool) {
       return undefined;
@@ -171,6 +177,7 @@ export class RelayPublisherPool implements RelayerComponent {
     const lease = await manager.tryAcquireLease({
       requirement,
       expiresInMs,
+      reads,
       // Also fails if the pool stops before the lease is taken, since the filter runs again then.
       filter: l1TxUtils => {
         const address = l1TxUtils.getSenderAddress();
