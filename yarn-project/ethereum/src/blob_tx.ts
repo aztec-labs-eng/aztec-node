@@ -112,6 +112,20 @@ export function recoverSignedTransactionAddress(serializedTransaction: Hex): Pro
  * either form. Undefined if it has no wrapper. Does not check the blobs against the commitments.
  */
 export function getWrappedBlobHashes(serializedTransaction: Hex): Hex[] | undefined {
+  return readBlobWrapper(serializedTransaction)?.commitments.map(commitment =>
+    commitmentToVersionedHash({ commitment, to: 'hex' }),
+  );
+}
+
+/**
+ * Returns the blobs that a signed serialized tx carries in its network wrapper, in either form. Undefined if it has no
+ * wrapper. Does not check them against anything else in the tx.
+ */
+export function getWrappedBlobs(serializedTransaction: Hex): Hex[] | undefined {
+  return readBlobWrapper(serializedTransaction)?.blobs;
+}
+
+function readBlobWrapper(serializedTransaction: Hex): { blobs: Hex[]; commitments: Hex[] } | undefined {
   if (!serializedTransaction.startsWith('0x03')) {
     return undefined;
   }
@@ -123,7 +137,11 @@ export function getWrappedBlobHashes(serializedTransaction: Hex): Hex[] | undefi
   if (!Array.isArray(blobs) || !Array.isArray(commitments) || blobs.length !== commitments.length) {
     return undefined;
   }
-  return commitments.map(commitment => commitmentToVersionedHash({ commitment: commitment as Hex, to: 'hex' }));
+  return isHexList(blobs) && isHexList(commitments) ? { blobs, commitments } : undefined;
+}
+
+function isHexList(items: readonly unknown[]): items is Hex[] {
+  return items.every(item => typeof item === 'string');
 }
 
 function stripEip7594BlobWrapper(serializedTransaction: Hex): Hex {

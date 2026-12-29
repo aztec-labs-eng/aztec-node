@@ -59,7 +59,7 @@ export type ResolvedCheckpointAttestations = {
  */
 export async function resolveCheckpointAttestationsFromCalldata(
   checkpoint: CalldataCheckpointForAttestations,
-  epochCache: EpochCache,
+  epochCache: Pick<EpochCache, 'getCommitteeForEpoch'>,
   constants: Pick<L1RollupConstants, 'epochDuration'>,
   signatureContext: CoordinationSignatureContext,
   logger?: Logger,
