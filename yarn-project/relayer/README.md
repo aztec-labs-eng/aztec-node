@@ -985,6 +985,8 @@ It stops counting in one of these cases, with its `aztec.reason` in the metrics:
 
 None of them waits for a final L1 block, for the settlement or for the operator.
 
+A proof that [exits pay for](#exits-that-pay-for-a-proof) counts too, with its check. Other proofs do not.
+
 If the nonce was used and the relayer does not know by which transaction, for example because you sent one from the account yourself, that may still have been its own. Then the most that it can cost counts until the request is proven, no L2 block can include it, or the relayer finds the transaction.
 
 **An L1 reorg can undo any of them**, and then it counts again. The relayer compares all its reservations with each new L1 block before it signs anything else, and after a restart too. So the total can go over the limit after a reorg, or if you lower the limit. The relayer then logs a warning and commits nothing more until enough of it stops counting. It can still replace a transaction with another one that does not cost more.
