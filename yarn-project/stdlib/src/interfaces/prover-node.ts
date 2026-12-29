@@ -59,6 +59,11 @@ export type EpochProvingJob = {
    * other jobs are mandatory, and nothing about these ones affects them.
    */
   isDiscretionary?: boolean;
+  /**
+   * Whether the only attempt to send the proof of a discretionary job is over, and it will not be sent again. The job goes
+   * on until L1 has the proof or its window closes, since an L1 reorg can still change that.
+   */
+  isHeld?: boolean;
 };
 
 /** Returns whether a job is over, with or without a proof. */
@@ -128,7 +133,7 @@ export type DiscretionaryProofRefusal =
   | 'checkpoints-not-ready'
   /** Another job proves the same checkpoints, and maybe more. */
   | 'covered'
-  /** It already has a discretionary proof of the epoch. */
+  /** It already has a discretionary proof of the same checkpoints. */
   | 'busy';
 
 /** Where to ask a prover node in the same process for proofs that it does not have to make. */
@@ -193,6 +198,7 @@ export const ProverNodeApiSchema: ApiSchemaFor<ProverNodeApi> = {
         toCheckpoint: optional(CheckpointNumberSchema),
         endArchiveRoot: optional(schemas.Fr),
         isDiscretionary: optional(z.boolean()),
+        isHeld: optional(z.boolean()),
       }),
     ),
   }),

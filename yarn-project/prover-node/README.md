@@ -388,16 +388,19 @@ A discretionary proof never delays or replaces a mandatory one:
 
 - **Sessions.** Mandatory sessions never reuse a discretionary one, and it does not count for
   `PROVER_NODE_MAX_PENDING_JOBS`. The node refuses a discretionary proof if it would leave no room for one more session.
-  Each epoch has at most one. If its checkpoints change, it ends instead of starting again.
+  An epoch can have several at once, each up to another checkpoint. Those that are [held](#after-a-miss) do not count. If
+  the checkpoints of one change, it ends instead of starting again.
 - **Same checkpoints.** If a mandatory session starts over the checkpoints of a discretionary one, the discretionary one
-  is cancelled, and the mandatory one gets the proving jobs that are done or running. So cancelling a discretionary
-  session never aborts proving jobs. The few that are left run when there is nothing else to do.
+  is cancelled, and the mandatory one gets the proving jobs that are done or running. Any other cancellation aborts the
+  proving jobs, except those that another session needs.
 - **Same checkpoints, already sent.** The rollup rejects the second proof of the same checkpoints from a prover. If the
   transaction of a discretionary proof is pending when a mandatory one of the same checkpoints is ready, the node cancels
   it and sends the mandatory one. If that fails, the node tries once more, and finds out if the other one had landed.
 - **Agents.** Its top-tree jobs go behind every other job in the broker, of any epoch. If a mandatory session needs one of
   them, the job gets the priority of that session. An agent does not leave a job that it has started, so a mandatory job
-  can wait for as long as one top-tree job takes. The block-level jobs are the same ones that the whole epoch needs. This
+  can wait for as long as one top-tree job takes. Among discretionary proofs of an epoch, the shorter ones go first. They
+  share the block-level jobs, which are the same ones that the whole epoch needs, but not those of the top tree: a longer
+  proof makes its own root of each checkpoint, also of those that a shorter one has. This
   needs a broker that knows the priority of these jobs, so if it runs apart, update it before the prover node.
 - **Publishing.** The publishing service sends it next to its queue, and only when no mandatory proof is ready. It does
   not count when the service chooses the longest proof of an epoch.
@@ -405,7 +408,7 @@ A discretionary proof never delays or replaces a mandatory one:
   at least **two publisher accounts** to send discretionary proofs. If the other account stops working and a mandatory
   proof has no account, the node cancels the transaction of the discretionary one.
 
-`getJobs` and `watchJobs` mark these jobs with `isDiscretionary`.
+`getJobs` and `watchJobs` mark these jobs with `isDiscretionary`, and with `isHeld` once their proof will not be sent.
 
 ## Private attempts
 

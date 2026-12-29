@@ -128,6 +128,7 @@ export class EpochSession implements Traceable {
   private readonly log: Logger;
   private currentState: EpochProvingJobState = 'initialized';
   private stateListener: (() => void) | undefined;
+  private isProofHeld = false;
   private deadlineTimeoutHandler: NodeJS.Timeout | undefined;
 
   private topTreeJob: TopTreeJob | undefined;
@@ -179,7 +180,7 @@ export class EpochSession implements Traceable {
     }
   }
 
-  /** Sets what to call right after each change of the state, which must not throw. */
+  /** Sets what to call right after each change of the state, or of whether the proof is held, which must not throw. */
   public setStateListener(listener: () => void): void {
     this.stateListener = listener;
   }
@@ -207,6 +208,11 @@ export class EpochSession implements Traceable {
   /** Whether the session only goes on while it pays. See {@link DiscretionaryProofRequest}. */
   public isDiscretionary(): boolean {
     return this.deps.discretionary !== undefined;
+  }
+
+  /** Whether its proof is ready and will not be sent, unless an L1 reorg changes that. */
+  public isHeld(): boolean {
+    return this.isProofHeld && !this.isTerminal();
   }
 
   public getCheckpoints(): readonly CheckpointProver[] {
@@ -305,10 +311,9 @@ export class EpochSession implements Traceable {
       const job = this.topTreeJob;
       this.topTreeJob = undefined;
       // On a clean shutdown we leave the in-flight broker jobs alone so a restart can reuse them;
-      // other cancellations (reorg, supersede, deadline) abort them since their inputs are stale.
-      // A mandatory session over the same checkpoints waits for the same broker jobs, so a discretionary one never
-      // aborts them.
-      job.cancel(abortJobs && !this.isDiscretionary());
+      // other cancellations (reorg, supersede, deadline) abort them since nobody else may need them. The jobs that
+      // another session waits for go on.
+      job.cancel(abortJobs);
       this.pendingTopTreeCleanups.push(job);
     }
     await this.teardownTopTreeIfNeeded();
@@ -422,7 +427,9 @@ export class EpochSession implements Traceable {
       batchedBlobInputs: proof.batchedBlobInputs,
       attestations,
       headers: this.checkpoints.map(c => c.checkpoint.header),
-      discretionary: this.deps.discretionary,
+      ...(this.deps.discretionary && {
+        discretionary: { ...this.deps.discretionary, onHeldChange: isHeld => this.setHeld(isHeld) },
+      }),
     });
 
     if (this.isTerminal()) {
@@ -468,11 +475,18 @@ export class EpochSession implements Traceable {
     }
   }
 
+  private setHeld(isHeld: boolean): void {
+    if (isHeld !== this.isProofHeld && !this.isTerminal()) {
+      this.isProofHeld = isHeld;
+      this.stateListener?.();
+    }
+  }
+
   private async teardownTopTreeIfNeeded(): Promise<void> {
     if (this.topTreeJob) {
       const job = this.topTreeJob;
       this.topTreeJob = undefined;
-      job.cancel(!this.isDiscretionary());
+      job.cancel();
       this.pendingTopTreeCleanups.push(job);
     }
     if (this.pendingTopTreeCleanups.length > 0) {

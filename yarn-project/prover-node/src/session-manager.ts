@@ -113,10 +113,10 @@ export class SessionManager {
   private readonly fullSessions: Map<EpochNumber, EpochSession> = new Map();
   private readonly partialSessions: Map<string, EpochSession> = new Map();
   /**
-   * The only discretionary session of each epoch. The other two maps hold the mandatory ones, which never reuse a
+   * The discretionary sessions, by what they prove. The other two maps hold the mandatory ones, which never reuse a
    * discretionary session nor count it, so nothing that happens to it affects them.
    */
-  private readonly discretionarySessions: Map<EpochNumber, EpochSession> = new Map();
+  private readonly discretionarySessions: Map<string, EpochSession> = new Map();
   /**
    * Serialises every reconcile call. The trigger sources (chain events, the periodic tick, `startProof`) run
    * independently, and a reconcile awaits archiver and L1 reads between looking at the session maps and changing
@@ -272,7 +272,7 @@ export class SessionManager {
   /**
    * Opens a discretionary session, which gives way to the mandatory ones in everything: it uses spare proving
    * capacity, takes no session slot that a mandatory one could need, and is dropped, not replaced, if its checkpoints
-   * change. `release` cancels it.
+   * change. An epoch can have several, which end at different checkpoints. `release` cancels it.
    */
   public async requestDiscretionaryProof(
     request: DiscretionaryProofRequest,
@@ -328,12 +328,12 @@ export class SessionManager {
   private replaceInvalidSessions(): void {
     this.replaceInvalidSessionsIn(this.fullSessions);
     this.replaceInvalidSessionsIn(this.partialSessions);
-    for (const [epoch, session] of Array.from(this.discretionarySessions.entries())) {
+    for (const [key, session] of Array.from(this.discretionarySessions.entries())) {
       if (!session.isTerminal() && this.checkpointsMatch(session.getCheckpoints(), this.checkpointsOf(session))) {
         continue;
       }
       this.fireAndForgetCancel(session, 'canonical content changed');
-      this.discretionarySessions.delete(epoch);
+      this.discretionarySessions.delete(key);
     }
   }
 
@@ -524,14 +524,16 @@ export class SessionManager {
     const deadline = this.computeDeadline(epochNumber);
     // One more slot than this session takes stays free, so that a mandatory session is never the one left out.
     const { maxPendingJobs } = this.deps.config;
-    const live = this.allSessions().filter(s => !s.isTerminal());
+    // One whose proof is held has nothing left to do, and can stay until the window of its epoch closes.
+    const live = this.allSessions().filter(s => !s.isTerminal() && !s.isHeld());
     if (
       (deadline && deadline.getTime() <= this.deps.dateProvider.now()) ||
       (maxPendingJobs > 0 && live.length + 1 >= maxPendingJobs)
     ) {
       return { refusal: 'unavailable' };
     }
-    if (this.discretionarySessions.has(epochNumber)) {
+    const key = `${epochNumber}:${toCheckpoint}:${endArchiveRoot}`;
+    if (this.discretionarySessions.has(key)) {
       return { refusal: 'busy' };
     }
 
@@ -557,7 +559,7 @@ export class SessionManager {
 
     const spec: SessionSpec = { kind: 'partial', epochNumber, fromSlot, toSlot: last.slotNumber };
     const session = this.constructSession(spec, checkpoints, { approveCost });
-    this.discretionarySessions.set(epochNumber, session);
+    this.discretionarySessions.set(key, session);
     this.announceSession(session);
     void this.runSession(session);
     return { session };
@@ -568,15 +570,15 @@ export class SessionManager {
    * jobs that are done or running. One that is already sending its proof goes on, since that costs less than cancelling.
    */
   private dropDiscretionaryTwin(session: EpochSession): void {
-    const epoch = session.getEpochNumber();
-    const twin = this.discretionarySessions.get(epoch);
-    if (
-      twin &&
-      twin.getState() !== 'publishing-proof' &&
-      this.checkpointsMatch(twin.getCheckpoints(), session.getCheckpoints())
-    ) {
-      this.fireAndForgetCancel(twin, 'a mandatory session proves the same checkpoints');
-      this.discretionarySessions.delete(epoch);
+    for (const [key, twin] of Array.from(this.discretionarySessions.entries())) {
+      if (
+        twin.getState() !== 'publishing-proof' &&
+        this.checkpointsMatch(twin.getCheckpoints(), session.getCheckpoints())
+      ) {
+        // The mandatory session has not asked for the jobs yet, so aborting them would throw away the running ones.
+        this.fireAndForgetCancel(twin, 'a mandatory session proves the same checkpoints', { abortJobs: false });
+        this.discretionarySessions.delete(key);
+      }
     }
   }
 
@@ -748,8 +750,8 @@ export class SessionManager {
     return checkpoints.some(c => c.isFailed());
   }
 
-  private fireAndForgetCancel(session: EpochSession, reason: string): void {
-    void session.cancel(reason).catch(err => this.log.warn(`Error cancelling session ${session.getId()}`, err));
+  private fireAndForgetCancel(session: EpochSession, reason: string, opts?: { abortJobs: boolean }): void {
+    void session.cancel(reason, opts).catch(err => this.log.warn(`Error cancelling session ${session.getId()}`, err));
   }
 
   private checkpointsMatch(a: readonly CheckpointProver[], b: readonly CheckpointProver[]): boolean {
@@ -837,6 +839,7 @@ function describeSession(session: EpochSession): EpochProvingJob {
     epochNumber: session.getEpochNumber(),
     kind: session.getKind(),
     ...(session.isDiscretionary() && { isDiscretionary: true }),
+    ...(session.isHeld() && { isHeld: true }),
   };
   const checkpoints = session.getCheckpoints().map(({ checkpoint }) => checkpoint);
   const [first] = checkpoints;

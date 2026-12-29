@@ -65,7 +65,10 @@ export type PublishCandidate = {
    * Set only for a candidate that is not mandatory. It is sent only at a cost that this approves, from an account that
    * mandatory candidates can do without. A mandatory candidate never waits for it, nor is superseded by it.
    */
-  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'>;
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'> & {
+    /** Called when the candidate is not going to be sent any more, and when an L1 reorg changes that. */
+    onHeldChange?: (isHeld: boolean) => void;
+  };
 };
 
 /**
@@ -389,6 +392,7 @@ export class ProofPublishingService {
     }
     await this.requeueTakenBack(await this.readProvenBlockNumber());
     const proven = await this.publishMandatory();
+    this.reportHeld();
     this.startDiscretionary(proven);
 
     // Drop empty buckets
@@ -727,6 +731,17 @@ export class ProofPublishingService {
       const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
       this.discretionaryRun = run;
       this.discretionaryDone = this.sendDiscretionary(run);
+    }
+  }
+
+  /** Tells the discretionary candidates whether their only attempt is over, so that nothing is going to send them. */
+  private reportHeld(): void {
+    for (const candidate of Array.from(this.epochs.values()).flatMap(({ candidates }) => [...candidates.values()])) {
+      const isPending = this.getPendingAttempts(candidate.epoch).some(
+        ({ isDiscretionary, toCheckpoint }) => isDiscretionary && toCheckpoint === candidate.toCheckpoint,
+      );
+      const isBusy = isPending || this.isBeingSentAsDiscretionary(candidate);
+      candidate.discretionary?.onHeldChange?.(!isBusy && this.isHeld(candidate));
     }
   }
 

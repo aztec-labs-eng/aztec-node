@@ -30,7 +30,8 @@ import { CheckpointStore } from './checkpoint-store.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
 import type { CheckpointProverDeps } from './job/checkpoint-prover.js';
 import { ProverNodeJobMetrics } from './metrics.js';
-import { ProofPublishingService, type PublisherLike } from './proof-publishing-service.js';
+import type { PrivateProofAttempt } from './private-attempts/attempt.js';
+import { type PrivateAttemptsLike, ProofPublishingService, type PublisherLike } from './proof-publishing-service.js';
 import type { ProverNodePublisher } from './prover-node-publisher.js';
 import { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
@@ -122,7 +123,7 @@ describe('Discretionary proofs', () => {
       expect(node.l1.sent).toEqual([]);
     }, 20_000);
 
-    it('stops proving once released, without aborting proving jobs that others may need', async () => {
+    it('stops proving once released, and gives up its proving jobs', async () => {
       node.holdProofs = true;
       await node.addCheckpoints(1, 2);
       const { jobId, release } = await node.request(EPOCH, 2);
@@ -130,7 +131,7 @@ describe('Discretionary proofs', () => {
       release();
       await retryFastUntil(() => node.trees[0].aborted !== undefined, 'the proof to stop');
 
-      expect(node.trees[0].aborted).toBe(false);
+      expect(node.trees[0].aborted).toBe(true);
       expect(node.stateOf(jobId)).toBe('cancelled');
       expect(await node.request(EPOCH, 2)).toHaveProperty('jobId');
     });
@@ -373,7 +374,6 @@ describe('Discretionary proofs', () => {
     await retryFastUntil(() => node.trees.length === 3, 'the mandatory proof to start again');
 
     expect(node.stateOf(discretionary.jobId)).toBe('cancelled');
-    expect(node.trees[0].aborted).toBe(false);
     node.finishProofs();
     await retryFastUntil(() => node.l1.proven === 2, 'the mandatory proof');
     expect(node.l1.sent.map(({ isDiscretionary }) => isDiscretionary)).toEqual([false]);
@@ -391,9 +391,125 @@ describe('Discretionary proofs', () => {
     });
 
     await node.request(EPOCH, 2);
-    expect(await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 3))).toEqual({ refusal: 'busy' });
+    expect(await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2))).toEqual({ refusal: 'busy' });
+  });
+
+  describe('when an epoch has several', () => {
+    it('proves them at once, the shorter one before for the broker, and sends each one', async () => {
+      await node.start({ accounts: 2 });
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 4);
+      const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
+      await retryFastUntil(() => node.trees.length === 2, 'both proofs to start');
+      expect(node.trees[0].prioritySlot).toBeLessThan(node.trees[1].prioritySlot);
+      node.trees[0].done.resolve();
+      await node.waitForState(shorter.jobId, 'completed');
+      node.trees[1].done.resolve();
+      await node.waitForState(longer.jobId, 'completed');
+      expect(node.l1.sent.map(({ to }) => to)).toEqual([2, 3]);
+    });
+
+    it('stops one without the others', async () => {
+      await node.start({ accounts: 2 });
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 4);
+      const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
+      await retryFastUntil(() => node.trees.length === 2, 'both proofs to start');
+      longer.release();
+      await retryFastUntil(() => node.trees[1].aborted !== undefined, 'the longer one to stop');
+      expect(node.trees[0].aborted).toBeUndefined();
+      node.finishProofs();
+      await node.waitForState(shorter.jobId, 'completed');
+    });
+
+    it('only stops the one with the checkpoints of a mandatory proof', async () => {
+      await node.start({ accounts: 2 });
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 3);
+      const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
+      await node.sessions.startProof(EPOCH);
+      expect(node.stateOf(longer.jobId)).toBe('cancelled');
+      node.finishProofs();
+      await retryFastUntil(() => node.stateOf(shorter.jobId) !== 'awaiting-root', 'the shorter one to end');
+      expect(node.stateOf(shorter.jobId)).not.toBe('cancelled');
+    });
+
+    it('goes on with the ones whose checkpoints a reorg does not change', async () => {
+      await node.start({ accounts: 2 });
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 3);
+      const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
+      await node.replaceCheckpoints(3, 3);
+      expect(node.stateOf(longer.jobId)).toBe('cancelled');
+      const again = await node.request(EPOCH, 3);
+      node.finishProofs();
+      await node.waitForState(again.jobId, 'completed');
+      expect(['completed', 'superseded']).toContain(node.stateOf(shorter.jobId));
+    });
+
+    it('leaves room for one more session, whatever their number', async () => {
+      await node.start({ accounts: 2, maxPendingJobs: 3 });
+      node.holdProofs = true;
+      await node.addCheckpoints(1, 4);
+      await node.request(EPOCH, 1);
+      await node.request(EPOCH, 2);
+      const third = () => node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 3));
+      await expect(third()).resolves.toEqual({ refusal: 'unavailable' });
+      await expect(node.sessions.startProof(EPOCH)).resolves.toBeDefined();
+    });
+
+    it('does not count the ones that had their only attempt, and tells which ones they are', async () => {
+      const attempts = new MissedAttempts();
+      await node.start({ accounts: 2, maxPendingJobs: 3, privateAttempts: attempts.attempts });
+      await node.addCheckpoints(1, 4);
+      const isHeld = (id: string) => node.sessions.getJobs().find(({ uuid }) => uuid === id)?.isHeld;
+      const jobs = [await node.request(EPOCH, 1), await node.request(EPOCH, 2)];
+      for (const { jobId } of jobs) {
+        await retryFastUntil(() => isHeld(jobId) || attempts.pending.length > 0, 'an attempt', 20);
+        expect(isHeld(jobId)).toBeUndefined();
+        attempts.expire();
+        await retryFastUntil(() => isHeld(jobId), 'the proof to be held');
+      }
+      await expect(node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2))).resolves.toEqual({
+        refusal: 'busy',
+      });
+      await expect(node.request(EPOCH, 3)).resolves.toBeDefined();
+      expect(node.l1.sent).toEqual([]);
+    });
   });
 });
+
+/** Private attempts that nobody mines, and that can be mined until they expire. */
+class MissedAttempts {
+  public pending: PrivateProofAttempt[] = [];
+  private readonly attempted = new Set<CheckpointNumber>();
+  private onChange = () => {};
+  public readonly attempts = mock<PrivateAttemptsLike>();
+
+  constructor() {
+    this.attempts.onChange.mockImplementation(listener => (this.onChange = listener));
+    this.attempts.canAttempt.mockImplementation(({ toCheckpoint }) =>
+      Promise.resolve(!this.attempted.has(toCheckpoint)),
+    );
+    this.attempts.getPending.mockImplementation(() => this.pending);
+    this.attempts.getFallback.mockImplementation(({ toCheckpoint }) =>
+      this.attempted.has(toCheckpoint) ? 'hold' : undefined,
+    );
+    this.attempts.attempt.mockImplementation(({ submission: { epochNumber, toCheckpoint } }) => {
+      this.attempted.add(toCheckpoint);
+      this.pending = [
+        mock<PrivateProofAttempt>({ epoch: epochNumber, toCheckpoint, isDiscretionary: true, fallback: 'hold' }),
+      ];
+      return Promise.resolve({ type: 'missed', reason: 'not-included' });
+    });
+  }
+
+  /** Makes sure that nothing can be mined any more. */
+  public expire(): void {
+    this.pending = [];
+    this.onChange();
+  }
+}
 
 /** A top tree that proves nothing, and tells how it was used. */
 type FakeTree = { prioritySlot: SlotNumber; aborted?: boolean; done: PromiseWithResolvers<void> };
@@ -511,7 +627,15 @@ class TestNode {
   private readonly l2BlockSource = mock<L2BlockSource>();
   private store!: CheckpointStore;
 
-  public start({ accounts, maxPendingJobs = 0 }: { accounts: number; maxPendingJobs?: number }): Promise<void> {
+  public start({
+    accounts,
+    maxPendingJobs = 0,
+    privateAttempts,
+  }: {
+    accounts: number;
+    maxPendingJobs?: number;
+    privateAttempts?: PrivateAttemptsLike;
+  }): Promise<void> {
     const constants = {
       ...EmptyL1RollupConstants,
       epochDuration: SLOTS_PER_EPOCH,
@@ -539,6 +663,7 @@ class TestNode {
       l2BlockSource: this.l2BlockSource,
       dateProvider,
       config: { skipSubmitProof: false },
+      privateAttempts,
     });
     this.l1.onProven = () => this.publishing.onChainProven(BlockNumber(this.l1.proven));
     this.store = new CheckpointStore(
