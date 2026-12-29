@@ -416,10 +416,10 @@ A discretionary proof never delays or replaces a mandatory one:
 
 ## Private attempts
 
-**Experimental and off by default. It was never tried with a real endpoint.** A private attempt offers the transaction with a
-proof to endpoints that do not show it to everybody. Each offer is for one L1 block. If that block does not have the proof,
-the node prepares it again for the next one, for as long as the proof is of use. There are two kinds, and a node can have
-both:
+**Experimental and off by default. It was never tried with a real endpoint.** A private attempt offers the transaction
+with a proof to endpoints that do not show it to everybody. Each offer is for one L1 block. If that block does not have
+the proof, the node prepares it again for the next one, for as long as the proof is of use. There are two kinds, and a
+node can have both:
 
 - **With exits.** Some L1 transactions, such as the exits of a relayer, only work after a proof. The proof and its
   exits go as a bundle to every [builder](../ethereum/src/private_bundles/README.md#builders) with the `joint` use, so that
@@ -433,60 +433,62 @@ both:
 | `protect` | `PROVER_NODE_PRIVATE_RPC_URL`, which has the API of Flashbots Protect |
 | `builders` | The builders with the `proof` use |
 
-The route does not change the contract that the proof goes to. A route other than `ordinary` needs `DATA_DIRECTORY`. The node
-does not start with a setting that would have no effect, such as a URL without its route, nor with one that does not exist any
-more.
+The route does not change the contract that the proof goes to. A route other than `ordinary` needs `DATA_DIRECTORY`. The
+node does not start with a setting that would have no effect, such as a URL without its route, nor with one that does
+not exist any more.
 
-`ProofPublishingService` decides which proof goes, and when. `PrivateProofAttempts` says what can be done with it now, makes the
-offer that the service asks for, and follows its transaction. The exits come from an `ExitPlanner`, which only prepares
-and signs them. The README of `ethereum/src/private_bundles` has the rules of bundles.
+`ProofPublishingService` decides which proof goes, and when. `PrivateProofAttempts` says what can be done with it now,
+makes the offer that the service asks for, and follows its transaction. The exits come from an `ExitPlanner`, which only
+prepares and signs them. The README of `ethereum/src/private_bundles` has the rules of bundles.
 
 ### After a miss
 
-A miss is certain only once L1 has the target block without the proof. A slot without a block is not one: the same offer is
-still for the next block. Neither is an endpoint that refuses the offer or does not answer. So there is **one offer for each L1
-block**, whatever the number of builders that get it.
+A miss is certain only once L1 has the target block without the proof. A slot without a block is not one: the same offer
+is still for the next block. Neither is an endpoint that refuses the offer or does not answer. So there is **one offer
+for each L1 block**, whatever the number of builders that get it.
 
-On each new L1 block, the service chooses again among the proofs that are ready. The next offer has everything new: the longest
-proof that is still worth it, its approval, the fees, the exits and their simulation. The proof itself is not made again. The
-offer goes from the same account with the same nonce, so L1 can only mine one of all of them. Its fees are those of the market,
-which can be lower than those of the last one, since that was only for its own block.
+On each new L1 block, the service chooses again among the proofs that are ready. The next offer has everything new: the
+longest proof that is still worth it, its approval, the fees, the exits and their simulation. The proof itself is not
+made again. The offer goes from the same account with the same nonce, so L1 can only mine one of all of them. Its fees
+are those of the market, which can be lower than those of the last one, since that was only for its own block.
 
-The proof is offered again until L1 has it, it is of no more use, nobody wants it, or its deadline comes. **A miss, an endpoint
-that is down or a deadline that is close never make the node show the proof in the public pool, with one exception.**
+The proof is offered again until L1 has it, it is of no more use, nobody wants it, or its deadline comes. **A miss, an
+endpoint that is down or a deadline that is close never make the node show the proof in the public pool, with one
+exception.**
 
 **The proof of a full epoch goes to the public pool in the end**, since the node has to register it:
 
-- After `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks, 6 by default, from the first one that the proof could be offered
-  for. Blocks count, not time or slots, since a slot without a block gives no builder a chance. Those for which no endpoint
-  was available do count. The first height is on disk, so a restart does not start the count again.
-- Or when only 2 minutes are left before its deadline, which is the time that an ordinary transaction and one retry can take.
-  In networks with a short submission window, it is a quarter of the window.
+- After `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks, 6 by default, from the first one that the proof could be
+  offered for. Blocks count, not time or slots, since a slot without a block gives no builder a chance. Those for which
+  no endpoint was available do count. The first height is on disk, so a restart does not start the count again.
+- Or when only 2 minutes are left before its deadline, which is the time that an ordinary transaction and one retry can
+  take. In networks with a short submission window, it is a quarter of the window.
 
-It then goes alone, without exits, with the same account and nonce as the offers, and stays there. No other proof has this
-exception, not even one of part of an epoch that `startProof` asked for. **If no private endpoint works until the deadline, that
-proof is lost.** With the `ordinary` route, a proof that has no exits goes the ordinary way at once, also after offers with exits
-that missed, since that is the route of proofs without exits.
+It then goes alone, without exits, with the same account and nonce as the offers, and stays there. No other proof has
+this exception, not even one of part of an epoch that `startProof` asked for. **If no private endpoint works until the
+deadline, that proof is lost.** With the `ordinary` route, a proof that has no exits goes the ordinary way at once, also
+after offers with exits that missed, since that is the route of proofs without exits.
 
 L1 can also charge for an offer without having the proof, if the transaction reverts or its contract does not record the
-proof. A mandatory proof fails after 3 nonces that were used like that, counting the ordinary transactions. A discretionary one
-is not offered again after 1. A nonce that was used by a transaction that the node does not know counts too.
+proof. A mandatory proof fails after 3 nonces that were used like that, counting the ordinary transactions. A
+discretionary one is not offered again after 1. A nonce that was used by a transaction that the node does not know
+counts too.
 
 ### Another proof after a miss
 
-What was offered can still be mined for as long as its nonce is free, so each proof that takes the place of another one uses
-its account and nonce:
+What was offered can still be mined for as long as its nonce is free, so each proof that takes the place of another one
+uses its account and nonce:
 
-- **A discretionary proof** replaces any other of its epoch, longer or shorter, once the block of that offer is over. The
-  service prefers the longest one that is worth its cost.
-- **A mandatory proof** stops the preparation of a discretionary one at once. If that was offered already, the mandatory proof
-  waits for its block, and goes first at the next one. The proofs of other epochs do not wait for it.
+- **A discretionary proof** replaces any other of its epoch, longer or shorter, once the block of that offer is over.
+  The service prefers the longest one that is worth its cost.
+- **A mandatory proof** stops the preparation of a discretionary one at once. If that was offered already, the mandatory
+  proof waits for its block, and goes first at the next one. The proofs of other epochs do not wait for it.
 
-The node checks this again on the last L1 block before it signs. If an earlier transaction was mined by then, it signs nothing,
-and prepares the proof again with the next nonce if it is still of use.
+The node checks this again on the last L1 block before it signs. If an earlier transaction was mined by then, it signs
+nothing, and prepares the proof again with the next nonce if it is still of use.
 
-With only two accounts, the discretionary proofs of other epochs wait until the nonce is used, since the other account is kept
-for the mandatory ones.
+With only two accounts, the discretionary proofs of other epochs wait until the nonce is used, since the other account
+is kept for the mandatory ones.
 
 ### Timing
 
@@ -495,13 +497,13 @@ approval of the cost are all for that block. The node sends a proof that is read
 the block, since a builder can still take it. The endpoint may then answer after the block. A late answer or none does not
 mean a miss, since only L1 says what happened.
 
-The node reads the last L1 block every 4 seconds, and every half a second from the time of the next block until it comes, if an
-offer waits for it. It reads what became of all its offers together, whatever their number.
+The node reads the last L1 block every 4 seconds, and every half a second from the time of the next block until it
+comes, if an offer waits for it. It reads what became of all its offers together, whatever their number.
 
-**The node checks everything again right before it sends**, once the journals have the transactions: that L1 has no other
-block, that a discretionary proof is still worth its cost, that somebody still wants the proof, and that the time of the
-block has not come. If not, nobody got anything, so the node forgets the offer and prepares another one for the new block,
-with other fees and exits.
+**The node checks everything again right before it sends**, once the journals have the transactions: that L1 has no
+other block, that a discretionary proof is still worth its cost, that somebody still wants the proof, and that the time
+of the block has not come. If not, nobody got anything, so the node forgets the offer and prepares another one for the
+new block, with other fees and exits.
 
 - **No planner, no wait.** A proof is signed and sent as soon as it can be.
 - **A mandatory proof never waits for exits.** It only takes those that are ready by the time the proof is signed. So it
@@ -513,17 +515,19 @@ with other fees and exits.
 
 ### Rules
 
-- **One offer per L1 block.** It is on disk before anything is sent, so neither a restart nor another candidate gives a second
-  one for the same block. If a reorg replaces the block before it, the offer stays as it is, since it can still be mined.
+- **One offer per L1 block.** It is on disk before anything is sent, so neither a restart nor another candidate gives a
+  second one for the same block. If a reorg replaces the block before it, the offer stays as it is, since it can still
+  be mined.
 - **Same account and nonce until the nonce is used.** Whoever got a signed transaction can have it mined at any time. So
-  while its nonce is free, the same mandatory proof only goes from that account and with that nonce, in private or not. An
-  ordinary transaction starts with fees that replace all the offers. A mandatory proof does not need the account of a
+  while its nonce is free, the same mandatory proof only goes from that account and with that nonce, in private or not.
+  An ordinary transaction starts with fees that replace all the offers. A mandatory proof does not need the account of a
   discretionary one: it can go from another one, as when there are no attempts.
-- **The proof of a full epoch can always be paid for in public.** It is only offered from an account that can also pay for the
-  transaction that replaces all the offers, within the limit of its fees. Otherwise it waits for its turn to go to the public
-  pool. Any other proof only needs its own cost.
-- **A mandatory proof does not wait for another epoch.** The service goes through all those that are ready, first the one whose
-  window closes first, and each has its own account. An offer only takes the time until the endpoints can have it.
+- **The proof of a full epoch can always be paid for in public.** It is only offered from an account that can also pay
+  for the transaction that replaces all the offers, within the limit of its fees. Without such an account, it
+  waits for its turn to go to the public pool. Any other proof only needs its own cost.
+- **A mandatory proof does not wait for another epoch.** The service goes through all those that are ready, first the
+  one whose window closes first, and each has its own account. An offer only takes the time until the endpoints can have
+  it.
 - **The exits do not pay for the proof.** The transaction with the proof is the one of the ordinary way: same target, data
   and gas limit. A discretionary proof has to be approved without counting the exits.
 
@@ -547,16 +551,16 @@ waits until L1 has a checkpoint of the epoch, so the proof of the first one only
 4. The bundle has the proposal as its proposer signed it, then the proof, and then the exits, if the relayer has any that
    work after both. The proposal is only kept in memory.
 
-While the proposal is pending, the proof is offered with it for each block. Once L1 has the checkpoint, the proof goes on as any
-other. Until then it never goes to the public pool, since it would revert. Any other discretionary proof of the epoch goes
-before it. A mandatory proof never waits for a proposal.
+While the proposal is pending, the proof is offered with it for each block. Once L1 has the checkpoint, the proof goes
+on as any other. Until then it never goes to the public pool, since it would revert. Any other discretionary proof of
+the epoch goes before it. A mandatory proof never waits for a proposal.
 
 ### States of an offer
 
-The attempt has a record in the store of the prover node, and its bundle has another one in `L1BundleJournal`. The state is
-what the two say together with L1. Neither has the signed transactions, so nothing private is sent again after a restart: each
-offer has its own transaction. A mandatory proof has one more small record, with its first height, whether it goes to the
-public pool, and the nonces that L1 charged for in vain.
+The attempt has a record in the store of the prover node, and its bundle has another one in `L1BundleJournal`. The state
+is what the two say together with L1. Neither has the signed transactions, so nothing private is sent again after a
+restart: each offer has its own transaction. A mandatory proof has one more small record, with its first height, whether
+it goes to the public pool, and the nonces that L1 charged for in vain.
 
 | State | On disk | What happens next | After a crash here |
 | --- | --- | --- | --- |
@@ -577,23 +581,24 @@ its epoch in the queue and L1 has already proven its range or its window has clo
 to use its nonce.** Until something uses it:
 
 - The account sends no discretionary proofs, except [others of the same epoch](#another-proof-after-a-miss).
-- The next mandatory proof goes from that account if it can pay and nothing that it sent is still being followed. If there are
-  several such accounts, the one of the oldest epoch goes first. If none can be used, the proof goes from any other account.
+- The next mandatory proof goes from that account if it can pay and nothing that it sent is still being followed. If
+  there are several such accounts, the one of the oldest epoch goes first. If none can be used, the proof goes from any
+  other account.
 
 The record of the attempt is deleted once the window of its epoch closes and its bundle is settled, which means that all of
 its nonces were used in final blocks.
 
 ### What can go wrong
 
-- **An old offer is mined late**, at the same time as a new one or the ordinary transaction. Only one of them can be. If it is
-  the old one, the service finds the proof on L1 and sends nothing more.
-- **A partial proof lands.** The full proof of the epoch is still offered later, with a count of its own, also if another prover
-  has proven the epoch, since the node has to register its own.
-- **The proof lands without some of its exits.** The proof is done. The relayer sends those exits on its own afterwards, with
-  other transactions.
+- **An old offer is mined late**, at the same time as a new one or the ordinary transaction. Only one of them can be. If
+  it is the old one, the service finds the proof on L1 and sends nothing more.
+- **A partial proof lands.** The full proof of the epoch is still offered later, with a count of its own, also if
+  another prover has proven the epoch, since the node has to register its own.
+- **The proof lands without some of its exits.** The proof is done. The relayer sends those exits on its own afterwards,
+  with other transactions.
 - **An endpoint says that the fees do not replace another transaction**, or that the nonce is wrong. The log and
-  `aztec.l1_builder.offer_count` have that as a reason, `replacement-fee` or `nonce`. The node does not raise the fees for it. An
-  endpoint that keeps the last offer of an account after its block could do this.
+  `aztec.l1_builder.offer_count` have that as a reason, `replacement-fee` or `nonce`. The node does not raise the fees
+  for it. An endpoint that keeps the last offer of an account after its block could do this.
 - **An L1 RPC does not answer to the ordinary transaction**, which may be in the pool or not. The node follows it as if it
   were, also if another RPC or a later try rejects it, and replaces it with the same nonce if it does not land. If it times
   out, the proof is sent again once the first transaction is mined, cancelled or out of the pool, so that two do not land. In
@@ -609,9 +614,10 @@ its nonces were used in final blocks.
   there was one, the next mandatory proof replaces both with the same nonce.
 - **An abandoned attempt leaves discretionary proofs without an account**, if the node only has two. They wait until the next
   mandatory proof is mined, which can take an epoch. A third account avoids that.
-- **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they exist,
-  before it publishes anything. So the rules of the account and the nonce, reorgs and abandoned attempts work the same. Any
-  proof goes the ordinary way then, with that account and nonce. A node that never had attempts has no stores, and creates none.
+- **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they
+  exist, before it publishes anything. So the rules of the account and the nonce, reorgs and abandoned attempts work the
+  same. Any proof goes the ordinary way then, with that account and nonce. A node that never had attempts has no stores,
+  and creates none.
 - **A store cannot be read when the node starts.** The node does not start, also if attempts are off now. The error says
   which store it is and what to do, and nothing in the store changes. If L1 cannot be read, the node does start, and tries
   again.

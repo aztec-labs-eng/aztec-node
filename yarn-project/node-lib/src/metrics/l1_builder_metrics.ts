@@ -7,7 +7,9 @@ import {
   createUpDownCounterWithDefault,
 } from '@aztec-labs/telemetry-client';
 
-/** Counts what each L1 builder answered to the bundles that it was sent, and other private endpoints to single proofs. */
+/**
+ * Counts what each L1 builder answered to the bundles that it was sent, and other private endpoints to single proofs.
+ */
 export class L1BuilderMetrics implements IL1BuilderMetrics {
   private readonly offers: UpDownCounter;
 

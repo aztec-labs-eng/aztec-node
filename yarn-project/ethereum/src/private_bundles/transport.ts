@@ -11,7 +11,9 @@ export const ENDPOINT_ERROR_CAUSES = ['replacement-fee', 'nonce', 'other'] as co
 
 export type EndpointErrorCause = (typeof ENDPOINT_ERROR_CAUSES)[number];
 
-/** Returns the cause of an error, instead of its message, which could repeat the transactions or the URL in any form. */
+/**
+ * Returns the cause of an error, instead of its message, which could repeat the transactions or the URL in any form.
+ */
 export function getEndpointErrorCause(message: unknown): EndpointErrorCause {
   const text = typeof message === 'string' ? message.toLowerCase() : '';
   if (text.includes('replacement')) {

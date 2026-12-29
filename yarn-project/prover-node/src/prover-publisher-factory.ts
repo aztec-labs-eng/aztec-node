@@ -17,8 +17,8 @@ import { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 const SPARE_PUBLISHER_LEASE_MS = 60_000;
 
 /**
- * Balance that an account needs for a private offer of a proof that can go to the public pool afterwards. Twice that of a
- * proof, since the ordinary transaction that replaces a private one pays a higher fee.
+ * Balance that an account needs for a private offer of a proof that can go to the public pool afterwards. Twice that of
+ * a proof, since the ordinary transaction that replaces a private one pays a higher fee.
  */
 const REPLACEABLE_OFFER_REQUIREMENT: SendCostRequirement = {
   ...SUBMIT_EPOCH_PROOF_REQUIREMENT,

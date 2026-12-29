@@ -168,10 +168,10 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     env: 'PROVER_NODE_PROOF_ROUTE',
     description:
       "How to send the proofs that go without exits: 'ordinary' for through the L1 RPC of the node, 'protect' for " +
-      "PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for the L1 builders with the proof use. The last two are private, and " +
-      'offer the proof again for each new L1 block. Only the proof of a full epoch goes through the L1 RPC in the end, ' +
-      'after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. Any other one is lost if the private route never gets it into a ' +
-      'block. Does not change the contract that they go to. Proofs with exits are set up with ' +
+      "PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for the L1 builders with the proof use. The last two are private, " +
+      'and offer the proof again for each new L1 block. Only the proof of a full epoch goes through the L1 RPC in ' +
+      'the end, after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. Any other one is lost if the private route never ' +
+      'gets it into a block. Does not change the contract that they go to. Proofs with exits are set up with ' +
       'RELAYER_PROOF_BUNDLES_ENABLED.',
     ...enumConfigHelper<ProofRoute>([...PROOF_ROUTES], 'ordinary'),
   },
@@ -192,10 +192,10 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
   proverNodeFullProofPublicAfterBlocks: {
     env: 'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS',
     description:
-      'How many L1 blocks can go by without the proof of a full epoch, from the first one that it could be offered for in ' +
-      'private, before it goes alone through the L1 RPC of the node. It also does when its deadline is about 2 minutes ' +
-      'away. A whole number from 1. Has no effect on a proof that is not offered in private, nor on partial proofs, which ' +
-      `never go public after a private offer. Defaults to ${DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS}.`,
+      'How many L1 blocks can go by without the proof of a full epoch, from the first one that it could be offered for ' +
+      'in private, before it goes alone through the L1 RPC of the node. It also does when its deadline is about 2 ' +
+      'minutes away. A whole number from 1. Has no effect on a proof that is not offered in private, nor on partial ' +
+      `proofs, which never go public after a private offer. Defaults to ${DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS}.`,
     parseEnv: numberConfigHelper(DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS).parseEnv,
   },
   proverNodeDispatchLeadMs: {

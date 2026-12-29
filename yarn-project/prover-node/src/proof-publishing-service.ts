@@ -215,8 +215,8 @@ type DiscretionaryRun = {
  * Construction-time invariants:
  * - Every publish runs against a freshly-created `ProverNodePublisher` from the factory.
  * - Only one mandatory publish is ever in flight (`SerialQueue` drain) — no defensive locks.
- * - A private offer only takes the drain until the endpoints can have it. What to do next with its candidate, which stays
- *   in the queue, is decided again after each new L1 block, from what L1 has then.
+ * - A private offer only takes the drain until the endpoints can have it. What to do next with its candidate, which
+ *   stays in the queue, is decided again after each new L1 block, from what L1 has then.
  * - Discretionary candidates are sent one at a time next to the drain, never within it, so that mandatory ones do not
  *   wait for their approval nor for their transactions. They start only while no mandatory candidate is ready, and
  *   give up their account if a mandatory one does not get any other.
@@ -577,8 +577,8 @@ export class ProofPublishingService {
   // ---------------- private offers ----------------
 
   /**
-   * Resolves the candidates that L1 has thanks to a private offer. Has to be called after each read of the proven block, or
-   * else those would seem to be overtaken by another proof.
+   * Resolves the candidates that L1 has thanks to a private offer. Has to be called after each read of the proven
+   * block, or else those would seem to be overtaken by another proof.
    */
   private async settleOffered(): Promise<void> {
     const { privateAttempts } = this.deps;
@@ -678,9 +678,9 @@ export class ProofPublishingService {
   }
 
   /**
-   * Returns the accounts that a mandatory candidate can be offered from, in order. After its first offer there is only one,
-   * since two accounts could both have the proof mined. Before it, those whose nonces are better used are first, and
-   * those that a discretionary candidate would use again are last.
+   * Returns the accounts that a mandatory candidate can be offered from, in order. After its first offer there is only
+   * one, since two accounts could both have the proof mined. Before it, those whose nonces are better used are first,
+   * and those that a discretionary candidate would use again are last.
    */
   private getAccountsForOffer({ epoch }: PublishCandidate, replaceable: PrivateProofAttempt[]): (EthAddress | 'any')[] {
     const privateAttempts = this.deps.privateAttempts!;
@@ -876,8 +876,8 @@ export class ProofPublishingService {
   }
 
   /**
-   * Returns undefined if the candidate was not sent, or its transaction was given up, and `offered` if a private endpoint can
-   * have it, so that only L1 can say what becomes of it.
+   * Returns undefined if the candidate was not sent, or its transaction was given up, and `offered` if a private
+   * endpoint can have it, so that only L1 can say what becomes of it.
    */
   private async trySendDiscretionary(
     run: DiscretionaryRun,
@@ -957,7 +957,9 @@ export class ProofPublishingService {
     }
   }
 
-  /** Returns whether a discretionary candidate with the same blocks is being sent, so that one of the two would revert. */
+  /**
+   * Returns whether a discretionary candidate with the same blocks is being sent, so that one of the two would revert.
+   */
   private hasDiscretionaryTwin({ epoch, endBlock }: PublishCandidate): boolean {
     const rival = this.discretionaryRun?.candidate;
     return rival?.epoch === epoch && rival.endBlock === endBlock;

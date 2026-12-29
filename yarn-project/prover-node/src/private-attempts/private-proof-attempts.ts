@@ -46,13 +46,15 @@ import {
   getProofId,
 } from './attempt.js';
 
-/** How long the block of a slot can take to be seen. Until then, the last known block may not be the parent of the next. */
+/**
+ * How long the block of a slot can take to be seen. Until then, the last known block may not be the parent of the next.
+ */
 const MAX_BLOCK_DELAY_MS = 4_000;
 
 /**
- * Time before its deadline at which the proof of a full epoch goes to the public pool, whatever is left to try in private.
- * It is enough for an ordinary transaction and its three speed-ups, one for each L1 slot, for one more slot to mine the last
- * one, and for all of it again if the first one runs out of gas.
+ * Time before its deadline at which the proof of a full epoch goes to the public pool, whatever is left to try in
+ * private. It is enough for an ordinary transaction and its three speed-ups, one for each L1 slot, for one more slot to
+ * mine the last one, and for all of it again if the first one runs out of gas.
  */
 export const PUBLIC_RESERVE_MS = 2 * 60_000;
 
@@ -271,7 +273,10 @@ export class PrivateProofAttempts {
     this.planner = planner;
   }
 
-  /** Sets what to call after each new L1 block, and when the next one is late, since what can be done with a proof changes. */
+  /**
+   * Sets what to call after each new L1 block, and when the next one is late, since what can be done with a proof
+   * changes.
+   */
   public onChange(listener: () => void): void {
     this.listener = listener;
   }
@@ -349,8 +354,8 @@ export class PrivateProofAttempts {
 
   /**
    * Returns the ID of the attempt that offered a mandatory proof of the same epoch, if there is one, even if that proof
-   * was shorter: the one that L1 has, or else the last one. L1 can have its transaction whatever is known of it, since the
-   * L1 node can lack its receipt for a while.
+   * was shorter: the one that L1 has, or else the last one. L1 can have its transaction whatever is known of it, since
+   * the L1 node can lack its receipt for a while.
    */
   public findOffered(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
@@ -364,9 +369,9 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
-   * them, and so has to wait. It can replace discretionary ones of any length once their blocks are over. All have to share
-   * the account and the nonce that it uses, so that L1 mines one of them at most.
+   * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one
+   * of them, and so has to wait. It can replace discretionary ones of any length once their blocks are over. All have
+   * to share the account and the nonce that it uses, so that L1 mines one of them at most.
    */
   public findReplaceable({
     epochNumber,
@@ -444,7 +449,9 @@ export class PrivateProofAttempts {
     await this.updateProgress(submission, { isPublic: true });
   }
 
-  /** Limits the ordinary transactions of a mandatory proof that L1 charges for in vain, counting those of its offers. */
+  /**
+   * Limits the ordinary transactions of a mandatory proof that L1 charges for in vain, counting those of its offers.
+   */
   public getRevertLimit(submission: EpochProofSubmission): RevertLimit {
     return {
       isReached: () => this.countSpentNonces(submission) >= getMaxSpentNonces(submission),
@@ -460,8 +467,9 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns how many nonces the transactions of a proof used without proving anything. One that was used by a transaction
-   * that is not known counts, since L1 may have charged for it, unless that transaction is of another proof.
+   * Returns how many nonces the transactions of a proof used without proving anything. One that was used by a
+   * transaction that is not known counts, since L1 may have charged for it, unless that transaction is of another
+   * proof.
    */
   private countSpentNonces(submission: EpochProofSubmission): number {
     const own = this.progress.get(toProofId(submission));
@@ -495,7 +503,10 @@ export class PrivateProofAttempts {
       : offers?.alone !== undefined || this.getJointTransport() !== undefined;
   }
 
-  /** Returns whether a mandatory proof cannot be offered in private any more, which only the one of a full epoch gets to. */
+  /**
+   * Returns whether a mandatory proof cannot be offered in private any more, which only the one of a full epoch gets
+   * to.
+   */
   private async isForPublic(submission: EpochProofSubmission): Promise<boolean> {
     const progress = this.progress.get(toProofId(submission));
     if (progress?.isPublic) {
@@ -553,8 +564,9 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Offers a proof for the next L1 block, with the exits that there are, and returns once the endpoints can have it. Never
-   * throws. The account of the publisher stays tied to the proof afterwards, for as long as the transaction can be mined.
+   * Offers a proof for the next L1 block, with the exits that there are, and returns once the endpoints can have it.
+   * Never throws. The account of the publisher stays tied to the proof afterwards, for as long as the transaction can
+   * be mined.
    */
   public async offer(request: PrivateProofRequest): Promise<PrivateProofOfferResult> {
     const { epochNumber: epoch, fromCheckpoint, toCheckpoint } = request.submission;
@@ -928,7 +940,9 @@ export class PrivateProofAttempts {
     }
   }
 
-  /** Reads the last L1 block now, so that what this says is as of that one. Never throws, but L1 may not be readable. */
+  /**
+   * Reads the last L1 block now, so that what this says is as of that one. Never throws, but L1 may not be readable.
+   */
   public async refresh(): Promise<void> {
     try {
       await this.sync();

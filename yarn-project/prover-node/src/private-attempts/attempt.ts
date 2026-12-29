@@ -23,7 +23,9 @@ export type PrivateProofAttempt = {
   rollup: EthAddress;
   /** What the proof is for. See {@link getObligation}. */
   obligation: string;
-  /** Which proof it is. See {@link getProofId}. Unset in those of earlier versions, which only offered each proof once. */
+  /**
+   * Which proof it is. See {@link getProofId}. Unset in those of earlier versions, which only offered each proof once.
+   */
   proofId?: string;
   epoch: EpochNumber;
   isDiscretionary: boolean;
@@ -66,15 +68,17 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
 });
 
 /**
- * What has to be known of a mandatory proof apart from each of its attempts, also if it had none. Nothing here says what
- * became of it, which only L1 can.
+ * What has to be known of a mandatory proof apart from each of its attempts, also if it had none. Nothing here says
+ * what became of it, which only L1 can.
  */
 export type PrivateProofProgress = {
   /** Which proof it is. See {@link getProofId}. */
   proofId: string;
   l1ChainId: number;
   rollup: EthAddress;
-  /** First L1 block that it could be offered for, even if no endpoint got it. Only set for the proof of a full epoch. */
+  /**
+   * First L1 block that it could be offered for, even if no endpoint got it. Only set for the proof of a full epoch.
+   */
   firstBlockNumber?: bigint;
   /** Whether it was sent to the public pool. It is not offered in private after that. */
   isPublic?: boolean;
@@ -98,8 +102,8 @@ export const PrivateProofProgressSchema: ZodFor<PrivateProofProgress> = z.object
 });
 
 /**
- * Returns what a proof is for. All the mandatory proofs of an epoch are for the same, whatever their length, so that they
- * use the same nonce. Nobody has to make a discretionary proof, so each one is on its own, also behind a proposal.
+ * Returns what a proof is for. All the mandatory proofs of an epoch are for the same, whatever their length, so that
+ * they use the same nonce. Nobody has to make a discretionary proof, so each one is on its own, also behind a proposal.
  */
 export function getObligation(proof: {
   epoch: EpochNumber;
@@ -114,8 +118,8 @@ export function getObligation(proof: {
 }
 
 /**
- * Returns which proof it is. The one of a full epoch is not the same as a partial one that was asked for, even with the same
- * checkpoints, since only the first one can go to the public pool in the end.
+ * Returns which proof it is. The one of a full epoch is not the same as a partial one that was asked for, even with the
+ * same checkpoints, since only the first one can go to the public pool in the end.
  */
 export function getProofId(proof: {
   epoch: EpochNumber;
@@ -131,7 +135,9 @@ export function getProofId(proof: {
   return kind === 'full' ? `epoch:${epoch}:full` : `epoch:${epoch}:partial:${toCheckpoint}`;
 }
 
-/** Durable storage for the attempts, and for the progress of mandatory proofs. It must never lose or skip one silently. */
+/**
+ * Durable storage for the attempts, and for the progress of mandatory proofs. It must never lose or skip one silently.
+ */
 export interface IPrivateProofAttemptStore {
   /** Writes an attempt. Resolves once it is on disk. */
   save(attempt: PrivateProofAttempt): Promise<void>;

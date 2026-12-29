@@ -87,9 +87,9 @@ function assertNoRemovedSettings(): void {
   const removed = REMOVED_SETTINGS.filter(name => env[name]);
   if (removed.length > 0) {
     throw new ProofRouteConfigError(
-      `${removed.join(' and ')} ${removed.length > 1 ? 'do' : 'does'} not exist any more, so remove ` +
-        `${removed.length > 1 ? 'them' : 'it'}. A proof that misses its L1 block is offered again for the next one. Only ` +
-        'the proof of a full epoch goes to the public pool in the end, after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS.',
+      `These settings do not exist any more, so remove them: ${removed.join(', ')}. A proof that misses its L1 block ` +
+        'is offered again for the next one. Only the proof of a full epoch goes to the public pool in the end, after ' +
+        'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS.',
     );
   }
 }

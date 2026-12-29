@@ -1462,7 +1462,8 @@ describe('private attempts of proofs', () => {
         ['is mined', true],
         ['leaves the pool', false],
       ])('sends it again after a timeout, but only once the first one %s', async (_, cancelTxOnTimeout) => {
-        // The fees leave room for all the blocks until it is stalled, so they are over the limit if that is much longer.
+        // The fees leave room for all the blocks until it is stalled, so they are over the limit if that is much
+        // longer.
         node!.accounts.forEach(account =>
           account.updateConfig({ txTimeoutMs: 24_000, stallTimeMs: 100_000, cancelTxOnTimeout }),
         );

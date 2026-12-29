@@ -439,12 +439,12 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerProofBundlesEnabled: {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
     description:
-      'Experimental. Whether the prover of this node offers each proof to L1 builders in a private bundle with the relay ' +
-      'requests that wait for it, so that all land in the same L1 block. If they do not, it is offered again for the next ' +
-      'one, and only the proof of a full epoch goes through the L1 RPC in the end. A proof that no request waits for goes ' +
-      'as PROVER_NODE_PROOF_ROUTE says. ' +
-      'Needs a prover node in the same node. They go to the builders in L1_BUILDER_IDS with the joint use or, without that ' +
-      'setting on Ethereum mainnet, to all the default builders of this release, which then see each proof and request first.',
+      'Experimental. Whether the prover of this node offers each proof to L1 builders in a private bundle with the ' +
+      'relay requests that wait for it, so that all land in the same L1 block. If they do not, it is offered again ' +
+      'for the next one, and only the proof of a full epoch goes through the L1 RPC in the end. A proof that no ' +
+      'request waits for goes as PROVER_NODE_PROOF_ROUTE says. Needs a prover node in the same node. They go to the ' +
+      'builders in L1_BUILDER_IDS with the joint use or, without that setting on Ethereum mainnet, to all the ' +
+      'default builders of this release, which then see each proof and request first.',
     ...booleanConfigHelper(false),
   },
   relayerBundleSimulationMaxGas: {
