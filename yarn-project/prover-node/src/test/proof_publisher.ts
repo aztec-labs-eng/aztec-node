@@ -1,6 +1,11 @@
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import { type IL1TxObserver, type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { type ExitPlanner, type L1Builder, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
+import {
+  type ExitPlanner,
+  type L1Builder,
+  type PrivateTransport,
+  createPrivateBundleTransport,
+} from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -45,6 +50,8 @@ export type TestProofPublisherOptions = {
   claimRecorder?: ProofClaimRecorder;
   /** Is told of the transactions of the accounts. */
   l1TxObserver?: IL1TxObserver;
+  /** Runs each time that a private transport gets an offer, before it does anything. */
+  beforeOffer?: () => Promise<unknown> | undefined;
   overrides?: Partial<PrivateProofAttemptsDeps>;
   /** What the node knows about L1, if it has not seen its last blocks. */
   getSyncedProvenCheckpoint?: () => Promise<CheckpointNumber>;
@@ -74,6 +81,7 @@ export class TestProofPublisher {
     relayVault,
     claimRecorder,
     l1TxObserver,
+    beforeOffer,
     overrides,
     getSyncedProvenCheckpoint = () => chain.rollup.getProvenCheckpointNumber(),
   }: TestProofPublisherOptions): Promise<TestProofPublisher> {
@@ -105,11 +113,20 @@ export class TestProofPublisher {
         dateProvider,
       },
     );
+    const addHook = (transport: PrivateTransport | undefined): PrivateTransport | undefined =>
+      transport && {
+        getEndpointsFor: shape => transport.getEndpointsFor(shape),
+        submit: async (...args) => {
+          await beforeOffer?.();
+          return await transport.submit(...args);
+        },
+      };
     const attempts = createPrivateProofAttempts(storeConfig, {
       client: getPublicClient({ l1RpcUrls: [rpcUrl], l1ChainId: foundry.id }),
       l1ChainId: foundry.id,
       rollup: chain.rollupAddress,
-      offers: makesAttempts ? offers : undefined,
+      offers:
+        makesAttempts && offers ? { ...offers, joint: addHook(offers.joint), alone: addHook(offers.alone) } : undefined,
       findAccount: address => factory.findAccountByAddress(address),
       getSubmissionWindowMs: () => Promise.resolve(TEST_SUBMISSION_WINDOW_MS),
       config: { ethereumSlotDuration: 12 },

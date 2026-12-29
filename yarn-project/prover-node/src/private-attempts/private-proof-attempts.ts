@@ -84,6 +84,8 @@ export type PrivateProofRequest = {
   publisher: Pick<ProverNodePublisher, 'prepareEpochProof' | 'finishPreparedEpochProof' | 'l1TxUtils'>;
   /** Aborted when nobody waits for the attempt any more. What was sent stays sent. */
   signal: AbortSignal;
+  /** Returns false once the proof must not be offered. If it already was, the attempt goes on. Defaults to true. */
+  isWanted?: () => boolean;
 };
 
 /** Where to offer proofs, and when. */
@@ -385,7 +387,7 @@ export class PrivateProofAttempts {
       return { type: 'not-sent', reason: 'another proof of its epoch can still be mined' };
     }
     const endMs = dateProvider.now() + config.ethereumSlotDuration * 1000;
-    while (!signal.aborted && dateProvider.now() < endMs) {
+    while (!isAbandoned(request) && dateProvider.now() < endMs) {
       const target = this.chooseTarget(await this.sync());
       const result =
         target && (await this.tryAttemptFor(target, submission.deadline, offers, request, replaced, context));
@@ -402,7 +404,9 @@ export class PrivateProofAttempts {
     }
     const reason = signal.aborted
       ? 'something else has to be sent first'
-      : 'there was no time left before the next L1 block';
+      : isAbandoned(request)
+        ? 'nobody wants it any more'
+        : 'there was no time left before the next L1 block';
     return { type: 'not-sent', reason };
   }
 
@@ -469,7 +473,7 @@ export class PrivateProofAttempts {
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const endArchiveRoot = publicInputs.endArchiveRoot;
-    if (signal.aborted || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+    if (isAbandoned(request) || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
       return undefined;
     }
     const planning =
@@ -490,12 +494,12 @@ export class PrivateProofAttempts {
         }
       }
       // If the proof that this one replaces has landed by now, the nonce is used.
-      if (signal.aborted || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
+      if (isAbandoned(request) || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
         return undefined;
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
-      if (signal.aborted || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+      if (isAbandoned(request) || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
         return undefined;
       }
     } finally {
@@ -551,7 +555,7 @@ export class PrivateProofAttempts {
     }
 
     // Signing and saving took time. Nobody has the transactions until this passes.
-    const problem = await this.findProblem(target, signal, () =>
+    const problem = await this.findProblem(target, request, () =>
       discretionary ? isApprovedWithMinimum(discretionary, cost, minimumNew) : Promise.resolve(true),
     );
     if (problem) {
@@ -583,6 +587,12 @@ export class PrivateProofAttempts {
     void offer();
     const state = await this.waitForTarget(attempt, targetTimeMs, AbortSignal.any([signal, refused.signal]));
     if (state?.type !== 'mined') {
+      // The transport makes its own checks, and nobody has the transactions if those fail.
+      if (refused.signal.aborted && !recorded.wasOffered && (await this.tryDiscard(id, recorded))) {
+        return isAbandoned(request) || getTimeLeft() < MIN_DISPATCH_LEAD_MS
+          ? undefined
+          : { type: 'not-sent', reason: 'its transport did not send it' };
+      }
       const reason = signal.aborted ? 'abandoned' : refused.signal.aborted ? 'refused' : 'not-included';
       return { type: 'missed', reason };
     }
@@ -613,7 +623,7 @@ export class PrivateProofAttempts {
   /** Returns why a bundle that is ready cannot be sent, or undefined if it can. Never throws. */
   private async findProblem(
     { parent, timestamp }: BundleTarget,
-    signal: AbortSignal,
+    request: PrivateProofRequest,
     isApproved: () => Promise<boolean>,
   ): Promise<'unwanted' | 'not-approved' | 'l1-moved' | 'l1-unknown' | 'too-late' | undefined> {
     try {
@@ -629,7 +639,7 @@ export class PrivateProofAttempts {
       this.log.warn(`Cannot check a private proof before sending it: ${describeErrorWithoutUrls(err)}`);
       return 'l1-unknown';
     }
-    if (signal.aborted) {
+    if (isAbandoned(request)) {
       return 'unwanted';
     }
     return Number(timestamp) * 1000 - this.deps.dateProvider.now() < MIN_DISPATCH_LEAD_MS ? 'too-late' : undefined;
@@ -858,6 +868,11 @@ function getHighestFees(
     maxFeePerGas: maxBigint(...fees.map(({ maxFeePerGas }) => maxFeePerGas)),
     maxPriorityFeePerGas: maxBigint(...fees.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas)),
   };
+}
+
+/** Returns whether an attempt has to end if its proof was not offered yet. */
+function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 'isWanted'>): boolean {
+  return signal.aborted || isWanted?.() === false;
 }
 
 function toObligation(

@@ -311,7 +311,8 @@ export class ProofPublishingService {
    * If the candidate is already being published, the publish runs to completion and the
    * outcome reports whatever L1 returned — callers that cancelled mid-publish must rely
    * on their own terminal-state check to ignore the late outcome. A discretionary candidate
-   * that is being published has its transaction cancelled instead. No-op if the candidate is unknown.
+   * that is being published has its transaction cancelled instead, and one whose private attempt has not
+   * offered it yet is not sent. No-op if the candidate is unknown.
    */
   public withdraw(candidateId: string): void {
     if (this.discretionaryRun?.candidate.id === candidateId) {
@@ -554,6 +555,7 @@ export class ProofPublishingService {
         endBlock: winner.endBlock,
         publisher: lease.publisher,
         signal: controller.signal,
+        isWanted: () => !inFlight.isWithdrawn,
       });
       if (result.type === 'published' || result.type === 'already-submitted') {
         this.settleWinner(bucket, winner, result.type);

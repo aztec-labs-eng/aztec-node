@@ -2411,6 +2411,8 @@ describe('private attempts of proofs', () => {
     describe('when something changes once the bundle is recorded', () => {
       /** Runs once, after the bundle is on disk and before the node checks it for the last time. */
       let onRecorded: (() => Promise<unknown>) | undefined;
+      /** Runs once, after the last check of the node and before the transport does its own. */
+      let onOffer: (() => Promise<unknown>) | undefined;
       /** Whether the node can delete the attempt. */
       let canDelete: boolean;
 
@@ -2443,7 +2445,12 @@ describe('private attempts of proofs', () => {
       beforeEach(async () => {
         canDelete = true;
         route = { proverNodeProofRoute: 'builders' };
-        await restartNode({ openBundleStore, openAttemptStore });
+        const beforeOffer = () => {
+          const run = onOffer;
+          onOffer = undefined;
+          return run?.();
+        };
+        await restartNode({ openBundleStore, openAttemptStore }, { beforeOffer });
         // So that a reorg does not take back the contracts.
         await mine();
         await setTimeLeft(11_000);
@@ -2507,6 +2514,45 @@ describe('private attempts of proofs', () => {
         expect(builder.requests).toEqual([]);
         expect(node!.attempts.getPending()).toEqual([]);
       });
+
+      it('sends nothing if a mandatory proof is withdrawn, and can offer it later', async () => {
+        const recorded = promiseWithResolvers<void>();
+        onRecorded = () => Promise.resolve(recorded.resolve()).then(() => node!.service.withdraw('mandatory'));
+        const { outcome } = await submit(1, { id: 'mandatory' });
+        await recorded.promise;
+        await expect(outcome).resolves.toEqual('withdrawn');
+        await sleep(1000);
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+
+        const again = await submit(1, { id: 'again' });
+        await builder.mineHonestly(await waitForBundle());
+        await expect(again.outcome).resolves.toEqual('published');
+      });
+
+      it.each([
+        ['mandatory', () => submit(1)],
+        ['discretionary', () => submitDiscretionary()],
+      ])(
+        'offers a %s proof for the next block if the transport finds that it is late for this one',
+        async (_, send) => {
+          const offered = promiseWithResolvers<void>();
+          onOffer = () => setTimeLeft(700).then(offered.resolve);
+          const { outcome } = await send();
+          await offered.promise;
+          await sleep(1000);
+          expect(builder.requests).toEqual([]);
+          expect(node!.attempts.getPending()).toEqual([]);
+          await mine();
+          // Still within the slot that the attempt can wait for.
+          await setTimeLeft(11_900);
+          const bundle = await waitForBundle();
+          expect(BigInt(bundle.blockNumber)).toEqual((await client.getBlockNumber({ cacheTime: 0 })) + 1n);
+          await builder.mineHonestly(bundle);
+          await expect(outcome).resolves.toEqual('published');
+          expect(builder.bundles).toHaveLength(1);
+        },
+      );
 
       it('counts as sent if that cannot be taken back on disk, also after a restart', async () => {
         canDelete = false;

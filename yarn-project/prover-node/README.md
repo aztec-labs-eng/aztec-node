@@ -521,7 +521,7 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | --- | --- | --- | --- |
 | Planned | Nothing | The proof is about to be signed, with the exits if there are any | The epoch still has its attempt, if there is time |
 | Signed | The attempt | Its bundle is written | It was never sent. The proof goes the ordinary way, from any account |
-| Recorded | The attempt and the bundle | The node checks everything again. Then it offers the bundle to the endpoint once, or deletes both records if something changed. If it cannot delete them, the epoch had its attempt | It may have been sent, so it counts as unknown |
+| Recorded | The attempt and the bundle | The node checks everything again. Then it offers the bundle to the endpoint once, or deletes both records if something changed, if nobody wants the proof any more, or if it is too late to send it. If it cannot delete them, the epoch had its attempt | It may have been sent, so it counts as unknown |
 | Refused | Both | A mandatory proof goes the ordinary way at once, with the same account and nonce | Same as unknown |
 | Accepted or unknown | Both | The node looks at L1 until the target block passes, or its slot does without a block. It stops earlier if another mandatory proof can go | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
 | Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |
