@@ -505,7 +505,7 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     expect(full.requests.isFull).toBe(true);
     await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: false, tipProver: prover });
 
-    await expect(full.planExits()).resolves.toHaveLength(1);
+    await expect(full.planExits()).resolves.toHaveLength(2);
     expect(full.getAttempts().filter(isFor(withTip))).toHaveLength(1);
     await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: true, tipProver: prover });
   });
