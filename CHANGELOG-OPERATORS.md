@@ -36,7 +36,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the priority fee that the L1 RPC suggests, the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup. It says nothing about the settings of a relayer.
 
-- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with three requests, however many ask.
+- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with three requests, however many ask. If the L1 RPC fails, it returns the last prices until they are 120 seconds old, and then an error without the URL of the RPC.
 - The percentile takes up to seven `eth_feeHistory` requests of 1,024 blocks, about every 3 minutes while somebody asks. A relayer in the same node uses the same ones. If the L1 RPC does not have that history, the method returns the rest, with `null` for it.
 
 **Migration**: none.

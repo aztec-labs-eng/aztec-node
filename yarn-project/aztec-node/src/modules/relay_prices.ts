@@ -12,6 +12,9 @@ import type { SuggestedRelayPrices } from '@aztec-labs/stdlib/interfaces/client'
  */
 const HISTORY_WAIT_MS = 3_000;
 
+/** How old prices can be, by their `readAt`, to stand in for a read that failed, in milliseconds. */
+const MAX_AGE_MS = 120_000;
+
 export type RelayPricesProviderDeps = {
   client: Pick<ViemPublicClient, 'getBlock' | 'estimateMaxPriorityFeePerGas'>;
   rollup: Pick<RollupContract, 'getEthPerFeeAsset'>;
@@ -27,19 +30,30 @@ type CurrentPrices = Omit<SuggestedRelayPrices, 'historicalBaseFee'>;
 /**
  * Tells anyone what the price of a relay request depends on. It only reads L1 when somebody asks, and all who ask in an
  * interval get the result of the same read, also if it failed. So the public cannot make the node ask its L1 RPC more.
+ * If a read fails, they get the last good prices for as long as those are recent.
  */
 export class RelayPricesProvider {
   private last: { startedAtMs: number; isRunning: boolean; prices: Promise<CurrentPrices> } | undefined;
+  private lastGood: CurrentPrices | undefined;
 
   constructor(private readonly deps: RelayPricesProviderDeps) {}
 
-  /** @throws If the L1 RPC does not answer. If only the history is missing or takes long, the rest is still returned. */
+  /**
+   * If only the history is missing or takes long, the rest is still returned.
+   * @throws If the L1 RPC does not answer and there are no recent prices.
+   */
   public async getPrices(): Promise<SuggestedRelayPrices> {
     const [prices, historicalBaseFee] = await Promise.all([
-      this.getCurrent(),
+      this.getCurrent().catch(err => this.getRecent() ?? Promise.reject(err)),
       withTimeout(this.deps.baseFees.getLowBaseFee(), HISTORY_WAIT_MS).catch(() => null),
     ]);
     return { ...prices, historicalBaseFee };
+  }
+
+  private getRecent(): CurrentPrices | undefined {
+    const { lastGood } = this;
+    const isRecent = lastGood && this.deps.dateProvider.now() - Number(lastGood.readAt) * 1000 <= MAX_AGE_MS;
+    return isRecent ? lastGood : undefined;
   }
 
   private getCurrent(): Promise<CurrentPrices> {
@@ -66,13 +80,14 @@ export class RelayPricesProvider {
         client.estimateMaxPriorityFeePerGas(),
         rollup.getEthPerFeeAsset({ blockHash: hash }),
       ]);
-      return {
+      this.lastGood = {
         l1Block: { number, hash, timestamp },
         readAt: BigInt(Math.floor(now / 1000)),
         baseFee: baseFeePerGas,
         priorityFee,
         ethPerFeeAsset,
       };
+      return this.lastGood;
     } catch (err) {
       const reason = describeErrorWithoutUrls(err);
       log.warn(`Could not read the prices of relay requests from L1: ${reason}`);

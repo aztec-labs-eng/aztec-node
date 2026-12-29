@@ -415,8 +415,9 @@ export interface AztecNode {
   /**
    * Returns what the price of a relay request depends on, for apps that pay relayers for L1 calls: the gas prices of L1
    * and the price of AZTEC. The node does not need a relayer for it, and tells nothing about the settings of the one that
-   * it may have. It reads L1 at most once per L1 slot, and `readAt` tells when.
-   * @throws If the L1 RPC of the node does not answer.
+   * it may have. It reads L1 at most once per L1 slot, and `readAt` tells when. If L1 does not answer, it returns the last
+   * prices until they are 120 seconds old, so look at `readAt` if that is too old for you.
+   * @throws If the L1 RPC of the node does not answer, and there are no prices of the last 120 seconds.
    */
   getSuggestedRelayPrices(): Promise<SuggestedRelayPrices>;
 

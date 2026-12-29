@@ -11,7 +11,10 @@ import { schemas, zodFor } from '../schemas/schemas.js';
 export type SuggestedRelayPrices = {
   /** The L1 block that `baseFee` and `ethPerFeeAsset` are of. Its timestamp is in Unix seconds. */
   l1Block: { number: bigint; hash: Hex; timestamp: bigint };
-  /** When the node read that block, by its own clock, in Unix seconds. */
+  /**
+   * When the node read that block, by its own clock, in Unix seconds. It is up to an L1 slot ago, or up to 120 seconds if
+   * the node cannot read L1 since then.
+   */
   readAt: bigint;
   /** Base fee of the block, in wei per gas. */
   baseFee: bigint;

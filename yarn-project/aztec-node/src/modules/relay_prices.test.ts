@@ -3,6 +3,8 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
+import { inspect } from 'util';
+import { HttpRequestError } from 'viem';
 
 import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_prices.js';
 
@@ -107,16 +109,36 @@ describe('RelayPricesProvider', () => {
   });
 
   it('shares a failure too, without the URL of the RPC, and reads again in the next slot', async () => {
-    onRead = () => Promise.reject(new Error('Could not reach https://rpc.example/secret-key'));
+    const url = 'https://rpc.example/secret-key';
+    onRead = () => Promise.reject(new HttpRequestError({ url, cause: new Error(`Could not reach ${url}`) }));
     for (let i = 0; i < 3; i++) {
       const error = await provider.getPrices().catch(err => err);
       expect(error).toBeInstanceOf(Error);
-      expect(`${error} ${error.cause}`).not.toContain('secret-key');
+      expect(inspect(error, { depth: null })).not.toContain('secret-key');
     }
     expect(blockReads).toBe(1);
 
     onRead = () => Promise.resolve();
     dateProvider.advanceTimeMs(SLOT_MS);
     await expect(provider.getPrices()).resolves.toMatchObject({ baseFee: 5n * GWEI });
+  });
+
+  it('returns the last good prices while L1 fails, with their own time, until they are two minutes old', async () => {
+    const good = await provider.getPrices();
+    block = { ...block, number: 8n, hash: '0x08', baseFeePerGas: 6n * GWEI };
+    onRead = () => Promise.reject(new Error('no answer'));
+    dateProvider.advanceTimeMs(SLOT_MS);
+    await expect(provider.getPrices()).resolves.toEqual(good);
+    expect(blockReads).toBe(2);
+
+    // The first read was half a second after `readAt`, which has no fractions.
+    dateProvider.advanceTimeMs(120_000 - SLOT_MS - 500);
+    await expect(provider.getPrices()).resolves.toEqual(good);
+    dateProvider.advanceTimeMs(1);
+    await expect(provider.getPrices()).rejects.toThrow('no answer');
+
+    onRead = () => Promise.resolve();
+    dateProvider.advanceTimeMs(SLOT_MS);
+    await expect(provider.getPrices()).resolves.toMatchObject({ l1Block: { number: 8n }, baseFee: 6n * GWEI });
   });
 });
