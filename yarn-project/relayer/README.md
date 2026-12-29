@@ -619,7 +619,7 @@ These refunds go to the payee, if Flashbots pays any:
 - Flashbots has no way to look up who the recipient is. So if you set `RELAYER_PRIVATE_RPC_AUTH_KEY`, the relayer warns and leaves it as it is. Set `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` to `true` to send them to the payee instead.
 - With `false`, the relayer never asks. The gas refunds then go to the key, or to whoever it delegated them to before. That does not change the MEV refunds.
 - If the request fails, or Flashbots confirms another recipient, the relayer warns, shows it in its status, and tries again after a minute, then after twice as long each time, up to an hour. Meanwhile it is not confirmed who gets the gas refunds: the payee if only the answer was lost, or else the key, or whoever it delegated them to before. The executions, settlements and proofs do not wait for it, and nothing goes to another endpoint.
-- **Refunds are not income.** They depend on Flashbots, so no check of what an execution earns counts them, and no metric has them.
+- **Refunds are not income.** They depend on Flashbots, so no check of what an execution earns counts them, and no metric has them. The margin in [What it earns and pays](#what-it-earns-and-pays) is lower than the real one by that much.
 - With an endpoint that is not `relay.flashbots.net` or `relay-sepolia.flashbots.net`, the relayer does none of this, and the endpoint decides what it does with refunds.
 
 ### What is worth it
@@ -1113,7 +1113,7 @@ These are gauges with the sums, so do not apply `increase` or `rate` to them. `a
 | `aztec.relayer.window.complete` | 1 if the relayer knows everything about the window, 0 if something can be missing. **Do not trust the other ones while it is 0** |
 | `aztec.relayer.window.earned`, `aztec.relayer.window.earned_aztec` | What the vault credited to the operator, in ETH and in AZTEC. `aztec.component` is `gas_reimbursement` or `execution_tip`, for executions, or `latency_tip`, for proofs |
 | `aztec.relayer.window.collected`, `aztec.relayer.window.collected_aztec` | What the vault paid to collections, which are for latency tips. It was already earned, then or before, so never add it to that. Settlements pay the executions at once, and are not here |
-| `aztec.relayer.window.fees` | ETH that the transactions paid in fees. `aztec.l1.tx_type` is `execution`, `settle`, `collect`, `discretionary_proof` or `mandatory_proof`, `aztec.route` is `ordinary`, `private` or `bundle`, and `aztec.status` is `success` or `reverted` |
+| `aztec.relayer.window.fees` | ETH that the transactions paid in fees. `aztec.l1.tx_type` is `execution`, `settle`, `collect`, `discretionary_proof` or `mandatory_proof`, `aztec.route` is `ordinary`, `private` if it went alone to private endpoints, or `bundle` if a proof and executions went there together, and `aztec.status` is `success` or `reverted` |
 | `aztec.relayer.window.unpaid`, `aztec.relayer.window.unpaid_count` | ETH and number of the executions that worked, and that nothing can pay for since no L2 block has their requests. They count from when that is known. `fees` already has that ETH, so do not subtract it again |
 
 A discretionary proof is one that the node only sends because [tips pay for it](#proofs-of-part-of-an-epoch). A mandatory one is any other, which the prover sends for its rewards. So the margin of the relayer in ETH, without the costs of proving or of machines, is:
@@ -1126,6 +1126,8 @@ and on (aztec_relayer_id) (aztec_relayer_window_complete{aztec_window="7d"} == 1
 
 With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs and 0.3 for mandatory ones, that is 0.015 ETH. An `executor` only has the first two components and no fees of proofs, a `fast_prover` only `latency_tip` and no fees of executions, and a `combined` node has all of them. What a node does not do is 0, and not missing.
 
+**If Flashbots pays [refunds](#identity-and-refunds), of MEV or gas, the real margin is higher than this one.** They go to the payee as ETH and not through the vault, so `earned` does not have them, and `fees` is what L1 charged, without taking them away. To count them, look at the ETH that the payee receives.
+
 ### When it is complete
 
 **The accounting starts at the last final block when the relayer first runs, and does not read the earlier ones.** So a window is complete 7 or 30 days later. After a restart the relayer reads the blocks that it missed. It has its own database, in `relayer-accounting`. If you delete it, the accounting starts again, and nothing else changes.
@@ -1134,7 +1136,7 @@ If the relayer cannot find something out, it leaves it out, logs a warning that 
 
 - **Something else uses an account of the relayer or of the prover**, so there is a nonce that the node did not sign for. What a validator of the same node sends from the account of the prover is fine: the node knows that it is not for a proof, and leaves it out.
 - The node ended before it could save what a transaction is for. Transactions do not wait for that, so that the accounting never delays a proof. If the relayer signed it, the node still finds it in its own journal.
-- The relayer still gets tips of a prover that it was set to collect for before, and that can be in another node now.
+- The relayer still gets tips of a prover ID that it was set to collect for before. It takes that ID for one of another node, even if this node proved with it, since it does not know who pays for those proofs.
 - The L1 RPC says for 10 minutes that it does not have a receipt or a price. For the price and the nonces, the RPC needs the state of the last final blocks, up to about 100 blocks ago. Full nodes keep it. If the relayer was stopped for longer, it needs an archive node to get what it missed.
 
 If the RPC does not answer, or what it says is not all of the same chain, the relayer tries again for as long as it takes. The windows are not complete in the meantime.

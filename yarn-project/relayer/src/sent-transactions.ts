@@ -1,12 +1,18 @@
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import type { IL1TxObserver, L1SignedTransaction } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { IL1TxObserver, L1SignedTransaction, L1TxChannel } from '@aztec-labs/ethereum/l1-tx-utils';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { withTimeout } from '@aztec-labs/foundation/timer';
 import type { Hex } from 'viem';
 
-import { type AccountNonce, type AccountingLedger, FEE_TYPES, type SentTransaction } from './accounting-ledger.js';
+import {
+  type AccountNonce,
+  type AccountingLedger,
+  FEE_TYPES,
+  type FeeRoute,
+  type SentTransaction,
+} from './accounting-ledger.js';
 import { describeError } from './errors.js';
 import { getVaultAction } from './work-keys.js';
 
@@ -14,6 +20,9 @@ import { getVaultAction } from './work-keys.js';
 const MAX_WAITING = 10_000;
 /** How long to wait for the last transactions before the node stops without them. */
 const STOP_TIMEOUT_MS = 5_000;
+
+/** The route in the accounting of what goes through each channel. */
+const ROUTES: Record<L1TxChannel, FeeRoute> = { public: 'ordinary', private: 'private', bundle: 'bundle' };
 
 /** A transaction whose labels are known, or that has those of the one that it replaces. */
 type Signed = SentTransaction | (AccountNonce & { hash: Hex; replaces: Hex });
@@ -90,7 +99,7 @@ export class SentTransactions implements IL1TxObserver {
       this.save([{ ...key, replaces: tx.replaces }]);
     } else {
       const type = FEE_TYPES.find(type => type === tx.purpose);
-      this.save([{ ...key, type, route: tx.isPrivate ? 'bundle' : 'ordinary' }]);
+      this.save([{ ...key, type, route: ROUTES[tx.channel] }]);
     }
   }
 
@@ -150,7 +159,7 @@ async function resolveReplacement(
   ledger: AccountingLedger,
 ): Promise<SentTransaction | undefined> {
   const replaced = (await ledger.getSent(replacement)).find(({ hash }) => hash === replaces);
-  // Only the first transaction with a nonce can be private, and L1TxUtils sends the others to everyone.
+  // Only L1TxUtils makes these, and it sends them to everyone. A private one always says what it is for.
   return replaced && { ...replacement, type: replaced.type, route: 'ordinary' };
 }
 

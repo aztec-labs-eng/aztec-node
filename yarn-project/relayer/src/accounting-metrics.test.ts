@@ -3,7 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { numberToHex } from 'viem';
 
-import { type AccountedBlock, AccountingTotals } from './accounting-ledger.js';
+import { type AccountedBlock, AccountingTotals, type FeeRoute, type FeeType } from './accounting-ledger.js';
 import type { AccountingSnapshot } from './accounting-tracker.js';
 import { AccountingMetrics } from './metrics.js';
 
@@ -104,6 +104,27 @@ describe('AccountingMetrics', () => {
       expect(income - sum(Object.values(fees))).toBeCloseTo(margin, 10);
     },
   );
+
+  it('counts the fees of a transaction whatever its route is', async () => {
+    const account = { sender: EthAddress.fromNumber(1), status: 'success' } as const;
+    const kinds: { type: FeeType; route: FeeRoute }[] = [
+      { type: 'execution', route: 'private' },
+      { type: 'execution', route: 'bundle' },
+      { type: 'discretionary_proof', route: 'private' },
+      { type: 'discretionary_proof', route: 'bundle' },
+      { type: 'mandatory_proof', route: 'private' },
+      { type: 'mandatory_proof', route: 'bundle' },
+    ];
+    const transactions = kinds.map((kind, nonce) => ({
+      ...account,
+      ...kind,
+      nonce,
+      hash: numberToHex(nonce),
+      cost: ETH,
+    }));
+    snapshot = makeSnapshot([{ transactions }]);
+    await expect(getValues('window.fees', 'aztec.route')).resolves.toEqual({ ordinary: 0, private: 3, bundle: 3 });
+  });
 
   it('says until when the sums are, and which windows are complete', async () => {
     snapshot = makeSnapshot([]);

@@ -1,3 +1,5 @@
+import type { L1TxChannel } from '@aztec-labs/ethereum/l1-tx-utils';
+import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
@@ -10,7 +12,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { numberToHex } from 'viem';
 
-import type { AccountingWindow, FeeType } from './accounting-ledger.js';
+import { type AccountingWindow, FEE_ROUTES, FEE_TYPES, type FeeType } from './accounting-ledger.js';
 import { AccountingTracker, type AccountingTrackerDeps, openAccountingDatabase } from './accounting-tracker.js';
 import { SentTransactions } from './sent-transactions.js';
 import { FakeAccountingL1, type FakeBlockContent } from './test/fake_accounting_l1.js';
@@ -105,10 +107,10 @@ describe('AccountingTracker', () => {
   const send = (
     nonce: number,
     cost: bigint,
-    { purpose = 'mandatory_proof', sender = account, isReverted = false, isPrivate = false } = {},
+    { purpose = 'mandatory_proof', sender = account, isReverted = false, channel = 'public' as L1TxChannel } = {},
   ) => {
     const hash = numberToHex(BigInt(sender.toString()) * 1000n + BigInt(nonce), { size: 32 });
-    sent.onSigned({ sender, nonce, hash, isPrivate, purpose });
+    sent.onSigned({ sender, nonce, hash, channel, purpose });
     return { sender, nonce, hash, isReverted, cost };
   };
 
@@ -152,7 +154,7 @@ describe('AccountingTracker', () => {
     await mine({
       transactions: [
         send(0, 10n),
-        send(1, 20n, { purpose: 'discretionary_proof', isReverted: true, isPrivate: true }),
+        send(1, 20n, { purpose: 'discretionary_proof', isReverted: true, channel: 'bundle' }),
         send(0, 40n, { sender: otherAccount }),
       ],
     });
@@ -165,9 +167,29 @@ describe('AccountingTracker', () => {
 
   it('counts the transaction that was mined among those with the same nonce', async () => {
     const [first, hash] = [send(0, 10n), numberToHex(77, { size: 32 })];
-    sent.onSigned({ sender: account, nonce: 0, hash, isPrivate: false, replaces: first.hash });
+    sent.onSigned({ sender: account, nonce: 0, hash, channel: 'public', replaces: first.hash });
     await mine({ transactions: [{ ...first, hash, cost: 25n }] });
     expect(getFees('mandatory_proof')).toBe(25n);
+  });
+
+  it.each([
+    { mined: 'the first one', index: 0, type: 'discretionary_proof', route: 'bundle' } as const,
+    { mined: 'the longer one', index: 1, type: 'discretionary_proof', route: 'private' } as const,
+    { mined: 'the mandatory one', index: 2, type: 'mandatory_proof', route: 'ordinary' } as const,
+  ])('labels $mined of several proofs with the same nonce as it was signed', async ({ index, type, route }) => {
+    const nonce = 0;
+    const [held, longer, mandatory] = times(3, i => numberToHex(i + 1, { size: 32 }));
+    sent.onSigned({ sender: account, nonce, hash: held, channel: 'bundle', purpose: 'discretionary_proof' });
+    sent.onSigned({ sender: account, nonce, hash: longer, channel: 'private', purpose: 'discretionary_proof' });
+    sent.onSigned({ sender: account, nonce, hash: mandatory, channel: 'public', purpose: 'mandatory_proof' });
+    const hash = [held, longer, mandatory][index];
+    await mine({ transactions: [{ sender: account, nonce, hash, isReverted: false, cost: 25n }] });
+
+    const { totals } = getWindow();
+    const fees = FEE_TYPES.flatMap(type => FEE_ROUTES.map(route => ({ type, route })))
+      .map(labels => ({ ...labels, cost: totals.getFees(labels.type, labels.route, 'success') }))
+      .filter(({ cost }) => cost > 0n);
+    expect(fees).toEqual([{ type, route, cost: 25n }]);
   });
 
   it('is complete once a window has only blocks that it has read', async () => {

@@ -1,5 +1,5 @@
 import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
-import { type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type IL1TxObserver, type L1TxUtils, createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { type ExitPlanner, type L1Builder, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
@@ -43,6 +43,8 @@ export type TestProofPublisherOptions = {
   relayVault?: EthAddress;
   /** Keeps what the proofs can earn, as a relayer in the same node does. */
   claimRecorder?: ProofClaimRecorder;
+  /** Is told of the transactions of the accounts. */
+  l1TxObserver?: IL1TxObserver;
   overrides?: Partial<PrivateProofAttemptsDeps>;
   /** What the node knows about L1, if it has not seen its last blocks. */
   getSyncedProvenCheckpoint?: () => Promise<CheckpointNumber>;
@@ -71,6 +73,7 @@ export class TestProofPublisher {
     dataDirectory,
     relayVault,
     claimRecorder,
+    l1TxObserver,
     overrides,
     getSyncedProvenCheckpoint = () => chain.rollup.getProvenCheckpointNumber(),
   }: TestProofPublisherOptions): Promise<TestProofPublisher> {
@@ -78,7 +81,7 @@ export class TestProofPublisher {
     const accounts = keys.map(key =>
       createL1TxUtils(
         createExtendedL1Client([rpcUrl], key, foundry, 100),
-        { dateProvider },
+        { dateProvider, observer: l1TxObserver },
         { checkIntervalMs: 50, stallTimeMs: 100_000, cancelTxOnTimeout: false },
       ),
     );

@@ -95,7 +95,7 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
     await sending;
 
     const [first, second] = getSentHashes();
-    const common = { sender: EthAddress.fromString(account.address), nonce: 0, isPrivate: false };
+    const common = { sender: EthAddress.fromString(account.address), nonce: 0, channel: 'public' };
     expect(observed).toEqual([
       { ...common, hash: first, purpose: 'something', sentBefore: 0 },
       { ...common, hash: second, replaces: first, sentBefore: 1 },
@@ -116,10 +116,13 @@ describeWithAnvil('L1TxUtils with an observer of its transactions', () => {
     expect(observed.at(-1)).toMatchObject({ hash: second, replaces: first, nonce: 0, sentBefore: 1 });
   });
 
-  it('tells it of a transaction for another channel', async () => {
+  it('tells it of a transaction for another channel once it is known how it goes', async () => {
     const fees = { gasLimit: 100_000n, maxFeePerGas: 10n ** 10n, maxPriorityFeePerGas: 1n };
-    const { hash } = await utils.signWithoutSending(request, { nonce: 7, ...fees, purpose: 'something' });
-    expect(observed).toMatchObject([{ hash, nonce: 7, isPrivate: true, purpose: 'something' }]);
+    const { hash } = await utils.signWithoutSending(request, { nonce: 7, ...fees });
+    expect(observed).toEqual([]);
+    const details = { hash, nonce: 7, channel: 'bundle' as const, purpose: 'something' };
+    utils.reportPrivate(details);
+    expect(observed).toMatchObject([{ ...details, sender: EthAddress.fromString(account.address) }]);
   });
 
   it('sends the transaction if the observer fails', async () => {

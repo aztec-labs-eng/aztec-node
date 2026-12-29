@@ -114,8 +114,8 @@ const ROUTES_BY_FEE_TYPE: Record<FeeType, FeeRoute[]> = {
   ['execution']: ['ordinary', 'private', 'bundle'],
   ['settle']: ['ordinary'],
   ['collect']: ['ordinary'],
-  ['discretionary_proof']: ['ordinary', 'bundle'],
-  ['mandatory_proof']: ['ordinary', 'bundle'],
+  ['discretionary_proof']: ['ordinary', 'private', 'bundle'],
+  ['mandatory_proof']: ['ordinary', 'private', 'bundle'],
 };
 
 /** Telemetry of what the operator earned and paid. Only a relayer that does the accounting has it. */

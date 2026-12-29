@@ -1,4 +1,5 @@
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
+import type { L1TxChannel } from '@aztec-labs/ethereum/l1-tx-utils';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -38,9 +39,13 @@ describe('SentTransactions', () => {
     sent.attach(ledger as AccountingLedger);
   };
 
-  const sign = (nonce: number, hash: Hex, details: { purpose?: string; isPrivate?: boolean; replaces?: Hex } = {}) => {
-    const { purpose, isPrivate = false, replaces } = details;
-    sent.onSigned({ sender: account, nonce, hash, isPrivate, ...(replaces ? { replaces } : { purpose }) });
+  const sign = (
+    nonce: number,
+    hash: Hex,
+    details: { purpose?: string; channel?: L1TxChannel; replaces?: Hex } = {},
+  ) => {
+    const { purpose, channel = 'public', replaces } = details;
+    sent.onSigned({ sender: account, nonce, hash, channel, ...(replaces ? { replaces } : { purpose }) });
   };
 
   const makeAttempt = (hash: Hex, { sender = account, ...rest }: Partial<L1Attempt> = {}) => {
@@ -60,19 +65,21 @@ describe('SentTransactions', () => {
   it('saves what each transaction of the prover is for, also of those from before there is a ledger', async () => {
     sign(0, makeHash(1), { purpose: 'mandatory_proof' });
     attach();
-    sign(1, makeHash(2), { purpose: 'discretionary_proof', isPrivate: true });
-    sign(2, makeHash(3), { purpose: 'something else' });
+    sign(1, makeHash(2), { purpose: 'discretionary_proof', channel: 'bundle' });
+    sign(2, makeHash(3), { purpose: 'discretionary_proof', channel: 'private' });
+    sign(3, makeHash(4), { purpose: 'something else' });
     await sent.flush();
     expect(saved).toEqual([
       { sender: account, nonce: 0, hash: makeHash(1), type: 'mandatory_proof', route: 'ordinary' },
       { sender: account, nonce: 1, hash: makeHash(2), type: 'discretionary_proof', route: 'bundle' },
-      { sender: account, nonce: 2, hash: makeHash(3), type: undefined, route: 'ordinary' },
+      { sender: account, nonce: 2, hash: makeHash(3), type: 'discretionary_proof', route: 'private' },
+      { sender: account, nonce: 3, hash: makeHash(4), type: undefined, route: 'ordinary' },
     ]);
   });
 
   it('gives a replacement what the first transaction is for, and says that everyone can see it', async () => {
     attach();
-    sign(0, makeHash(1), { purpose: 'discretionary_proof', isPrivate: true });
+    sign(0, makeHash(1), { purpose: 'discretionary_proof', channel: 'bundle' });
     sign(0, makeHash(2), { replaces: makeHash(1) });
     sign(0, makeHash(3), { replaces: makeHash(2) });
     await sent.flush();
@@ -84,7 +91,7 @@ describe('SentTransactions', () => {
 
   it('ignores the accounts that are not of the relayer or of the prover', async () => {
     attach();
-    sent.onSigned({ sender: stranger, nonce: 0, hash: makeHash(1), isPrivate: false, purpose: 'mandatory_proof' });
+    sent.onSigned({ sender: stranger, nonce: 0, hash: makeHash(1), channel: 'public', purpose: 'mandatory_proof' });
     await sent.flush();
     expect(saved).toEqual([]);
   });

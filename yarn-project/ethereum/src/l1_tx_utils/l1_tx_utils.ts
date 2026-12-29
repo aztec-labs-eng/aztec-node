@@ -30,7 +30,7 @@ import type { ViemClient } from '../types.js';
 import { formatViemError, redactFromError } from '../utils.js';
 import { type L1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
 import { INSUFFICIENT_FUNDS_BACKOFF_MS, MAX_L1_TX_LIMIT } from './constants.js';
-import type { IL1TxGuard, IL1TxMetrics, IL1TxObserver, IL1TxStore, L1Broadcast } from './interfaces.js';
+import type { IL1TxGuard, IL1TxMetrics, IL1TxObserver, IL1TxStore, L1Broadcast, L1TxChannel } from './interfaces.js';
 import { type L1SimulationResult, ReadOnlyL1TxUtils, isInsufficientFundsRpcError } from './readonly_l1_tx_utils.js';
 import { Delayer, createDelayer, wrapClientWithDelayer } from './tx_delayer.js';
 import {
@@ -369,18 +369,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
   /**
    * Signs a transaction for another channel, without sending, storing or monitoring it, nor reading L1. Whoever gets the
-   * result can send it, so do not log it.
+   * result can send it, so do not log it. The observer does not know of it until {@link reportPrivate}.
    */
   public async signWithoutSending(
     request: Pick<L1TxRequest, 'data' | 'value'> & { to: Hex },
-    opts: {
-      nonce: number;
-      gasLimit: bigint;
-      maxFeePerGas: bigint;
-      maxPriorityFeePerGas: bigint;
-      /** What the transaction is for. Only the observer of the transactions, if any, reads it. */
-      purpose?: string;
-    },
+    opts: { nonce: number; gasLimit: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
   ): Promise<{ hash: Hex; serializedTransaction: Hex }> {
     const serializedTransaction = await this.signTransaction({
       type: 'eip1559',
@@ -389,22 +382,41 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       ...pick(request, 'to', 'data', 'value'),
       ...pick(opts, 'nonce', 'maxFeePerGas', 'maxPriorityFeePerGas'),
     });
-    this.notifyObserver(serializedTransaction, opts.nonce, { isPrivate: true, purpose: opts.purpose });
     return { hash: computeSignedTransactionHash(serializedTransaction), serializedTransaction };
   }
 
-  /** Tells the observer, if any, of a signed transaction. Never throws. */
-  private notifyObserver(
+  /**
+   * Tells the observer, if any, that a transaction from {@link signWithoutSending} is about to go to private endpoints.
+   * Whoever sends it has to call this before, since only then it is known if others go with it. Never throws.
+   */
+  public reportPrivate(tx: {
+    hash: Hex;
+    nonce: number;
+    channel: Exclude<L1TxChannel, 'public'>;
+    /** What it is for. */
+    purpose: string;
+  }): void {
+    this.notifyObserver(tx);
+  }
+
+  /** Tells the observer, if any, of a signed transaction that everyone will see. Never throws. */
+  private reportPublic(
     serializedTransaction: Hex,
     nonce: number,
-    details: { isPrivate: boolean } & ({ purpose: string | undefined } | { replaces: Hex }),
+    details: { purpose: string | undefined } | { replaces: Hex },
   ): void {
-    if (!this.observer) {
-      return;
+    if (this.observer) {
+      const hash = computeSignedTransactionHash(serializedTransaction);
+      this.notifyObserver({ hash, nonce, channel: 'public', ...details });
     }
-    const hash = computeSignedTransactionHash(serializedTransaction);
+  }
+
+  private notifyObserver(
+    tx: { hash: Hex; nonce: number; channel: L1TxChannel } & ({ purpose: string | undefined } | { replaces: Hex }),
+  ): void {
+    const { hash, nonce } = tx;
     try {
-      this.observer.onSigned({ sender: this.getSenderAddress(), nonce, hash, ...details });
+      this.observer?.onSigned({ sender: this.getSenderAddress(), ...tx });
     } catch (err) {
       this.logger.warn(`The observer of L1 transactions failed for ${hash}, sending it anyway`, { hash, nonce, err });
     }
@@ -595,7 +607,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         const signedRequest = await this.prepareSignedTransaction(txData);
         const timeoutMs = this.getRemainingTimeMs(gasConfig, now, now);
         await this.awaitGuard(signedRequest, txData, nonce, { kind: 'initial', timeoutMs });
-        this.notifyObserver(signedRequest, nonce, { isPrivate: false, purpose });
+        this.reportPublic(signedRequest, nonce, { purpose });
         try {
           txHash = await this.sendSignedTransaction(signedRequest, nonce);
         } catch (err) {
@@ -996,7 +1008,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
               : this.getRemainingTimeMs(gasConfig, state.sentAtL1Ts, new Date(l1Timestamp)),
           });
           guardedHashes.push(...compactArray([guardedHash]));
-          this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: currentTxHash });
+          this.reportPublic(signedRequest, nonce, { replaces: currentTxHash });
           const newHash = await this.sendSignedTransaction(signedRequest, nonce);
           state.feesPerGas = newFeesPerGas;
           state.feesPerGasHistory?.push(newFeesPerGas);
@@ -1303,7 +1315,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       replaces: state.txHashes.at(-1)!,
       timeoutMs: merge(this.config, state.txConfigOverrides).txCancellationFinalTimeoutMs,
     });
-    this.notifyObserver(signedRequest, nonce, { isPrivate: false, replaces: state.txHashes.at(-1)! });
+    this.reportPublic(signedRequest, nonce, { replaces: state.txHashes.at(-1)! });
     const cancelTxHash = await this.sendSignedTransaction(signedRequest, nonce);
 
     state.feesPerGas = cancelFeesPerGas;

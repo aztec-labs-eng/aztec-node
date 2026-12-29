@@ -1,6 +1,6 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
-import type { SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { L1SignedTransaction, SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
 import type {
   ExitPlanner,
   IL1BundleStore,
@@ -124,6 +124,8 @@ describe('private attempts of proofs', () => {
   /** Where the proofs without exits go. */
   let route: Partial<ProofRouteConfig>;
   let discretionaryFallback: DiscretionaryFallback | undefined;
+  /** What the accounts told the observer of their transactions. */
+  let observed: L1SignedTransaction[];
 
   const startNode = async (
     overrides?: Partial<PrivateProofAttemptsDeps>,
@@ -146,6 +148,7 @@ describe('private attempts of proofs', () => {
       relayVault,
       overrides,
       getSyncedProvenCheckpoint,
+      l1TxObserver: { onSigned: (tx: L1SignedTransaction) => void observed.push(tx) },
       ...moreOptions,
     };
     return (node = await TestProofPublisher.start(options));
@@ -269,6 +272,7 @@ describe('private attempts of proofs', () => {
     hasPlanner = true;
     route = {};
     discretionaryFallback = undefined;
+    observed = [];
     keys = [generatePrivateKey()];
     await cheatCodes.setBalance(EthAddress.fromString(planner.account.address), parseEther('10'));
     dateProvider.setTime(Number((await client.getBlock()).timestamp) * 1000);
@@ -574,6 +578,40 @@ describe('private attempts of proofs', () => {
       await builder.mineHonestly(bundle);
       await expect(outcome).resolves.toEqual('published');
       expect(endpoint.requests).toEqual([]);
+    });
+  });
+
+  describe('with an observer of the transactions', () => {
+    let endpoint: FakePrivateEndpoint;
+
+    beforeEach(async () => {
+      endpoint = await FakePrivateEndpoint.start(async tx => {
+        await builder.mine(tx);
+      });
+      endpoint.behavior = 'drops';
+      route = { proverNodeProofRoute: 'protect', proverNodePrivateRpcUrl: new SecretValue(endpoint.url) };
+      await startNode();
+    });
+
+    afterEach(() => endpoint.stop());
+
+    it.each([
+      { hasExit: true, channel: 'bundle' },
+      { hasExit: false, channel: 'private' },
+    ])('says what a proof is for and that it goes in a $channel channel', async ({ hasExit, channel }) => {
+      planner.hasExit = hasExit;
+      const { outcome } = await submit();
+      await retryFastUntil(() => endpoint.requests.length + builder.bundles.length > 0, 'the proof', 30);
+      const [transaction] = [...endpoint.transactions, ...builder.bundles.flatMap(({ txs }) => txs)];
+      const sender = node!.accounts[0].getSenderAddress();
+      const first = { sender, nonce: 0, hash: keccak256(transaction), channel, purpose: 'mandatory_proof' };
+      expect(observed).toEqual([first]);
+
+      await mine();
+      const { hash } = await waitForOrdinary();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(observed).toEqual([first, { ...first, hash, channel: 'public' }]);
     });
   });
 
@@ -1978,6 +2016,10 @@ describe('private attempts of proofs', () => {
         await expect(mandatory.outcome).resolves.toEqual('published');
         await expect(outcome).resolves.toEqual('superseded');
         await waitForNoPending();
+        expect(observed).toMatchObject([
+          { nonce: 0, channel: 'bundle', purpose: 'discretionary_proof' },
+          { nonce: 0, channel: 'public', purpose: 'mandatory_proof' },
+        ]);
       });
 
       it('is not sent to the pool either if there is no time for the attempt, on a private route', async () => {

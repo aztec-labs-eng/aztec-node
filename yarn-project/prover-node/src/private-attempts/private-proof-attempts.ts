@@ -493,10 +493,7 @@ export class PrivateProofAttempts {
       if (signal.aborted || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
         return undefined;
       }
-      signed = await l1TxUtils.signWithoutSending(
-        { to, data },
-        { nonce, gasLimit, ...fees, purpose: getProofPurpose(submission) },
-      );
+      signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
       if (signal.aborted || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
         return undefined;
@@ -553,6 +550,8 @@ export class PrivateProofAttempts {
       return { type: 'missed', reason: 'not-recorded' };
     }
     this.tieAccounts();
+    const channel = exits.length > 0 ? 'bundle' : 'private';
+    l1TxUtils.reportPrivate({ hash, nonce, channel, purpose: getProofPurpose(submission) });
     // An endpoint that does not answer must not hide that its block has the proof, or that it was mined without it.
     const refused = new AbortController();
     const offer = async () => {

@@ -2018,7 +2018,9 @@ export const RELAYER_WINDOW_EARNED_AZTEC: MetricDefinition = {
 };
 export const RELAYER_WINDOW_EARNED_ETH: MetricDefinition = {
   name: 'aztec.relayer.window.earned',
-  description: 'The same in ETH, each amount at the price that the rollup had in its L1 block',
+  description:
+    'The same in ETH, each amount at the price that the rollup had in its L1 block. Without the refunds of Flashbots, ' +
+    'which go to the payee in ETH',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
@@ -2037,7 +2039,9 @@ export const RELAYER_WINDOW_COLLECTED_ETH: MetricDefinition = {
 };
 export const RELAYER_WINDOW_FEES: MetricDefinition = {
   name: 'aztec.relayer.window.fees',
-  description: 'ETH that the transactions of the relayer and the proofs of the node paid in L1 fees in a window',
+  description:
+    'ETH that the transactions of the relayer and the proofs of the node paid in L1 fees in a window, before any refund ' +
+    'of Flashbots',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
