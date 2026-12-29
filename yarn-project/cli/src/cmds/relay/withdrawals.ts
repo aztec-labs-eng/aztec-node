@@ -46,11 +46,11 @@ import {
   withSafeErrors,
 } from './shared.js';
 
-/** Exit codes of the commands for each status, which scripts use. Any error has code 1. */
+/** Exit codes of `prepare` and `finalize` for each status, which scripts use. Any error has code 1. */
 const EXIT_CODES: Record<WithdrawalStatus['status'], number> = {
   finalized: 0,
   ready: 0,
-  waiting: 0,
+  waiting: 2,
   mismatch: 3,
   unknown: 4,
 };
@@ -91,7 +91,10 @@ export function printWithdrawalStatus(options: WithdrawalOptions): Promise<void>
     const { record, readStatus } = await openWithdrawal(options);
     const status = await readStatus();
     report(record, status, options);
-    setExitCode(status);
+    // To wait is an answer here, while the other commands could not do what they were asked to.
+    if (status.status !== 'waiting') {
+      setExitCode(status);
+    }
   });
 }
 
@@ -156,9 +159,8 @@ export function finalizeWithdrawal(options: WithdrawalOptions & SignerOptions): 
 
     const receipt = await sendOnce(client, transaction, log);
     if (hasPaid(receipt, record)) {
-      const { l1Block } = lastStatus;
-      const { transactionHash } = receipt;
-      log(describeWithdrawalStatus(record, { status: 'finalized', l1Block, transactionHash }));
+      const { transactionHash, blockNumber: number, blockHash: hash } = receipt;
+      report(record, { status: 'finalized', l1Block: { number, hash }, transactionHash }, options);
       return;
     }
     const finalStatus = await readStatus({ blockHash: receipt.blockHash });

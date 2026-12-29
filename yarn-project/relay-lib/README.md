@@ -195,7 +195,7 @@ The tests of [`buildRetryRequest`](src/retry.ts) are in [`record.test.ts`](src/r
 
 An app can withdraw all its balance from the ledger, and then has nothing left to pay a relayer with. It does not need one: anyone can call `finalizeWithdrawal` on the vault, which pays the whole amount to the recipient of the withdrawal. **Whoever sends the call pays its gas in ETH.** Only the app can withdraw on L2, and nobody can change the recipient after that.
 
-Keep a record of the withdrawal from before its transaction is sent until it is finalized:
+Keep a record of the withdrawal from before its transaction is sent until the L1 block that finalized it is final:
 
 ```ts
 import { createRelayWithdrawalRecord, serializeRelayWithdrawalRecord } from '@aztec-labs/relay-lib';
@@ -227,7 +227,7 @@ if (status.status === 'ready') {
 | --- | --- |
 | `waiting` | The transaction is in the mempool (`not-included`), or its block has no proof on L1 (`not-proven`) |
 | `ready` | `call` has the target, the calldata, the value and the chain ID to sign. Its witness leads to a root that the Outbox has |
-| `finalized` | The vault paid it, whoever sent the call |
+| `finalized` | The vault paid it as of `l1Block`, whoever sent the call. A reorg can undo it, so keep the record until that block is final |
 | `mismatch` | The transaction does not have the message: it `reverted`, or some value of the record is wrong (`wrong-data`) |
 | `unknown` | Nobody can tell from what the clients answered. `reason` says why. It may be paid already, unless `hasNoPayment` is true |
 

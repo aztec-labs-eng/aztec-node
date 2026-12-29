@@ -85,7 +85,8 @@ describe('getWithdrawalStatus', () => {
   const firstCheckpoint = 40;
   /** The transaction is the second one of the second checkpoint of its epoch, and has another message before. */
   const checkpointIndex = 1;
-  const l1Block = { number: 500n, hash: Fr.random().toString() as Hex, timestamp: 1_900_000_000n };
+  const l1Block = { number: 500n, hash: Fr.random().toString() as Hex };
+  const l1Timestamp = 1_900_000_000n;
 
   let messages: Fr[][][][];
   /** Roots that L1 has, by the number of checkpoints that they cover. */
@@ -154,8 +155,11 @@ describe('getWithdrawalStatus', () => {
             case 'eth_getBlockByNumber': {
               const isPinned = method === 'eth_getBlockByNumber' && params[0] === 'latest';
               const hash = isPinned || method === 'eth_getBlockByHash' ? l1Block.hash : canonicalHash;
-              const { number, timestamp } = l1Block;
-              return Promise.resolve({ number: numberToHex(number), hash, timestamp: numberToHex(timestamp) });
+              return Promise.resolve({
+                number: numberToHex(l1Block.number),
+                hash,
+                timestamp: numberToHex(l1Timestamp),
+              });
             }
             case 'eth_call':
               blocksOfReads.push(params[1]);
@@ -222,7 +226,7 @@ describe('getWithdrawalStatus', () => {
     failingMethods = new Set();
     blocksOfReads = [];
     logRequests = [];
-    syncedL1Timestamp = l1Block.timestamp;
+    syncedL1Timestamp = l1Timestamp;
     receipt = mine(TxStatus.CHECKPOINTED, [Fr.random(), message]);
     // As nodes do, with the smallest root that covers the transaction.
     getWitness = () => {
@@ -309,7 +313,7 @@ describe('getWithdrawalStatus', () => {
   it('tells a transaction that is not there from a node that is behind', async () => {
     receipt = new DroppedTxReceipt(record.txHash);
     expect(await getStatus()).toMatchObject({ status: 'unknown', reason: 'transaction-not-found' });
-    for (const timestamp of [undefined, l1Block.timestamp - 3600n]) {
+    for (const timestamp of [undefined, l1Timestamp - 3600n]) {
       syncedL1Timestamp = timestamp;
       receipt = new DroppedTxReceipt(record.txHash);
       expect(await getStatus()).toMatchObject({ status: 'unknown', reason: 'node-behind' });

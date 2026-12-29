@@ -58,7 +58,7 @@ export type WithdrawalStatusOptions = {
 };
 
 /** The L1 block that a status is for. */
-export type StatusL1Block = { number: bigint; hash: Hex; timestamp: bigint };
+export type StatusL1Block = { number: bigint; hash: Hex };
 
 /** Why a withdrawal has to wait. */
 export type WithdrawalWaitReason =
@@ -90,6 +90,7 @@ export type WithdrawalUnknownReason =
 /** How a withdrawal is on an L1 block. */
 export type WithdrawalStatus =
   | {
+      /** The vault paid it, as of the L1 block. A reorg can undo it until that block is final. */
       status: 'finalized';
       l1Block: StatusL1Block;
       /** The L1 transaction that paid it. Only known if it was found in the events of the vault. */
@@ -126,7 +127,14 @@ export type WithdrawalStatus =
 type UnknownStatus = Extract<WithdrawalStatus, { status: 'unknown' }>;
 
 /** The contracts of a deployment, on one L1 block. */
-type L1View = { l1: WithdrawalL1Client; block: StatusL1Block; vault: Hex; rollup: Hex; outbox: Hex };
+type L1View = {
+  l1: WithdrawalL1Client;
+  block: StatusL1Block;
+  timestamp: bigint;
+  vault: Hex;
+  rollup: Hex;
+  outbox: Hex;
+};
 
 /** Stops reading a status that cannot be known. */
 class UnknownStatusError extends Error {
@@ -180,7 +188,10 @@ export function describeWithdrawalStatus(record: RelayWithdrawalRecord, status: 
   switch (status.status) {
     case 'finalized': {
       const transaction = status.transactionHash ? ` L1 transaction ${status.transactionHash} did it.` : '';
-      return `The withdrawal is finalized: the vault paid ${amount} to ${recipient}.${transaction}`;
+      return (
+        `The withdrawal is finalized: the vault paid ${amount} to ${recipient}.${transaction} A reorg can undo it, so ` +
+        `keep the record until L1 block ${status.l1Block.number} is final.`
+      );
     }
     case 'ready':
       return `The withdrawal can be finalized. Anyone can send the call, and pays its gas. The vault pays ${amount} to ${recipient}.`;
@@ -246,7 +257,7 @@ async function readStatus(
   const l1Block = view.block;
   const receipt = await ask('node-failed', () => node.getTxReceipt(txHash, { includeTxEffect: true }));
   if (!receipt.isMined()) {
-    await assertNodeIsSynced(node, l1Block);
+    await assertNodeIsSynced(node, view.timestamp);
     if (receipt.isPending()) {
       return { status: 'waiting', l1Block, reason: 'not-included' };
     }
@@ -306,7 +317,7 @@ async function readL1View(l1: WithdrawalL1Client, deployment: RelayDeployment, b
   const { number, hash, timestamp } = await ask('l1-failed', () =>
     l1.getBlock(blockHash ? { blockHash } : { blockTag: 'latest' }),
   );
-  const block = { number, hash, timestamp };
+  const block = { number, hash };
 
   const read = async (functionName: 'ROLLUP' | 'OUTBOX' | 'VERSION' | 'LEDGER') => {
     try {
@@ -331,7 +342,7 @@ async function readL1View(l1: WithdrawalL1Client, deployment: RelayDeployment, b
         `${deployment.ledger} and version ${deployment.rollupVersion}`,
     );
   }
-  return { l1, block, vault, rollup: rollup as Hex, outbox: outbox as Hex };
+  return { l1, block, timestamp, vault, rollup: rollup as Hex, outbox: outbox as Hex };
 }
 
 async function assertNode(node: WithdrawalNode, deployment: RelayDeployment, rollup: Hex): Promise<void> {
@@ -351,7 +362,7 @@ async function assertNode(node: WithdrawalNode, deployment: RelayDeployment, rol
 }
 
 /** Fails if the node may not know of a transaction because it has not read the last L1 blocks. */
-async function assertNodeIsSynced(node: WithdrawalNode, { timestamp }: StatusL1Block): Promise<void> {
+async function assertNodeIsSynced(node: WithdrawalNode, timestamp: bigint): Promise<void> {
   const syncedTimestamp = await ask('node-failed', () => node.getSyncedL1Timestamp());
   if (syncedTimestamp === undefined || syncedTimestamp + MAX_NODE_DELAY_SECONDS < timestamp) {
     throw new UnknownStatusError('node-behind');

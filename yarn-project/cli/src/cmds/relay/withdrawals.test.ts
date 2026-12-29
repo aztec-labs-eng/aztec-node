@@ -323,7 +323,7 @@ describe('relay-withdrawals commands', () => {
     const before = await getTokens(vault);
 
     expect(await getStatus()).toMatchObject({ status: 'waiting', reason: 'not-proven', code: 0 });
-    expect(await finalize()).toMatchObject({ code: 0, text: expect.stringMatching(/\[waiting\]/) });
+    expect(await finalize()).toMatchObject({ code: 2, text: expect.stringMatching(/\[waiting\]/) });
     expect(await getSentCount()).toEqual(0);
 
     await prove();
@@ -331,6 +331,9 @@ describe('relay-withdrawals commands', () => {
     const { code, text } = await finalize();
     expect(code).toEqual(0);
     expect(text).toContain(account);
+    const { number, hash } = await client.getBlock();
+    expect(text).toContain(`until L1 block ${number} is final`);
+    expect(text).toContain(hash);
     expect(await getTokens(recipient)).toEqual(amount);
     expect(await getTokens(vault)).toEqual(before - amount);
 
@@ -342,7 +345,7 @@ describe('relay-withdrawals commands', () => {
   });
 
   it('prepares a call that any account can send', async () => {
-    expect(await run('prepare')).toMatchObject({ code: 0, text: expect.stringMatching(/\[waiting\]/) });
+    expect(await run('prepare')).toMatchObject({ code: 2, text: expect.stringMatching(/\[waiting\]/) });
     await prove();
     const { code, text } = await run('prepare');
     expect(code).toEqual(0);

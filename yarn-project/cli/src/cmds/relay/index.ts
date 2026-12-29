@@ -168,7 +168,7 @@ Only the app can withdraw its balance, with a transaction on L2. These commands 
 act for the app. The vault pays the whole amount to the recipient of the withdrawal, whoever sends the call. The account
 that sends it pays its gas in ETH, and gets nothing back.
 
-What to keep of a withdrawal, from before its L2 transaction is sent until it is finalized:
+What to keep of a withdrawal, from before its L2 transaction is sent until the L1 block that finalized it is final:
   - the app, the salt, the amount and the recipient;
   - the hash of the L2 transaction that was included;
   - the deployment: the L1 chain, the rollup version, the ledger and the vault.
@@ -178,13 +178,14 @@ still has the transaction can tell them, or prove the withdrawal. If a value is 
 be finalized until it is found.
 
 Exit codes:
-  0  the withdrawal is finalized, ready to be, or still waits for its block or its proof
+  0  the withdrawal is finalized, or ready to be; for "status", also if it still waits
   1  the command failed, such as for a wrong option, another deployment, or a transaction that failed
+  2  "prepare" and "finalize" only: too early, since the withdrawal still waits for its block or its proof
   3  the L2 transaction does not have the withdrawal: it reverted, or some value is wrong
   4  the status is not known: something is missing, an RPC failed, or the RPCs do not agree
 
-Waiting is not an error, so "prepare" and "finalize" also end with 0 if it is too early to send anything. To tell it from
-the others, read the "status" field of "status --json", which also has the call once it is ready.`;
+A withdrawal is finalized as of the L1 block that the output names. A reorg can undo it, so keep what you have of the
+withdrawal until that block is final. Code 0 does not say that it is.`;
 
 /** Adds the commands that finalize the withdrawals of apps. */
 function injectWithdrawalCommands(program: Command, log: LogFn): void {
