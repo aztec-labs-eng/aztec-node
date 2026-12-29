@@ -1,4 +1,4 @@
-import { LruMap, compactArray } from '@aztec-labs/foundation/collection';
+import { LruMap, compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -176,7 +176,7 @@ export class EarlyLookups implements RelayerComponent {
       .getWaitingForProof()
       .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
     const best = waiting.slice(0, MAX_REQUESTS_PER_PASS);
-    const blocks = [...new Set(compactArray(best.map(({ blockNumber }) => blockNumber)))];
+    const blocks = unique(compactArray(best.map(({ blockNumber }) => blockNumber)));
     const wanted = `${view}|${blocks.join()}`;
     if (blocks.length === 0 || wanted === this.loaded) {
       return;
