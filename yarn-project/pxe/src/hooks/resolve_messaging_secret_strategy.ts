@@ -234,9 +234,8 @@ export const defaultTaggingSecretStrategy = defaultMessagingSecretStrategy;
  * - Overrides: special-case some messages and return {@link defaultMessagingSecretStrategy} for the rest.
  * - Custom logic, such as asking the user, based on the request's fields.
  *
- * To refuse messages whose messaging secret is not post-quantum, use {@link AuthorizeClassicalDelivery} instead: PXE
- * calls it whichever strategy this hook returns, and also when the contract chooses the derivation and for offchain
- * messages.
+ * To refuse messages whose messaging secret is not post-quantum, use {@link AuthorizeClassicalDelivery} instead, which
+ * PXE calls when such a secret is used.
  */
 export type ResolveMessagingSecretStrategy = (
   request: MessagingSecretStrategyRequest,
