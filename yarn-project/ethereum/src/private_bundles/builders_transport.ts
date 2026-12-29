@@ -121,7 +121,7 @@ export class BuildersTransport implements PrivateTransport {
     const send = async (client: BuilderNetClient, i: number) => {
       const answer = await client.send(body, headers[i], { timeoutMs: this.timeoutMs, signal: opts.signal });
       deliveries[i] = { endpointId: client.id, ...answer, sentAtMs, answeredAtMs: this.dateProvider.now() };
-      this.metrics?.recordAnswer(client.id, answer.status);
+      this.metrics?.recordAnswer(client.id, answer.status, answer.cause);
       this.log.info(`Offered ${offer.id} to builder ${client.id}: ${answer.status}`, {
         offerId: offer.id,
         ...deliveries[i],

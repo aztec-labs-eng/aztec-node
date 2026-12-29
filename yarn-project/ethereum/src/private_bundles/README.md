@@ -143,6 +143,6 @@ An endpoint that ignores `droppingTxHashes` cannot be told apart from its answer
 
 Each builder sees the address of the key that signs the requests. BuilderNet pays its refunds to that address, so back up the key, also the one that the node creates.
 
-The metric `aztec.l1_builder.offer_count` counts the bundles sent to each builder, by its ID in `aztec.l1.builder_id` and by its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none in time or it was not clear. A builder that accepts a bundle can still not include it.
+The metric `aztec.l1_builder.offer_count` counts the bundles sent to each builder, by its ID in `aztec.l1.builder_id` and by its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none in time or it was not clear. If the answer was an error, `aztec.reason` is `replacement-fee`, if the fees were too low to replace another transaction with the same nonce, `nonce` or `other`. It also counts the answers of `PROVER_NODE_PRIVATE_RPC_URL`, as `private-rpc`. A builder that accepts a bundle can still not include it.
 
-Errors and logs never have the signed transactions, the URL or the signature of a request. For that reason they only have the ID of the endpoint, and the code and the HTTP status of its error, but not its message.
+Errors and logs never have the signed transactions, the URL or the signature of a request. For that reason they only have the ID of the endpoint, the code and the HTTP status of its error, and that reason, but not its message.

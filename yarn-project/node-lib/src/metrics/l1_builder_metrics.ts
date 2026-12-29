@@ -1,4 +1,4 @@
-import type { EndpointDelivery, IL1BuilderMetrics } from '@aztec-labs/ethereum/private-bundles';
+import type { EndpointDelivery, EndpointErrorCause, IL1BuilderMetrics } from '@aztec-labs/ethereum/private-bundles';
 import {
   Attributes,
   type Meter,
@@ -7,7 +7,7 @@ import {
   createUpDownCounterWithDefault,
 } from '@aztec-labs/telemetry-client';
 
-/** Counts what each L1 builder answered to the bundles that it was sent. */
+/** Counts what each L1 builder answered to the bundles that it was sent, and other private endpoints to single proofs. */
 export class L1BuilderMetrics implements IL1BuilderMetrics {
   private readonly offers: UpDownCounter;
 
@@ -19,7 +19,11 @@ export class L1BuilderMetrics implements IL1BuilderMetrics {
     });
   }
 
-  public recordAnswer(builderId: string, status: EndpointDelivery['status']): void {
-    this.offers.add(1, { [Attributes.L1_BUILDER_ID]: builderId, [Attributes.STATUS]: status });
+  public recordAnswer(endpointId: string, status: EndpointDelivery['status'], cause?: EndpointErrorCause): void {
+    this.offers.add(1, {
+      [Attributes.L1_BUILDER_ID]: endpointId,
+      [Attributes.STATUS]: status,
+      ...(cause && { [Attributes.REASON]: cause }),
+    });
   }
 }

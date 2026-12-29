@@ -1427,14 +1427,15 @@ export const PROVER_NODE_CHECKPOINT_PROVING_DURATION: MetricDefinition = {
 export const PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT: MetricDefinition = {
   name: 'aztec.prover_node.private_proof_attempt.count',
   description:
-    'Proofs that could go to a private endpoint first, by result: published, already-submitted, not-sent, or why it missed',
+    'Private offers of proofs, each for one L1 block, by result: published, already-submitted, not-sent, or why it missed',
   valueType: ValueType.INT,
 };
 export const L1_BUILDER_OFFER_COUNT: MetricDefinition = {
   name: 'aztec.l1_builder.offer_count',
   description:
-    'Private bundles sent to each L1 builder, by its answer: accepted, refused, or unknown if there was none or it was not ' +
-    'clear. An accepted bundle can still miss its block',
+    'Private bundles sent to each L1 builder, and proofs sent alone to a private RPC, by the answer: accepted, refused, or ' +
+    'unknown if there was none or it was not clear. An error also has a reason: replacement-fee, nonce or other. An ' +
+    'accepted one can still miss its block',
   valueType: ValueType.INT,
 };
 export const PROVER_NODE_ACTIVE_CHECKPOINTS: MetricDefinition = {

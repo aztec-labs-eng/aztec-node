@@ -144,6 +144,18 @@ describe('BuildersTransport', () => {
     expect(builder.requests).toHaveLength(1);
   });
 
+  it.each([
+    ['replacement transaction underpriced', 'replacement-fee'],
+    ['Nonce too low', 'nonce'],
+    ['no', 'other'],
+    [{ data: 'replacement' }, 'other'],
+  ])('tells what an endpoint did not like from the message %j', async (message, cause) => {
+    for (const status of [400, 500]) {
+      builder.answer = ({ id }) => ({ status, body: { jsonrpc: '2.0', id, error: { code: -32602, message } } });
+      await expect(submit()).resolves.toMatchObject({ endpoints: [{ cause }] });
+    }
+  });
+
   describe('with little time left before the target block', () => {
     it.each([749, 249, 1])('sends the bundle with %i ms left', async timeLeftMs => {
       await expect(submit(timeLeftMs)).resolves.toMatchObject({ status: 'accepted' });

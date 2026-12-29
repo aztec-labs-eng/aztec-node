@@ -3,6 +3,24 @@ import type { Hex } from 'viem';
 import type { RecordedOffer } from './offer.js';
 
 /**
+ * What the error of an endpoint is about, as far as its message tells:
+ * - `replacement-fee`: the fees are too low to replace another transaction with the same nonce.
+ * - `nonce`: the nonce was used, or cannot be used yet.
+ */
+export const ENDPOINT_ERROR_CAUSES = ['replacement-fee', 'nonce', 'other'] as const;
+
+export type EndpointErrorCause = (typeof ENDPOINT_ERROR_CAUSES)[number];
+
+/** Returns the cause of an error, instead of its message, which could repeat the transactions or the URL in any form. */
+export function getEndpointErrorCause(message: unknown): EndpointErrorCause {
+  const text = typeof message === 'string' ? message.toLowerCase() : '';
+  if (text.includes('replacement')) {
+    return 'replacement-fee';
+  }
+  return text.includes('nonce') ? 'nonce' : 'other';
+}
+
+/**
  * What an endpoint did with an offer. **None of these says whether anything will be mined**, which only L1 can:
  * - `accepted`: it said that it got the offer. It may still drop it, or never look at it.
  * - `refused`: it said that it did not take the offer, which it has seen.
@@ -13,6 +31,8 @@ export type EndpointDelivery = {
   endpointId: string;
   status: 'accepted' | 'refused' | 'unknown' | 'skipped';
   reason?: string;
+  /** What it did not like, if it answered with an error. */
+  cause?: EndpointErrorCause;
   /** Hash that the endpoint gave to the bundle. */
   bundleHash?: Hex;
   /** When the request started, from which the endpoint may have the offer. Unset if nothing was sent. */
@@ -43,9 +63,9 @@ export type OfferShape = {
   dataBytes: number;
 };
 
-/** Counts what each builder answered to the bundles that it was sent. Must not throw. */
+/** Counts what each endpoint answered to the offers that it was sent. Must not throw. */
 export interface IL1BuilderMetrics {
-  recordAnswer(builderId: string, status: EndpointDelivery['status']): void;
+  recordAnswer(endpointId: string, status: EndpointDelivery['status'], cause?: EndpointErrorCause): void;
 }
 
 /**

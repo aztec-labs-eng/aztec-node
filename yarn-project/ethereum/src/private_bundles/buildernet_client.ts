@@ -8,7 +8,7 @@ import { z } from 'zod';
 import { signEndpointRequest } from '../private_endpoint.js';
 import type { L1Builder } from './builder_settings.js';
 import { tryParseJson } from './signed_request.js';
-import type { EndpointDelivery } from './transport.js';
+import { type EndpointDelivery, getEndpointErrorCause } from './transport.js';
 
 const MAX_ANSWER_BYTES = 16 * 1024;
 
@@ -23,8 +23,7 @@ const answerSchema = z.object({
   error: z.unknown().optional(),
 });
 const resultSchema = z.object({ bundleHash: z.custom<Hex>(value => typeof value === 'string' && isHash(value)) });
-/** Without its message, which could repeat the signed transactions or the URL in any form. */
-const errorSchema = z.object({ code: z.number().int() });
+const errorSchema = z.object({ code: z.number().int(), message: z.unknown().optional() });
 
 /** A request with `eth_sendBundle`, the same for all the endpoints that get it. */
 export type BundleRequestBody = { jsonrpc: '2.0'; id: number; method: 'eth_sendBundle'; params: [object] };
@@ -59,7 +58,7 @@ export class BuilderNetClient {
     body: BundleRequestBody,
     headers: Record<string, string>,
     limits: { timeoutMs: number; signal?: AbortSignal },
-  ): Promise<Pick<EndpointDelivery, 'status' | 'reason' | 'bundleHash'>> {
+  ): Promise<Pick<EndpointDelivery, 'status' | 'reason' | 'cause' | 'bundleHash'>> {
     try {
       const answer = await postJson(this.url.getValue(), body, { ...limits, maxBytes: MAX_ANSWER_BYTES }, headers);
       return this.readAnswer(body.id, answer);
@@ -98,12 +97,13 @@ export class BuilderNetClient {
     if (!parsed.success) {
       return unknown('the error in the answer is not valid');
     }
-    const { code } = parsed.data;
+    const { code, message } = parsed.data;
+    const cause = getEndpointErrorCause(message);
     const isRefusal =
       (REFUSAL_CODES.includes(code) && [200, 400, 404].includes(status)) ||
       (code === INTERNAL_ERROR_CODE && [400, 403].includes(status));
     return isRefusal
-      ? { status: 'refused' as const, reason: `error ${code} (HTTP status ${status})` }
-      : unknown(`error ${code}`);
+      ? { status: 'refused' as const, reason: `error ${code}, ${cause} (HTTP status ${status})`, cause }
+      : { ...unknown(`error ${code}, ${cause}`), cause };
   }
 }

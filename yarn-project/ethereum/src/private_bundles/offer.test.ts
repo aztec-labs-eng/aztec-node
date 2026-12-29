@@ -102,6 +102,17 @@ describe('offers of an exit alone', () => {
       expect(server.requests).toEqual([]);
     });
 
+    it('are refused with what the endpoint did not like', async () => {
+      server.answer = ({ id }) => ({
+        body: { jsonrpc: '2.0', id, error: { code: -32000, message: 'replacement transaction underpriced' } },
+      });
+      const recorded = toExitOffer(attempt, signed.serializedTransaction);
+      await expect(transport.submit(recorded, { targetTimeMs: clock.now() + 200 })).resolves.toMatchObject({
+        status: 'refused',
+        endpoints: [{ cause: 'replacement-fee' }],
+      });
+    });
+
     it('are not sent if they are for others, late, or have more than one transaction', async () => {
       const { offer } = toExitOffer(attempt, signed.serializedTransaction);
       const refusals = [

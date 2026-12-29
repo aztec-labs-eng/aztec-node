@@ -10,10 +10,13 @@ import type { RecordedOffer } from './offer.js';
 import { createSignedRequest, tryParseJson } from './signed_request.js';
 import {
   type EndpointDelivery,
+  type EndpointErrorCause,
+  type IL1BuilderMetrics,
   type OfferDelivery,
   type OfferShape,
   type PrivateTransport,
   alreadyOffered,
+  getEndpointErrorCause,
   getSendProblem,
   notSent,
   toOfferDelivery,
@@ -26,7 +29,10 @@ export const PROTECT_ENDPOINT_ID = 'private-rpc';
 const REQUEST_TIMEOUT_MS = 3000;
 const MAX_ANSWER_BYTES = 16 * 1024;
 
-const answerSchema = z.union([z.object({ error: z.object({ code: z.number() }) }), z.object({ result: z.string() })]);
+const answerSchema = z.union([
+  z.object({ error: z.object({ code: z.number(), message: z.unknown().optional() }) }),
+  z.object({ result: z.string() }),
+]);
 
 /**
  * Part of the MEV refund to ask for, in percent, which are the shares that Flashbots documents for each mode. The rest goes
@@ -59,6 +65,7 @@ export class ProtectTransport implements PrivateTransport {
     private readonly endpoint: ProtectEndpoint,
     private readonly timeoutMs = REQUEST_TIMEOUT_MS,
     private readonly dateProvider = new DateProvider(),
+    private readonly metrics?: IL1BuilderMetrics,
   ) {
     this.getIdentity = endpoint.getIdentity ?? useNewIdentity();
   }
@@ -88,7 +95,12 @@ export class ProtectTransport implements PrivateTransport {
     const [tx] = recorded.takeSignedTransactions();
     const request = await this.createRequest(tx, targetBlockNumber);
     const lateProblem = getSendProblem({ targetTimeMs, signal }, this.dateProvider.now());
-    return lateProblem ? notSent(lateProblem) : toOfferDelivery([await this.send(request, signal)]);
+    if (lateProblem) {
+      return notSent(lateProblem);
+    }
+    const delivery = await this.send(request, signal);
+    this.metrics?.recordAnswer(delivery.endpointId, delivery.status, delivery.cause);
+    return toOfferDelivery([delivery]);
   }
 
   private createRequest(tx: Hex, maxBlock: bigint): ReturnType<typeof createSignedRequest> {
@@ -114,10 +126,15 @@ export class ProtectTransport implements PrivateTransport {
     signal?: AbortSignal,
   ): Promise<EndpointDelivery> {
     const sentAtMs = this.dateProvider.now();
-    const toDelivery = (status: EndpointDelivery['status'], reason?: string): EndpointDelivery => ({
+    const toDelivery = (
+      status: EndpointDelivery['status'],
+      reason?: string,
+      cause?: EndpointErrorCause,
+    ): EndpointDelivery => ({
       endpointId: PROTECT_ENDPOINT_ID,
       status,
       reason,
+      cause,
       sentAtMs,
       answeredAtMs: this.dateProvider.now(),
     });
@@ -126,8 +143,9 @@ export class ProtectTransport implements PrivateTransport {
       const { status, body: text } = await postJson(this.endpoint.url.getValue(), body, limits, headers);
       const answer = answerSchema.safeParse(tryParseJson(text));
       if (answer.success && 'error' in answer.data) {
-        // Without its message, which could repeat the transaction or the URL in any form.
-        return toDelivery('refused', `error ${answer.data.error.code} (HTTP status ${status})`);
+        const { code, message } = answer.data.error;
+        const cause = getEndpointErrorCause(message);
+        return toDelivery('refused', `error ${code}, ${cause} (HTTP status ${status})`, cause);
       }
       return answer.success && status >= 200 && status < 300
         ? toDelivery('accepted')
