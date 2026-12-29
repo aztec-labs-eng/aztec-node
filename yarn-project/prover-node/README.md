@@ -520,6 +520,9 @@ experimental, and `off` by default. Then nothing here runs, and such a proof is 
 `builders` route, and a builder with the `proof` and `proposal` uses. A node without a prover ignores it, since
 nodes with different roles often share their environment.
 
+**The first checkpoint of each epoch never gets this.** [Early proving](#proving-blocks-before-their-checkpoint-lands)
+waits until L1 has a checkpoint of the epoch, so the proof of the first one only starts once L1 has it.
+
 1. Once the proof is ready, its session starts a `PendingProposalWatcher`. It asks the L1 RPC for its pending block, and for
    the signed transaction that proposes the last checkpoint. That has to match the checkpoint and its committee.
 2. The publisher prepares the proof over the state that the proposal leaves, by simulating both in the target block, in that

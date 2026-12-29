@@ -119,7 +119,7 @@ A prover node can now offer a proof before L1 has the last checkpoint that it pr
 |---|---|---|
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | `--proverNode.proverNodeSameBlockPublish` | `on` or `off`. Defaults to `off`. With `on`, the node does not start without `PROVER_NODE_EARLY_BLOCK_PROVING`, `DATA_DIRECTORY`, `PROVER_NODE_PROOF_ROUTE=builders`, and an L1 builder with the `proof` and `proposal` uses |
 
-This is only for proofs that latency tips pay for. The proofs that the node has to send are sent as before. The L1 RPC has to give its pending block and `eth_getRawTransactionByHash` with the blobs, which many do not. Without them nothing is offered early. Each proof is offered once this way. If it does not land, it goes on as usual once L1 has the checkpoint.
+This is only for proofs that latency tips pay for. The proofs that the node has to send are sent as before. The L1 RPC has to give its pending block and `eth_getRawTransactionByHash` with the blobs, which many do not. Without them nothing is offered early. The first checkpoint of each epoch is never offered early either, since the node does not prove it before L1 has it. Each proof is offered once this way. If it does not land, it goes on as usual once L1 has the checkpoint.
 
 With a relayer in the same node, `RELAYER_PARTIAL_PROOFS_ENABLED` then also asks for proofs that end at that checkpoint, and with `RELAYER_PROOF_BUNDLES_ENABLED` the bundle can have executions after the proof, also of requests in that checkpoint. With the default `RELAYER_EXECUTION_TIMING`, those only count if their app asked for the proof of their block with the `REQUIRE_PROVEN` flag. The executions need builders with the `joint` use too.
 
