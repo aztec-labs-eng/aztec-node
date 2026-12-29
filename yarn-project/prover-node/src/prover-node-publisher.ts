@@ -4,7 +4,7 @@ import { BatchedBlob, getEthBlobEvaluationInputs } from '@aztec-labs/blob-lib';
 import { MAX_CHECKPOINTS_PER_EPOCH } from '@aztec-labs/constants';
 import {
   GUARDED_PROOF_ABI,
-  type RollupContract,
+  RollupContract,
   type ViemCommitteeAttestations,
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
@@ -13,8 +13,10 @@ import {
   type L1TxSpendingControl,
   L1TxTimeoutError,
   type L1TxUtils,
+  MAX_L1_TX_LIMIT,
   computeSendCost,
 } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import { describeErrorWithoutUrls, getNestedErrorData, tryDecodeRevertReason } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { areArraysEqual, pick } from '@aztec-labs/foundation/collection';
@@ -53,6 +55,11 @@ import {
   ProverNodePublisherMetrics,
   type PublishedProofStats,
 } from './metrics.js';
+import {
+  type PendingProposal,
+  type PendingProposalSource,
+  createClientAfterProposal,
+} from './pending-proposals/index.js';
 import type { RelayProofForwarderChecker } from './relay-proof-forwarder.js';
 
 /** Arguments to the submitEpochProof method of the rollup contract */
@@ -100,6 +107,11 @@ export type EpochProofSubmission = {
   deadline?: Date;
   /** Set only for a proof that is not mandatory. If it does not approve a cost, this throws L1TxNotApprovedError. */
   discretionary?: DiscretionarySubmission;
+  /**
+   * Set only for a discretionary proof whose last checkpoint is not on L1. It can only go right after this proposal, in
+   * the same private bundle.
+   */
+  pendingProposal?: PendingProposalSource;
 };
 
 /** What a transaction with a proof is made of. */
@@ -134,6 +146,12 @@ type ForwarderProblem = {
   problem: string;
   /** Whether a forwarder that works did not take the proof. */
   isUnexpected?: boolean;
+};
+
+/** L1 as a proof would find it. */
+type L1State = {
+  rollupContract: RollupContract;
+  estimateGas(request: { to: Hex; data: Hex }): Promise<bigint>;
 };
 
 type SubmitProofArgs = ReturnType<ProverNodePublisher['getSubmitEpochProofArgs']>;
@@ -177,6 +195,8 @@ export class ProverNodePublisher {
 
   public readonly l1TxUtils: L1TxUtils;
 
+  private readonly latestState: L1State;
+
   private readonly getClaimRecorder: () => ProofClaimRecorder | undefined;
 
   private readonly onGasLimit: ((gasLimit: bigint, recordsProof: boolean) => void) | undefined;
@@ -206,6 +226,10 @@ export class ProverNodePublisher {
     this.proofSubmissionTarget = deps.proofSubmissionTarget?.toString() ?? deps.rollupContract.address;
     this.relayProofForwarder = deps.relayProofForwarder;
     this.l1TxUtils = deps.l1TxUtils;
+    this.latestState = {
+      rollupContract: this.rollupContract,
+      estimateGas: request => this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), request),
+    };
     this.getClaimRecorder = deps.getClaimRecorder ?? (() => undefined);
     this.onGasLimit = deps.onGasLimit;
   }
@@ -221,6 +245,9 @@ export class ProverNodePublisher {
   public async submitEpochProof(args: EpochProofSubmission): Promise<SubmitEpochProofResult> {
     const { epochNumber, fromCheckpoint, toCheckpoint } = args;
     const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
+    if (args.pendingProposal) {
+      throw new Error('A proof that needs a pending proposal can only go in a private bundle with it');
+    }
 
     const timer = new Timer();
 
@@ -298,18 +325,34 @@ export class ProverNodePublisher {
   /**
    * Prepares the transaction that {@link submitEpochProof} would send now, for a private channel. The gas limit is
    * estimated in the same way. Throws if the proof cannot be sent.
+   * @param target - The block that it is for. Only used, and needed, if the proof goes after a pending proposal.
    * @throws L1TxNotApprovedError if it is a discretionary one that does not pay now, or that cannot have its minimum.
    */
-  public async prepareEpochProof(args: EpochProofSubmission): Promise<PreparedEpochProof | 'already-submitted'> {
-    const { epochNumber, fromCheckpoint, toCheckpoint } = args;
+  public async prepareEpochProof(
+    args: EpochProofSubmission,
+    target?: BundleTarget,
+  ): Promise<PreparedEpochProof | 'already-submitted'> {
+    const { epochNumber, fromCheckpoint, toCheckpoint, discretionary, pendingProposal } = args;
+    if (pendingProposal && (!discretionary || !target)) {
+      throw new Error('Only a discretionary proof can go after a pending proposal, and only in a known block');
+    }
+    const state = pendingProposal && target ? this.getStateAfter(pendingProposal.proposal, target) : this.latestState;
     if (await this.isAlreadySubmitted(args)) {
       return 'already-submitted';
     }
-    const provenPrefixLength = await this.prepareToPublish(args);
-    const route = await this.selectRoute(args, provenPrefixLength, { epochNumber, fromCheckpoint, toCheckpoint });
+    const provenPrefixLength = await this.prepareToPublish(args, state);
+    const ctx = { epochNumber, fromCheckpoint, toCheckpoint };
+    const route = await this.selectRoute(args, provenPrefixLength, ctx, state);
+    return { ...route, gasLimit: route.gasLimit ?? (await state.estimateGas(route)) };
+  }
+
+  private getStateAfter(proposal: PendingProposal, target: BundleTarget): L1State {
+    const client = createClientAfterProposal(this.l1TxUtils.client, proposal, target);
+    const account = this.getSenderAddress().toString();
     return {
-      ...route,
-      gasLimit: route.gasLimit ?? (await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), route)),
+      rollupContract: new RollupContract(client, this.rollupContract.address),
+      estimateGas: async ({ to, data }) =>
+        this.l1TxUtils.bumpGasLimit(await client.estimateGas({ account, to, data, gas: MAX_L1_TX_LIMIT })),
     };
   }
 
@@ -432,9 +475,9 @@ export class ProverNodePublisher {
    * from here what its calldata needs.
    * @throws L1TxNotApprovedError if the proof is discretionary and what it can earn is not saved.
    */
-  private async prepareToPublish(args: EpochProofSubmission): Promise<number> {
+  private async prepareToPublish(args: EpochProofSubmission, state = this.latestState): Promise<number> {
     const { epochNumber, fromCheckpoint, toCheckpoint, publicInputs, discretionary } = args;
-    const provenPrefixLength = await this.validateEpochProofSubmission(args);
+    const provenPrefixLength = await this.validateEpochProofSubmission(args, state);
     const isDiscretionary = discretionary !== undefined;
     const save = async () => {
       const recorder = this.getClaimRecorder();
@@ -458,20 +501,14 @@ export class ProverNodePublisher {
     return provenPrefixLength;
   }
 
-  private async validateEpochProofSubmission(args: {
-    fromCheckpoint: CheckpointNumber;
-    toCheckpoint: CheckpointNumber;
-    publicInputs: RootRollupPublicInputs;
-    proof: Proof;
-    batchedBlobInputs: BatchedBlob;
-    attestations: ViemCommitteeAttestations;
-    headers: CheckpointHeader[];
-    kind: 'full' | 'partial';
-  }): Promise<number> {
+  private async validateEpochProofSubmission(
+    args: Omit<EpochProofSubmission, 'epochNumber'>,
+    { rollupContract } = this.latestState,
+  ): Promise<number> {
     const { fromCheckpoint, toCheckpoint, publicInputs, batchedBlobInputs, attestations, kind } = args;
 
     // Check that the checkpoint numbers match the expected epoch to be proven
-    const { pending, proven } = await this.rollupContract.getTips();
+    const { pending, proven } = await rollupContract.getTips();
     // A partial proof shorter than what is already proven earns nothing: rewards go only to provers holding
     // shares in the epoch's longest proven length, which a shorter range can never reach. A full-epoch proof
     // always matches that length, and the rollup accepts any proof whose predecessor is proven, so it still
@@ -490,7 +527,7 @@ export class ProverNodePublisher {
     }
 
     // Check the archive for the immediate checkpoint before the epoch
-    const checkpointLog = await this.rollupContract.getCheckpoint(CheckpointNumber(fromCheckpoint - 1));
+    const checkpointLog = await rollupContract.getCheckpoint(CheckpointNumber(fromCheckpoint - 1));
     if (!publicInputs.previousArchiveRoot.equals(checkpointLog.archive)) {
       throw new Error(
         `Previous archive root mismatch: ${publicInputs.previousArchiveRoot.toString()} !== ${checkpointLog.archive.toString()}`,
@@ -498,7 +535,7 @@ export class ProverNodePublisher {
     }
 
     // Check the archive for the last checkpoint in the epoch
-    const endCheckpointLog = await this.rollupContract.getCheckpoint(toCheckpoint);
+    const endCheckpointLog = await rollupContract.getCheckpoint(toCheckpoint);
     if (!publicInputs.endArchiveRoot.equals(endCheckpointLog.archive)) {
       throw new Error(
         `End archive root mismatch: ${publicInputs.endArchiveRoot.toString()} !== ${endCheckpointLog.archive.toString()}`,
@@ -525,9 +562,7 @@ export class ProverNodePublisher {
     }
 
     // Compare the public inputs computed by the contract with the ones injected
-    const rollupPublicInputs = await this.rollupContract.getEpochProofPublicInputs(
-      this.getEpochProofPublicInputsArgs(args),
-    );
+    const rollupPublicInputs = await rollupContract.getEpochProofPublicInputs(this.getEpochProofPublicInputsArgs(args));
     const argsPublicInputs = [...publicInputs.toFields()];
 
     if (!areArraysEqual(rollupPublicInputs, argsPublicInputs, (a, b) => a.equals(b))) {
@@ -536,7 +571,7 @@ export class ProverNodePublisher {
         argsPublicInputs,
         fromCheckpoint,
         toCheckpoint,
-        rollupContract: this.rollupContract,
+        rollupContract,
         log: this.log,
       });
     }
@@ -606,18 +641,23 @@ export class ProverNodePublisher {
    * Chooses where a proof goes, and encodes it. This has to be known before sending anything, since a second transaction
    * could land together with the first one.
    */
-  private async selectRoute(args: SubmissionInputs, provenPrefixLength: number, ctx: object): Promise<SubmissionRoute> {
+  private async selectRoute(
+    args: SubmissionInputs,
+    provenPrefixLength: number,
+    ctx: object,
+    state = this.latestState,
+  ): Promise<SubmissionRoute> {
     const submitArgs = this.getSubmitEpochProofArgs(args, provenPrefixLength);
     if (args.discretionary) {
       const added = args.toCheckpoint - args.fromCheckpoint + 1 - provenPrefixLength;
-      return await this.selectGuardedRoute(submitArgs, args.discretionary, added, ctx);
+      return await this.selectGuardedRoute(submitArgs, args.discretionary, added, ctx, state);
     }
     const data = encodeSubmission(submitArgs);
     const direct = { to: this.proofSubmissionTarget, data, recordsProof: false };
     if (!this.relayProofForwarder) {
       return direct;
     }
-    const route = await this.findForwarderRoute(data);
+    const route = await this.findForwarderRoute(data, state);
     if ('problem' in route) {
       const message = `Sending an epoch proof without recording it in the relay vault, since ${route.problem}`;
       if (route.isUnexpected) {
@@ -640,6 +680,7 @@ export class ProverNodePublisher {
     { approveCost }: DiscretionarySubmission,
     added: number,
     ctx: object,
+    state: L1State,
   ): Promise<SubmissionRoute> {
     const refuse = (reason: string) => {
       this.log.info(`Not sending a discretionary epoch proof, since ${reason}`, ctx);
@@ -649,7 +690,7 @@ export class ProverNodePublisher {
       throw refuse('its checkpoints are already proven');
     }
     // With the highest minimum that works now. Any lower one takes the same gas, and works too.
-    const route = await this.findForwarderRoute(encodeSubmission(submitArgs, added));
+    const route = await this.findForwarderRoute(encodeSubmission(submitArgs, added), state);
     if ('problem' in route) {
       throw refuse(route.problem);
     }
@@ -666,14 +707,14 @@ export class ProverNodePublisher {
   }
 
   /** Returns how to send a proof through the relay proof forwarder, or why it cannot go through it from this account. */
-  private async findForwarderRoute(data: Hex): Promise<PreparedEpochProof | ForwarderProblem> {
+  private async findForwarderRoute(data: Hex, state: L1State): Promise<PreparedEpochProof | ForwarderProblem> {
     const check = await this.relayProofForwarder?.check();
     if (!check || 'problem' in check) {
       return { problem: `the forwarder cannot be used: ${check?.problem ?? 'there is none'}` };
     }
     const to = check.forwarder.toString();
     try {
-      const gasLimit = await this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), { to, data });
+      const gasLimit = await state.estimateGas({ to, data });
       const [fees, balance] = await Promise.all([
         this.l1TxUtils.getInitialFeesPerGas(),
         this.l1TxUtils.getSenderBalance(),

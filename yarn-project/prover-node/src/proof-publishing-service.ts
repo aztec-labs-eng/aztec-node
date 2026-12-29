@@ -21,6 +21,7 @@ import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdli
 
 import type { DiscretionaryFallback } from './config.js';
 import type { ProverNodeJobMetrics } from './metrics.js';
+import type { PendingProposalSource } from './pending-proposals/index.js';
 import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import { MIN_ORDINARY_TIME_MS, type PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import type { EpochProofSubmission, ProverNodePublisher, SubmitEpochProofResult } from './prover-node-publisher.js';
@@ -69,6 +70,11 @@ export type PublishCandidate = {
     /** Called when the candidate is not going to be sent any more, and when an L1 reorg changes that. */
     onHeldChange?: (isHeld: boolean) => void;
   };
+  /**
+   * Set for a discretionary candidate whose last checkpoint is not on L1. It is only offered once, privately, in the
+   * block of this proposal. Once L1 has the checkpoint, it has to be replaced with a candidate without this.
+   */
+  pendingProposal?: PendingProposalSource;
 };
 
 /**
@@ -743,7 +749,8 @@ export class ProofPublishingService {
       .flatMap(bucket => Array.from(bucket.candidates.values()))
       .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c))
       .filter(c => !this.refusedDiscretionary.has(c.id))
-      .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
+      // Those that need a proposal go last, since they can easily lose their chance.
+      .sort((a, b) => +!!a.pendingProposal - +!!b.pendingProposal || a.epoch - b.epoch || b.endBlock - a.endBlock);
     if (ready.length > 0) {
       const run: DiscretionaryRun = { candidate: ready[0], controller: new AbortController() };
       this.discretionaryRun = run;
@@ -764,7 +771,8 @@ export class ProofPublishingService {
    * proof, from that attempt or from somebody else, or until its deadline.
    */
   private isHeld(candidate: PublishCandidate): boolean {
-    return this.deps.privateAttempts?.getFallback(this.toSubmission(candidate)) === 'hold';
+    const fallback = this.deps.privateAttempts?.getFallback(this.toSubmission(candidate));
+    return candidate.pendingProposal ? fallback !== undefined : fallback === 'hold';
   }
 
   /**
@@ -847,6 +855,9 @@ export class ProofPublishingService {
       const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher, newFallback);
       if (result) {
         return toOutcome(result);
+      }
+      if (candidate.pendingProposal) {
+        return undefined;
       }
       const isOnlyPrivate = replacesHeld || (!!privateAttempts?.offersAlone && newFallback === 'hold');
       const fallback = privateAttempts?.getFallback(submission) ?? (isOnlyPrivate ? 'hold' : 'ordinary');
@@ -1176,6 +1187,7 @@ export class ProofPublishingService {
       headers: candidate.headers,
       // Stop the L1 tx retrying past the candidate's submission-window deadline.
       deadline: candidate.deadline,
+      pendingProposal: candidate.pendingProposal,
     };
   }
 

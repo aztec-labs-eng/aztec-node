@@ -5,6 +5,7 @@ import type { AddressInfo } from 'net';
 import { type Hex, keccak256 } from 'viem';
 import { generatePrivateKey } from 'viem/accounts';
 
+import { computeSignedTransactionHash } from '../blob_tx.js';
 import type { L1Builder } from '../private_bundles/builder_settings.js';
 import type { ViemPublicClient } from '../types.js';
 import type { EthCheatCodes } from './eth_cheat_codes.js';
@@ -107,14 +108,14 @@ export class FakeBundleBuilder {
       const snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
       const outcomes = await this.mine(...txs);
       const failed = txs.filter((tx, i) => {
-        const canRevert = bundle.revertingTxHashes?.includes(keccak256(tx)) ?? false;
+        const canRevert = bundle.revertingTxHashes?.includes(computeSignedTransactionHash(tx)) ?? false;
         return outcomes[i] === undefined || (outcomes[i] === 'reverted' && !canRevert);
       });
       if (failed.length === 0) {
-        return txs.map(tx => keccak256(tx));
+        return txs.map(tx => computeSignedTransactionHash(tx));
       }
       await cheatCodes.rpcCall('evm_revert', [snapshot]);
-      const canDrop = failed.every(tx => bundle.droppingTxHashes?.includes(keccak256(tx)));
+      const canDrop = failed.every(tx => bundle.droppingTxHashes?.includes(computeSignedTransactionHash(tx)));
       txs = canDrop ? txs.filter(tx => !failed.includes(tx)) : [];
     }
   }
@@ -135,7 +136,7 @@ export class FakeBundleBuilder {
     await cheatCodes.rpcCall('anvil_dropAllTransactions', []);
     return await Promise.all(
       txs.map(tx =>
-        client.getTransactionReceipt({ hash: keccak256(tx) }).then(
+        client.getTransactionReceipt({ hash: computeSignedTransactionHash(tx) }).then(
           ({ status, blockNumber }) => (blockNumber === mined ? status : undefined),
           () => undefined,
         ),

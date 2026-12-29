@@ -9,6 +9,11 @@ import {
   getPrefixedEthBlobCommitments,
 } from '@aztec-labs/blob-lib';
 import { MAX_CHECKPOINTS_PER_EPOCH } from '@aztec-labs/constants';
+import {
+  computeSignedTransactionHash,
+  parseSignedTransaction,
+  serializeSignedTransaction,
+} from '@aztec-labs/ethereum/blob-tx';
 import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
@@ -25,7 +30,10 @@ import { GasFees } from '@aztec-labs/stdlib/gas';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { CheckpointHeader, EpochConstantData, FeeRecipient, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { type Hex, encodeFunctionData, parseGwei } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
+
+import type { PendingProposal } from '../pending-proposals/index.js';
 
 const DEPLOYER_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 
@@ -163,13 +171,59 @@ export class RollupWithCheckpoints {
 
   /**
    * Adds a checkpoint in the next slot, and moves L1 to it.
-   * @param epochOutHash - The root of the messages of the epoch until then.
    */
-  public async propose({ epochOutHash = Fr.random(), archive = Fr.random() } = {}): Promise<void> {
+  public async propose(options: ProposalOptions = {}): Promise<void> {
+    const { timestamp, transaction, addCheckpoint } = await this.prepareProposal(options);
+    await this.cheatCodes.warp(Number(timestamp), { silent: true });
+    await this.waitFor(await this.client.sendTransaction(transaction));
+    addCheckpoint();
+  }
+
+  /**
+   * Signs the proposal of the checkpoint in the next slot, and moves L1 to one block before that slot. Does not send it.
+   * From then on, proofs can have that checkpoint.
+   * @returns the proposal, and how to remove its checkpoint again.
+   */
+  public async signProposal(options: ProposalOptions = {}): Promise<{ proposal: PendingProposal; forget: () => void }> {
+    const { timestamp, transaction, addCheckpoint } = await this.prepareProposal(options);
+    const account = privateKeyToAccount(DEPLOYER_KEY);
+    const { ethereumSlotDuration } = DefaultL1ContractsConfig;
+    await this.cheatCodes.warp(Number(timestamp) - ethereumSlotDuration, { silent: true });
+    // Anvil sorts by the priority fee what it mines, and this has to go before a proof.
+    const [maxFeePerGas, maxPriorityFeePerGas] = [parseGwei('1000'), parseGwei('200')];
+    const nonce = await this.client.getTransactionCount({ address: account.address });
+    const gasLimit = 3_000_000n;
+    const serializedTransaction = await account.signTransaction(
+      {
+        ...transaction,
+        type: 'eip4844',
+        chainId: foundry.id,
+        nonce,
+        gas: gasLimit,
+        maxFeePerGas,
+        maxPriorityFeePerGas,
+      },
+      { serializer: serializeSignedTransaction },
+    );
+    const { blobVersionedHashes = [] } = parseSignedTransaction(serializedTransaction);
+    const { to, data } = transaction;
+    const proposal = {
+      hash: computeSignedTransactionHash(serializedTransaction),
+      serializedTransaction,
+      sender: EthAddress.fromString(account.address),
+      nonce,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      call: { to, data, gasLimit, blobVersionedHashes: [...blobVersionedHashes] },
+      attestations: this.attestations,
+    };
+    return { proposal, forget: addCheckpoint() };
+  }
+
+  private async prepareProposal({ epochOutHash = Fr.random(), archive = Fr.random() }: ProposalOptions) {
     const { rollup, headers, archives } = this;
     const slot = SlotNumber((headers.at(-1)?.slotNumber ?? (await rollup.getSlotNumber())) + 1);
     const timestamp = await rollup.getTimestampForSlot(slot);
-    await this.cheatCodes.warp(Number(timestamp), { silent: true });
     const fields = [new Fr(headers.length + 1)];
     const blobs = await getBlobsPerL1Block(fields);
     const header = CheckpointHeader.empty({
@@ -197,16 +251,26 @@ export class RollupWithCheckpoints {
         getPrefixedEthBlobCommitments(blobs),
       ],
     });
-    const hash = await this.client.sendTransaction({
+    const transaction = {
       to: rollup.address,
       data,
       blobs: blobs.map(blob => blob.data),
       kzg: Blob.getViemKzgInstance(),
       maxFeePerBlobGas: parseGwei('10'),
-    });
-    await this.waitFor(hash);
-    headers.push(header);
-    archives.push(archive);
-    this.blobFields.push(fields);
+    };
+    const addCheckpoint = () => {
+      const lists = [headers, archives, this.blobFields];
+      headers.push(header);
+      archives.push(archive);
+      this.blobFields.push(fields);
+      return () => lists.forEach(list => list.pop());
+    };
+    return { timestamp, transaction, addCheckpoint };
   }
 }
+
+type ProposalOptions = {
+  /** The root of the messages of the epoch until then. */
+  epochOutHash?: Fr;
+  archive?: Fr;
+};

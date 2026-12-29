@@ -276,10 +276,10 @@ export class PrivateProofAttempts {
 
   /**
    * Returns what to do with a discretionary proof that already had its attempt, in this run or in an earlier one, whatever
-   * became of it, or undefined if it had none.
+   * became of it, or undefined if it had none. One that needed a pending proposal only counts for a proof that does too.
    */
   public getFallback(
-    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
+    proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs' | 'pendingProposal'>,
   ): DiscretionaryFallback | undefined {
     const attempt = this.findAttemptFor(toObligation(proof, true));
     return attempt && (attempt.fallback ?? 'hold');
@@ -288,7 +288,7 @@ export class PrivateProofAttempts {
   /**
    * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
    * them, and so has to wait. It can replace the shorter discretionary ones that are held, once their target blocks have
-   * passed. All have to share the account and the nonce that it uses, so that L1 mines one of them at most.
+   * passed, and also one of the same length that needed a pending proposal. All have to share the account and the nonce that it uses, so that L1 mines one of them at most.
    */
   public findReplaceable({
     epochNumber,
@@ -298,7 +298,7 @@ export class PrivateProofAttempts {
     const canReplace = pending.every(
       attempt =>
         this.isReplaceable(attempt) &&
-        attempt.toCheckpoint < toCheckpoint &&
+        (attempt.toCheckpoint < toCheckpoint || (attempt.hasProposal && attempt.toCheckpoint === toCheckpoint)) &&
         attempt.nonce === pending[0].nonce &&
         attempt.sender.equals(pending[0].sender),
     );
@@ -312,17 +312,23 @@ export class PrivateProofAttempts {
       .map(({ sender }) => sender);
   }
 
-  private isReplaceable({ isDiscretionary, fallback, targetBlockNumber }: PrivateProofAttempt): boolean {
+  private isReplaceable(attempt: PrivateProofAttempt): boolean {
+    const { isDiscretionary, hasProposal, fallback, targetBlockNumber } = attempt;
     return (
-      isDiscretionary && fallback !== 'ordinary' && this.head !== undefined && this.head.number >= targetBlockNumber
+      isDiscretionary &&
+      (hasProposal || fallback !== 'ordinary') &&
+      this.head !== undefined &&
+      this.head.number >= targetBlockNumber
     );
   }
 
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
   public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
-    const { epochNumber: epoch, deadline, discretionary } = submission;
+    const { epochNumber: epoch, deadline, discretionary, pendingProposal } = submission;
     const { offers } = this.deps;
-    const hasTransport = offers?.alone !== undefined || this.getJointTransport() !== undefined;
+    const hasTransport = pendingProposal
+      ? offers?.alone?.getEndpointsFor({ type: 'proof', dataBytes: 0, hasProposal: true }).length
+      : offers?.alone !== undefined || this.getJointTransport() !== undefined;
     if (!offers || !hasTransport || !this.head || !deadline || this.isAttempting) {
       return false;
     }
@@ -424,14 +430,21 @@ export class PrivateProofAttempts {
   ): Promise<PrivateProofResult | undefined> {
     const { client, rollup, l1ChainId, dateProvider } = this.deps;
     const { submission, endBlock, publisher, signal, fallback } = request;
-    const { epochNumber: epoch, fromCheckpoint, toCheckpoint, discretionary, publicInputs } = submission;
+    const {
+      epochNumber: epoch,
+      fromCheckpoint,
+      toCheckpoint,
+      discretionary,
+      publicInputs,
+      pendingProposal,
+    } = submission;
     const { bundles, attemptStore } = this.journals!;
     const { l1TxUtils } = publisher;
     const targetTimeMs = Number(target.timestamp) * 1000;
     const getTimeLeft = () => targetTimeMs - dateProvider.now();
     const timer = new Timer();
 
-    const prepared = await publisher.prepareEpochProof(submission);
+    const prepared = await publisher.prepareEpochProof(submission, target);
     if (prepared === 'already-submitted') {
       return { type: prepared };
     }
@@ -464,9 +477,10 @@ export class PrivateProofAttempts {
     // Before anyone signs, so that nothing is signed that no endpoint can have.
     const { alone } = offers;
     const joint = this.getJointTransport();
-    const shape = { type: 'proof' as const, dataBytes: size(data) };
+    const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
     const aloneIds = alone?.getEndpointsFor(shape) ?? [];
-    const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
+    // The planner only knows the checkpoints that L1 has.
+    const jointIds = pendingProposal ? [] : (joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? []);
     if (aloneIds.length === 0 && jointIds.length === 0) {
       return { type: 'not-sent', reason: 'no endpoint can take it' };
     }
@@ -497,6 +511,9 @@ export class PrivateProofAttempts {
       if (isAbandoned(request) || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
         return undefined;
       }
+      if (pendingProposal && !(await pendingProposal.isPending())) {
+        return { type: 'not-sent', reason: 'the proposal that it needs is not pending any more' };
+      }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
       if (isAbandoned(request) || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
@@ -519,6 +536,7 @@ export class PrivateProofAttempts {
       obligation: toObligation(submission, discretionary !== undefined),
       epoch,
       isDiscretionary: discretionary !== undefined,
+      hasProposal: pendingProposal && true,
       fallback: discretionary && fallback,
       minimumNew,
       toCheckpoint,
@@ -542,6 +560,7 @@ export class PrivateProofAttempts {
         parent: target.parent,
         proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
         exits,
+        proposal: pendingProposal?.proposal.serializedTransaction,
       });
     } catch (err) {
       this.log.warn(
@@ -880,9 +899,11 @@ function toObligation(
     epochNumber,
     toCheckpoint,
     publicInputs,
-  }: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
+    pendingProposal,
+  }: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs' | 'pendingProposal'>,
   isDiscretionary: boolean,
 ): string {
   const { endArchiveRoot } = publicInputs;
-  return getObligation({ epoch: epochNumber, toCheckpoint, endArchiveRoot, isDiscretionary });
+  const hasProposal = pendingProposal !== undefined;
+  return getObligation({ epoch: epochNumber, toCheckpoint, endArchiveRoot, isDiscretionary, hasProposal });
 }

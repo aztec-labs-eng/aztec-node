@@ -33,8 +33,17 @@ export type PendingProposal = {
   nonce: number;
   maxFeePerGas: bigint;
   maxPriorityFeePerGas: bigint;
+  /** What it does, as far as a simulation needs. */
+  call: { to: Hex; data: Hex; gasLimit: bigint; blobVersionedHashes: Hex[] };
   /** As the rollup will hash them, which a proof of the checkpoint has to repeat. */
   attestations: ViemCommitteeAttestations;
+};
+
+/** A pending proposal for whoever needs it in front of a transaction of its own. */
+export type PendingProposalSource = {
+  proposal: PendingProposal;
+  /** Asks L1 again whether the proposal still waits for the next block, on the same parent. Never throws. */
+  isPending(): Promise<boolean>;
 };
 
 /** What the transaction with the proposal of a checkpoint has to carry. */
@@ -122,7 +131,7 @@ async function decodeProposal(
 ): Promise<{ proposal: PendingProposal; feeAssetPriceModifier: bigint }> {
   const sender = EthAddress.fromString(await recoverSignedTransactionAddress(serializedTransaction));
   const transaction = parseSignedTransaction(serializedTransaction);
-  const { type, chainId, to, value = 0n, data = '0x', nonce = 0, blobVersionedHashes = [] } = transaction;
+  const { type, chainId, to, value = 0n, data = '0x', gas = 0n, nonce = 0, blobVersionedHashes = [] } = transaction;
   const { maxFeePerGas = 0n, maxPriorityFeePerGas = 0n } = transaction;
   check(computeSignedTransactionHash(serializedTransaction) === hash, 'it has another hash');
   check(type === 'eip4844' && chainId === l1ChainId && value === 0n, 'it is another kind of transaction');
@@ -133,14 +142,24 @@ async function decodeProposal(
     isSameList(wrappedHashes, blobHashes) && isSameList(getWrappedBlobs(serializedTransaction) ?? [], blobs),
     'it has other blobs',
   );
-  const calls = to ? getProposeCalls(to, data, rollup) : [];
+  check(!!to, 'it creates a contract');
+  const calls = getProposeCalls(to, data, rollup);
   check(calls.length === 1, `it has ${calls.length} calls to propose, directly or in a Multicall3`);
   const [{ archive, header, oracleInput }, attestations, , , input] = decodePropose(calls[0]);
   check(archive.toLowerCase() === checkpoint.archive.root.toString(), 'it has another archive');
   check(CheckpointHeader.fromViem(header).equals(checkpoint.header), 'it has another header');
   check(input.toLowerCase() === blobInput, 'it has other blob commitments');
   return {
-    proposal: { hash, serializedTransaction, sender, nonce, maxFeePerGas, maxPriorityFeePerGas, attestations },
+    proposal: {
+      hash,
+      serializedTransaction,
+      sender,
+      nonce,
+      maxFeePerGas,
+      maxPriorityFeePerGas,
+      call: { to, data, gasLimit: gas, blobVersionedHashes: [...blobVersionedHashes] },
+      attestations,
+    },
     feeAssetPriceModifier: oracleInput.feeAssetPriceModifier,
   };
 }

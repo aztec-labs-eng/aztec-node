@@ -1,3 +1,4 @@
+import { recoverSignedTransactionAddress } from '@aztec-labs/ethereum/blob-tx';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import type { L1SignedTransaction, SigningCallback } from '@aztec-labs/ethereum/l1-tx-utils';
@@ -48,6 +49,7 @@ import { foundry } from 'viem/chains';
 
 import type { DiscretionaryFallback } from '../config.js';
 import { SUBMIT_EPOCH_PROOF_GAS } from '../gas_constants.js';
+import type { PendingProposal } from '../pending-proposals/index.js';
 import type { PublishCandidate } from '../proof-publishing-service.js';
 import {
   TEST_SUBMISSION_WINDOW_MS,
@@ -2314,6 +2316,119 @@ describe('private attempts of proofs', () => {
           await expect(outcome).resolves.toEqual('superseded');
           await expectNothingSent();
         });
+      });
+    });
+
+    describe('behind the pending proposal of its last checkpoint', () => {
+      const LENGTH = CHECKPOINTS + 1;
+      let proposal: PendingProposal;
+      let forget: () => void;
+      let isPending: boolean;
+
+      const restart = async (fallback?: DiscretionaryFallback) => {
+        discretionaryFallback = fallback;
+        await restartNode();
+      };
+
+      const submitWithProposal = () =>
+        submit(LENGTH, {
+          id: 'with-proposal',
+          discretionary: { approveCost: approveAll },
+          pendingProposal: { proposal, isPending: () => Promise.resolve(isPending) },
+        });
+
+      beforeEach(async () => {
+        isPending = true;
+        route = { proverNodeProofRoute: 'builders' };
+        ({ proposal, forget } = await chain.signProposal());
+        await restart();
+      });
+
+      afterEach(() => forget());
+
+      it('is published in the block of the proposal, which goes first as it was signed', async () => {
+        const { outcome } = await submitWithProposal();
+        const bundle = await waitForBundle();
+        expect(bundle.txs[0]).toEqual(proposal.serializedTransaction);
+        await expect(builder.mineHonestly(bundle)).resolves.toHaveLength(2);
+        await expect(outcome).resolves.toEqual('published');
+        await expect(getProven()).resolves.toEqual(LENGTH);
+        expect(planner.planned).toEqual([]);
+      });
+
+      it.each<DiscretionaryFallback>(['hold', 'ordinary'])(
+        'is offered only once, and never sent to the pool, with the %s fallback',
+        async fallback => {
+          await restart(fallback);
+          await submitWithProposal();
+          await waitForBundle();
+          await expectNothingSent();
+          await restart(fallback);
+          await submitWithProposal();
+          await expectNothingSent();
+          expect(builder.bundles).toHaveLength(1);
+        },
+      );
+
+      it.each<DiscretionaryFallback>(['hold', 'ordinary'])(
+        'has another attempt with the same nonce once L1 has the checkpoint, with the %s fallback',
+        async fallback => {
+          await restart(fallback);
+          const { candidate } = await submitWithProposal();
+          const first = await waitForBundle();
+          await builder.mine(proposal.serializedTransaction);
+          node!.service.withdraw(candidate.id);
+          await restart(fallback);
+          const { outcome } = await submitDiscretionary(LENGTH);
+          await retryFastUntil(() => builder.bundles.length > 1, 'the second bundle', 30);
+          const second = builder.bundles[1];
+          const [before, after] = [first.txs[1], second.txs[0]];
+          expect(parseTransaction(after).nonce).toEqual(parseTransaction(before).nonce);
+          await expect(recoverSignedTransactionAddress(after)).resolves.toEqual(
+            await recoverSignedTransactionAddress(before),
+          );
+          await builder.mineHonestly(second);
+          await expect(outcome).resolves.toEqual('published');
+          await expect(getStatus(before)).resolves.toBeUndefined();
+        },
+      );
+
+      it('is not signed if the proposal is not pending any more', async () => {
+        isPending = false;
+        await submitWithProposal();
+        await retryFastUntil(() => costs.length > 1, 'the cost to be checked');
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+        expect(node!.attempts.getPending()).toEqual([]);
+      });
+
+      it('is not signed if L1 has the proposal already', async () => {
+        await builder.mine(proposal.serializedTransaction);
+        await submitWithProposal();
+        await expectNothingSent();
+        expect(builder.requests).toEqual([]);
+      });
+
+      it('is not signed if no builder takes proposals', async () => {
+        builders = [builder.getSettings({ uses: ['proof', 'joint'] })];
+        await restart();
+        await submitWithProposal();
+        await expectNothingSent();
+        expect(costs).toEqual([]);
+        expect(builder.requests).toEqual([]);
+      });
+
+      it('does not hold back a mandatory proof, which goes from another account', async () => {
+        await submitWithProposal();
+        await waitForBundle();
+        const { sender } = node!.attempts.getPending()[0];
+        const other = node!.accounts.find(account => !account.getSenderAddress().equals(sender))!;
+        prover = EthAddress.random();
+        const { outcome } = await submit();
+        await waitForOrdinary(other);
+        await mine();
+        await expect(outcome).resolves.toEqual('published');
+        await expect(getProven()).resolves.toEqual(CHECKPOINTS);
       });
     });
 

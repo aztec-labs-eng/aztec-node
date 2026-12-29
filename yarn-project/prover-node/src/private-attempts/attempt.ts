@@ -27,6 +27,8 @@ export type PrivateProofAttempt = {
   obligation: string;
   epoch: EpochNumber;
   isDiscretionary: boolean;
+  /** Whether the proof could only be in the block of the pending proposal that went in front of it. */
+  hasProposal?: boolean;
   /** What to do with a discretionary proof after a miss, whatever the settings say later. Unset is as `hold`. */
   fallback?: DiscretionaryFallback;
   /** Fewest checkpoints that a discretionary proof has to add. The transaction fails with fewer. */
@@ -51,6 +53,7 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
   obligation: z.string().min(1),
   epoch: EpochNumberSchema,
   isDiscretionary: z.boolean(),
+  hasProposal: optional(z.boolean()),
   fallback: optional(z.enum(DISCRETIONARY_FALLBACKS)),
   minimumNew: optional(z.number().int().positive()),
   toCheckpoint: CheckpointNumberSchema,
@@ -66,16 +69,19 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
 
 /**
  * Returns what a proof is for. All the mandatory proofs of an epoch are for the same, whatever their length, so that a new
- * session over it does not get another attempt. Nobody has to make a discretionary proof, so each one is on its own.
+ * session over it does not get another attempt. Nobody has to make a discretionary proof, so each one is on its own. It
+ * gets one attempt behind a proposal, and another one once L1 has its last checkpoint.
  */
 export function getObligation(proof: {
   epoch: EpochNumber;
   toCheckpoint: CheckpointNumber;
   endArchiveRoot: { toString(): string };
   isDiscretionary: boolean;
+  hasProposal?: boolean;
 }): string {
-  const { epoch, toCheckpoint, endArchiveRoot, isDiscretionary } = proof;
-  return isDiscretionary ? `epoch:${epoch}:until:${toCheckpoint}:${endArchiveRoot}` : `epoch:${epoch}`;
+  const { epoch, toCheckpoint, endArchiveRoot, isDiscretionary, hasProposal } = proof;
+  const suffix = hasProposal ? ':with-proposal' : '';
+  return isDiscretionary ? `epoch:${epoch}:until:${toCheckpoint}:${endArchiveRoot}${suffix}` : `epoch:${epoch}`;
 }
 
 /** Durable storage for the attempts. It must never lose or skip one silently. */
