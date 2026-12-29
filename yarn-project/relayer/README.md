@@ -27,8 +27,8 @@ The node checks everything that the mode needs before it starts, and an error na
 | Mode | Needs |
 |---|---|
 | All but `off` | `DATA_DIRECTORY`, L1 accounts of its own, a vault, and a payee, which only `prove` and `collect` can [take from the prover](#who-gets-paid) |
-| `execute`, `both` | `RELAYER_MIN_PROFIT_WEI`. On L1 chains other than mainnet and Sepolia, also a route or an endpoint |
-| `prove`, `both` | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI`, and a prover that [can earn the tips](#proofs-of-part-of-an-epoch) |
+| `execute`, `both` | On L1 chains other than mainnet and Sepolia, a route or an endpoint |
+| `prove`, `both` | A prover that [can earn the tips](#proofs-of-part-of-an-epoch) |
 
 ## Settings
 
@@ -53,23 +53,25 @@ The node checks everything that the mode needs before it starts, and an error na
 | `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.privateRpcMaxBlocks` | | `3` by default for the `protect` route: in how many consecutive L1 blocks the endpoint can include [each transaction](#several-blocks-for-each-transaction). From `1` to `25`, which is how long Flashbots tries and not a limit of L1. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.privateRpcAuthKey` | | Private key that [identifies the relayer](#identity-and-refunds) to that endpoint. The relayer creates and keeps one if it is not set. Rejected for the other routes |
 | `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.privateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the relayer created. Rejected for the other routes |
-| `RELAYER_MIN_PROFIT_WEI` | `--relayer.minProfitWei` | | Required with the modes `execute` and `both`. Least that an execution has to earn after its gas and that of its settlement, in wei. See [What is worth it](#what-is-worth-it) |
+| `RELAYER_MIN_PROFIT_WEI` | `--relayer.minProfitWei` | | Least that an execution has to earn after its gas and that of its settlement, in wei. `0` by default, which only covers those costs. An empty value is an error. See [What is worth it](#what-is-worth-it) |
 | `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | | Required with the timings `l2-block` and `mempool`, and advisable with `l1-checkpoint`, which has no limit without it. Most that the relayer can have committed to executions at once, in wei. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
+| `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | | Comma-separated `<address>:<timing>` pairs, for the L2 apps with a timing other than `RELAYER_EXECUTION_TIMING`. See [A timing for each app](#a-timing-for-each-app) |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | | Most that the relayer can have committed to executions at once, in wei, with any timing. 0.2 ETH by default, and has to be above 0. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
 | `RELAYER_MONITORING_WINDOW_S` | `--relayer.monitoringWindowS` | | How long to try a request. 24 hours by default |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.executionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
 | `RELAYER_ALLOWED_APPS` | `--relayer.allowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
 | `RELAYER_VANILLA_ENABLED` | `--relayer.vanillaEnabled` | | Whether to execute the requests that bring all the arguments of their call. `true` by default. See [Which requests](#which-requests) |
 | `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.l1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
-| `RELAYER_APP_SERVERS_ENABLED` | `--relayer.appServersEnabled` | | Whether to send requests to the servers that apps choose, to get arguments. They see the IP address of the node. `false` by default |
-| `RELAYER_OXIDE_ENABLED` | `--relayer.oxideEnabled` | | Whether to finalize [withdrawals from Oxide](#withdrawals-from-oxide), with the enclaves at the URL that each request has. They see the IP address of the node. Does not need `RELAYER_APP_SERVERS_ENABLED`. `false` by default |
+| `RELAYER_CCIP_READ_ENABLED` | `--relayer.ccipReadEnabled` | | Whether those L1 contracts can ask for data from the gateways that they choose. They see the IP address of the node. `true` by default |
+| `RELAYER_APP_SERVERS_ENABLED` | `--relayer.appServersEnabled` | | Whether to execute the requests whose arguments come from a server that their app chooses. It sees the IP address of the node. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
+| `RELAYER_OXIDE_ENABLED` | `--relayer.oxideEnabled` | | Whether to finalize [withdrawals from Oxide](#withdrawals-from-oxide), with the enclaves at the URL that each request has. They see the IP address of the node. Does not need `RELAYER_APP_SERVERS_ENABLED`. `true` by default |
 | `RELAYER_ALLOWED_OXIDE_PORTALS` | `--relayer.allowedOxidePortals` | | Comma-separated L1 addresses of the Oxide portals whose withdrawals the relayer finalizes. All of them if it is not set. See [Which requests](#which-requests) |
 | `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.allowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
 | `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.settlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
 | `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.settlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
 | `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.settlementMaxGasPriceGwei` | | Most to pay per gas for that, with the priority fee, however long it takes. 20 by default. It also waits for a [low base fee](#when-it-settles) |
 | `RELAYER_PROVER_IDS` | `--relayer.proverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
-| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Required with the modes `prove` and `both`. Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei |
+| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei. `0` by default, which does not count the work of the prover. An empty value is an error |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.partialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
 | `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.proofBundlesEnabled` | | **Experimental.** Whether the prover of the node offers each proof to L1 builders together with requests that wait for it. `false` by default. Needs [builders](../ethereum/src/private_bundles/README.md#builders). See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
@@ -308,11 +310,11 @@ Some requests leave part of the arguments of their call to the relayer, such as 
 
 | Payload type | Handler | Option |
 |---|---|---|
-| Plain HTTP | `HttpHandler` sends one POST with the request as JSON to the URL in the payload, and takes the hex string in `data` of a JSON response with status 200 | `RELAYER_APP_SERVERS_ENABLED`, off by default |
-| L1 resolver | `L1ResolverHandler` calls `resolveRelayRequestExtraArgs` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, on by default. Gateways need `RELAYER_APP_SERVERS_ENABLED` too |
-| Oxide withdrawal | `OxideHandler` has an enclave of the fleet at the URL in the payload sign the finalization of the withdrawal. See [below](#withdrawals-from-oxide) | `RELAYER_OXIDE_ENABLED`, off by default |
+| Plain HTTP | `HttpHandler` sends one POST with the request as JSON to the URL in the payload, and takes the hex string in `data` of a JSON response with status 200 | `RELAYER_APP_SERVERS_ENABLED` |
+| L1 resolver | `L1ResolverHandler` calls `resolveRelayRequestExtraArgs` in the L1 contract in the payload, and follows its lookups in gateways ([ERC-3668](https://eips.ethereum.org/EIPS/eip-3668)) | `RELAYER_L1_RESOLVERS_ENABLED`, and `RELAYER_CCIP_READ_ENABLED` for the gateways |
+| Oxide withdrawal | `OxideHandler` has an enclave of the fleet at the URL in the payload sign the finalization of the withdrawal. See [below](#withdrawals-from-oxide) | `RELAYER_OXIDE_ENABLED` |
 
-Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. Requests to servers tell strangers the IP address of the node and what it is about to execute, so the operator has to turn them on. A payload type that is off [is left out](#which-requests). A resolver that asks for a gateway while servers are off fails without any request.
+Calls to resolvers only go to the L1 RPC of the node, which executes them without a transaction. **All of this is on by default, and requests to servers tell strangers the IP address of the node and what it is about to execute.** To stop them, set `RELAYER_APP_SERVERS_ENABLED`, `RELAYER_CCIP_READ_ENABLED` and `RELAYER_OXIDE_ENABLED` to `false`: each one only turns off its own servers. `RELAYER_ALLOWED_HTTP_HOSTS` [limits](#which-hosts) all of them to some hosts. A payload type that is off [is left out](#which-requests). With only the gateways off, the relayer still calls the resolvers, and one that asks for a gateway fails without any request.
 
 **The inputs are the same for all handlers.** `RelayCallAssembler.prepareLookup` makes them from the blocks where the node has the request and each of its messages, once L1 has the roots that they need. [In a prover node](#lookups-before-the-proof), a lookup can also start earlier. Before it makes them, it does all the checks of a call that do not need the arguments, including that the longest ones fit. `relay-lib` encodes the inputs as JSON or for the contract.
 
@@ -401,7 +403,7 @@ The keys of an enclave are remembered for 5 minutes, for the same portal, regist
 
 ## Requests to servers of apps
 
-Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. The [handlers](#arguments-from-elsewhere) share it, and it only exists if `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED` is set. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
+Some requests need arguments from a server, and the app chooses its URL, directly or through an L1 contract. **All those HTTPS requests go through one `OutboundClient`**, which trusts neither the URL nor the server. The [handlers](#arguments-from-elsewhere) share it, and it only exists if one of them needs it. The L1 RPC, the private endpoint and the remote signer of the operator never go through it, and it does not have their URLs or credentials.
 
 `send` makes one request for a relay request, and returns the response if its status is a success. `createFetch` returns a function like `fetch`, for a library that takes one. Each request has its own connection.
 
@@ -445,7 +447,7 @@ An attacker can still:
 
 ### Which hosts
 
-With `RELAYER_ALLOWED_HTTP_HOSTS`, the requests only go to the hosts in the list, whoever chose the URL: an app, an L1 contract with its gateways, or a withdrawal from Oxide. The client checks it before anything else happens for the request, so another host gets no DNS query, no connection, no place and no attempt. The list does not turn on `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, and all the rules above also hold for the hosts in it.
+With `RELAYER_ALLOWED_HTTP_HOSTS`, the requests only go to the hosts in the list, whoever chose the URL: an app, an L1 contract with its gateways, or a withdrawal from Oxide. The client checks it before anything else happens for the request, so another host gets no DNS query, no connection, no place and no attempt. The list does not turn on the kinds of servers that are off, and all the rules above also hold for the hosts in it.
 
 - **Names are exact.** `example.com` does not allow `api.example.com`, and there are no wildcards. Upper case, a dot at the end and the two forms of an international name do not matter.
 - **An entry is only a name.** The node does not start with an empty list, nor with an IP address, a scheme, a port, a path or a name without a dot.
@@ -567,21 +569,38 @@ If a transaction for a request reverts in a final block, the worker does not try
 
 ### When a request is executed
 
-| `timing` | A request can be executed once |
+| Timing | A request can be executed once |
 |---|---|
 | `l1-checkpoint` (default) | Its block is in a checkpoint that was mined on L1. The sender checks that again right before it signs and right before it sends, by the hash of the block. It asks the node, which can take some seconds to notice an L1 reorg |
-| `l2-block` | An L2 block of the node has it, even if it is not on L1. **Any proposer can make the relayer lose money**, up to a limit that you have to set |
-| `mempool` | Its L2 transaction is in the mempool of the node, or an L2 block has it. **Anyone can make the relayer lose money**, up to a limit that you have to set. See [Executions from the mempool](#executions-from-the-mempool) |
+| `l2-block` | An L2 block of the node has it, even if it is not on L1. **Any proposer can make the relayer lose money**, up to a limit at once |
+| `mempool` | Its L2 transaction is in the mempool of the node, or an L2 block has it. **Anyone can make the relayer lose money**, up to a limit at once. See [Executions from the mempool](#executions-from-the-mempool) |
 
 **With `l2-block`, a proposer can get L1 calls for free.** It sends the other nodes a block with a request for a call of its own, waits until a relayer executes it, and never publishes the checkpoint. The block is gone, and nobody pays the relayer. It can do that again each time that it is its turn. With `l1-checkpoint`, it has to publish the checkpoint first, with the attestations of the committee.
 
-**No timing makes the payment certain before the proof.** If an epoch is not proven in time, or an L1 reorg removes a checkpoint, all the executions of its requests that did not wait for the proof lose their payment at once. Their transactions can go in later blocks, but nothing forces that. So a [limit](#what-the-relayer-has-in-flight) is advisable with `l1-checkpoint` too.
+**No timing makes the payment certain before the proof.** If an epoch is not proven in time, or an L1 reorg removes a checkpoint, all the executions of its requests that did not wait for the proof lose their payment at once. Their transactions can go in later blocks, but nothing forces that. So the [limit](#what-the-relayer-has-in-flight) counts them with `l1-checkpoint` too.
 
 Whatever the timing, a request that needs a proof waits for it. This does not use L1, and the worker looks at the request again as soon as the node sees the proof or prunes a block.
 
 A request is no longer tried after its deadline, nor 24 hours after the L2 block that its transaction was built on. `RELAYER_MONITORING_WINDOW_S` can change the second limit, up to 7 days, the longest that the ledger accepts. If a request leaves the L2 chain, the worker stops. If another transaction or block includes it, it starts over, but what the journal says still applies.
 
 By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call with `RELAYER_EXECUTION_AUTHORITY_IDS`.
+
+#### A timing for each app
+
+`RELAYER_EXECUTION_TIMING` is for all the apps that are not in `RELAYER_EXECUTION_TIMING_BY_APP`. So an operator can take the risk of an early execution only for the apps that it trusts:
+
+```text
+RELAYER_EXECUTION_TIMING=l1-checkpoint
+RELAYER_EXECUTION_TIMING_BY_APP=<L2-app-address>:mempool,<another-L2-app-address>:l2-block
+```
+
+- **It says when, and not if.** An app that is not in [`RELAYER_ALLOWED_APPS`](#which-apps) is not executed, whatever its timing is. The log says which apps have a timing for nothing. A request that needs a proof waits for it.
+- **A timing can also be later than the general one**, such as `l1-checkpoint` for one app on a node with `mempool`.
+- **All the apps share one [limit](#what-the-relayer-has-in-flight).** Those with an early timing can take all of it, and the others then wait.
+- **The node only looks at its mempool if an app that is allowed has `mempool`**, and does not run a transaction there if all its requests are of other apps.
+- The node does not start with an empty list, an app that is there twice, or an entry that is not an app and one of the three timings.
+
+A change needs a restart. The relayer still follows and settles what it signed before that, and signs nothing else for a request until its new timing says so.
 
 ### Which apps
 
@@ -601,8 +620,8 @@ The operator can turn each kind of payload on and off, in any combination:
 |---|---|---|
 | Vanilla, which brings all the arguments of its call | `RELAYER_VANILLA_ENABLED` | `true` |
 | L1 resolver | `RELAYER_L1_RESOLVERS_ENABLED` | `true` |
-| Plain HTTP | `RELAYER_APP_SERVERS_ENABLED` | `false` |
-| Oxide withdrawal | `RELAYER_OXIDE_ENABLED` | `false` |
+| Plain HTTP | `RELAYER_APP_SERVERS_ENABLED` | `true` |
+| Oxide withdrawal | `RELAYER_OXIDE_ENABLED` | `true` |
 
 With `RELAYER_ALLOWED_OXIDE_PORTALS`, the relayer only finalizes the withdrawals from Oxide of the L1 portals in the list. The portal is the one in the call that the request commits to, which has to be exactly a withdrawal through the adapter. **An empty list, or one with an entry that is zero or not an L1 address, stops the node when it starts.**
 
@@ -618,7 +637,7 @@ RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
 
 Each token of Oxide has one L1 portal, and its notes only come from deposits in that portal and from other notes of the token. So the funds of such a withdrawal entered that token through its portal, however many private transfers there were. That depends on the contracts of the deployment, so list only portals that you trust. It says nothing about who made the deposit, nor about what the withdrawal does next.
 
-`ExecutionPolicy` has these rules, and those for the [apps](#which-apps) and the [hosts](#which-hosts). All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. A request that cannot be decoded is left out too. If the store cannot be read, the relayer waits and tries again. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
+`ExecutionPolicy` has these rules, those for the [apps](#which-apps) and the [hosts](#which-hosts), and the [timing](#a-timing-for-each-app) of each app. All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. A request that cannot be decoded is left out too. If the store cannot be read, the relayer waits and tries again. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
 
 The relayer asks again each time that it starts, and keeps no answer. If you allow more later, it executes the requests that it had left out, if they are not [too old](#when-a-request-is-executed). `aztec.relayer.execution.rejected_count` has those that it leaves out, as `app-not-allowed` or `payload-not-allowed`.
 
@@ -752,7 +771,7 @@ These refunds go to the payee, if Flashbots pays any:
 
 ### What is worth it
 
-An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. If the transaction can be in [several blocks](#several-blocks-for-each-transaction), so it has to be in the next one and also in the last one, at the highest base fee that it can have. It does not include what the relayer loses when a transaction reverts, so set it above that.
+An execution earns the gas payment of the executor and the relay tip, without the fee of the protocol, at the price of AZTEC in the rollup. It costs the gas of the transaction, and later that of its [settlement](#what-it-costs). What is left has to be at least `RELAYER_MIN_PROFIT_WEI`, which is `0` by default, both with the gas of the simulation and with all the gas that the request pays for, which is its `maxTotalGasLimit`. If the transaction can be in [several blocks](#several-blocks-for-each-transaction), so it has to be in the next one and also in the last one, at the highest base fee that it can have. It does not include what the relayer loses when a transaction reverts, nor what the node costs, so set it above that.
 
 **The settlement counts as 200,000 gas**, about [what one more request adds to a batch](#what-it-costs) after the Glamsterdam upgrade of L1 and more than twice what it adds before, at the price that the relayer [waits for](#when-it-settles): the low base fee plus the priority fee of now, and never more than `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI`. While it does not know the low base fee, it uses the one of the next L1 block. The gas payment only pays for the execution, so **a request without a tip is almost never worth it**, even with a minimum of 0.
 
@@ -799,7 +818,7 @@ The prover decides which proof goes, when, and what happens after a miss. `Relay
 The relayer looks at the 16 requests with the highest tips among those that wait for that proof. It first takes those that would earn most, and goes on until there are 8 or something runs out:
 
 - **Accounts.** Each execution has an account of its own, so that none depends on the nonce of another. With two free accounts, there are two executions at most.
-- **`RELAYER_MAX_IN_FLIGHT_WEI`**, if it is set. Each one counts with the most that it can cost, and stops counting on its own.
+- **`RELAYER_MAX_IN_FLIGHT_WEI`**. Each one counts with the most that it can cost, and stops counting on its own.
 - **Gas of the simulation.** The gas limits of the proof and of all the executions have to fit in `RELAYER_BUNDLE_SIMULATION_MAX_GAS` and in an L1 block. One that does not fit is skipped for a smaller one. If the proof alone does not fit, there are no executions, and the relayer warns about it once.
 - **Calldata**: 256 KiB for all of them.
 
@@ -812,8 +831,8 @@ One simulation runs the proof and then all of them, in that order, and there is 
 With [`PROVER_NODE_SAME_BLOCK_PUBLISH`](../prover-node/README.md#in-the-block-of-a-proposal), which is experimental and `off` by default, a proof of part of an epoch can end at the checkpoint that the node expects next on L1. The bundle then starts with the proposal of that checkpoint, which someone else signed, followed by the proof and the executions. The builders need the `joint`, `proof` and `proposal` uses.
 
 - The simulation starts with the proposal too, and its gas limit takes part of `RELAYER_BUNDLE_SIMULATION_MAX_GAS`. If the proposal or the proof fails there, there are no executions.
-- With the timing `l1-checkpoint`, a request of that checkpoint only counts if its payload has the `REQUIRE_PROVEN` flag. The executor then checks that the block of the request is proven, so the execution reverts if the L1 block does not have the proposal and the proof before it. **An app that wants its exit in that same block has to set the flag.** Without it, the only thing that would stop the call is its target, which can ignore the witnesses that it gets. Those requests wait until L1 has the checkpoint, as usual.
-- With `l2-block` and `mempool`, all the requests of that checkpoint that wait for the proof count. Those timings already accept that L1 may never get the checkpoint, up to `RELAYER_MAX_IN_FLIGHT_WEI`.
+- If its app has the timing `l1-checkpoint`, a request of that checkpoint only counts if its payload has the `REQUIRE_PROVEN` flag. The executor then checks that the block of the request is proven, so the execution reverts if the L1 block does not have the proposal and the proof before it. **An app that wants its exit in that same block has to set the flag.** Without it, the only thing that would stop the call is its target, which can ignore the witnesses that it gets. Those requests wait until L1 has the checkpoint, as usual.
+- For the apps with `l2-block` and `mempool`, all the requests of that checkpoint that wait for the proof count. Those timings already accept that L1 may never get the checkpoint, up to `RELAYER_MAX_IN_FLIGHT_WEI`.
 - The flag does not make the bundle safe. A builder that does not respect it can include an execution without the proposal or the proof. It then reverts, and the relayer pays for its gas. The flag only prevents that the execution works without the proof that gets it paid.
 - A request that leaves its arguments to the relayer is only there if they were found before. That is never the case for Oxide, whose signatures are for an archive that L1 has, nor for the requests of that checkpoint with the timing `l1-checkpoint`.
 
@@ -841,19 +860,19 @@ What it can cost:
 
 ### Executions from the mempool
 
-With `RELAYER_EXECUTION_TIMING` set to `mempool`, the relayer also executes requests whose L2 transaction is still in the mempool of the node. It is off by default. **It spends ETH before anything guarantees that the vault will pay for it**, and nothing can undo that:
+With the timing `mempool`, for all the apps or [for some](#a-timing-for-each-app), the relayer also executes requests whose L2 transaction is still in the mempool of the node. It is off by default. **It spends ETH before anything guarantees that the vault will pay for it**, and nothing can undo that:
 
 - **The L2 transaction may never be in a block.** Its author can replace it, let it expire, or make it invalid with another one. The author can also agree with an L2 proposer to leave it out, or to put it in a block that never reaches L1.
 - **It may do something else in its block.** Public calls can depend on what comes before them, so the transaction can revert, or issue a request with other terms. That request has another ID, and the receipt of the relayer is not for it.
 - **The L1 call comes before the L2 transaction.** An app that expects the opposite order can break.
 
-So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help. `RELAYER_MAX_IN_FLIGHT_WEI`, which is required, limits how much of that can happen at once, but **not the total over time**: what an execution cost is available again once no block can have its request.
+So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help, but a [list of the apps](#a-timing-for-each-app) with this timing does. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much of that can happen at once, but **not the total over time**: what an execution cost is available again once no block can have its request.
 
 #### What it checks
 
 The L2 transactions come from strangers, so a request in the mempool has to pass more checks than the others:
 
-1. The transaction has the debit call of the ledger for the request, with an executor and a payment that this relayer accepts.
+1. The transaction has the debit call of the ledger for the request, with an app, an executor and a payment that this relayer accepts at that point.
 2. A simulation of its whole public part, on the last L2 block, does not revert, and leaves the event and the message to the vault with the expected ID. For that, the app needs enough balance in the ledger.
 3. Right before the relayer signs, the transaction is still pending. The simulation is done again if there is another L2 block or it is more than a few seconds old. The same goes for right before it sends, since the signer may have been slow.
 
@@ -865,11 +884,11 @@ The request is saved before anything is signed, as if its block had been pruned.
 
 ### What the relayer has in flight
 
-An execution spends ETH before the vault pays for it, and any execution can [revert](#what-is-worth-it) and pay nothing. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much ETH all the accounts of the relayer can have committed to executions at once. With `l2-block` and `mempool` it is required. With `l1-checkpoint` it is optional, and without it nothing limits what is at risk if an epoch is not proven.
+An execution spends ETH before the vault pays for it, and any execution can [revert](#what-is-worth-it) and pay nothing. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much ETH all the accounts of the relayer can have committed to executions at once. It is 0.2 ETH by default, whatever the [timing](#when-a-request-is-executed) of each app is, and all the apps share it.
 
 **It does not limit what the relayer can lose over time.** What an execution cost stops counting once its request is proven, also if it reverted or was paid less than its gas. So calls that revert on purpose can cost the limit again in each epoch. Watch the balances of the accounts, `aztec.relayer.execution.cost` and `aztec.relayer.execution.income`.
 
-The limit has to have room for all the executions whose requests are not proven yet, or requests wait until there is. It never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
+The limit has to have room for all the executions whose requests are not proven yet, or requests wait until there is. One that can cost more than the limit by itself is never executed. It never makes an execution earlier than the [timing](#when-a-request-is-executed) says.
 
 #### What counts
 
@@ -899,7 +918,7 @@ Reservations with the same account and nonce count once, at the highest, since o
 
 For example, with a limit of 1 ETH, an execution that reverts and costs 0.2 ETH leaves 0.8 ETH available. Once its request is proven, 1 ETH is available again. If an L1 reorg removes that proof, it is 0.8 ETH until there is another one.
 
-The relayer keeps the record without a limit too, so one that you set later counts what is already in flight. The record is in `relayer-exposure`, in the data directory. If it is deleted, the relayer reserves again what its journal of L1 transactions still has, but not what it had already forgotten. **Do not delete it nor restore it from an old copy.** The limit does not include:
+The relayer keeps the record in the modes that execute nothing too, so the limit of a later mode counts what is already in flight. The record is in `relayer-exposure`, in the data directory. If it is deleted, the relayer reserves again what its journal of L1 transactions still has, but not what it had already forgotten. **Do not delete it nor restore it from an old copy.** The limit does not include:
 
 - The gas to [settle the requests](#what-it-costs), that of the proofs, and changes in the price of AZTEC.
 - Other nodes or data directories with the same accounts. Each has a limit of its own.
@@ -920,9 +939,9 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.execution.outcome_count` | Final outcomes, in `aztec.status`: `included`, `reverted`, `lost` if someone else executed the request, or `missed` if another transaction used the nonce |
 | `aztec.relayer.execution.cost` | ETH paid in fees, by outcome |
 | `aztec.relayer.execution.income` | What the vault owes for the executions, in ETH at the price of AZTEC when they were final on L1. **It is a projection**: the vault pays nothing until the requests are proven and settled, and some may never be |
-| `aztec.relayer.in_flight.enabled` | 1 if there is a [limit](#what-the-relayer-has-in-flight) on what is in flight, 0 if not |
-| `aztec.relayer.in_flight.committed` | ETH that [counts](#what-counts) as in flight, with or without a limit. It can be over the limit |
-| `aztec.relayer.in_flight.limit`, `aztec.relayer.in_flight.available` | The limit and what is left of it, in ETH. Absent without a limit. With `available` near 0, requests wait |
+| `aztec.relayer.in_flight.enabled` | 1 if the relayer executes requests, up to its [limit](#what-the-relayer-has-in-flight), 0 if not |
+| `aztec.relayer.in_flight.committed` | ETH that [counts](#what-counts) as in flight, in any mode. It can be over the limit |
+| `aztec.relayer.in_flight.limit`, `aztec.relayer.in_flight.available` | The limit and what is left of it, in ETH. Absent in the modes that execute nothing. With `available` near 0, requests wait |
 | `aztec.relayer.in_flight.oldest_age` | Seconds since the oldest reservation that counts was made, or 0 if there is none. If it goes on growing, the network is not proving, or a transaction is stuck |
 | `aztec.relayer.in_flight.blocked_count` | Times that an execution did not fit in the limit |
 | `aztec.relayer.in_flight.released_count` | Reservations that [stopped counting](#what-counts), by `aztec.reason`. One that a reorg brings back can be here twice |
