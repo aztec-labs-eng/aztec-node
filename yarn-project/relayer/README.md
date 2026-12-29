@@ -45,8 +45,9 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.relayerPartialProofsMinProfitWei` | | Required with it. Least that such a proof has to earn after its L1 costs, in wei |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.relayerPartialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to L1 builders together with a request that waits for it. `false` by default. Needs [builders](../ethereum/src/private_bundles/README.md#builders). See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.relayerProofBundlesEnabled` | | **Experimental.** Whether the prover of the node first offers each proof to L1 builders together with requests that wait for it. `false` by default. Needs [builders](../ethereum/src/private_bundles/README.md#builders). See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
 | `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `--relayer.relayerProofBundlesMinWindowShare` | | Part of the time that L1 takes proofs of an epoch that has to be left to offer a proof that the node has to send, from 0 to 1. `0.25` by default. Also for the [proofs without an execution](../prover-node/README.md#private-attempts) |
+| `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | `--relayer.relayerBundleSimulationMaxGas` | | Most gas that the relayer asks the L1 RPC to simulate at once for those bundles: the gas limits of the proof and of the executions after it. 50,000,000 by default, which is what Geth takes. Set it to the limit of your L1 RPC if that is lower (`--rpc.gascap` in Geth). See [How many go with a proof](#how-many-go-with-a-proof) |
 | `RELAYER_SCREENING_LIST_FILE` | `--relayer.relayerScreeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
 | `RELAYER_SCREENING_URL` | `--relayer.relayerScreeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
 | `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.relayerScreeningApiKey`, `--relayer.relayerScreeningChain`, `--relayer.relayerScreeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
@@ -688,30 +689,45 @@ The `ExecutionFollower` reports the outcome of each transaction once it is in a 
 
 ### Exits in the block of the proof
 
-**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and one execution to one or more builders as a bundle, so that both can be in the same block. It is off by default, and needs:
+**Experimental: it was never tried with a real builder.** A request that needs a proof is usually executed one L1 block after it. With `RELAYER_PROOF_BUNDLES_ENABLED`, the prover of the node offers the transaction with its proof and up to 8 executions to one or more builders as a bundle, so that all of them can be in the same block. It is off by default, and needs:
 
 - **A prover node in the same node** that publishes its proofs, and a route other than `none`.
 - **One or more [builders](../ethereum/src/private_bundles/README.md#builders)** with the `joint` use. They have to support `droppingTxHashes`. All of them get the same bundle at the same time. **On Ethereum mainnet, without `L1_BUILDER_IDS`, they are all the [default builders](../ethereum/src/private_bundles/README.md#default-builders)**: Titan, BuilderNet, Quasar, Bombora and Eureka. Each of them then sees every proof and execution of a bundle before L1 has it, also if another one builds the block. Set `L1_BUILDER_IDS` to trust fewer.
 - A new key to sign the requests to each builder. It cannot be the one of an account of the node, needs no ETH, and gets the refunds of BuilderNet, so back it up. The node creates those for the default builders, in the `relayer-builder-key-*` files of `DATA_DIRECTORY`.
 - The screening method `simulateV1`, if there is screening. A trace cannot show what a call does after a proof that is not on L1.
 
-The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it a signed execution. **A proof that the node has to send does not wait for one**: it only takes an execution that is ready by the time the proof is signed, which is seldom the case. A [proof of part of an epoch](#proofs-of-part-of-an-epoch) waits up to `PROVER_NODE_MAX_EXIT_PLANNING_MS`. It takes the request with the highest tip among those that wait for that proof, and checks it as any other: what it pays, the screening, and a simulation right after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that the transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).
+The prover decides which proof goes, when, and what happens after a miss. `RelayExitPlanner` only gives it signed executions. **A proof that the node has to send does not wait for them**: it only takes those that are ready by the time the proof is signed, which is seldom the case. A [proof of part of an epoch](#proofs-of-part-of-an-epoch) waits up to `PROVER_NODE_MAX_EXIT_PLANNING_MS`. Each request is checked as any other: what it pays, the screening, and a simulation after the proof, on the last L1 block, with the number and the earliest time of the block of the bundle. The profit of each one has to be at least `RELAYER_MIN_PROFIT_WEI` at the highest fee that its transaction can pay. Arguments from a server have to be there already, from a [lookup before the proof](#lookups-before-the-proof).
 
-If there is no execution to add, or anything fails, the proof goes alone, as `PROVER_NODE_PROOF_ROUTE` says. Each bundle is for one L1 block, and nothing gets a second one: all the proofs of an epoch that the node has to send have one bundle at most between them, and so does each different [proof of part of an epoch](#proofs-of-part-of-an-epoch) that the relayer asks for. A proof that the node has to send only waits for it if there is still time to send it as usual afterwards. The [README of the prover node](../prover-node/README.md#private-attempts) has the rules and what happens after a crash.
+#### How many go with a proof
 
-**The execution of a bundle never goes to a public RPC as part of it.** Its request stays with its account and nonce until that nonce is final. If the bundle misses its block, the relayer executes the request after the proof, with the same account and nonce unless [something that cannot wait](#which-work-gets-an-account) used them, through the route that the operator chose.
+The relayer looks at the 16 requests with the highest tips among those that wait for that proof. It first takes those that would earn most, and goes on until there are 8 or something runs out:
+
+- **Accounts.** Each execution has an account of its own, so that none depends on the nonce of another. With two free accounts, there are two executions at most.
+- **`RELAYER_MAX_IN_FLIGHT_WEI`**, if it is set. Each one counts with the most that it can cost, and stops counting on its own.
+- **Gas of the simulation.** The gas limits of the proof and of all the executions have to fit in `RELAYER_BUNDLE_SIMULATION_MAX_GAS` and in an L1 block. One that does not fit is skipped for a smaller one. If the proof alone does not fit, there are no executions, and the relayer warns about it once.
+- **Calldata**: 256 KiB for all of them.
+
+One simulation runs the proof and then all of them, in that order, and there is no second one. Those that fail, do not pay or are screened out are left out, and the rest keep their order. If the L1 RPC refuses the simulation, the proof goes without executions.
+
+**Each execution is simulated after the ones before it, and those can be missing from the block.** The relayer or a builder can leave one out, or somebody else can execute its request first. Then the ones after it run on another state than in the simulation. The relayer accepts that, and does not simulate again without them. The checks of the executor and of the vault hold in any order, so a request is never paid for twice, and a builder leaves out an execution that would revert. But one that depends on another request, such as two that trade in the same pool, can use other gas or have another result than in the simulation, and so earn less.
+
+#### What happens after that
+
+If there are no executions to add, or anything fails, the proof goes alone, as `PROVER_NODE_PROOF_ROUTE` says. Each bundle is for one L1 block, and nothing gets a second one: all the proofs of an epoch that the node has to send have one bundle at most between them, and so does each different [proof of part of an epoch](#proofs-of-part-of-an-epoch) that the relayer asks for. A proof that the node has to send only waits for it if there is still time to send it as usual afterwards. The [README of the prover node](../prover-node/README.md#private-attempts) has the rules and what happens after a crash.
+
+**The executions of a bundle never go to a public RPC as part of it.** Each request stays with its account and nonce until that nonce is final, whatever happens to the others. If the bundle misses its block, or the block does not have one of them, the relayer executes that request after the proof, with the same account and nonce unless [something that cannot wait](#which-work-gets-an-account) used them, through the route that the operator chose.
 
 What it can cost:
 
 - **Time**: after a miss, the proof is sent up to three L1 slots later than without bundles, and the executions that wait for it too. No other proof that the node has to send waits for that. A proof of part of an epoch is not sent again after a miss, unless `PROVER_NODE_DISCRETIONARY_FALLBACK` is `ordinary`.
-- **ETH**: a builder can keep a signed transaction and have it mined later. If that is the execution before its proof, it reverts and pays for its gas once. After a miss, the proof pays higher fees, since it has to replace the first transaction.
-- **An account of the relayer**, which can do nothing else until the bundle passes.
+- **ETH**: a builder can keep a signed transaction and have it mined later. If that is an execution before its proof, it reverts and pays for its gas once. After a miss, the proof pays higher fees, since it has to replace the first transaction.
+- **An account of the relayer for each execution**, which can do nothing else until the bundle passes.
 
 | Metric | What it says |
 |---|---|
-| `aztec.prover_node.private_proof_attempt.count` | Proofs that could go to a private endpoint first, by `aztec.status`: `published`, `already-submitted` if L1 had it, `not-sent` if there was no execution or no time, or why it missed: `refused`, `not-included`, `reverted`, `without-proof`, `unconfirmed`, `abandoned` or `not-recorded` |
+| `aztec.prover_node.private_proof_attempt.count` | Proofs that could go to a private endpoint first, by `aztec.status`: `published`, `already-submitted` if L1 had it, `not-sent` if there were no executions or no time, or why it missed: `refused`, `not-included`, `reverted`, `without-proof`, `unconfirmed`, `abandoned` or `not-recorded` |
 | `aztec.l1_builder.offer_count` | Bundles sent to each builder, by its ID in `aztec.l1.builder_id` and its answer in `aztec.status`: `accepted`, `refused`, or `unknown` if there was none or it was not clear. Also counts the proofs that `PROVER_NODE_PROOF_ROUTE` sends to builders |
-| `aztec.relayer.exit_plan.count` | Times that the prover asked for an execution, by `aztec.status`: `signed`, `none` or `failed` |
+| `aztec.relayer.exit_plan.count` | Times that the prover asked for executions, by `aztec.status`: `signed`, `none` or `failed` |
 
 ### Executions from the mempool
 

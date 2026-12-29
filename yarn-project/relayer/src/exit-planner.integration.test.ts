@@ -2,16 +2,17 @@ import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { chunk, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
-import { type Hex, keccak256, numberToHex, parseGwei, parseTransaction } from 'viem';
+import { type Hex, keccak256, numberToHex, parseEther, parseGwei, parseTransaction } from 'viem';
 
+import { AllowedApps } from './allowed-apps.js';
 import { CanonicalL1State } from './l1-state.js';
 import { FakeAppServer } from './test/fake_app_server.js';
-import type { TestOperator } from './test/operator.js';
+import type { TestOperator, TestOperatorOptions } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
@@ -168,23 +169,230 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     },
   );
 
-  it('is the one with the highest tip among those that work', async () => {
-    const [low, high, higher] = await addExits(
-      { relayTip: 1000n * AZTEC },
-      { relayTip: 2000n * AZTEC },
-      { relayTip: 3000n * AZTEC },
+  describe('with several requests', () => {
+    /** Starts an operator with some accounts, which is the one that plans. */
+    const useOperator = async (accountCount: number, options: Partial<TestOperatorOptions> = {}) => {
+      await operator.stop();
+      operator = await network.addOperator('bob', { provingJobs: jobs, accountCount, ...options });
+      for (const address of operator.accounts) {
+        await network.l1.cheatCodes.setBalance(address, parseEther('100'));
+      }
+    };
+
+    /** Returns which of some requests the exits of a plan are for, in the order of the exits. */
+    const getPlanned = (exits: SignedBundleTransaction[], requests: TestRequest[]) =>
+      exits.map(({ serializedTransaction }) => {
+        const attempt = operator.getAttempts().find(({ hash }) => hash === keccak256(serializedTransaction))!;
+        return requests.findIndex(request => isFor(request)(attempt));
+      });
+
+    /** Returns how many executions a relayer sent by itself, without the ones of bundles. */
+    const countExecutionsSent = async (sender: TestOperator) =>
+      (await sender.getActions()).filter(action => action === 'execute').length;
+
+    /** Makes a request whose L1 call fails if it is not the first one to the same target. */
+    const makeConflicting = async (count: number) => {
+      const target = EthAddress.random();
+      await network.l1.cheatCodes.etch(target, '0x5f54156009575f5ffd5b60015f5500');
+      return times(count, i =>
+        network.makeRequest(
+          'execution',
+          { relayTip: BigInt(2000 - i) * AZTEC },
+          { flags: RelayFlag.REQUIRE_PROVEN, target },
+        ),
+      );
+    };
+
+    const addAll = async (requests: ReturnType<TestRelayNetwork['makeRequest']>[]) => {
+      const added = await network.addBlock(requests);
+      await network.checkpoint();
+      await network.act();
+      return added;
+    };
+
+    it('takes those that earn most, one for each account, with a single simulation after the proof', async () => {
+      await useOperator(3);
+      const requests = await addExits(...[1000n, 4000n, 2000n, 3000n].map(tip => ({ relayTip: tip * AZTEC })));
+      const before = operator.getSimulations().length;
+      const proof = makeProof();
+      const exits = await plan(proof);
+      expect(getPlanned(exits, requests)).toEqual([1, 3, 2]);
+      const senders = operator.getAttempts().map(({ sender }) => sender.toString());
+      expect(new Set(senders).size).toEqual(3);
+
+      const simulations = operator.getSimulations().slice(before);
+      expect(simulations).toHaveLength(1);
+      expect(simulations[0].map(({ from }) => from.toLowerCase())).toEqual([proof.sender.toString(), ...senders]);
+      const receipts = await mineWithProof(exits);
+      expect(receipts.map(({ status }) => status)).toEqual(['success', 'success', 'success']);
+      await network.mine(6);
+      for (const request of requests) {
+        await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+      }
+    });
+
+    it('earns more with a request that pays for its gas than with a higher tip that does not', async () => {
+      await useOperator(1);
+      await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+      const free = { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip: 1_000_100n * AZTEC };
+      const paid = { maxAztecPerGas: AZTEC, maxPriorityAztecPerGas: AZTEC, relayTip: 1_000_000n * AZTEC };
+      const requests = await addExits(free, paid);
+      expect(getPlanned(await plan(), requests)).toEqual([1]);
+    });
+
+    it('leaves out those that fail or conflict, and keeps the order of the others', async () => {
+      await useOperator(4);
+      const failing = network.makeRequest(
+        'execution',
+        { relayTip: 5000n * AZTEC },
+        { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+      );
+      const good = network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN });
+      const requests = await addAll([good, failing, ...(await makeConflicting(2))]);
+      const exits = await plan();
+      expect(getPlanned(exits, requests)).toEqual([2, 0]);
+      expect(operator.getAttempts()).toHaveLength(2);
+      const receipts = await mineWithProof(exits);
+      expect(receipts.map(({ status }) => status)).toEqual(['success', 'success']);
+    });
+
+    it('leaves the accounts and the money of those that do not go to the others', async () => {
+      await useOperator(2, { maxInFlightWei: 10n ** 18n });
+      const failing = times(2, () =>
+        network.makeRequest(
+          'execution',
+          { relayTip: 5000n * AZTEC },
+          { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+        ),
+      );
+      await addAll(failing);
+      await expect(plan()).resolves.toEqual([]);
+      expect(operator.getInFlight().committed).toEqual(0n);
+      // They wait for another block to be tried again.
+      const [good] = await addExits({ relayTip: 9000n * AZTEC });
+      expect(getPlanned(await plan(), [good])).toEqual([0]);
+    });
+
+    it.each([[], [0], [1], [2], [0, 1], [0, 2], [1, 2], [0, 1, 2]].map(mined => ({ mined })))(
+      'executes each request once if the block only has the exits $mined of three',
+      async ({ mined }: { mined: number[] }) => {
+        await useOperator(3, { maxInFlightWei: 10n ** 18n });
+        const requests = await addExits(...times(3, i => ({ relayTip: BigInt(3000 - i) * AZTEC })));
+        const exits = await plan();
+        expect(getPlanned(exits, requests)).toEqual([0, 1, 2]);
+        const receipts = await mineWithProof(exits.filter((_, i) => mined.includes(i)));
+        expect(receipts.map(({ status }) => status)).toEqual(mined.map(() => 'success'));
+        await network.mine(6);
+        for (const request of requests) {
+          await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+        }
+        // Nothing holds an account or money any more, and nobody paid for a transaction that did nothing.
+        expect(operator.getInFlight().committed).toEqual(0n);
+        await expect(countExecutionsSent(operator)).resolves.toEqual(3 - mined.length);
+      },
     );
-    const exits = await plan();
-    expect(exits).toHaveLength(1);
-    expect(operator.getAttempts().filter(isFor(higher))).toHaveLength(1);
-    // The next bundle for the same proof cannot have the same request, nor use its account.
-    await plan();
-    expect(operator.getAttempts().filter(isFor(high))).toHaveLength(1);
-    expect(operator.getAttempts().filter(isFor(low))).toHaveLength(0);
-    const [first, second] = operator.getAttempts();
-    expect(first.sender.equals(second.sender)).toBe(false);
-    // There are no more accounts.
-    await expect(plan()).resolves.toEqual([]);
+
+    it.each([
+      ['left out', false],
+      ['mined, and it reverts', true],
+    ])('counts each exit once if somebody else wins one of them, and it is %s', async (_, isMined) => {
+      const contested = network.addApp('contested');
+      const rival = await network.addOperator('carol', {
+        provingJobs: jobs,
+        accountCount: 1,
+        allowedApps: AllowedApps.fromSetting('RELAYER_ALLOWED_APPS', [contested]),
+      });
+      // The accounts of an operator come after those of the ones before it.
+      await useOperator(3, { maxInFlightWei: 10n ** 18n });
+      const requests = await addAll(
+        times(3, i =>
+          network.makeRequest(
+            'execution',
+            { relayTip: BigInt(3000 - i) * AZTEC },
+            { flags: RelayFlag.REQUIRE_PROVEN, ...(i === 1 && { app: contested }) },
+          ),
+        ),
+      );
+      const exits = await plan();
+      expect(getPlanned(exits, requests)).toEqual([0, 1, 2]);
+      const { signal } = new AbortController();
+      const others = await rival.exitPlanner.planExits(
+        makeProof({ maxPriorityFeePerGas: parseGwei('3') }),
+        await getBundle(),
+        signal,
+      );
+      expect(others).toHaveLength(1);
+
+      const receipts = await mineWithProof([...others, ...exits.filter((_, i) => isMined || i !== 1)]);
+      expect(receipts.map(({ status }) => status)).toEqual(
+        isMined ? ['success', 'success', 'reverted', 'success'] : ['success', 'success', 'success'],
+      );
+      await network.mine(6);
+      const executions = await Promise.all(requests.map(request => network.getExecutions(request)));
+      expect(executions.map(all => all.map(({ payee }) => payee.toString()))).toEqual(
+        [operator, rival, operator].map(({ payee }) => [payee.toString()]),
+      );
+      expect(operator.getInFlight().committed).toEqual(0n);
+      await expect(countExecutionsSent(operator)).resolves.toEqual(0);
+      await expect(countExecutionsSent(rival)).resolves.toEqual(0);
+    });
+
+    it('has as many as the limit of what is in flight allows, together', async () => {
+      await useOperator(3);
+      const requests = await addExits(...times(3, i => ({ relayTip: BigInt(3000 - i) * AZTEC })));
+      const [{ serializedTransaction }] = await plan();
+      const { gas = 0n, maxFeePerGas = 0n } = parseTransaction(serializedTransaction);
+      await operator.destroy();
+      await useOperator(3, { maxInFlightWei: (gas * maxFeePerGas * 5n) / 2n });
+      await network.act();
+      expect(getPlanned(await plan(), requests)).toEqual([0, 1]);
+      // The third one does not even take part in the simulation.
+      expect(operator.getSimulations().at(-1)).toHaveLength(3);
+      expect(operator.getInFlight().committed).toBeGreaterThan(0n);
+    });
+
+    it('skips a request that does not fit in a simulation for a smaller one', async () => {
+      await useOperator(3);
+      const getTerms = (relayTip: bigint, maxTotalGasLimit?: number) => ({
+        relayTip: relayTip * AZTEC,
+        ...(maxTotalGasLimit && { maxTotalGasLimit }),
+      });
+      const requests = await addExits(getTerms(4000n), getTerms(3000n, 5_000_000), getTerms(2000n));
+      const [first] = await plan();
+      const { gas = 0n } = parseTransaction(first.serializedTransaction);
+      await operator.destroy();
+      const proof = makeProof();
+      const maxSimulationGas = proof.gasLimit + 3n * gas;
+      await useOperator(3, { maxSimulationGas });
+      await network.act();
+      expect(getPlanned(await plan(proof), requests)).toEqual([0, 2]);
+      const total = operator
+        .getSimulations()
+        .at(-1)!
+        .reduce((sum, { gas }) => sum + BigInt(gas), 0n);
+      expect(total).toBeLessThanOrEqual(maxSimulationGas);
+    });
+
+    it('asks for no simulation if the proof leaves no gas for exits', async () => {
+      const proof = makeProof();
+      await useOperator(1, { maxSimulationGas: proof.gasLimit });
+      await addExits({});
+      const before = operator.getSimulations().length;
+      await expect(plan(proof)).resolves.toEqual([]);
+      expect(operator.getSimulations()).toHaveLength(before);
+    });
+
+    it('has none after a single try if the RPC refuses the simulation, and can still use the accounts', async () => {
+      await useOperator(2);
+      await addExits({}, {});
+      const before = operator.getSimulations().length;
+      operator.refusesSimulations = true;
+      await expect(plan()).resolves.toEqual([]);
+      expect(operator.getSimulations()).toHaveLength(before + 1);
+      expect(operator.getAttempts()).toEqual([]);
+      operator.refusesSimulations = false;
+      await expect(plan()).resolves.toHaveLength(2);
+    });
   });
 
   it('is found among many requests with higher tips that wait for a later proof', async () => {
@@ -393,18 +601,20 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     await expect(mineWithProof([next])).resolves.toMatchObject([{ status: 'success' }]);
   });
 
-  it('looks at a few requests at most, however many wait for the proof', async () => {
-    const failing = times(6, i =>
-      network.makeRequest(
-        'execution',
-        { relayTip: BigInt(1000 + i) * AZTEC },
-        { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
-      ),
-    );
-    const good = network.makeRequest('execution', { relayTip: 500n * AZTEC }, { flags: RelayFlag.REQUIRE_PROVEN });
-    await network.addBlock([...failing, good]);
-    await network.checkpoint();
-    await network.act();
-    await expect(plan()).resolves.toEqual([]);
+  it.each([
+    [5, 1],
+    [20, 0],
+  ])('looks at a few requests at most: after %d that do not pay, it finds %d', async (count, found) => {
+    await network.l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('20'));
+    const unprofitable = times(count, i => ({
+      relayTip: BigInt(1000 + i) * AZTEC,
+      maxAztecPerGas: 0n,
+      maxPriorityAztecPerGas: 0n,
+    }));
+    const good = { relayTip: 500n * AZTEC, maxAztecPerGas: AZTEC, maxPriorityAztecPerGas: AZTEC };
+    for (const terms of chunk([...unprofitable, good], 7)) {
+      await addExits(...terms);
+    }
+    await expect(plan()).resolves.toHaveLength(found);
   });
 });

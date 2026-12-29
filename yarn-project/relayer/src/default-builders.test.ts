@@ -32,6 +32,7 @@ describe('default builders', () => {
   const makeConfig = () => ({
     relayerEnabled: true,
     relayerProofBundlesEnabled: true,
+    relayerBundleSimulationMaxGas: 50_000_000,
     relayerExecutionRoute: 'private' as const,
     relayerScreeningMethod: 'simulateV1' as const,
     enableProverNode: true,

@@ -1,5 +1,6 @@
 import { L1RpcError } from '@aztec-labs/ethereum/client';
 import { OutboxContract } from '@aztec-labs/ethereum/contracts';
+import type { PlannedProof } from '@aztec-labs/ethereum/private-bundles';
 import {
   type Anvil,
   EthCheatCodes,
@@ -9,6 +10,7 @@ import {
   startRecordingRpcServer,
 } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient, ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -50,7 +52,7 @@ import {
 } from 'viem';
 import { foundry } from 'viem/chains';
 
-import { type AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { type AssembledRelayCall, type ProjectedRelayCall, RelayCallAssembler } from './call-assembler.js';
 import { estimateRelayPrice } from './call-price.js';
 import { CallScreener } from './call-screener.js';
 import { type RelayCallScreener, RelayCallSimulator } from './call-simulator.js';
@@ -346,16 +348,22 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       );
     };
 
+    const simulateAll = (
+      projected: ProjectedRelayCall[],
+      proof = makeProof(),
+    ): Promise<RelayResult<RelayResult<PreparedBundledCall>[]>> =>
+      simulator.simulateAfterProof(
+        projected.map(projected => ({ projected, sender, fees: FEES, assertWorthIt: () => {} })),
+        { ...proof, sender: proof.sender.toString() },
+      );
+
     const simulateAfter = async (
       candidate: RelayCandidate,
-      proof = makeProof(),
-    ): Promise<RelayResult<PreparedBundledCall>> =>
-      simulator.simulateAfterProof(
-        await assembleAfter(candidate),
-        { ...proof, sender: proof.sender.toString() },
-        sender,
-        FEES,
-      );
+      proof?: PlannedProof,
+    ): Promise<RelayResult<PreparedBundledCall>> => {
+      const result = await simulateAll([await assembleAfter(candidate)], proof);
+      return result.status === 'ok' ? result.value[0] : result;
+    };
 
     it.each(['consumes messages', 'proves its request'])(
       'costs what it does once L1 has the proof, if it %s',
@@ -416,9 +424,31 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       const candidate = addRequest(makePayload(payload));
       await expect(assembleAfter(candidate)).rejects.toThrow('lookup-failed');
       const call = await assembleAfter(candidate, makeProof(), Buffer.alloc(32, 1));
-      const proof = makeProof();
-      const tx = { ...proof, sender: proof.sender.toString() };
-      expect((await simulator.simulateAfterProof(call, tx, sender, FEES)).status).toEqual('ok');
+      expect(getValue(await simulateAll([call]))).toMatchObject([{ status: 'ok' }]);
+    });
+
+    it('runs several in order, and gives the result of each one', async () => {
+      const candidates = [
+        await addExit(),
+        addRequest(makePayload({ flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() })),
+        await addExit(),
+      ];
+      const [first, failing, last] = await asyncMap(candidates, candidate => assembleAfter(candidate));
+      // The last one is already executed by then.
+      const results = getValue(await simulateAll([first, failing, last, first]));
+      expect([results[0], results[2]].map(result => getValue(result).projected)).toEqual([first, last]);
+      expect(getRejection(results[1]).code).toMatch(/reverted/);
+      expect(getRejection(results[3]).code).toMatch(/reverted/);
+    });
+
+    it('screens each one alone', async () => {
+      const candidates = [await addExit(), await addExit(), await addExit()];
+      const denylist = new Set([candidates[1].payload.target.toString()]);
+      simulator = new RelayCallSimulator(new CallScreener({ maxAddresses: 20, denylist }));
+      const calls = await asyncMap(candidates, candidate => assembleAfter(candidate));
+      const [first, second, third] = getValue(await simulateAll(calls));
+      expect([first.status, third.status]).toEqual(['ok', 'ok']);
+      expect(getRejection(second)).toMatchObject({ code: 'screened-out' });
     });
 
     it('screens it with the addresses of the simulation, and never without them', async () => {

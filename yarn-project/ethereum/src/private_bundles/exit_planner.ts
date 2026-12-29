@@ -37,6 +37,12 @@ export type PlannedBundle = {
   target: BundleTarget;
 };
 
+/**
+ * Most calldata that the exits of a bundle can have together. It leaves room for the proof in the largest request that
+ * goes to an endpoint, where each byte takes two.
+ */
+export const MAX_EXIT_DATA_BYTES = 256 * 1024;
+
 /** Prepares the exits that go right after a proof. It never sends anything, and nothing waits for it for long. */
 export interface ExitPlanner {
   /**

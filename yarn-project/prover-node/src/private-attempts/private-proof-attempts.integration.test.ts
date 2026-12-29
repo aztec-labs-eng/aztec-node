@@ -15,8 +15,9 @@ import {
   signBundleTransaction,
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
-import { unique } from '@aztec-labs/foundation/collection';
+import { times, unique } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -78,6 +79,8 @@ const refuse: FakeBundleBuilder['answer'] = ({ id }) => ({
 class TestPlanner implements ExitPlanner {
   public readonly planned: { proof: PlannedProof; bundle: PlannedBundle }[] = [];
   public hasExit = true;
+  /** More exits that go after the first one, each from an account of its own. */
+  public readonly others: { account: PrivateKeyAccount; to?: Hex; data?: Hex }[] = [];
   public overrides: { to?: Hex; data?: Hex; nonce?: number; maxPriorityFeePerGas?: bigint } = {};
   public before: () => Promise<void> | void = () => {};
   public readonly account: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
@@ -90,8 +93,11 @@ class TestPlanner implements ExitPlanner {
     }
     const { maxFeePerGas } = proof;
     const exit = { data: '0x' as const, nonce: 0, maxFeePerGas, maxPriorityFeePerGas: 0n, ...this.overrides };
-    const { serializedTransaction } = await signBundleTransaction(this.account, exit);
-    return [{ serializedTransaction, isRecorded: () => true }];
+    const signed = [
+      await signBundleTransaction(this.account, exit),
+      ...(await asyncMap(this.others, ({ account, ...call }) => signBundleTransaction(account, { ...exit, ...call }))),
+    ];
+    return signed.map(({ serializedTransaction }) => ({ serializedTransaction, isRecorded: () => true }));
   }
 }
 
@@ -336,6 +342,27 @@ describe('private attempts of proofs', () => {
       await expect(builder.mineHonestly(bundle)).resolves.toEqual([keccak256(bundle.txs[0])]);
       await expect(outcome).resolves.toEqual('published');
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
+    });
+
+    it('publishes the proof once with the exits that work, if one of three does not any more', async () => {
+      const accounts = times(2, () => privateKeyToAccount(generatePrivateKey()));
+      for (const { address } of accounts) {
+        await chain.cheatCodes.setBalance(EthAddress.fromString(address), parseEther('10'));
+      }
+      planner.others.push(
+        { account: accounts[0], to: chain.rollup.address, data: '0x12345678' },
+        { account: accounts[1] },
+      );
+      const { outcome } = await submit();
+      const bundle = await waitForBundle();
+      expect(bundle.txs).toHaveLength(4);
+      const [proof, first, , last] = bundle.txs.map(tx => keccak256(tx));
+      await expect(builder.mineHonestly(bundle)).resolves.toEqual([proof, first, last]);
+      await expect(outcome).resolves.toEqual('published');
+      expect(node!.attempts.getPending()).toEqual([]);
+      await expectNothingSent();
+      expect(builder.bundles).toHaveLength(1);
+      await expect(getNonce(node!.accounts[0].getSenderAddress())).resolves.toEqual(1);
     });
 
     it('publishes the proof if the exit is mined before it', async () => {

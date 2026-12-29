@@ -7,11 +7,20 @@ import type { AssembledRelayCall, ProjectedRelayCall, RelayCall } from './call-a
 import { CallParticipants } from './call-participants.js';
 import { type RelayPrice, priceRelayCall } from './call-price.js';
 import { describeError } from './errors.js';
-import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
+import {
+  type CanonicalL1State,
+  ETH_TRANSFER_GAS,
+  type L1Fees,
+  type RelayTransaction,
+  type SimulatedTransaction,
+} from './l1-state.js';
 import { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js';
-import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
+import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
 
-/** The answer to a simulation takes some 15 MB if the target fills it with logs, so few can be in memory at once. */
+/**
+ * The answer to a simulation takes some 15 MB if the target fills it with logs, and that of a bundle up to three times
+ * that, so few can be in memory at once.
+ */
 const MAX_CONCURRENT_SIMULATIONS = 4;
 
 /** Errors of the executor that depend on the state of L1. */
@@ -54,16 +63,38 @@ export type SimulateOptions = {
   signal?: AbortSignal;
 };
 
+/** A call to simulate after a proof, with the transaction that it will be in. */
+export type CallAfterProof = {
+  projected: ProjectedRelayCall;
+  /** The account that will sign it. */
+  sender: EthAddress;
+  fees: L1Fees;
+  /** Throws a RelayRejectedError if the call earns too little. */
+  assertWorthIt: (price: RelayPrice) => void;
+};
+
+/** What a call did, as numbers and a few addresses, so that nothing else that its target produced stays in memory. */
+type Execution = { gasUsed: bigint; reimbursableGas: number; gasPayment: bigint; participants?: CallParticipants };
+
 /** Runs assembled calls as they would be mined, and returns the ones that can be sent. */
 export class RelayCallSimulator {
   private readonly slots = new Semaphore(MAX_CONCURRENT_SIMULATIONS);
 
   constructor(private readonly screener?: RelayCallScreener) {}
 
+  /** The gas that a simulation needs besides that of its transactions. */
+  public get overheadGas(): bigint {
+    return this.tracesTransfers ? ETH_TRANSFER_GAS : 0n;
+  }
+
+  private get tracesTransfers(): boolean {
+    return this.screener?.maxSimulatedAddresses !== undefined;
+  }
+
   /** Checks that L1 can do all that the calls need, without any of them. Never throws. */
   public check(state: CanonicalL1State, signal?: AbortSignal): Promise<RelayResult<void>> {
     return toRelayResult(async () => {
-      await state.checkSimulation({ traceTransfers: this.screener?.maxSimulatedAddresses !== undefined });
+      await state.checkSimulation({ traceTransfers: this.tracesTransfers });
       try {
         await this.screener?.check?.(state, signal);
       } catch (err) {
@@ -86,27 +117,46 @@ export class RelayCallSimulator {
   }
 
   /**
-   * Simulates a call in the next L1 block right after the transaction with the proof that it needs. If the screener looks
-   * at calls by itself, it cannot see that state, so this rejects the call. Never throws.
-   * @param options.assertWorthIt - Throws a RelayRejectedError if the call earns too little.
+   * Simulates a proof and then some calls that need it, in the next L1 block and in a single request. Each call runs after
+   * the ones before it, also after those that turn out not to be worth it. If the screener looks at calls by itself, it
+   * cannot see that state, so this rejects them all. Never throws.
+   * @param calls - All on the same state.
+   * @returns What became of each call, or a rejection if nothing is known of any of them, as when the proof would fail.
    */
   public simulateAfterProof(
-    projected: ProjectedRelayCall,
+    calls: CallAfterProof[],
     proof: RelayTransaction,
-    sender: EthAddress,
-    fees: L1Fees,
-    { assertWorthIt, signal }: { assertWorthIt?: (price: RelayPrice) => void; signal?: AbortSignal } = {},
-  ): Promise<RelayResult<PreparedBundledCall>> {
+    signal?: AbortSignal,
+  ): Promise<RelayResult<RelayResult<PreparedBundledCall>[]>> {
     return toRelayResult(async () => {
-      if (this.screener && this.screener.maxSimulatedAddresses === undefined) {
+      if (this.screener && !this.tracesTransfers) {
         throw new RelayRejectedError('screening-failed', 'new-state', 'Traces cannot show a call after a proof');
       }
-      const { tx, price } = await this.simulateAndScreen(projected.call, sender, fees, {
-        assertWorthIt,
-        signal,
-        proof,
+      const txs = calls.map(({ projected: { call }, sender, fees }) => makeTransaction(call, sender, fees));
+      const { state } = calls[0].projected.call;
+      const executions = await this.run(state, [proof, ...txs], ([proofResult, ...results]) => {
+        if (proofResult.status === 'failure') {
+          throw new RelayRejectedError('not-proven', 'new-state', 'The proof that goes before the calls would fail');
+        }
+        return Promise.all(
+          results.map((result, i) =>
+            toRelayResult(() => Promise.resolve(this.readExecution(calls[i].projected.call, result))),
+          ),
+        );
       });
-      return new PreparedBundledCall(projected, tx, price);
+      signal?.throwIfAborted();
+      return await Promise.all(
+        calls.map(({ projected, fees, assertWorthIt }, i) =>
+          toRelayResult(async () => {
+            const execution = unwrapRelayResult(executions[i]);
+            const { price } = await this.priceAndScreen(projected.call, txs[i], fees, execution, {
+              assertWorthIt,
+              signal,
+            });
+            return new PreparedBundledCall(projected, txs[i], price);
+          }),
+        ),
+      );
     });
   }
 
@@ -116,47 +166,35 @@ export class RelayCallSimulator {
     fees: L1Fees,
     { assertWorthIt, signal }: SimulateOptions,
   ): Promise<PreparedRelayCall> {
-    const { tx, price, screenedUntilMs } = await this.simulateAndScreen(call, sender, fees, {
+    const tx = makeTransaction(call, sender, fees);
+    const execution = await this.run(call.state, [tx], ([result]) => this.readExecution(call, result));
+    const { price, screenedUntilMs } = await this.priceAndScreen(call, tx, fees, execution, {
       assertWorthIt: price => assertWorthIt?.(price, call),
       signal,
     });
     return new PreparedRelayCall(call, tx, price, screenedUntilMs);
   }
 
-  /** Runs, prices and screens a call. Throws a RelayRejectedError if it cannot be sent. */
-  private async simulateAndScreen(
+  /** Prices and screens a call that succeeded. Throws a RelayRejectedError if it cannot be sent. */
+  private async priceAndScreen(
     call: RelayCall,
-    sender: EthAddress,
+    tx: RelayTransaction,
     fees: L1Fees,
-    {
-      assertWorthIt,
-      signal,
-      proof,
-    }: { assertWorthIt?: (price: RelayPrice) => void; signal?: AbortSignal; proof?: RelayTransaction },
-  ): Promise<{ tx: RelayTransaction; price: RelayPrice; screenedUntilMs?: number }> {
-    const { executor: to, data, gasLimit, state } = call;
-    const { maxFeePerGas, maxPriorityFeePerGas } = fees;
-    if (maxFeePerGas < state.nextBlock.baseFee || maxFeePerGas < maxPriorityFeePerGas) {
-      throw new RelayRejectedError(
-        'fee-cap-too-low',
-        'new-state',
-        `The fee cap ${maxFeePerGas} is below the base fee ${state.nextBlock.baseFee} or the priority fee`,
-      );
-    }
-    const tx = Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
-    const { participants, ...execution } = await this.run(call, tx, proof);
+    { participants, ...execution }: Execution,
+    { assertWorthIt, signal }: { assertWorthIt: (price: RelayPrice) => void; signal?: AbortSignal },
+  ): Promise<{ price: RelayPrice; screenedUntilMs?: number }> {
     // Not all clients check this in a simulation. Last, because the simulation is what notices a reorg.
-    if ((await state.getBalance(tx.sender)) < gasLimit * maxFeePerGas) {
+    if ((await call.state.getBalance(tx.sender)) < tx.gasLimit * tx.maxFeePerGas) {
       throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
     }
     const price = priceRelayCall(call, fees, execution);
-    assertWorthIt?.(price);
+    assertWorthIt(price);
 
     const verdict = await this.screen(call, tx, participants, signal);
     if (verdict?.status === 'refused') {
       throw new RelayRejectedError('screened-out', verdict.isFinal ? 'never' : 'new-state', verdict.reason);
     }
-    return { tx, price, screenedUntilMs: verdict?.expiresAtMs };
+    return { price, screenedUntilMs: verdict?.expiresAtMs };
   }
 
   private async screen(...params: Parameters<RelayCallScreener['screen']>): Promise<ScreeningVerdict | undefined> {
@@ -167,27 +205,45 @@ export class RelayCallSimulator {
     }
   }
 
-  /** Returns numbers and a few addresses, so that nothing else that the target produced stays in memory. */
-  private async run(
-    call: RelayCall,
-    tx: RelayTransaction,
-    proof?: RelayTransaction,
-  ): Promise<{ gasUsed: bigint; reimbursableGas: number; gasPayment: bigint; participants?: CallParticipants }> {
-    const maxAddresses = this.screener?.maxSimulatedAddresses;
-    const traceTransfers = maxAddresses !== undefined;
+  /** Runs transactions in order. The whole answer is only in memory until `read` is done. */
+  private async run<T>(
+    state: CanonicalL1State,
+    txs: RelayTransaction[],
+    read: (results: SimulatedTransaction[]) => T | Promise<T>,
+  ): Promise<T> {
     await this.slots.acquire();
     try {
-      const { status, gasUsed, data, logs } = await call.state.simulate(tx, { traceTransfers, proof });
-      if (status === 'failure') {
-        throw toExecutionError(data);
-      }
-      const participants = traceTransfers ? new CallParticipants(maxAddresses) : undefined;
-      logs.forEach(log => participants?.addLog(log));
-      return { gasUsed, ...findGasPayment(call, logs), participants };
+      return await read(await state.simulateInOrder(txs, { traceTransfers: this.tracesTransfers }));
     } finally {
       this.slots.release();
     }
   }
+
+  private readExecution(call: RelayCall, { status, gasUsed, data, logs }: SimulatedTransaction): Execution {
+    if (status === 'failure') {
+      throw toExecutionError(data);
+    }
+    const maxAddresses = this.screener?.maxSimulatedAddresses;
+    const participants = maxAddresses === undefined ? undefined : new CallParticipants(maxAddresses);
+    logs.forEach(log => participants?.addLog(log));
+    return { gasUsed, ...findGasPayment(call, logs), participants };
+  }
+}
+
+/** Returns the transaction with a call, without its nonce. Throws a RelayRejectedError if its fees are too low. */
+function makeTransaction(
+  { executor: to, data, gasLimit, state }: RelayCall,
+  sender: EthAddress,
+  { maxFeePerGas, maxPriorityFeePerGas }: L1Fees,
+): RelayTransaction {
+  if (maxFeePerGas < state.nextBlock.baseFee || maxFeePerGas < maxPriorityFeePerGas) {
+    throw new RelayRejectedError(
+      'fee-cap-too-low',
+      'new-state',
+      `The fee cap ${maxFeePerGas} is below the base fee ${state.nextBlock.baseFee} or the priority fee`,
+    );
+  }
+  return Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
 }
 
 /** Finds what the executor charged. The target can emit the same event, but not from the address of the executor. */

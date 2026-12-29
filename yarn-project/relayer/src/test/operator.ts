@@ -1,6 +1,6 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
-import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import { type RecordingRpcServer, RpcErrorAnswer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -26,6 +26,7 @@ import {
   recoverTransactionAddress,
 } from 'viem';
 import { privateKeyToAddress } from 'viem/accounts';
+import { z } from 'zod';
 
 import { AccountClaims } from '../account-claims.js';
 import { type AccountingSnapshot, AccountingTracker, openAccountingDatabase } from '../accounting-tracker.js';
@@ -81,6 +82,11 @@ const SLOT_S = 12;
 /** Longer than any test, so that the tests say when a relayer acts. Only its pool follows L1 by itself. */
 const POLL_INTERVAL_MS = 24 * 3600 * 1000;
 
+/** The transactions in the first parameter of `eth_simulateV1`. */
+const simulationSchema = z.object({
+  blockStateCalls: z.array(z.object({ calls: z.array(z.object({ from: z.string(), gas: z.string() })) })),
+});
+
 /** What all the operators of a network see. */
 export type TestNetworkView = {
   l1: RelayL1;
@@ -119,6 +125,8 @@ export type TestOperatorOptions = {
   screening?: RelayScreeningConfig;
   /** The servers of apps that it sends requests to. All of them by default. */
   allowedHosts?: AllowedHosts;
+  /** Most gas of a simulation with a proof and exits. As much as an L1 block has, by default. */
+  maxSimulationGas?: bigint;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
   isExecuting?: boolean;
 };
@@ -150,6 +158,8 @@ type RunningRelayer = {
 export class TestOperator {
   /** Whether what it sends gets lost on the way to L1. */
   public dropsTransactions = false;
+  /** Whether its L1 RPC refuses to simulate. */
+  public refusesSimulations = false;
   private relayer: RunningRelayer | undefined;
 
   private constructor(
@@ -164,10 +174,14 @@ export class TestOperator {
     const dataDirectory = await mkdtemp(join(tmpdir(), `relay-operator-${options.name}-`));
     const rpc: RecordingRpcServer = await startRecordingRpcServer({
       forwardTo: network.l1.rpcUrl,
-      answer: (method, forward) =>
-        method === 'eth_sendRawTransaction' && operator.dropsTransactions
+      answer: (method, forward) => {
+        if (method === 'eth_simulateV1' && operator.refusesSimulations) {
+          throw new RpcErrorAnswer(-38026, 'client request exceeds the gas limit');
+        }
+        return method === 'eth_sendRawTransaction' && operator.dropsTransactions
           ? keccak256(rpc.requests.at(-1)!.params[0] as Hex)
-          : forward(),
+          : forward();
+      },
     });
     const operator: TestOperator = new TestOperator(network, options, dataDirectory, () => rpc);
     return operator;
@@ -310,6 +324,13 @@ export class TestOperator {
     await settlementWorker.sync();
     await settlementWorker.sync();
     await partialProofs?.sync();
+  }
+
+  /** Returns the transactions of each simulation that it asked its L1 RPC for, in order. */
+  public getSimulations(): { from: string; gas: string }[][] {
+    return this.getRpc()
+      .requests.filter(({ method }) => method === 'eth_simulateV1')
+      .flatMap(({ params }) => simulationSchema.parse(params[0]).blockStateCalls.map(({ calls }) => calls));
   }
 
   /** Returns the transactions that it sent, also the ones that got lost. */
@@ -547,6 +568,7 @@ export class TestOperator {
         sender,
         blockSource: chain,
         getL1State,
+        maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
         log,
       });
       return { sender, pending, worker, earlyLookups, exitPlanner };

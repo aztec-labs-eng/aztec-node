@@ -1,32 +1,31 @@
-import type {
-  ExitPlanner,
-  PlannedBundle,
-  PlannedProof,
-  SignedBundleTransaction,
+import {
+  type ExitPlanner,
+  MAX_BUNDLE_EXITS,
+  MAX_EXIT_DATA_BYTES,
+  type PlannedBundle,
+  type PlannedProof,
+  type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
+import { minBigint } from '@aztec-labs/foundation/bigint';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { keccak256 } from 'viem';
+import { keccak256, size } from 'viem';
 
 import type { ArgsLookups } from './args-lookups.js';
-import { type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
+import { type ProjectedRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import { type ExpectedProof, createExpectedProof } from './expected-proofs.js';
-import type { L1RelaySender } from './l1-relay-sender.js';
+import type { L1RelaySender, RelayBundleSlot } from './l1-relay-sender.js';
 import type { CanonicalL1State, RelayTransaction } from './l1-state.js';
 import { ExitPlannerMetrics } from './metrics.js';
+import type { PreparedBundledCall } from './prepared-call.js';
 import type { ProjectedWitnessFinder } from './projected-witnesses.js';
-import {
-  RelayRejectedError,
-  type RelayRejection,
-  type RelayResult,
-  toRelayResult,
-  unwrapRelayResult,
-} from './rejection.js';
+import { RelayRejectedError, toRelayResult, unwrapRelayResult } from './rejection.js';
 import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RequestReservation, RequestReservations } from './request-reservations.js';
@@ -34,11 +33,10 @@ import type { RelayRequestStore } from './request-store.js';
 import { type RelayCandidate, isIncluded } from './request.js';
 import { type WorkItem, getInclusionKey } from './work-queue.js';
 
-/** Exits to put after a proof. More than one would need a simulation of all of them together. */
-const MAX_EXITS = 1;
-/** Most requests to look at for a proof, and most calls to simulate. */
-const MAX_CANDIDATES = 16;
-const MAX_SIMULATIONS = 3;
+/** Most requests to look at for a proof. */
+const MAX_CANDIDATES = 2 * MAX_BUNDLE_EXITS;
+/** Longest wait for a signature. The exits that are signed go without the others. */
+const SIGN_TIMEOUT_MS = 1000;
 
 export type RelayExitPlannerDeps = {
   /** Has the store of requests that is open at each moment. */
@@ -50,14 +48,16 @@ export type RelayExitPlannerDeps = {
   witnessFinder: Pick<ProjectedWitnessFinder, 'findForCall'>;
   /** The ones of the worker, which have what was looked up while the proof was being made. */
   lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof'>;
-  simulator: Pick<RelayCallSimulator, 'simulateAfterProof'>;
+  simulator: Pick<RelayCallSimulator, 'simulateAfterProof' | 'overheadGas'>;
   /** Knows the requests that may have been executed from the mempool, which are not for this. */
   inFlight: { wasFromMempool(id: Fr): boolean };
-  sender: Pick<L1RelaySender, 'checkPayment' | 'tryReserveForBundle'>;
+  sender: Pick<L1RelaySender, 'estimateProfit' | 'tryReserveForBundle'>;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData'>;
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
+  /** Most gas that the transactions of a simulation can have together, with the proof. */
+  maxSimulationGas: bigint;
   telemetry?: TelemetryClient;
   log?: Logger;
 };
@@ -67,16 +67,34 @@ type Plan = {
   proof: PlannedProof;
   expected: ExpectedProof;
   bundle: PlannedBundle;
+  /** The one of the parent of the bundle, for the block of the bundle. */
+  state: CanonicalL1State;
   signal: AbortSignal;
-  simulations: number;
 };
 
+/** A request that can be executed after the proof, as far as it is known without running it. */
+type ReadyExit = {
+  item: Readonly<WorkItem>;
+  candidate: RelayCandidate;
+  projected: ProjectedRelayCall;
+  /** What it would earn if it used all the gas that its request pays for, in wei. */
+  profit: bigint;
+};
+
+/** One that nobody else can execute meanwhile, with the account that would sign it. */
+type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBundleSlot };
+
 /**
- * Prepares an exit that goes in the same block as the proof that it waits for. Only takes requests that the worker would
- * execute after that proof, with the same checks: they are simulated right after it, in the block of the bundle.
+ * Prepares the exits that go in the same block as the proof that they wait for. Only takes requests that the worker would
+ * execute after that proof, with the same checks. Those that look best get an account each, and then one simulation runs the
+ * proof and all of them in order, in the block of the bundle. What works and pays is signed.
  *
- * Never sends anything. What it signs is only valid for the bundle, and the journal ties the request to the account and
- * nonce that signed it. If the bundle misses its block, the worker executes the request after the proof, as any other.
+ * An exit is simulated after the ones before it. If one of those is then left out, by this or by a builder, it can do
+ * something else in the block. The planner accepts that instead of running every combination, as the contracts check
+ * each execution on their own.
+ *
+ * Never sends anything. What it signs is only valid for the bundle, and the journal ties each request to the account and
+ * nonce that signed it. If the bundle misses its block, the worker executes the requests after the proof, as any other.
  */
 export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   public readonly name = 'exit-planner';
@@ -87,6 +105,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   private stopping: AbortController | undefined;
   /** Plans in progress. These promises never reject. */
   private readonly plans = new Set<Promise<unknown>>();
+  private hasWarnedAboutGas = false;
 
   constructor(private readonly deps: RelayExitPlannerDeps) {
     this.log = deps.log ?? createLogger('relayer:exit-planner');
@@ -116,9 +135,9 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
     const expected = createExpectedProof({ ...proof, isPublishing: true });
     const either = AbortSignal.any([signal, this.stopping.signal]);
-    const plan = this.findExits({ proof, expected, bundle, signal: either, simulations: 0 })
+    const plan = this.findExits({ proof, expected, bundle, signal: either })
       .catch(err => {
-        this.log.warn(`Cannot prepare an exit for the proof of epoch ${proof.epoch}: ${describeError(err)}`);
+        this.log.warn(`Cannot prepare exits for the proof of epoch ${proof.epoch}: ${describeError(err)}`);
         return 'failed' as const;
       })
       .then(exits => {
@@ -135,42 +154,41 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return !reservations.isReserved(id) && !inFlight.wasFromMempool(id);
   }
 
-  private async findExits(plan: Plan): Promise<SignedBundleTransaction[]> {
-    const { proof, bundle, signal } = plan;
+  private async findExits(base: Omit<Plan, 'state'>): Promise<SignedBundleTransaction[]> {
+    const { proof, bundle, signal } = base;
+    const items = await this.findItems(proof);
+    const state = items.length > 0 ? await this.getStateForBundle(bundle) : undefined;
+    const maxGas = state && this.getGasForExits(proof, state);
+    if (!state || !maxGas) {
+      return [];
+    }
+    const plan = { ...base, state };
+    const ready = compactArray(await Promise.all(items.map(item => this.accept(item, () => this.prepare(item, plan)))));
+    const reserved = await this.reserve(
+      ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
+      maxGas,
+      plan,
+    );
+    try {
+      return reserved.length > 0 && !signal.aborted ? await this.simulateAndSign(reserved, plan) : [];
+    } finally {
+      reserved.forEach(({ slot }) => slot[Symbol.dispose]());
+      await Promise.all(reserved.map(({ reservation }) => reservation.end()));
+    }
+  }
+
+  /** Returns the requests that wait for a proof, up to a limit, those with the highest tips. */
+  private async findItems(proof: PlannedProof): Promise<Readonly<WorkItem>[]> {
     const lastCheckpoint = await this.deps.blockSource.getCheckpointData({ number: proof.toCheckpoint });
     if (!lastCheckpoint) {
       return [];
     }
     const endBlock = lastCheckpoint.startBlock + lastCheckpoint.blockCount - 1;
-    const candidates = this.deps.worker
+    return this.deps.worker
       .getWaitingForProof()
       .filter(({ id, blockNumber }) => blockNumber !== undefined && blockNumber <= endBlock && this.canTake(id))
       .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1))
       .slice(0, MAX_CANDIDATES);
-    if (candidates.length === 0) {
-      return [];
-    }
-    const exits: SignedBundleTransaction[] = [];
-    const state = await this.getStateForBundle(bundle);
-    if (!state) {
-      return [];
-    }
-    for (const candidate of candidates) {
-      if (signal.aborted || exits.length >= MAX_EXITS || plan.simulations >= MAX_SIMULATIONS) {
-        break;
-      }
-      const result = await this.tryExit(candidate, state, plan);
-      if (result.status === 'ok') {
-        exits.push(result.value);
-        continue;
-      }
-      this.logRejection(candidate, result.rejection);
-      if (result.rejection.code === 'stale' && !(await state.isLatest())) {
-        // Whoever asked for the exits needs others for the new block.
-        break;
-      }
-    }
-    return exits;
   }
 
   /** Returns the state of the last L1 block for a bundle, or undefined if it is not the parent of its target. */
@@ -180,44 +198,43 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (result.status === 'ok') {
       return result.value;
     }
-    this.log.verbose(`Cannot prepare an exit for a proof: ${result.rejection.message}`, { bundleId: id });
+    this.log.verbose(`Cannot prepare exits for a proof: ${result.rejection.message}`, { bundleId: id });
     return undefined;
   }
 
-  /** Prepares and signs the exit of a request, which nobody else can execute in the meantime. Never throws. */
-  private tryExit(
-    item: Readonly<WorkItem>,
-    state: CanonicalL1State,
-    plan: Plan,
-  ): Promise<RelayResult<SignedBundleTransaction>> {
-    return toRelayResult(async () => {
-      const reservation = this.deps.reservations.tryReserve(item.id);
-      if (!reservation) {
-        throw stale('Another part of the relayer has the request');
-      }
-      try {
-        return await this.prepareAndSign(item, state, plan, reservation);
-      } finally {
-        await reservation.end();
-      }
-    });
+  /** Returns how much gas the exits can have together, or undefined if there is none left after the proof. */
+  private getGasForExits(proof: PlannedProof, state: CanonicalL1State): bigint | undefined {
+    const { maxSimulationGas, simulator } = this.deps;
+    const left = minBigint(maxSimulationGas, state.blockGasLimit) - proof.gasLimit - simulator.overheadGas;
+    if (left > 0n) {
+      return left;
+    }
+    if (!this.hasWarnedAboutGas) {
+      this.hasWarnedAboutGas = true;
+      this.log.warn(
+        `There are no exits in the block of a proof while its gas limit is ${proof.gasLimit}, since that leaves no gas for ` +
+          'them in a simulation. RELAYER_BUNDLE_SIMULATION_MAX_GAS sets the limit, up to that of an L1 block',
+        { maxSimulationGas, blockGasLimit: state.blockGasLimit },
+      );
+    }
+    return undefined;
   }
 
-  private async prepareAndSign(
-    item: Readonly<WorkItem>,
-    state: CanonicalL1State,
-    plan: Plan,
-    reservation: RequestReservation,
-  ): Promise<SignedBundleTransaction> {
-    const { tracker, assembler, witnessFinder, lookups, simulator, sender } = this.deps;
-    const { proof, expected, bundle, signal } = plan;
-    const history = reservation.getHistory();
-    if (history?.isPending || history?.wasMined) {
-      throw stale('An earlier transaction for the request can still count');
+  /** Returns what a step says about a request, or undefined if it rejects it. Never throws. */
+  private async accept<T>(item: Readonly<WorkItem>, step: () => Promise<T>): Promise<T | undefined> {
+    const result = await toRelayResult(step);
+    if (result.status === 'ok') {
+      return result.value;
     }
-    if (this.deps.inFlight.wasFromMempool(item.id)) {
-      throw stale('The request may have been executed from the mempool in the meantime');
-    }
+    const { code, message } = result.rejection;
+    const { id } = item;
+    this.log.verbose(`Relay request ${id} cannot go with the proof that it waits for: ${message}`, { id, code });
+    return undefined;
+  }
+
+  /** Builds the call of a request, and estimates what it earns. Reserves nothing. */
+  private async prepare(item: Readonly<WorkItem>, { state, expected, signal }: Plan): Promise<ReadyExit> {
+    const { tracker, reservations, assembler, witnessFinder, lookups, sender } = this.deps;
     const candidate = await tracker.requests.getExecutable(item.id);
     if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
       throw stale('The request changed');
@@ -225,9 +242,14 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (hasFlag(candidate.payload.flags, RelayFlag.RESOLVED_ARGS) && !lookups.hasFound(item.id)) {
       throw new RelayRejectedError('lookup-failed', 'after-error', 'Its arguments were not found before the proof');
     }
-    await this.checkPayment(candidate, state, history?.account);
-
-    const call = unwrapRelayResult(
+    const terms = unpackRelayTerms(candidate.request.core);
+    const account = reservations.getHistories().get(item.id.toString())?.account;
+    // First without reading the fee of the protocol from L1.
+    unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip: terms.relayTip }, account));
+    const netRelayTip = await computeNetRelayTip(terms, state);
+    const profit = unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip }, account));
+    signal.throwIfAborted();
+    const projected = unwrapRelayResult(
       await assembler.assembleAfterProof(
         candidate,
         state,
@@ -235,19 +257,104 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         inputs => lookups.getArgsAfterProof(item.id, inputs, state, expected),
       ),
     );
-    signal.throwIfAborted();
-    const reserved = await sender.tryReserveForBundle(call.call, proof, bundle, history?.account);
-    if (reserved.status === 'busy') {
-      throw new RelayRejectedError('unavailable', 'new-state', 'There is no free account');
-    }
-    using slot = unwrapRelayResult(reserved);
-    plan.simulations++;
-    const { assertWorthIt, account, fees } = slot;
-    const prepared = unwrapRelayResult(
-      await simulator.simulateAfterProof(call, toTransaction(proof), account, fees, { assertWorthIt, signal }),
-    );
-    signal.throwIfAborted();
+    return { item, candidate, projected, profit };
+  }
 
+  /**
+   * Reserves the requests and an account for each one, in order, as long as they fit in the bundle and in its simulation.
+   * One that does not fit does not stop a smaller one. Never throws. Whoever calls this has to end the reservations.
+   */
+  private async reserve(ready: ReadyExit[], maxGas: bigint, plan: Plan): Promise<ReservedExit[]> {
+    const reserved: ReservedExit[] = [];
+    let gasLeft = maxGas;
+    let bytesLeft = MAX_EXIT_DATA_BYTES;
+    let spend = 0n;
+    for (const exit of ready) {
+      if (reserved.length >= MAX_BUNDLE_EXITS || plan.signal.aborted) {
+        break;
+      }
+      const { gasLimit, data } = exit.projected.call;
+      const slotted = await this.accept(exit.item, () => {
+        if (gasLimit > gasLeft || size(data) > bytesLeft) {
+          throw new RelayRejectedError('unavailable', 'new-state', `The bundle has no room for ${gasLimit} more gas`);
+        }
+        return this.reserveOne(exit, spend, plan);
+      });
+      if (slotted) {
+        reserved.push(slotted);
+        gasLeft -= gasLimit;
+        bytesLeft -= size(data);
+        spend += gasLimit * slotted.slot.fees.maxFeePerGas;
+      }
+    }
+    return reserved;
+  }
+
+  /** @param plannedSpend - The most that the exits before it can cost, in wei. */
+  private async reserveOne(exit: ReadyExit, plannedSpend: bigint, { proof, bundle }: Plan): Promise<ReservedExit> {
+    const { id } = exit.item;
+    const reservation = this.deps.reservations.tryReserve(id);
+    if (!reservation) {
+      throw stale('Another part of the relayer has the request');
+    }
+    let slot: RelayBundleSlot | undefined;
+    try {
+      const history = reservation.getHistory();
+      if (history?.isPending || history?.wasMined) {
+        throw stale('An earlier transaction for the request can still count');
+      }
+      if (this.deps.inFlight.wasFromMempool(id)) {
+        throw stale('The request may have been executed from the mempool in the meantime');
+      }
+      const { call } = exit.projected;
+      const result = await this.deps.sender.tryReserveForBundle(call, proof, bundle, {
+        account: history?.account,
+        plannedSpend,
+      });
+      if (result.status === 'busy') {
+        throw new RelayRejectedError('unavailable', 'new-state', 'There is no free account');
+      }
+      slot = unwrapRelayResult(result);
+      return { ...exit, reservation, slot };
+    } finally {
+      if (!slot) {
+        await reservation.end();
+      }
+    }
+  }
+
+  /** Runs the exits after the proof, and signs those that can go. They keep their order. */
+  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<SignedBundleTransaction[]> {
+    const { proof, signal, state } = plan;
+    const calls = exits.map(({ projected, slot: { account: sender, fees, assertWorthIt } }) => ({
+      projected,
+      sender,
+      fees,
+      assertWorthIt,
+    }));
+    const simulated = await this.deps.simulator.simulateAfterProof(calls, toTransaction(proof), signal);
+    if (simulated.status === 'rejected' && simulated.rejection.code === 'stale') {
+      // Whoever asked for the exits needs others for the new block.
+      this.log.verbose(`There are no exits for a proof: ${simulated.rejection.message}`, { block: state.block.number });
+      return [];
+    }
+    const results = unwrapRelayResult(simulated);
+    const signing = { ...plan, signal: AbortSignal.any([signal, AbortSignal.timeout(SIGN_TIMEOUT_MS)]) };
+    const signed = await Promise.all(
+      exits.map((exit, i) =>
+        this.accept(exit.item, () => {
+          return this.confirmAndSign(exit, unwrapRelayResult(results[i]), signing);
+        }),
+      ),
+    );
+    return compactArray(signed);
+  }
+
+  private async confirmAndSign(
+    { item, candidate, reservation, slot }: ReservedExit,
+    prepared: PreparedBundledCall,
+    { proof, bundle, signal }: Plan,
+  ): Promise<SignedBundleTransaction> {
     const request = await reservation.mark();
     const canExecute =
       request &&
@@ -261,7 +368,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const exit = unwrapRelayResult(await slot.sign(prepared, signal));
     this.log.info(`Signed an exit for relay request ${item.id} to go after the proof of epoch ${proof.epoch}`, {
       id: item.id,
-      account,
+      account: slot.account,
       bundleId: bundle.id,
       targetBlockNumber: bundle.target.number,
       hash: keccak256(exit.serializedTransaction),
@@ -269,26 +376,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return exit;
   }
 
-  /** Rejects a request that pays too little, first without reading the fee of the protocol from L1. */
-  private async checkPayment(
-    { request }: RelayCandidate,
-    state: CanonicalL1State,
-    account: Parameters<L1RelaySender['checkPayment']>[1],
-  ): Promise<void> {
-    const terms = unpackRelayTerms(request.core);
-    unwrapRelayResult(await this.deps.sender.checkPayment({ terms, state, netRelayTip: terms.relayTip }, account));
-    const netRelayTip = await computeNetRelayTip(terms, state);
-    unwrapRelayResult(await this.deps.sender.checkPayment({ terms, state, netRelayTip }, account));
-  }
-
   /** Asks the node itself, since the tracker can be behind. */
   private async isInChain({ request: { inclusion } }: RelayCandidate): Promise<boolean> {
     const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
     return block?.blockHash.toString() === inclusion.blockHash;
-  }
-
-  private logRejection({ id }: Readonly<WorkItem>, { code, message }: RelayRejection): void {
-    this.log.verbose(`Relay request ${id} cannot go with the proof that it waits for: ${message}`, { id, code });
   }
 }
 

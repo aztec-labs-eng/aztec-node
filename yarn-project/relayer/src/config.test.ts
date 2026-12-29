@@ -600,6 +600,8 @@ describe('relayer configuration', () => {
       ['a node that does not prove', { enableProverNode: false }, /prover node/],
       ['a prover that does not publish', { proverNodeDisableProofPublish: true }, /prover node/],
       ['a relayer that does not execute', { relayerExecutionRoute: 'none' }, /RELAYER_EXECUTION_ROUTE/],
+      ['a limit without gas', { relayerBundleSimulationMaxGas: 0 }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
+      ['a limit that is not a number', { relayerBundleSimulationMaxGas: NaN }, /RELAYER_BUNDLE_SIMULATION_MAX_GAS/],
       ['no builders', { l1Builders: undefined }, /L1_BUILDER_IDS/],
       ['an empty list of builders', { l1Builders: [] }, /L1_BUILDER_IDS/],
       ['no builder for them', { l1Builders: [makeBuilder({ uses: ['proof', 'exit'] })] }, /joint/],

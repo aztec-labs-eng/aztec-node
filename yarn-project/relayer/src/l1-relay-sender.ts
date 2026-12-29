@@ -93,6 +93,8 @@ export interface RelayBundleSlot extends Disposable {
   sign(call: PreparedBundledCall, signal: AbortSignal): Promise<RelayResult<SignedBundleTransaction>>;
 }
 
+type BundleReserveOptions = { account?: EthAddress; plannedSpend?: bigint };
+
 /** What an execution costs in the next L1 block, and what its settlement will cost later. */
 type ExecutionCosts = { fees: L1Fees; settlement: SettlementCost };
 
@@ -180,8 +182,18 @@ export class L1RelaySender implements RelaySender {
 
   public checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>> {
     return toRelayResult(async () => {
+      unwrapRelayResult(await this.estimateProfit(payment, account));
+    });
+  }
+
+  /**
+   * Returns what a request would earn in the next L1 block, in wei, if it used all the gas that it pays for. Rejects it if
+   * that is not enough. Never throws.
+   */
+  public estimateProfit(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<bigint>> {
+    return toRelayResult(async () => {
       const { fees, settlement } = await this.getCosts(payment.state, account);
-      this.assertCanEarnEnough(payment, fees, settlement);
+      return this.assertCanEarnEnough(payment, fees, settlement);
     });
   }
 
@@ -197,17 +209,18 @@ export class L1RelaySender implements RelaySender {
   }
 
   /**
-   * Reserves an account for a call that goes in a bundle right after a proof. Rejects calls that are not worth a
-   * simulation, and returns `busy` if no account can sign it now. Never throws.
-   * @param account - The only account to use, because an earlier transaction for the same request can still be mined.
+   * Reserves an account for a call that goes in a bundle after a proof. Rejects calls that are not worth a simulation, and
+   * returns `busy` if no account can sign it now. Never throws.
+   * @param opts.account - The only account to use, because an earlier transaction for the same request can still be mined.
+   * @param opts.plannedSpend - The most that the calls before it in the bundle can cost, in wei.
    */
   public async tryReserveForBundle(
     call: RelayCall,
     proof: PlannedProof,
     bundle: PlannedBundle,
-    account?: EthAddress,
+    opts: BundleReserveOptions = {},
   ): Promise<RelayResult<RelayBundleSlot> | { status: 'busy' }> {
-    const result = await toRelayResult(() => this.reserveForBundle(call, proof, bundle, account));
+    const result = await toRelayResult(() => this.reserveForBundle(call, proof, bundle, opts));
     if (result.status === 'rejected') {
       return result;
     }
@@ -218,7 +231,7 @@ export class L1RelaySender implements RelaySender {
     call: RelayCall,
     proof: PlannedProof,
     bundle: PlannedBundle,
-    account?: EthAddress,
+    { account, plannedSpend = 0n }: BundleReserveOptions,
   ): Promise<RelayBundleSlot | undefined> {
     if (this.isSigning(call.request.id)) {
       return undefined;
@@ -235,8 +248,10 @@ export class L1RelaySender implements RelaySender {
       const fees = getFees(lease.address);
       const settlement = this.estimateSettlement(market, nextBlock.baseFee);
       this.assertCanEarnEnough(call, fees, settlement);
-      this.checkSpend(call, lease.address, fees);
-      const assertWorthIt = (price: RelayPrice) => this.assertProfit(price, call.state, settlement);
+      this.checkSpend(call, lease.address, fees, plannedSpend);
+      const assertWorthIt = (price: RelayPrice) => {
+        this.assertProfit(price, call.state, settlement);
+      };
       return {
         account: lease.address,
         fees,
@@ -493,8 +508,8 @@ export class L1RelaySender implements RelaySender {
    * says. Its target decides how much it uses, and can use more in the block than in the simulation. The request never
    * pays more for some gas than what it costs, so with less gas the call earns the same or more.
    */
-  private assertCanEarnEnough(payment: RelayPayment, fees: L1Fees, settlement: SettlementCost): void {
-    this.assertProfit(estimateRelayPrice(payment, fees), payment.state, settlement);
+  private assertCanEarnEnough(payment: RelayPayment, fees: L1Fees, settlement: SettlementCost): bigint {
+    return this.assertProfit(estimateRelayPrice(payment, fees), payment.state, settlement);
   }
 
   /** Checks the same in the last block of a window too, where the base fee can be higher than in the next one. */
@@ -520,7 +535,8 @@ export class L1RelaySender implements RelaySender {
     }
   }
 
-  private assertProfit(price: RelayPrice, { nextBlock }: RelayPayment['state'], settlement: SettlementCost): void {
+  /** Returns the profit of a call, in wei. */
+  private assertProfit(price: RelayPrice, { nextBlock }: RelayPayment['state'], settlement: SettlementCost): bigint {
     const { minProfitWei } = this.deps;
     const profit = computeProfit(price, settlement);
     if (profit < minProfitWei) {
@@ -532,6 +548,7 @@ export class L1RelaySender implements RelaySender {
         { maxBaseFee: computeMaxBaseFee(nextBlock.baseFee, missing, price.gasUsed, settlement) },
       );
     }
+    return profit;
   }
 
   private async send(
@@ -634,8 +651,10 @@ export class L1RelaySender implements RelaySender {
     }
   }
 
-  private checkSpend(call: RelayCall, sender: EthAddress, fees: L1Fees): void {
-    this.deps.spendLimit.check(call, this.getRisk(call, sender, fees));
+  /** @param plannedSpend - What has to fit besides the call, in wei. */
+  private checkSpend(call: RelayCall, sender: EthAddress, fees: L1Fees, plannedSpend = 0n): void {
+    const risk = this.getRisk(call, sender, fees);
+    this.deps.spendLimit.check(call, { ...risk, maxSpend: risk.maxSpend + plannedSpend });
   }
 
   private getRisk(call: RelayCall, sender: EthAddress, { maxFeePerGas }: L1Fees): RiskedTransaction {

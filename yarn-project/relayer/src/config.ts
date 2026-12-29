@@ -20,7 +20,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S } from './partial-proofs-config.js';
-import { DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE } from './proof-bundles-config.js';
+import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS, DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE } from './proof-bundles-config.js';
 import {
   DEFAULT_RELAY_SCREENING_CONFIG,
   MAX_SCREENED_ADDRESSES,
@@ -117,6 +117,8 @@ export type RelayerConfig = {
   relayerProofBundlesEnabled: boolean;
   /** Part of the submission window that has to be left to offer the proof of a whole epoch. */
   relayerProofBundlesMinWindowShare: number;
+  /** Most gas that the proof and the exits of a bundle can have together in a simulation. */
+  relayerBundleSimulationMaxGas: number;
   /** File with the addresses that cannot take part in the calls that the relayer executes, nor be paid by it. */
   relayerScreeningListFile?: string;
   /** URL of the service that has to clear all of those addresses. Can hold credentials. */
@@ -414,8 +416,8 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerProofBundlesEnabled: {
     env: 'RELAYER_PROOF_BUNDLES_ENABLED',
     description:
-      'Experimental. Whether the prover of this node first offers each proof to L1 builders in a private bundle with a relay ' +
-      'request that waits for it, so that both land in the same L1 block. If they do not, the proof is sent as usual. ' +
+      'Experimental. Whether the prover of this node first offers each proof to L1 builders in a private bundle with the ' +
+      'relay requests that wait for it, so that all land in the same L1 block. If they do not, the proof is sent as usual. ' +
       'Needs a prover node in the same node. They go to the builders in L1_BUILDER_IDS with the joint use or, without that ' +
       'setting on Ethereum mainnet, to all the default builders of this release, which then see each proof and request first.',
     ...booleanConfigHelper(false),
@@ -427,6 +429,15 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'to private endpoints first, from 0 to 1. With less time left, it is sent as usual at once. Also applies to ' +
       'PROVER_NODE_PROOF_ROUTE.',
     ...floatConfigHelper(DEFAULT_PROOF_BUNDLES_MIN_WINDOW_SHARE),
+  },
+  relayerBundleSimulationMaxGas: {
+    env: 'RELAYER_BUNDLE_SIMULATION_MAX_GAS',
+    description:
+      'Most gas that the relayer asks the L1 RPC to simulate at once for RELAYER_PROOF_BUNDLES_ENABLED: the gas limits of ' +
+      'the proof and of the requests that go after it. Fewer requests go with a proof if they do not fit. The default is ' +
+      'what Geth takes. Set it to the limit of your L1 RPC if that is lower (--rpc.gascap in Geth), or the simulations ' +
+      'fail and the proofs go without requests.',
+    ...numberConfigHelper(DEFAULT_BUNDLE_SIMULATION_MAX_GAS),
   },
   relayerScreeningListFile: {
     env: 'RELAYER_SCREENING_LIST_FILE',
