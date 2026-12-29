@@ -6,6 +6,7 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import type { Buffer } from 'buffer';
+import { randomBytes } from 'crypto';
 import { rmSync } from 'fs';
 import { type FileHandle, mkdir, open, readFile, rename } from 'fs/promises';
 import { join } from 'path';
@@ -159,7 +160,7 @@ export class LiveJournal {
     private state: JournalState,
   ) {}
 
-  /** Creates the journal of a deployment, or opens it if there is one for the same. */
+  /** Opens the journal of a deployment, or makes a new one, which is only on disk after something is saved. */
   public static async create(directory: string, config: LiveConfig): Promise<LiveJournal> {
     await mkdir(directory, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
     return await this.withLock(directory, async unlock => {
@@ -177,7 +178,6 @@ export class LiveJournal {
             changed.join(', '),
         );
       }
-      await journal.write(journal.state);
       return journal;
     });
   }
@@ -205,6 +205,11 @@ export class LiveJournal {
       unlock();
       throw err;
     }
+  }
+
+  /** Saves the journal, so that its directory is only for this deployment from now on. */
+  public async save(): Promise<void> {
+    await this.write(this.state);
   }
 
   /** Lets another process use the journal. */
@@ -340,7 +345,13 @@ async function lock(directory: string): Promise<() => void> {
     throw err;
   }
   await file.close();
+  let isLocked = true;
   const unlock = () => {
+    // After the first time, the lock can be the one of another process.
+    if (!isLocked) {
+      return;
+    }
+    isLocked = false;
     process.off('exit', unlock);
     rmSync(path, { force: true });
   };
@@ -350,7 +361,8 @@ async function lock(directory: string): Promise<() => void> {
 
 /** Replaces a file so that it always has either all the old contents or all the new ones, also after a power cut. */
 async function writeAtomically(path: string, contents: string | Buffer): Promise<void> {
-  const temporaryPath = `${path}.tmp`;
+  // Several processes can save the same report.
+  const temporaryPath = `${path}.${randomBytes(8).toString('hex')}.tmp`;
   const file = await open(temporaryPath, 'w', PRIVATE_FILE_MODE);
   try {
     await file.writeFile(contents);

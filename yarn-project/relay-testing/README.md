@@ -42,7 +42,7 @@ The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/r
 | `withdraw` | Takes the AZTEC of the apps back to L1 |
 | `collect` | Makes a relayer collect all that it is owed, for an operator that is about to stop it |
 
-They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory, and there is none for the Fee Juice of the L2 account.
+They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory. A transaction counts for the most that it can cost until its block is final, about twice what it ends up costing, so `--max-eth` needs that margin. There is no limit for the Fee Juice of the L2 account.
 
 ### The L2 account
 
@@ -53,7 +53,7 @@ It has to be deployed and have Fee Juice before the setup. `aztec-wallet create-
 The directory of a test has everything that it did and is about to do. Each transaction is there, signed, before it is sent, and so is each request with its ID. After any failure, **run the same command again with the same directory**:
 
 - What the chain has already is not sent again.
-- A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted or another transaction used its nonce, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node refuses it and knows nothing of it.
+- A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted or another transaction used its nonce, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node says that it is not valid. A node that fails or is behind is no reason for a new one.
 - A run keeps the terms and the ID of its request. Other terms need another run.
 
 Only one process can send with a directory at a time, and nothing else can use the L1 account meanwhile. It has no keys, but do not lose it or share it: the relay requests that it has are the only record of what to get back.
@@ -62,7 +62,8 @@ Only one process can send with a directory at a time, and nothing else can use t
 
 There is a JSON file for each run in `reports`, whose format is `runReportSchema`. It comes from what both chains say. The logs of the operators, with `report --operator-logs`, only add when a proof started and what happened with each bundle.
 
-- `problems` is empty unless something happened that never should, such as two executions or a payment to the wrong account.
+- `problems` is empty unless something happened that never should, such as two executions or a payment to the wrong account, or a check could not be done.
+- What the recipient got comes from the event of the target. `balances` are the ones of when the report is made, and other runs change them too.
 - If another prover has the first proof, `provenBy` is `somebody else` and the tip goes to it. That is right, and it is not a success of the operator.
 - If somebody else makes the call before the relayer, `execution` is `done-by-somebody-else`, and the request then expires.
 - **A proof and an exit in the same block do not show that a bundle worked**, so `bundle` is `unknown` without the logs of the operator that made it.

@@ -1,5 +1,6 @@
 import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { ContractDeployer } from '@aztec-labs/aztec.js/deployment';
+import { ContractInitializationStatus } from '@aztec-labs/aztec.js/wallet';
 import { DEPLOYER_ADDRESS } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayTestPortalAbi } from '@aztec-labs/l1-contracts.js';
@@ -56,6 +57,12 @@ export async function assertReady(session: LiveSession): Promise<void> {
   for (const [name, { instance }] of Object.entries({ ...l2, ...apps })) {
     if (!(await node.getContract(instance.address))) {
       problems.push(`The ${name} is not deployed on L2 at ${instance.address}`);
+      continue;
+    }
+    // Anyone can publish a contract without calling its constructor.
+    const { initializationStatus } = await session.wallet.getContractMetadata(instance.address);
+    if (initializationStatus !== ContractInitializationStatus.INITIALIZED) {
+      problems.push(`The ${name} is not initialized on L2 at ${instance.address}`);
     }
   }
   if (problems.length === 0) {

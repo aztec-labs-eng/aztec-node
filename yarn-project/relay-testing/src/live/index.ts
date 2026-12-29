@@ -1,4 +1,4 @@
-export { depositForApp, getAppBalance, mintTestTokens, recoverCredits } from './actions.js';
+export { approve, depositForApp, getAppBalance, getAztecToken, mintTestTokens, recoverCredits } from './actions.js';
 export { readBalances } from './balances.js';
 export { type OwedToRelayer, type RelayerCollector, collectAll, createRelayerCollector } from './collection.js';
 export { LiveTestError, type LiveTestErrorReason } from './errors.js';

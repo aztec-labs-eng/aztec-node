@@ -45,9 +45,8 @@ export class L2Sender {
   /** Sends again all that a reorg or a process that stopped left out of the chain, if it still can be in it. */
   public async recover(): Promise<void> {
     for (const [name, operation] of this.journal.operations) {
-      const attempt = operation.chain === 'l2' && !operation.included?.isFinal ? operation.attempts.at(-1) : undefined;
-      if (attempt) {
-        await this.follow(name, attempt);
+      if (operation.chain === 'l2' && !operation.included?.isFinal && operation.attempts.length > 0) {
+        await this.follow(name);
       }
     }
   }
@@ -63,8 +62,7 @@ export class L2Sender {
     if (saved && saved.content !== content) {
       throw new LiveTestError('journal', `The journal has another transaction for ${name}, so this was not sent.`);
     }
-    const last = saved?.attempts.at(-1);
-    const receipt = last && (await this.follow(name, last));
+    const receipt = saved && saved.attempts.length > 0 ? await this.follow(name) : undefined;
     if (receipt?.hasExecutionSucceeded()) {
       return receipt;
     }
@@ -80,7 +78,7 @@ export class L2Sender {
     if (!attempt) {
       throw new Error(`No transaction was sent for ${name}`);
     }
-    const sent = await this.follow(name, attempt);
+    const sent = await this.follow(name);
     if (!sent?.hasExecutionSucceeded()) {
       const reason = sent ? 'reverted' : 'cannot be in the chain any more';
       throw new LiveTestError('reverted', `L2 transaction ${attempt.hash} for ${name} ${reason}. Run this again.`);
@@ -105,30 +103,57 @@ export class L2Sender {
     await this.journal.saveOperation(name, { chain: 'l2', content, attempts });
     this.open.wasSent = true;
     this.log.info(`Sending L2 transaction ${hash} for ${name}`, { txHash: hash, expiresAt: attempt.expiresAt });
-    const refusal = await this.deliver(tx);
+    let refusal: string | undefined;
+    try {
+      refusal = await this.deliver(tx);
+    } catch (err) {
+      // What follows it sends it again.
+      this.log.warn(`Could not send L2 transaction ${hash} for ${name}: ${describeErrorWithoutUrls(err)}`, {
+        txHash: hash,
+      });
+    }
     if (refusal) {
       throw new LiveTestError('not_included', `The node does not take the L2 transaction for ${name}: ${refusal}`);
     }
   }
 
-  /** Returns why the node refuses a transaction, if it does. The answer to an earlier try can be lost, so it asks again. */
+  /**
+   * Returns why a transaction is not valid, if the node does not take it because of that. The answer to an earlier try can
+   * be lost, so it asks again. Any other failure is thrown, since the transaction can still get to the chain.
+   */
   private async deliver(tx: Tx): Promise<string | undefined> {
     try {
       await this.inner.sendTx(tx);
       return undefined;
     } catch (err) {
       const receipt = await this.inner.getTxReceipt(tx.getTxHash());
-      return receipt.isDropped() ? describeErrorWithoutUrls(err) : undefined;
+      if (!receipt.isDropped()) {
+        return undefined;
+      }
+      const validity = await this.inner.isValidTx(tx);
+      if (validity.result === 'invalid') {
+        return validity.reason.join(', ');
+      }
+      throw err;
     }
   }
 
   /**
-   * Waits until a transaction is in a checkpoint, sending its same bytes again if needed.
-   * @returns Its receipt, or undefined if it cannot be in the chain any more, or the node refuses it.
+   * Waits until the last transaction of an operation is in a checkpoint, sending its same bytes again if needed.
+   * @returns Its receipt, or the one of an earlier transaction that got to the chain after all. It is undefined if it
+   * cannot be in the chain any more, or the node refuses it.
    */
-  private async follow(name: string, { hash, expiresAt, anchorBlockHash }: L2Attempt) {
+  private async follow(name: string): Promise<MinedTxReceipt | undefined> {
+    const { attempts, content, included: before } = this.journal.getL2Operation(name)!;
+    const { hash, expiresAt, anchorBlockHash } = attempts.at(-1)!;
     let wasSent = false;
     const { receipt } = await poll(`L2 transaction ${hash} for ${name}`, this.options, async () => {
+      for (const earlier of attempts.slice(0, -1)) {
+        const receipt = await this.inner.getTxReceipt(earlier.hash);
+        if (receipt.isMined() && receipt.status !== TxStatus.PROPOSED && receipt.hasExecutionSucceeded()) {
+          return { receipt };
+        }
+      }
       // The receipt goes last: if the chain was past the expiration before it, and it is not there, it never will be.
       const tip = await this.inner.getBlockData('checkpointed');
       const anchor = await this.inner.getBlockData(anchorBlockHash);
@@ -139,11 +164,19 @@ export class L2Sender {
       if (receipt.isPending()) {
         return undefined;
       }
+      if (before?.isFinal) {
+        throw new Error(`The node does not have L2 transaction ${before.hash}, which was final`);
+      }
+      const tx = Tx.fromBuffer(await this.journal.readTransaction(hash.toString()));
+      const anchorNumber = tx.data.constants.anchorBlockHeader.getBlockNumber();
+      if (!anchor && (!tip || tip.header.getBlockNumber() < anchorNumber)) {
+        throw new Error(`The node does not have L2 block ${anchorNumber} yet`);
+      }
       if (!anchor || (tip && tip.header.globalVariables.timestamp > expiresAt)) {
         return { receipt: undefined };
       }
       if (!wasSent) {
-        const refusal = await this.deliver(Tx.fromBuffer(await this.journal.readTransaction(hash.toString())));
+        const refusal = await this.deliver(tx);
         if (refusal) {
           this.log.warn(`The node does not take L2 transaction ${hash} for ${name} again: ${refusal}`, {
             txHash: hash,
@@ -154,10 +187,9 @@ export class L2Sender {
       }
       return undefined;
     });
-    const { attempts, content } = this.journal.getL2Operation(name)!;
     const included = receipt?.hasExecutionSucceeded()
       ? {
-          hash: hash.toString(),
+          hash: receipt.txHash.toString(),
           blockNumber: BigInt(receipt.blockNumber),
           isFinal: receipt.status === TxStatus.FINALIZED,
         }

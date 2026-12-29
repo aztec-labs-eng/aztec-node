@@ -6,7 +6,7 @@ import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { type Hex, encodeFunctionData } from 'viem';
+import { type Hex, TransactionReceiptNotFoundError, encodeFunctionData } from 'viem';
 import { foundry } from 'viem/chains';
 
 import { LiveJournal } from './journal.js';
@@ -159,6 +159,33 @@ describe('sender of the L1 transactions of a live test', () => {
     await cheatCodes.mineUntilFinalized(await cheatCodes.blockNumber());
     await (await restart()).send('mint', mint);
     expect(await getMinted()).toBe(1n);
+    // What the first one cost still counts.
+    const [first, second] = journal.getL1Operation('mint')!.attempts;
+    expect(first.cost).toBeGreaterThan(0n);
+    expect(makeSender().getSpent().eth).toBe(first.cost! + second.maxCost);
+  });
+
+  it('does not do again what was done, if the RPC does not have its receipt any more', async () => {
+    const { blockNumber } = await makeSender().send('mint', mint);
+    await cheatCodes.mineUntilFinalized(blockNumber);
+    const prunedClient: ExtendedViemWalletClient = {
+      ...client,
+      getTransactionReceipt: ({ hash }) => Promise.reject(new TransactionReceiptNotFoundError({ hash })),
+    };
+    await expect(makeSender({}, prunedClient).send('mint', mint)).rejects.toThrow('does not have the receipt');
+    expect(await getMinted()).toBe(1n);
+    expect(journal.getL1Operation('mint')!.included).toBeDefined();
+  });
+
+  it('counts all that a transaction can cost until a reorg cannot change it', async () => {
+    const { blockNumber } = await makeSender().send('mint', mint);
+    const [{ maxCost }] = journal.getL1Operation('mint')!.attempts;
+    expect(makeSender().getSpent().eth).toBe(maxCost);
+    await cheatCodes.mineUntilFinalized(blockNumber);
+    const sender = makeSender();
+    await sender.recover();
+    expect(sender.getSpent().eth).toBeLessThan(maxCost);
+    expect(sender.getSpent().eth).toBeGreaterThan(0n);
   });
 
   it('does not send when the account has transactions of somebody else', async () => {

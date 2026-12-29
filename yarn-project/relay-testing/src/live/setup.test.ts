@@ -222,6 +222,8 @@ describe('setup of a live test', () => {
     ['give address', () => ({ account: AztecAddress.fromBigIntUnsafe(78n) })],
     ['is not deployed', () => (l2.initializationStatus = ContractInitializationStatus.UNINITIALIZED) && {}],
     ['has no Fee Juice', () => ((l2.feeJuice = 0n), {})],
+    ['as its recipient', () => ({ setup: { ...options.setup!, recovery: EthAddress.ZERO } })],
+    ['as its recipient', () => ({ setup: { ...options.setup!, recovery: manifest.vault } })],
   ])('sends nothing, and says: %s', async (message, change) => {
     const nonce = await getNonce();
     await expect(run(DEPOSITS, change())).rejects.toThrow(message);
@@ -229,6 +231,19 @@ describe('setup of a live test', () => {
     expect(l2.effects).toEqual([]);
     // Nothing keeps the next one from running.
     expect(await readdir(directory.path)).not.toContain('lock');
+  });
+
+  it('can be corrected after a first try with another account', async () => {
+    await expect(run(DEPOSITS, { account: AztecAddress.fromBigIntUnsafe(78n) })).rejects.toThrow('give address');
+    await expectSetUp(await run());
+  });
+
+  it('does not deposit for an app that has no configuration', async () => {
+    const { fixtures } = await run();
+    l2.uninitialized.add(fixtures.apps.split.instance.address.toString());
+    const deposited = await getTokens(manifest.vault.toString());
+    await expect(run({ ...DEPOSITS, round: 1 })).rejects.toThrow('split is not initialized');
+    expect(await getTokens(manifest.vault.toString())).toBe(deposited);
   });
 
   it('does not go on with the journal of another account', async () => {

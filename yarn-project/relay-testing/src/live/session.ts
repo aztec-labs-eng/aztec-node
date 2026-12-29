@@ -11,6 +11,7 @@ import {
   RELAY_DEPLOYMENTS,
   type RelayDeployment,
   type RelayManifest,
+  assertWithdrawal,
   getLedgerInstance,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
@@ -106,6 +107,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     l1Account: EthAddress.fromString(client.account.address),
     l2Account: account,
   };
+  if (setup) {
+    // The ledger would never let the apps withdraw to it.
+    assertWithdrawal(
+      { app: account, salt: setup.salt, amount: 1n, recipient: setup.recovery },
+      toRelayDeployment(manifest),
+    );
+  }
   const journal = isReadOnly
     ? await LiveJournal.openToRead(directory)
     : setup
@@ -119,6 +127,10 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const { wallet, account: actual, stop } = await openWallet(l2.node);
     resources.defer(stop);
     await assertAccount(wallet, node, actual, account);
+    if (!isReadOnly) {
+      // Not before, so that a wrong account can be corrected.
+      await journal.save();
+    }
 
     const l1 = new L1Sender(client, journal, { ...options, ...polling }, log);
     const fixtures = await computeLiveFixtures(journal.config);

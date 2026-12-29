@@ -35,11 +35,13 @@ import {
   type LiveRun,
   type LiveRunOptions,
   type LiveSession,
+  approve,
   buildRunReport,
   computeLiveFixtures,
   createRun,
   findOpenRun,
   followRun,
+  getAztecToken,
   getRun,
   mintTestTokens,
   readBalances,
@@ -318,11 +320,31 @@ describeWithAnvil('runs of the live tests', () => {
     const execution = await execute(run);
     const settlement = await settle(run);
     const facts = await followRun(session, run, 1);
+    expect(facts.executions.map(({ hash }) => hash)).toEqual([execution]);
     expect(facts.settlement?.hash).toBe(settlement);
     expect(findOpenRun(session, 'vanilla')).toBeUndefined();
     expect(getRun(session, run.requestId.toString())).toEqual({ ...run, isOver: true });
 
     expect((await makeReport(run)).outcome.isCollected).toBe(false);
+    const args = [PROVER.toString()] as const;
+    await send(l1.contracts.vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'collect', args }));
+    const collection = (await makeReport(run)).transactions.collections;
+    expect(collection).toHaveLength(1);
+    // What the prover gets later is for other requests.
+    const later = await start({ scenario: 'proof', latencyTip: AZTEC });
+    await prove();
+    await settle(later);
+    await send(l1.contracts.vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'collect', args }));
+    expect((await makeReport(later)).transactions.collections).toHaveLength(1);
+    expect((await makeReport(run)).transactions.collections).toEqual(collection);
+  });
+
+  it('says who got what', async () => {
+    const run = await start({ scenario: 'vanilla', latencyTip: 5n * AZTEC });
+    await prove();
+    const execution = await execute(run);
+    const settlement = await settle(run);
+    await followRun(session, run, 1);
     const args = [PROVER.toString()] as const;
     await send(l1.contracts.vault, encodeFunctionData({ abi: RelayVaultAbi, functionName: 'collect', args }));
     const report = await makeReport(run);
@@ -350,6 +372,35 @@ describeWithAnvil('runs of the live tests', () => {
     expect(chain.length).toBe(1);
     const execution = scenario === 'proof' ? 'no-call' : 'waiting';
     expect(await makeReport(run)).toMatchObject({ outcome: { execution }, problems: [] });
+  });
+
+  it('does not take an RPC that is behind for a run where nothing happened', async () => {
+    const run = await start({ scenario: 'vanilla' });
+    await expect(readRunFacts(session, { ...run, fromBlock: run.fromBlock + 1000n })).rejects.toThrow('is behind');
+  });
+
+  it('withdraws a deposit that never got to its app, before any run', async () => {
+    const amount = 3n * AZTEC;
+    const { address } = session.fixtures.apps.vanilla.instance;
+    const token = await getAztecToken(session);
+    // The balances are the first thing in the storage of the token.
+    const slot = l1.cheatCodes.keccak256(0n, BigInt(l1.client.account.address));
+    await l1.cheatCodes.store(token, slot, amount);
+    await approve(session, 'deposit:vanilla:0', token, l1.deployment.vault, amount);
+    const data = encodeFunctionData({
+      abi: RelayVaultAbi,
+      functionName: 'deposit',
+      args: [address.toString(), amount],
+    });
+    await session.l1.send('deposit:vanilla:0', { to: l1.deployment.vault, data, aztec: amount });
+    await l1.cheatCodes.mine(5);
+
+    const result = withdrawAll(session);
+    await retryFastUntil(() => session.journal.withdrawals.length === 1, 'withdrawal');
+    await retryFastUntil(() => balances.get(address.toString()) === 0n, 'balance');
+    await prove();
+    expect((await result).paid).toMatchObject([{ app: 'vanilla', amount }]);
+    expect(await getTokens(l1, session.journal.config.recovery)).toBe(amount);
   });
 
   it('refuses a request that its app cannot pay, or that is for another kind of app', async () => {

@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -73,6 +74,7 @@ describe('journal of the live tests', () => {
     await using directory = await makeTemporaryDirectory();
     const state = join(directory.path, 'state');
     const journal = await LiveJournal.create(state, config);
+    await journal.save();
     await journal.saveTransaction('0xaa', Buffer.from('bytes'));
     const report = await journal.saveReport('1-sweep', '{}');
     const getMode = async (path: string) => (await stat(path)).mode & 0o777;
@@ -89,15 +91,39 @@ describe('journal of the live tests', () => {
   it('is only for one process', async () => {
     await using directory = await makeTemporaryDirectory();
     const journal = await LiveJournal.create(directory.path, config);
+    await journal.save();
     await expect(LiveJournal.open(directory.path)).rejects.toThrow('Another process uses the journal');
     await expect(LiveJournal.create(directory.path, config)).rejects.toThrow('Another process uses the journal');
     journal.close();
     (await LiveJournal.open(directory.path)).close();
   });
 
+  it('does not let go of the lock of another process', async () => {
+    await using directory = await makeTemporaryDirectory();
+    const first = await LiveJournal.create(directory.path, config);
+    await first.saveRun(run);
+    first.close();
+    const second = await LiveJournal.open(directory.path);
+    first.close();
+    await expect(LiveJournal.open(directory.path)).rejects.toThrow('Another process uses the journal');
+    second.close();
+  });
+
+  it('saves the same report from several processes at once', async () => {
+    await using directory = await makeTemporaryDirectory();
+    const journal = await LiveJournal.create(directory.path, config);
+    const json = JSON.stringify({ text: 'x'.repeat(100_000) });
+    const [path] = await Promise.all(times(20, () => journal.saveReport('1-sweep', json)));
+    expect(await readFile(path, 'utf8')).toBe(json);
+    expect(await readdir(join(directory.path, 'reports'))).toEqual(['1-sweep.json']);
+    journal.close();
+  });
+
   it('is only for what it was created for', async () => {
     await using directory = await makeTemporaryDirectory();
-    (await LiveJournal.create(directory.path, config)).close();
+    const first = await LiveJournal.create(directory.path, config);
+    await first.save();
+    first.close();
     const other = makeLiveConfig({ recipient: EthAddress.fromNumber(99) });
     await expect(LiveJournal.create(directory.path, other)).rejects.toThrow('the same values as before: recipient');
     const { salt, ...rest } = config;

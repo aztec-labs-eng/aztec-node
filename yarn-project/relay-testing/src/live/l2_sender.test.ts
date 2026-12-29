@@ -8,6 +8,7 @@ import {
   DroppedTxReceipt,
   GlobalVariables,
   MinedTxReceipt,
+  type MinedTxStatus,
   PendingTxReceipt,
   type Tx,
   TxExecutionResult,
@@ -26,8 +27,10 @@ const OPTIONS = { timeoutS: 0.3, pollingIntervalS: 0.01 };
 class FakeNode {
   public timestamp = 1000n;
   public hasAnchor = true;
+  public blockNumber = 6;
+  public status: MinedTxStatus = TxStatus.CHECKPOINTED;
   /** What happens to the transactions that the node gets. */
-  public mode: 'includes' | 'reverts' | 'refuses' | 'loses' | 'includes-without-answer' = 'includes';
+  public mode: 'includes' | 'reverts' | 'refuses' | 'fails' | 'loses' | 'includes-without-answer' = 'includes';
   public readonly delivered: string[] = [];
   private readonly outcomes = new Map<string, TxExecutionResult>();
   private readonly anchor = BlockHeader.random({ blockNumber: BlockNumber(5) });
@@ -36,6 +39,21 @@ class FakeNode {
     const tx = await mockTx(seed, { anchorBlockHeader: this.anchor });
     tx.data.expirationTimestamp = 2000n;
     return tx;
+  }
+
+  /** Puts a transaction in the chain, whoever sent it. */
+  public include(hash: string): void {
+    this.outcomes.set(hash, TxExecutionResult.SUCCESS);
+  }
+
+  public isValidTx() {
+    return this.mode === 'fails'
+      ? Promise.reject(new Error('HTTP 503'))
+      : Promise.resolve(
+          this.mode === 'refuses'
+            ? { result: 'invalid' as const, reason: ['Invalid tx'] }
+            : { result: 'valid' as const },
+        );
   }
 
   /** Takes a transaction out of the chain. */
@@ -47,6 +65,9 @@ class FakeNode {
     const hash = tx.getTxHash().toString();
     if (this.mode === 'refuses') {
       return Promise.reject(new Error('Invalid tx, says https://user:secret@node.test'));
+    }
+    if (this.mode === 'fails') {
+      return Promise.reject(new Error('HTTP 503 from https://user:secret@node.test'));
     }
     this.delivered.push(hash);
     if (this.mode !== 'loses') {
@@ -61,14 +82,19 @@ class FakeNode {
       return new DroppedTxReceipt(hash);
     }
     const block = [await this.anchor.hash(), BlockNumber(6), SlotNumber(1), 0, EpochNumber(1), undefined] as const;
-    return new MinedTxReceipt(hash, TxStatus.CHECKPOINTED, result, 1n, ...block);
+    return new MinedTxReceipt(hash, this.status, result, 1n, ...block);
   }
 
   public getBlockData(query: unknown): Promise<BlockData | undefined> {
     if (query !== 'checkpointed') {
       return Promise.resolve(this.hasAnchor ? ({ header: this.anchor } as BlockData) : undefined);
     }
-    const header = BlockHeader.empty({ globalVariables: GlobalVariables.empty({ timestamp: this.timestamp }) });
+    const header = BlockHeader.empty({
+      globalVariables: GlobalVariables.empty({
+        timestamp: this.timestamp,
+        blockNumber: BlockNumber(this.blockNumber),
+      }),
+    });
     return Promise.resolve({ header } as BlockData);
   }
 }
@@ -85,6 +111,7 @@ describe('sender of the L2 transactions of a live test', () => {
       sendTx: tx => node.sendTx(tx),
       getTxReceipt: hash => node.getTxReceipt(hash) as never,
       getBlockData: query => node.getBlockData(query),
+      isValidTx: () => node.isValidTx(),
     });
     return new L2Sender(inner, journal, OPTIONS, log);
   };
@@ -183,6 +210,52 @@ describe('sender of the L2 transactions of a live test', () => {
     node.mode = 'includes';
     await send(await restart());
     expect(getAttempts()).toHaveLength(2);
+  });
+
+  it('sends the same bytes again when a node fails, which does not say that it refuses them', async () => {
+    node.mode = 'fails';
+    const error = await send(makeSender()).catch(err => err);
+    expect(error.message).toContain('Run this again');
+    expect(error.message).not.toContain('secret');
+    await expect((await restart()).recover()).rejects.toThrow('Run this again');
+    node.mode = 'includes';
+    await send(makeSender());
+    expect(getAttempts()).toHaveLength(1);
+  });
+
+  it('finds an earlier transaction that got to the chain after all', async () => {
+    node.mode = 'loses';
+    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    node.mode = 'refuses';
+    await expect(send(await restart())).rejects.toThrow('Invalid tx');
+    const [first, second] = getAttempts();
+    expect(second).toBeDefined();
+
+    node.include(first);
+    await (await restart()).recover();
+    expect(journal.getL2Operation('claim')!.included?.hash).toBe(first);
+    expect((await send(makeSender())).txHash.toString()).toBe(first);
+    expect(getAttempts()).toHaveLength(2);
+  });
+
+  it('does not do again what is final, if the node does not have it', async () => {
+    node.status = TxStatus.FINALIZED;
+    const { txHash } = await send(makeSender());
+    node.drop(txHash.toString());
+    node.hasAnchor = false;
+    await expect(send(await restart())).rejects.toThrow('Run this again');
+    expect(getAttempts()).toHaveLength(1);
+    expect(journal.getL2Operation('claim')!.included).toBeDefined();
+  });
+
+  it('waits for a node that is behind the block that a transaction was built on', async () => {
+    node.mode = 'loses';
+    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    node.mode = 'includes';
+    node.hasAnchor = false;
+    node.blockNumber = 4;
+    await expect(send(await restart())).rejects.toThrow('Run this again');
+    expect(getAttempts()).toHaveLength(1);
   });
 
   it('tells why the node refuses a transaction, without its URL', async () => {

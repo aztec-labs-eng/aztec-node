@@ -247,7 +247,7 @@ export function collect(options: {
 }): Promise<void> {
   const { adminUrl, adminApiKey, timeout, log } = options;
   return withSafeErrors(async () => {
-    const collector = createRelayerCollector(adminUrl, adminApiKey, fetchFromNode);
+    const collector = createRelayerCollector(adminUrl, fetchFromNode, adminApiKey);
     const polling = { timeoutS: timeout * 60, pollingIntervalS: COLLECTION_POLLING_INTERVAL_S };
     let last = '';
     await collectAll(collector, polling, ({ completion, collectible, waiting = [], problems }) => {

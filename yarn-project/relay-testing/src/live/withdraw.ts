@@ -37,7 +37,11 @@ export async function withdrawAll(session: LiveSession): Promise<WithdrawResult>
   }
 
   const head = await client.getBlockNumber({ cacheTime: 0 });
-  const fromBlock = journal.runs.reduce((first, run) => minBigint(first, run.fromBlock), head);
+  // Also what a setup that stopped halfway deposited, before any run.
+  const sent = journal.operations.flatMap(([, { chain, included }]) =>
+    chain === 'l1' && included ? [included.blockNumber] : [],
+  );
+  const fromBlock = [...sent, ...journal.runs.map(run => run.fromBlock)].reduce((a, b) => minBigint(a, b), head);
   for (const app of LIVE_APP_NAMES) {
     const { address } = fixtures.apps[app].instance;
     await recoverCredits(session, address, fromBlock);

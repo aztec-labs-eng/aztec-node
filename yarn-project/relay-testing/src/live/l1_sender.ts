@@ -87,7 +87,7 @@ export class L1Sender {
       }
     }
 
-    const attempt = await this.sign(name, { chain: 'l1', to, data, aztec, attempts: saved?.attempts ?? [] });
+    const attempt = await this.sign(name, { chain: 'l1', to, data, aztec, attempts: this.getAttempts(name) });
     const receipt = await this.follow(name, attempt);
     if (receipt?.status !== 'success') {
       const outcome = receipt ? 'reverted' : 'was replaced by one that is not in the journal';
@@ -96,7 +96,7 @@ export class L1Sender {
     return receipt;
   }
 
-  /** Returns what the transactions of the journal cost, or can cost if they are not included. */
+  /** Returns what the transactions of the journal cost, or can cost until that is final. */
   public getSpent(): { eth: bigint; aztec: bigint } {
     const operations = this.journal.operations.flatMap(([, operation]) =>
       operation.chain === 'l1' ? [operation] : [],
@@ -105,6 +105,10 @@ export class L1Sender {
       eth: sumBigint(operations.flatMap(({ attempts }) => attempts.map(({ cost, maxCost }) => cost ?? maxCost))),
       aztec: sumBigint(operations.map(({ aztec }) => aztec)),
     };
+  }
+
+  private getAttempts(name: string): L1Attempt[] {
+    return this.journal.getL1Operation(name)?.attempts ?? [];
   }
 
   private async sign(name: string, operation: L1Operation): Promise<L1Attempt> {
@@ -173,6 +177,13 @@ export class L1Sender {
       if (state.type === 'included') {
         return { receipt: state.receipt };
       }
+      const included = this.journal.getL1Operation(name)?.included;
+      if (state.type === 'replaced' && included) {
+        // The account is only for this, so it is more likely that the RPC is behind or deletes old receipts.
+        throw new Error(
+          `The RPC does not have the receipt of ${included.hash}, which was in block ${included.blockNumber}`,
+        );
+      }
       return state.type === 'replaced' ? { receipt: undefined } : undefined;
     });
     await this.saveOutcome(name, attempt, receipt);
@@ -181,12 +192,14 @@ export class L1Sender {
 
   private async saveOutcome(name: string, attempt: L1Attempt, receipt: TransactionReceipt | undefined): Promise<void> {
     const operation = this.journal.getL1Operation(name)!;
-    const cost = receipt ? receipt.gasUsed * receipt.effectiveGasPrice : 0n;
+    const isFinal = !receipt || (await this.isFinal(receipt.blockNumber));
+    // In another block it could cost more, so until then what counts is the most that it can cost.
+    const cost = isFinal ? (receipt ? receipt.gasUsed * receipt.effectiveGasPrice : 0n) : undefined;
     const attempts = operation.attempts.map(other => (other.hash === attempt.hash ? { ...attempt, cost } : other));
     const included = receipt?.status === 'success' && {
       hash: attempt.hash,
       blockNumber: receipt.blockNumber,
-      isFinal: await this.isFinal(receipt.blockNumber),
+      isFinal,
     };
     await this.journal.saveOperation(name, { ...operation, attempts, included: included || undefined });
   }

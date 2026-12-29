@@ -1,4 +1,4 @@
-import { type JsonRpcFetch, createSafeJsonRpcClient, makeFetch } from '@aztec-labs/foundation/json-rpc/client';
+import { type JsonRpcFetch, createSafeJsonRpcClient } from '@aztec-labs/foundation/json-rpc/client';
 import { type ApiSchemaFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
@@ -51,13 +51,9 @@ const relayerCollectorSchema: ApiSchemaFor<RelayerCollector> = {
 
 /**
  * Connects to the admin API of a node with a relayer.
- * @param fetch - The default one logs the URL whenever a request fails.
+ * @param fetch - It has to keep the URL, which can have a key, out of its logs and errors.
  */
-export function createRelayerCollector(
-  url: string,
-  apiKey?: string,
-  fetch: JsonRpcFetch = makeFetch([1, 2, 3], false),
-): RelayerCollector {
+export function createRelayerCollector(url: string, fetch: JsonRpcFetch, apiKey?: string): RelayerCollector {
   return createSafeJsonRpcClient<RelayerCollector>(url, relayerCollectorSchema, {
     namespaceMethods: 'relayer',
     fetch,

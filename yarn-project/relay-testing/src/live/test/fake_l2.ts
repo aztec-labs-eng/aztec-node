@@ -29,6 +29,8 @@ export class FakeL2 {
   public readonly node: MockProxy<AztecNode> = mock<AztecNode>();
   public feeJuice = 1n;
   public initializationStatus = ContractInitializationStatus.INITIALIZED;
+  /** Contracts that somebody published without calling their constructors. */
+  public readonly uninitialized = new Set<string>();
   /** Whether somebody else consumes each message before anyone here. */
   public areMessagesConsumed = false;
   /** The names of the calls that had an effect, in order. */
@@ -81,6 +83,7 @@ export class FakeL2 {
       return new MinedTxReceipt(hash, TxStatus.CHECKPOINTED, TxExecutionResult.SUCCESS, 1n, ...block) as never;
     });
     node.sendTx.mockImplementation(tx => Promise.resolve().then(() => this.include(tx)));
+    node.isValidTx.mockResolvedValue({ result: 'valid' });
     node.getL1ToL2MessageMembershipWitness.mockResolvedValue([0n, undefined as never]);
     node.findLeavesIndexes.mockImplementation(() =>
       Promise.resolve([this.areMessagesConsumed ? ({} as never) : undefined]),
@@ -98,7 +101,9 @@ export class FakeL2 {
     wallet.getContractMetadata.mockImplementation(address =>
       Promise.resolve({
         instance: { ...getLedgerInstance(this.manifest), address, initializationHash: new Fr(1) } as never,
-        initializationStatus: this.initializationStatus,
+        initializationStatus: this.uninitialized.has(address.toString())
+          ? ContractInitializationStatus.UNINITIALIZED
+          : this.initializationStatus,
         isContractPublished: false,
         isContractUpdated: false,
       }),

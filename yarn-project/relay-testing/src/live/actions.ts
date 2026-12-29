@@ -113,10 +113,11 @@ export async function recoverCredits(session: LiveSession, app: AztecAddress, fr
   const vault = { address: deployment.vault.toString(), abi: RELAY_VAULT_ABI } as const;
   const args = [app.toString()] as const;
   if ((await client.readContract({ ...vault, functionName: 'pendingCredits', args })) > 0n) {
-    // Each push has a name of its own, so that the next one is not taken for it.
+    // Each push has a name of its own, so that the next one is not taken for it. One that is not included goes on.
     const prefix = `push-credits:${app}:`;
-    const pushes = journal.operations.filter(([name, { included }]) => name.startsWith(prefix) && included);
-    await l1.send(`${prefix}${pushes.length}`, { to: deployment.vault, data: encodePushCredits(app) });
+    const pushes = journal.operations.filter(([name]) => name.startsWith(prefix));
+    const open = pushes.find(([, { included }]) => !included);
+    await l1.send(open?.[0] ?? `${prefix}${pushes.length}`, { to: deployment.vault, data: encodePushCredits(app) });
   }
   const filter = { ...vault, eventName: 'CreditSent', args: { app: app.toString() } } as const;
   const logs = await readInRanges(fromBlock, await client.getBlockNumber({ cacheTime: 0 }), range =>
