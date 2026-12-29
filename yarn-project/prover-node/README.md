@@ -708,7 +708,7 @@ before their checkpoint lands.
 | `PROVER_NODE_FAST_PROOF_ROUTE` | `protect` | The same for discretionary proofs. Only used with a relayer that asks for them |
 | `PROVER_NODE_PRIVATE_RPC_URL` | relay of Flashbots, on mainnet and Sepolia | Endpoint of the `protect` route. Required with it on other L1 chains. Can hold credentials |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | true | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
-| `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | 6 | L1 blocks after which the proof of a full epoch that was only offered in private [goes to the public pool](#after-a-miss). From 1. It cannot be turned off, and no other proof goes there |
+| `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | 6 | L1 blocks after which the proof of a full epoch that was only offered in private [goes to the public pool](#after-a-miss). From 1. It cannot be turned off, and no other proof with a private route goes there. It also goes there when only 2 minutes are left before its deadline |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a discretionary proof [in the block of the proposal](#in-the-block-of-a-proposal) of its last checkpoint |
 | `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a proof stops waiting for exits. More than 0. A proof that is ready does not wait for it |
 | `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a proof waits for exits. From 0 to 4000. With 0, it takes those that are signed by the time it is |

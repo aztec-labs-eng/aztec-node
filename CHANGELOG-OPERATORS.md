@@ -197,7 +197,7 @@ A prover node can now offer each proof to private endpoints instead of its L1 RP
 | `PROVER_NODE_PRIVATE_RPC_FAST` | `--proverNode.proverNodePrivateRpcFast` | Whether to ask it for the fast mode, which shares each proof with all registered builders and with searchers in secure enclaves. Defaults to `true`. |
 | `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | `--proverNode.proverNodeFullProofPublicAfterBlocks` | L1 blocks that go by before the proof of a full epoch that was only offered in private goes to the public pool, from 1. Defaults to `6`. Also for the proofs that went in a bundle with executions. |
 
-**Only the proof of a full epoch goes to the public pool in the end**: after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks without it, or when only 2 minutes are left before its deadline. It then goes alone, with higher fees, and stays there. **No other proof ever does**: neither one that only latency tips pay for, nor one of part of an epoch that you ask for with `prover_startProof`. If your endpoints do not work until its deadline, that proof is lost.
+**Of the proofs with a private route, only that of a full epoch goes to the public pool in the end**: after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks without it, or when only 2 minutes are left before its deadline. It then goes alone, with higher fees, and stays there. **No other one ever does**: neither one that only latency tips pay for, nor one of part of an epoch that you ask for with `prover_startProof`. If your endpoints do not work until its deadline, that proof is lost.
 
 A transaction that reverts still pays for its gas. A proof that the node has to send fails after 3 of them, and one that only latency tips pay for is not offered again after 1.
 

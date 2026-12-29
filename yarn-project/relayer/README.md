@@ -105,7 +105,7 @@ The node does not start if its environment has one of these, also with the relay
 |---|---|
 | `RELAYER_ENABLED`, `RELAYER_PARTIAL_PROOFS_ENABLED` | `RELAYER_MODE` |
 | `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` | `RELAYER_MAX_IN_FLIGHT_WEI` |
-| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | Nothing. A bundle that misses is offered again for the next L1 block. Only the proof of a full epoch goes to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | Nothing. A bundle that misses is offered again for the next L1 block. Only the proof of a full epoch goes to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks or when only 2 minutes are left before its deadline |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Nothing. The waits after a failure start at 1 second, and double up to 15 minutes |
 | The routes `private`, `ordinary` and `none` | `protect`, `public`, and the mode `prove` or `collect` |
 
@@ -916,7 +916,7 @@ If there are no executions to add, or anything fails, the proof goes alone, by t
 
 What it can cost:
 
-- **Time**: while the builders do not include the proof, the executions that wait for it wait too. The proof of a full epoch goes to the public pool after 6 L1 blocks by default. Any other goes on for as long as there are executions for it. Without them it goes by its route, and with a private one it never goes to the public pool.
+- **Time**: while the builders do not include the proof, the executions that wait for it wait too. The proof of a full epoch goes to the public pool after 6 L1 blocks by default, or when only 2 minutes are left. Any other goes on for as long as there are executions for it. Without them it goes by its route, and with a private one it never goes to the public pool.
 - **ETH**: a builder can keep a signed transaction and have it mined later. If that is an execution before its proof, it reverts and pays for its gas once. A proof that goes to the public pool after that pays higher fees, since it has to replace the transactions that were offered.
 - **An account of the relayer for each execution**, which can do nothing else until the bundle passes.
 
