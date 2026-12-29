@@ -348,8 +348,8 @@ spec:
           value: {{ .Values.global.l1ConsensusHostApiKeyHeaders | quote }}
         {{- end }}
         {{- with .Values.node.relayer }}
-        {{- if .enabled }}
         {{- /* From the prover chart, which is the only one with a relayer. */}}
+        {{- if include "prover.relayer.mode" . }}
         {{- include "prover.relayer.containerEnv" . | trim | nindent 8 }}
         {{- end }}
         {{- end }}

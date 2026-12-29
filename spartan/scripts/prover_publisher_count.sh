@@ -31,12 +31,14 @@ calculate_prover_relayer_indices() {
     return
   fi
   PROVER_RELAYER_INDICES=$(jq -er '
-    if .enabled != true then ""
+    if has("enabled") or (.partial_proofs | type == "object" and has("enabled"))
+    then error("set mode in PROVER_RELAYER in place of enabled and partial_proofs.enabled")
+    elif (.mode // "off") == "off" then ""
     elif ([.publisher_mnemonic_start_index, .publishers] | any(type != "number" or . < 0 or . != floor)) or .publishers < 1
     then error("set publisher_mnemonic_start_index and publishers in PROVER_RELAYER, as whole numbers")
     else [range(.publisher_mnemonic_start_index; .publisher_mnemonic_start_index + .publishers)] | join(",")
     end' <<< "$PROVER_RELAYER") || {
-    echo "PROVER_RELAYER has to be JSON with the key indices of the relayer" >&2
+    echo "PROVER_RELAYER has to be JSON with the mode and the key indices of the relayer" >&2
     return 1
   }
 }

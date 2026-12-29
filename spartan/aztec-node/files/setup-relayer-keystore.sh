@@ -19,5 +19,5 @@ done
 
 mkdir -p "$KEY_STORE_DIRECTORY"
 PUBLISHERS="$publishers" jq -n --arg payee "$RELAYER_PAYEE_ADDRESS" \
-  '{schemaVersion: 1, relayer: {payee: $payee, publisher: (env.PUBLISHERS | fromjson)}}' \
+  '{schemaVersion: 1, relayer: ({publisher: (env.PUBLISHERS | fromjson)} + if $payee == "" then {} else {payee: $payee} end)}' \
   > "$KEY_STORE_DIRECTORY/relayer.json"

@@ -1244,9 +1244,9 @@ variable "PROVER_OXIDE_SIDECAR" {
 }
 
 variable "PROVER_RELAYER" {
-  description = "Optional relayer in the prover node, and its scheduler of partial proofs. Not at the same time as PROVER_OXIDE_SIDECAR. The chart checks the values. secret_name is a Kubernetes Secret with the variables that cannot be here, such as RELAYER_PRIVATE_RPC_URL. See aztec-prover-stack/README.md."
+  description = "Optional relayer in the prover node: its mode is off, execute, prove, both or collect. Modes prove and both cannot be on at the same time as PROVER_OXIDE_SIDECAR. The chart checks the values. secret_name is a Kubernetes Secret with the variables that cannot be here, such as RELAYER_PRIVATE_RPC_URL. See aztec-prover-stack/README.md."
   type = object({
-    enabled                        = optional(bool, false)
+    mode                           = optional(string, "off")
     vault_address                  = optional(string)
     payee_address                  = optional(string)
     execution_route                = optional(string)
@@ -1255,7 +1255,6 @@ variable "PROVER_RELAYER" {
     publishers                     = optional(string)
     proof_forwarder_address        = optional(string)
     partial_proofs = optional(object({
-      enabled              = optional(bool)
       min_profit_wei       = optional(string)
       proving_time_seconds = optional(string)
     }), {})

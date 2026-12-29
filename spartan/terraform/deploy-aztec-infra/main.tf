@@ -110,7 +110,7 @@ locals {
     node = {
       node = {
         relayer = {
-          enabled                = var.PROVER_RELAYER.enabled
+          mode                   = var.PROVER_RELAYER.mode
           vaultAddress           = var.PROVER_RELAYER.vault_address
           payeeAddress           = var.PROVER_RELAYER.payee_address
           executionRoute         = var.PROVER_RELAYER.execution_route
@@ -119,7 +119,6 @@ locals {
           publisherCount         = var.PROVER_RELAYER.publishers
           proofForwarderAddress  = var.PROVER_RELAYER.proof_forwarder_address
           partialProofs = {
-            enabled            = var.PROVER_RELAYER.partial_proofs.enabled
             minProfitWei       = var.PROVER_RELAYER.partial_proofs.min_profit_wei
             provingTimeSeconds = var.PROVER_RELAYER.partial_proofs.proving_time_seconds
           }

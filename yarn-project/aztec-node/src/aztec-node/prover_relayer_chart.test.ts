@@ -63,21 +63,27 @@ describe('options of the prover node that the prover chart renders', () => {
     },
   );
 
-  it('takes the endpoint of the private route from the Secret, or its default on the L1 chains that have one', async () => {
+  it('takes the endpoint of the protect route from the Secret, or its default on the L1 chains that have one', async () => {
     const url = 'https://private.invalid/';
-    const { settings } = await readAsNode('schedulerWithPrivateRoute', { RELAYER_PRIVATE_RPC_URL: url });
-    expect(settings!.sender).toMatchObject({ route: { type: 'private' } });
+    const { settings } = await readAsNode('schedulerWithProtectRoute', { RELAYER_PRIVATE_RPC_URL: url });
+    expect(settings!.execution!.sender).toMatchObject({ route: { type: 'protect' } });
     expect(settings!.partialProofs).toBeDefined();
-    await expect(readAsNode('schedulerWithPrivateRoute')).rejects.toThrow('RELAYER_PRIVATE_RPC_URL');
-    const onSepolia = await readAsNode('schedulerWithPrivateRoute', { L1_CHAIN_ID: '11155111' });
-    expect(onSepolia.settings!.sender).toMatchObject({ route: { type: 'private', fast: true } });
+    await expect(readAsNode('schedulerWithProtectRoute')).rejects.toThrow('RELAYER_PRIVATE_RPC_URL');
+    const onSepolia = await readAsNode('schedulerWithProtectRoute', { L1_CHAIN_ID: '11155111' });
+    expect(onSepolia.settings!.execution!.sender).toMatchObject({ route: { type: 'protect', fast: true } });
   });
 
   it('leaves the partial proofs to the sidecar if its scheduler is off', async () => {
     const { config, settings } = await readAsNode('relayerWithSidecar');
-    expect(settings).toBeDefined();
-    expect(settings!.partialProofs).toBeUndefined();
+    expect(settings).toMatchObject({ mode: 'collect', execution: undefined, partialProofs: undefined });
     expect(config.proofSubmissionTargetAddress).toBeDefined();
+  });
+
+  it('pays the prover if it executes nothing and the values have no payee', async () => {
+    const { settings } = await readAsNode('schedulerWithoutPayee');
+    const { prover } = rendered.schedulerWithoutPayee.keystores['prover.json'] as { prover: { id: string } };
+    expect(settings).toMatchObject({ mode: 'prove', execution: undefined, partialProofs: expect.anything() });
+    expect(settings!.payee).toEqual(EthAddress.fromString(prover.id));
   });
 
   it('leaves the vault to the node if it is not set', async () => {

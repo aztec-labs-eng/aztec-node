@@ -43,14 +43,14 @@ cat > "$work/scheduler.yaml" <<'YAML'
 node:
   node:
     relayer:
-      enabled: true
+      mode: both
       vaultAddress: "0x1111111111111111111111111111111111111111"
       payeeAddress: "0x2222222222222222222222222222222222222222"
-      executionRoute: ordinary
+      executionRoute: public
       minProfitWei: "1000"
       publisherKeyIndexStart: 9000
       publisherCount: 2
-      partialProofs: { enabled: true, minProfitWei: "2000" }
+      partialProofs: { minProfitWei: "2000" }
 YAML
 
 # The mnemonic in a Secret that the chart does not make.
@@ -168,53 +168,58 @@ no_sidecar='(.containers | index("oxide-relayer") | not) and (.initContainers | 
 
 expect_node "neither is on by default" "$no_relayer and $no_sidecar" <<< '{}'
 expect_node "a relayer that is off without a vault leaves nothing" "$no_relayer and $no_sidecar" \
-  scheduler <<< 'node: { node: { relayer: { enabled: false, vaultAddress: null, partialProofs: { enabled: false } } } }'
+  scheduler <<< 'node: { node: { relayer: { mode: "off", vaultAddress: null } } }'
 expect_node "a relayer that is off only leaves its vault, for the proofs of the prover" \
   "$only_vault and $no_sidecar and (.env | has(\"PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS\") | not)" \
-  scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
+  scheduler <<< 'node: { node: { relayer: { mode: "off", env: { RELAYER_OXIDE_ENABLED: true } } } }'
+expect_node "off without quotes, which YAML takes for false" "$only_vault and $no_sidecar" scheduler <<< 'node: { node: { relayer: { mode: off } } }'
 expect_node "a vault without a relayer" "$only_vault and $no_sidecar" vault <<< '{}'
 expect_node "a vault and its forwarder without a relayer" \
   "$only_vault and .env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS == \"0x3333333333333333333333333333333333333333\"" \
   vault <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333" } } }'
 expect_node "the sidecar works alone" "$no_relayer and (.containers | index(\"oxide-relayer\"))" sidecar <<< '{}'
-expect_node "the scheduler works alone" "$no_sidecar and .env.RELAYER_PARTIAL_PROOFS_ENABLED == \"true\" and (.initContainers | index(\"setup-relayer-keystore\"))" scheduler <<< '{}'
-expect_node "the relayer works with the sidecar if its scheduler is off" \
-  '.env.RELAYER_PARTIAL_PROOFS_ENABLED == "false" and (.containers | index("oxide-relayer")) and (["derive-prover-identity", "setup-relayer-keystore"] - .initContainers == [])' \
-  scheduler sidecar <<< 'node: { node: { relayer: { partialProofs: { enabled: false } } } }'
-expect_node "a Secret cannot turn on the scheduler next to the sidecar" '.explicitEnv.RELAYER_PARTIAL_PROOFS_ENABLED == "false"' \
-  scheduler sidecar <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { partialProofs: { enabled: false } } } }'
+expect_node "the scheduler works alone" "$no_sidecar and .env.RELAYER_MODE == \"both\" and (.initContainers | index(\"setup-relayer-keystore\"))" scheduler <<< '{}'
+for mode in execute collect; do
+  expect_node "the relayer works with the sidecar in the mode $mode" \
+    ".env.RELAYER_MODE == \"$mode\" and (.containers | index(\"oxide-relayer\")) and ([\"derive-prover-identity\", \"setup-relayer-keystore\"] - .initContainers == [])" \
+    scheduler sidecar <<< "node: { node: { relayer: { mode: $mode } } }"
+done
+expect_node "a Secret cannot turn on the scheduler next to the sidecar" '.explicitEnv.RELAYER_MODE == "execute"' \
+  scheduler sidecar <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { mode: execute } } }'
 expect_node "a Secret cannot change any setting of the relayer that the chart checks" '
   (.envWithSecret | with_entries(select(.key | test("^RELAYER_|^PROVER_NODE_RELAY_")))) == {
-    RELAYER_ENABLED: "true",
+    RELAYER_MODE: "both",
     RELAYER_VAULT_ADDRESS: "0x1111111111111111111111111111111111111111",
     RELAYER_PAYEE_ADDRESS: "0x2222222222222222222222222222222222222222",
-    RELAYER_EXECUTION_ROUTE: "ordinary",
+    RELAYER_EXECUTION_ROUTE: "public",
     RELAYER_MIN_PROFIT_WEI: "1000",
-    RELAYER_PARTIAL_PROOFS_ENABLED: "true",
     RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI: "2000",
     RELAYER_PARTIAL_PROOFS_PROVING_TIME_S: "900",
     PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS: "0x3333333333333333333333333333333333333333"
   }' scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 } } } }'
 expect_node "the settings without a value are not there" '
   (.explicitEnv | keys | map(select(test("^RELAYER_|^PROVER_NODE_RELAY_")))) ==
-    ["RELAYER_ENABLED", "RELAYER_EXECUTION_ROUTE", "RELAYER_PARTIAL_PROOFS_ENABLED", "RELAYER_PAYEE_ADDRESS", "RELAYER_VAULT_ADDRESS"]' \
-  scheduler <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
+    ["RELAYER_MODE", "RELAYER_VAULT_ADDRESS"]' \
+  scheduler <<< 'node: { node: { relayer: { mode: collect, payeeAddress: null, executionRoute: null, minProfitWei: null, partialProofs: { minProfitWei: null } } } }'
+expect_node "only the mode changes to stop the new work, and the other settings can stay" \
+  '.env.RELAYER_MODE == "collect" and .env.RELAYER_EXECUTION_TIMING == "mempool" and .env.RELAYER_EXECUTION_ROUTE == "public"' \
+  scheduler <<< 'node: { node: { relayer: { mode: collect, env: { RELAYER_EXECUTION_TIMING: mempool } } } }'
 expect_node "the relayer signs where the prover does" '.relayerSetup.env | any(.name == "WEB3_SIGNER_URL" and .value == "http://signer.invalid:9000")' \
   scheduler <<< '{ global: { aztecEnv: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } }, node: { node: { env: { WEB3_SIGNER_URL: null } } } }'
 expect_node "the mnemonic comes from a Secret that already exists" \
   '.relayerSetup.env | any(.name == "MNEMONIC" and .valueFrom.secretKeyRef.name == "prover-keys")' scheduler existing-secret <<< '{}'
 
 expect_failure "sidecar and scheduler" "Set oxideSidecar.enabled to false to use the scheduler of the node" scheduler sidecar <<< '{}'
-expect_failure "sidecar and scheduler, with the relayer off" "oxideSidecar.enabled and relayer.partialProofs.enabled are both true" \
-  scheduler sidecar <<< 'node: { node: { relayer: { enabled: false } } }'
 expect_failure "sidecar and forwarder" "a proof forwarder would have no effect" \
-  scheduler sidecar <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { enabled: false } } } }'
+  scheduler sidecar <<< 'node: { node: { relayer: { mode: execute, proofForwarderAddress: "0x3333333333333333333333333333333333333333" } } }'
 expect_failure "scheduler and proof submission target" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with" \
   scheduler <<< 'node: { node: { env: { PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS: "0x4444444444444444444444444444444444444444" } } }'
-expect_failure "scheduler without the relayer" "relayer.partialProofs.enabled needs the relayer" \
-  scheduler <<< 'node: { node: { relayer: { enabled: false } } }'
-expect_failure "scheduler that does not say if it is on" "relayer.partialProofs.enabled is required with the relayer" \
-  scheduler <<< 'node: { node: { relayer: { partialProofs: { enabled: null } } } }'
+expect_failure "mode that does not exist" "relayer.mode cannot be true. Set relayer.mode to off, execute, prove" \
+  scheduler <<< 'node: { node: { relayer: { mode: true } } }'
+expect_failure "switch of an earlier version" "relayer.enabled and relayer.partialProofs.enabled do not exist any more. Set relayer.mode" \
+  vault <<< 'node: { node: { relayer: { enabled: false } } }'
+expect_failure "switch of the scheduler of an earlier version" "relayer.enabled and relayer.partialProofs.enabled do not exist any more. Set relayer.mode" \
+  scheduler <<< 'node: { node: { relayer: { partialProofs: { enabled: true } } } }'
 expect_failure "setting to record proofs that was removed" "relayer.recordProofs is not a setting" \
   scheduler <<< 'node: { node: { relayer: { recordProofs: true } } }'
 expect_failure "scheduler with one prover publisher" "Set PUBLISHERS_PER_PROVER to 2 or more" \
@@ -226,11 +231,11 @@ expect_failure "no minimum profit of a partial proof" "relayer.partialProofs.min
 expect_failure "no minimum profit of an execution" "relayer.minProfitWei requires an explicit nonnegative integer" \
   scheduler <<< 'node: { node: { relayer: { minProfitWei: null } } }'
 expect_failure "empty vault" "relayer.vaultAddress is empty" scheduler <<< 'node: { node: { relayer: { vaultAddress: "" } } }'
-expect_failure "no payee" "relayer.payeeAddress is required" scheduler <<< 'node: { node: { relayer: { payeeAddress: null } } }'
+expect_failure "no payee for executions" "relayer.payeeAddress is required with relayer.mode both" scheduler <<< 'node: { node: { relayer: { payeeAddress: null } } }'
 expect_failure "vault that is the payee" "relayer.payeeAddress is the vault" \
   scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1111111111111111111111111111111111111111" } } }'
 expect_node "no vault, which leaves it to the node" \
-  '(.env.RELAYER_ENABLED == "true") and (.env | has("RELAYER_VAULT_ADDRESS") | not) and (.explicitEnv | has("RELAYER_VAULT_ADDRESS") | not)' \
+  '(.env.RELAYER_MODE == "both") and (.env | has("RELAYER_VAULT_ADDRESS") | not) and (.explicitEnv | has("RELAYER_VAULT_ADDRESS") | not)' \
   scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
 expect_failure "address that is not one" "relayer.payeeAddress must be a nonzero Ethereum address" \
   scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1234" } } }'
@@ -246,22 +251,24 @@ expect_failure "accounts of the prover" "include some of the publishers of the p
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 8001 } } }'
 expect_failure "account of the prover ID" "include that of the prover ID, 7999" \
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: 7998 } } }'
-expect_failure "private route without a secret, on a chain without a default endpoint" "Add the name of that Secret to node.envFrom.secrets" \
-  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { relayer: { executionRoute: private } } } }'
-expect_node "private route without a secret on Sepolia" '.env.RELAYER_EXECUTION_ROUTE == "private"' \
-  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 11155111 } }, node: { node: { relayer: { executionRoute: private } } } }'
+expect_failure "protect route without a secret, on a chain without a default endpoint" "Add the name of that Secret to node.envFrom.secrets" \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { relayer: { executionRoute: protect } } } }'
+expect_node "protect route without a secret on Sepolia" '.env.RELAYER_EXECUTION_ROUTE == "protect"' \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 11155111 } }, node: { node: { relayer: { executionRoute: protect } } } }'
 for route in null '""'; do
-  expect_node "no route ($route) is the private one, and a Secret cannot change it" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "private"' \
-    scheduler <<< "{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: $route } } } }"
+  expect_node "no route ($route) leaves it to the node" '.env | has("RELAYER_EXECUTION_ROUTE") | not' \
+    scheduler <<< "{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: $route } } } }"
 done
 expect_node "route to L1 builders on mainnet" '.env.RELAYER_EXECUTION_ROUTE == "builders"' \
   scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: builders } } } }'
-expect_node "a Secret cannot change the route in the values" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "none"' \
-  scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: none } } }'
+expect_node "a Secret cannot change the route in the values" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "builders"' \
+  scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: builders } } }'
 expect_failure "no route and no minimum profit" "relayer.minProfitWei requires an explicit nonnegative integer" \
   scheduler <<< 'node: { node: { relayer: { executionRoute: null, minProfitWei: null } } }'
-expect_failure "route that does not exist" "relayer.executionRoute has to be one of private, builders, ordinary, none" \
-  scheduler <<< 'node: { node: { relayer: { executionRoute: public } } }'
+for route in private ordinary none; do
+  expect_failure "route of an earlier version ($route)" "relayer.executionRoute has to be one of protect, builders, public. It is protect if it is not set. To not execute requests, set relayer.mode" \
+    scheduler <<< "node: { node: { relayer: { executionRoute: $route } } }"
+done
 expect_failure "no mnemonic" "relayer requires a mnemonic, to derive its L1 accounts" \
   scheduler <<< 'node: { node: { secret: { mnemonic: null } } }'
 expect_failure "mnemonic in the values and in a Secret" "Remove one of them" \
@@ -274,6 +281,10 @@ expect_node "early executions with a limit" '.env.RELAYER_EXECUTION_TIMING == "l
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block", RELAYER_MAX_IN_FLIGHT_WEI: "1000" } } } }'
 expect_failure "limit of an earlier version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'
+expect_failure "delay of an earlier version" "RELAYER_RETRY_MAX_DELAY_MS does not exist any more. Remove it" \
+  scheduler <<< 'node: { node: { relayer: { mode: collect, env: { RELAYER_RETRY_MAX_DELAY_MS: "1000" } } } }'
+expect_failure "switch of an earlier version in env" "RELAYER_ENABLED does not exist any more. Set relayer.mode" \
+  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_ENABLED: "true" } } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
 expect_failure "identity of the relayer in the values" "relayer.env.RELAYER_PRIVATE_RPC_AUTH_KEY can hold a secret" \
@@ -291,21 +302,21 @@ expect_node "the route of the proofs in the values" '.env.PROVER_NODE_PROOF_ROUT
 expect_node "the other settings of an L1 builder in the values" '.env.L1_BUILDER_SOME_1_USES == "joint"' \
   scheduler <<< 'node: { node: { env: { L1_BUILDER_SOME_1_USES: "joint" } } }'
 expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \
-  scheduler <<< 'node: { node: { relayer: { enabled: false, partialProofs: { enabled: false }, env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
+  scheduler <<< 'node: { node: { relayer: { mode: "off", env: { RELAYER_PRIVATE_RPC_URL: "http://private.invalid" } } } }'
 expect_failure "secret without a name" "Add the name of that Secret to node.envFrom.secrets" \
-  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { envFrom: { secrets: [{ name: "" }] }, relayer: { executionRoute: private } } } }'
-expect_failure "ordinary route on mainnet, by its chain" "relayer.executionRoute ordinary is not available on mainnet" \
+  scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 31337 } }, node: { node: { envFrom: { secrets: [{ name: "" }] }, relayer: { executionRoute: protect } } } }'
+expect_failure "public route on mainnet, by its chain" "relayer.executionRoute public is not available on mainnet" \
   scheduler <<< 'global: { customAztecNetwork: { l1ChainId: 1 } }'
-expect_failure "ordinary route on mainnet, by its name" "relayer.executionRoute ordinary is not available on mainnet" \
+expect_failure "public route on mainnet, by its name" "relayer.executionRoute public is not available on mainnet" \
   scheduler <<< 'global: { aztecNetwork: mainnet }'
 expect_failure "key index with zeros before it" "relayer.publisherKeyIndexStart requires an explicit nonnegative integer" \
   scheduler <<< 'node: { node: { relayer: { publisherKeyIndexStart: "010" } } }'
 expect_failure "forwarder outside the settings of the relayer" "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS" \
   scheduler <<< 'node: { node: { env: { PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS: "0x3333333333333333333333333333333333333333" } } }'
-expect_failure "setting of the relayer in node.env" "set RELAYER_PARTIAL_PROOFS_ENABLED through node.relayer" \
-  sidecar <<< 'node: { node: { env: { RELAYER_PARTIAL_PROOFS_ENABLED: "true" } } }'
+expect_failure "setting of the relayer in node.env" "set RELAYER_MODE through node.relayer" \
+  sidecar <<< 'node: { node: { env: { RELAYER_MODE: prove } } }'
 expect_failure "misspelled setting" "relayer.partialProof is not a setting" \
-  scheduler <<< 'node: { node: { relayer: { partialProof: { enabled: true } } } }'
+  scheduler <<< 'node: { node: { relayer: { partialProof: { minProfitWei: "1" } } } }'
 
 inputs() {
   local name="$1"
@@ -318,10 +329,11 @@ inputs() {
   inputs sidecar sidecar <<< '{}'
   inputs vaultWithoutRelayer vault <<< '{}'
   inputs relayerWithDefaultVault scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
-  inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
+  inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { mode: collect } } }'
   inputs scheduler scheduler <<< '{}'
   inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
-  inputs schedulerWithPrivateRoute scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: private } } }'
+  inputs schedulerWithoutPayee scheduler <<< 'node: { node: { relayer: { mode: prove, payeeAddress: null, executionRoute: null, minProfitWei: null } } }'
+  inputs schedulerWithProtectRoute scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: protect } } }'
   inputs schedulerWithWeb3Signer scheduler <<< 'node: { node: { env: { WEB3_SIGNER_URL: "http://signer.invalid:9000" } } }'
 } | jq -S -s 'add' > "$work/fixture.json"
 

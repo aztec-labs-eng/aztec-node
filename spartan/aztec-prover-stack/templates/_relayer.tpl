@@ -1,24 +1,37 @@
 {{/*
+What the relayer does: `execute`, `prove`, `both`, `collect`, or nothing if it is off. YAML takes `off` without quotes for
+false. Its context is `relayer`.
+*/}}
+{{- define "prover.relayer.mode" -}}
+{{- $mode := (. | default dict).mode -}}
+{{- if not (or (kindIs "invalid" $mode) (has (toString $mode) (list "" "off" "false"))) -}}{{- $mode -}}{{- end -}}
+{{- end -}}
+
+{{/*
 Checks the settings of the relayer and of the scheduler of partial proofs, and that they do not contradict those of the
 Oxide sidecar. Runs whether they are on or off. Its context is the `node` subchart.
 */}}
 {{- define "prover.relayer.validate" -}}
 {{- $r := .Values.node.relayer | default dict -}}
 {{- $partialProofs := $r.partialProofs | default dict -}}
-{{- $scheduler := $partialProofs.enabled -}}
+{{- $mode := include "prover.relayer.mode" $r -}}
+{{- $executes := has $mode (list "execute" "both") -}}
+{{- $scheduler := has $mode (list "prove" "both") -}}
 {{- $sidecar := .Values.node.oxideSidecar.enabled -}}
 {{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env -}}
 
-{{- $known := list "enabled" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "proofForwarderAddress" "partialProofs" "env" -}}
+{{- $advice := "Set relayer.mode to off, execute, prove (for proofs that latency tips pay for), both, or collect (to only settle and collect)" -}}
+{{- if or (hasKey $r "enabled") (hasKey $partialProofs "enabled") -}}
+{{- fail (printf "relayer.enabled and relayer.partialProofs.enabled do not exist any more. %s" $advice) -}}
+{{- end -}}
+{{- if and $mode (not (has $mode (list "execute" "prove" "both" "collect"))) -}}{{- fail (printf "relayer.mode cannot be %s. %s" $mode $advice) -}}{{- end -}}
+{{- $known := list "mode" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "proofForwarderAddress" "partialProofs" "env" -}}
 {{- range $key := keys $r | sortAlpha -}}
 {{- if not (has $key $known) -}}{{- fail (printf "relayer.%s is not a setting. Use one of %s, or relayer.env for other RELAYER_* variables" $key (join ", " $known)) -}}{{- end -}}
 {{- end -}}
-{{- $knownPartial := list "enabled" "minProfitWei" "provingTimeSeconds" -}}
+{{- $knownPartial := list "minProfitWei" "provingTimeSeconds" -}}
 {{- range $key := keys $partialProofs | sortAlpha -}}
 {{- if not (has $key $knownPartial) -}}{{- fail (printf "relayer.partialProofs.%s is not a setting. Use one of %s" $key (join ", " $knownPartial)) -}}{{- end -}}
-{{- end -}}
-{{- range $name, $value := dict "enabled" $r.enabled "partialProofs.enabled" $scheduler -}}
-{{- if not (or (kindIs "invalid" $value) (kindIs "bool" $value)) -}}{{- fail (printf "relayer.%s must be true or false, without quotes" $name) -}}{{- end -}}
 {{- end -}}
 {{- range $key := keys $env | sortAlpha -}}
 {{- if hasPrefix "RELAYER_" $key -}}{{- fail (printf "set %s through node.relayer, not through node.env or global.aztecEnv, which the chart does not check" $key) -}}{{- end -}}
@@ -33,23 +46,23 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- range $key := keys ($r.env | default dict) | sortAlpha -}}
 {{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
 {{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
+{{- if has $key (list "RELAYER_ENABLED" "RELAYER_PARTIAL_PROOFS_ENABLED") -}}{{- fail (printf "%s does not exist any more. %s" $key $advice) -}}{{- end -}}
+{{- if has $key (list "RELAYER_MAX_EXPOSURE_WEI" "RELAYER_EXPOSURE_REFILL_ID") -}}{{- fail (printf "%s does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env instead, which limits what is committed to executions at once" $key) -}}{{- end -}}
+{{- if has $key (list "RELAYER_RETRY_INITIAL_DELAY_MS" "RELAYER_RETRY_MAX_DELAY_MS") -}}{{- fail (printf "%s does not exist any more. Remove it from relayer.env" $key) -}}{{- end -}}
 {{- if hasKey $managed $key -}}{{- fail (printf "relayer.env.%s has its own setting in relayer. Use that one, which the chart checks" $key) -}}{{- end -}}
 {{- end -}}
 
 {{- if and $scheduler $sidecar -}}
-{{- fail "oxideSidecar.enabled and relayer.partialProofs.enabled are both true, and only one of them can ask for proofs of part of an epoch. Set oxideSidecar.enabled to false to use the scheduler of the node, or relayer.partialProofs.enabled to false to keep the sidecar" -}}
-{{- end -}}
-{{- if and $scheduler (not $r.enabled) -}}
-{{- fail "relayer.partialProofs.enabled needs the relayer. Set relayer.enabled to true, or relayer.partialProofs.enabled to false" -}}
+{{- fail (printf "oxideSidecar.enabled is true and relayer.mode is %s, and only one of them can ask for proofs of part of an epoch. Set oxideSidecar.enabled to false to use the scheduler of the node, or relayer.mode to execute or collect to keep the sidecar" $mode) -}}
 {{- end -}}
 {{- if and $sidecar (or $r.proofForwarderAddress $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS) -}}
 {{- fail "oxideSidecar sends the proofs to its own contract, so a proof forwarder would have no effect. Set oxideSidecar.enabled to false, or remove the forwarder" -}}
 {{- end -}}
 {{- if and (or $scheduler $r.proofForwarderAddress) $env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS -}}
-{{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.partialProofs.enabled or relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go through relayer.proofForwarderAddress, or the proof forwarder of the vault if that is not set" -}}
+{{- fail "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS cannot be set with relayer.mode prove or both, nor with relayer.proofForwarderAddress. Remove it from node.env and global.aztecEnv. Proofs then go through relayer.proofForwarderAddress, or the proof forwarder of the vault if that is not set" -}}
 {{- end -}}
 
-{{- if and (or $r.enabled $r.proofForwarderAddress) $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS -}}
+{{- if and (or $mode $r.proofForwarderAddress) $env.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS -}}
 {{- fail "Set relayer.proofForwarderAddress instead of PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS in node.env or global.aztecEnv, which would win over it" -}}
 {{- end -}}
 {{- $addresses := dict "vaultAddress" $managed.RELAYER_VAULT_ADDRESS "proofForwarderAddress" $managed.PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS "payeeAddress" $managed.RELAYER_PAYEE_ADDRESS -}}
@@ -58,11 +71,11 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail (printf "relayer.%s must be a nonzero Ethereum address, in quotes" $name) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (or $r.vaultAddress $r.proofForwarderAddress) (not $r.enabled) (not .Values.node.configMap.envEnabled) -}}
+{{- if and (or $r.vaultAddress $r.proofForwarderAddress) (not $mode) (not .Values.node.configMap.envEnabled) -}}
 {{- fail "relayer.vaultAddress and relayer.proofForwarderAddress need node.configMap.envEnabled, since they are in that ConfigMap" -}}
 {{- end -}}
 
-{{- if $r.enabled -}}
+{{- if $mode -}}
 {{- if or (ne .Values.nodeType "prover-node") (ne (int .Values.replicaCount) 1) (not .Values.statefulSet.enabled) -}}
 {{- fail "relayer requires a singleton prover-node StatefulSet, since only one node can use its accounts. Set replicaCount to 1 and statefulSet.enabled to true" -}}
 {{- end -}}
@@ -90,43 +103,37 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- else if not (and .Values.node.secret.envEnabled .Values.node.secret.mnemonic) -}}
 {{- fail "relayer requires a mnemonic, to derive its L1 accounts. Set node.secret.mnemonic with node.secret.envEnabled, or node.secret.mnemonicSecretName" -}}
 {{- end -}}
-{{- if kindIs "invalid" $scheduler -}}
-{{- fail "relayer.partialProofs.enabled is required with the relayer. Set it to true to prove part of an epoch when tips pay for it, or to false to only prove whole epochs" -}}
-{{- end -}}
-
-{{- if not $addresses.payeeAddress -}}{{- fail "relayer.payeeAddress is required" -}}{{- end -}}
+{{- if and $executes (not $addresses.payeeAddress) -}}{{- fail (printf "relayer.payeeAddress is required with relayer.mode %s" $mode) -}}{{- end -}}
 {{- /* The node has a default for some rollups, and checks the payee against it. A blank value is likely a mistake. */ -}}
 {{- if and (not $addresses.vaultAddress) (not (kindIs "invalid" $r.vaultAddress)) -}}
 {{- fail "relayer.vaultAddress is empty. Set it to the relay vault, or remove it to use the default of the node version" -}}
 {{- end -}}
-{{- if and $addresses.vaultAddress (eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress)) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
-{{- $routes := list "private" "builders" "ordinary" "none" -}}
-{{- $route := $managed.RELAYER_EXECUTION_ROUTE -}}
-{{- if not (has $route $routes) -}}{{- fail (printf "relayer.executionRoute has to be one of %s. It is private if it is not set" (join ", " $routes)) -}}{{- end -}}
+{{- if and $addresses.vaultAddress $addresses.payeeAddress (eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress)) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
+{{- $relayerEnv := $r.env | default dict -}}
+{{- if $executes -}}
+{{- $routes := list "protect" "builders" "public" -}}
+{{- $route := $managed.RELAYER_EXECUTION_ROUTE | default "protect" -}}
+{{- if not (has $route $routes) -}}{{- fail (printf "relayer.executionRoute has to be one of %s. It is protect if it is not set. To not execute requests, set relayer.mode to prove or collect" (join ", " $routes)) -}}{{- end -}}
 {{- $chainId := .Values.global.customAztecNetwork.l1ChainId | default $env.L1_CHAIN_ID | default 0 -}}
-{{- if and (eq $route "ordinary") (or (eq (int $chainId) 1) (eq .Values.global.aztecNetwork "mainnet")) -}}
-{{- fail "relayer.executionRoute ordinary is not available on mainnet, where others would copy the transactions. Set it to private, or to none to only collect" -}}
+{{- if and (eq $route "public") (or (eq (int $chainId) 1) (eq .Values.global.aztecNetwork "mainnet")) -}}
+{{- fail "relayer.executionRoute public is not available on mainnet, where others would copy the transactions. Set it to protect or builders" -}}
 {{- end -}}
 {{- $hasSecret := false -}}
 {{- range .Values.node.envFrom.secrets -}}
 {{- if .name -}}{{- $hasSecret = true -}}{{- end -}}
 {{- end -}}
 {{- /* The node has an endpoint for mainnet and Sepolia. If the chart does not know the chain, the node checks this. */ -}}
-{{- if and (eq $route "private") (not $hasSecret) (not (has (int $chainId) (list 0 1 11155111))) -}}
-{{- fail "relayer.executionRoute private requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret on this L1 chain. Add the name of that Secret to node.envFrom.secrets, or set another route" -}}
+{{- if and (eq $route "protect") (not $hasSecret) (not (has (int $chainId) (list 0 1 11155111))) -}}
+{{- fail "relayer.executionRoute protect requires RELAYER_PRIVATE_RPC_URL from a Kubernetes Secret on this L1 chain. Add the name of that Secret to node.envFrom.secrets, or set another route" -}}
 {{- end -}}
-
-{{- $relayerEnv := $r.env | default dict -}}
 {{- $timing := $relayerEnv.RELAYER_EXECUTION_TIMING | default "l1-checkpoint" -}}
-{{- range $removed := list "RELAYER_MAX_EXPOSURE_WEI" "RELAYER_EXPOSURE_REFILL_ID" -}}
-{{- if or (hasKey $relayerEnv $removed) (hasKey $env $removed) -}}{{- fail (printf "%s does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env instead, which limits what is committed to executions at once" $removed) -}}{{- end -}}
-{{- end -}}
 {{- if and (ne $timing "l1-checkpoint") (not $relayerEnv.RELAYER_MAX_IN_FLIGHT_WEI) -}}
 {{- fail (printf "RELAYER_EXECUTION_TIMING %s can lose what the executions cost. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env to the most that you accept to have committed at once, or remove RELAYER_EXECUTION_TIMING" $timing) -}}
 {{- end -}}
+{{- end -}}
 
 {{- $amounts := dict -}}
-{{- if or (ne $route "none") $managed.RELAYER_MIN_PROFIT_WEI -}}{{- $_ := set $amounts "minProfitWei" $managed.RELAYER_MIN_PROFIT_WEI -}}{{- end -}}
+{{- if or $executes $managed.RELAYER_MIN_PROFIT_WEI -}}{{- $_ := set $amounts "minProfitWei" $managed.RELAYER_MIN_PROFIT_WEI -}}{{- end -}}
 {{- if or $scheduler $managed.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI -}}{{- $_ := set $amounts "partialProofs.minProfitWei" $managed.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI -}}{{- end -}}
 {{- if $managed.RELAYER_PARTIAL_PROOFS_PROVING_TIME_S -}}{{- $_ := set $amounts "partialProofs.provingTimeSeconds" $managed.RELAYER_PARTIAL_PROOFS_PROVING_TIME_S -}}{{- end -}}
 {{- $_ := set $amounts "publisherKeyIndexStart" $r.publisherKeyIndexStart -}}
@@ -155,10 +162,10 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 
 {{- if $scheduler -}}
 {{- if lt $proverPublishers 2 -}}
-{{- fail "relayer.partialProofs.enabled needs two publisher accounts or more for the prover, since one stays free for the proofs of whole epochs. Set PUBLISHERS_PER_PROVER to 2 or more in node.env, and fund them" -}}
+{{- fail "relayer.mode prove and both need two publisher accounts or more for the prover, since one stays free for the proofs of whole epochs. Set PUBLISHERS_PER_PROVER to 2 or more in node.env, and fund them" -}}
 {{- end -}}
 {{- if has (lower (toString $env.PROVER_NODE_DISABLE_PROOF_PUBLISH)) (list "1" "true") -}}
-{{- fail "relayer.partialProofs.enabled needs a prover node that publishes its proofs. Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" -}}
+{{- fail "relayer.mode prove and both need a prover node that publishes its proofs. Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -166,23 +173,23 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 
 {{/*
 Variables of the prover node that have their own setting in `relayer`, as a JSON object of strings, with null for those
-without a value. Its context is `relayer`. If it is off, only the vault and its proof forwarder can have a value, since the
+without a value, for which the node has a default. Its context is `relayer`. If it is off, only the vault and its proof forwarder can have a value, since the
 prover also records its proofs there without a relayer.
 */}}
 {{- define "prover.relayer.managedEnv" -}}
 {{- $r := . | default dict -}}
 {{- $partialProofs := $r.partialProofs | default dict -}}
 {{- $env := dict -}}
-{{- $_ := set $env "RELAYER_ENABLED" $r.enabled -}}
+{{- $mode := include "prover.relayer.mode" $r -}}
+{{- $_ := set $env "RELAYER_MODE" $mode -}}
 {{- $_ := set $env "RELAYER_PAYEE_ADDRESS" $r.payeeAddress -}}
 {{- /* The accounts are in the keystore. */ -}}
 {{- $_ := set $env "RELAYER_PUBLISHER_ADDRESSES" nil -}}
-{{- $_ := set $env "RELAYER_EXECUTION_ROUTE" ($r.executionRoute | default "private") -}}
+{{- $_ := set $env "RELAYER_EXECUTION_ROUTE" $r.executionRoute -}}
 {{- $_ := set $env "RELAYER_MIN_PROFIT_WEI" $r.minProfitWei -}}
-{{- $_ := set $env "RELAYER_PARTIAL_PROOFS_ENABLED" $partialProofs.enabled -}}
 {{- $_ := set $env "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI" $partialProofs.minProfitWei -}}
 {{- $_ := set $env "RELAYER_PARTIAL_PROOFS_PROVING_TIME_S" $partialProofs.provingTimeSeconds -}}
-{{- if not $r.enabled -}}
+{{- if not $mode -}}
 {{- range $key := keys $env -}}{{- $_ := set $env $key nil -}}{{- end -}}
 {{- end -}}
 {{- $_ := set $env "RELAYER_VAULT_ADDRESS" $r.vaultAddress -}}
@@ -200,7 +207,7 @@ Environment of the relayer, for the ConfigMap of the prover node. Its context is
 {{- define "prover.relayer.env" -}}
 {{- $r := . | default dict -}}
 {{- $env := include "prover.relayer.managedEnv" $r | fromJson -}}
-{{- if $r.enabled -}}{{- $_ := mergeOverwrite $env ($r.env | default dict) -}}{{- end -}}
+{{- if include "prover.relayer.mode" $r -}}{{- $_ := mergeOverwrite $env ($r.env | default dict) -}}{{- end -}}
 {{- range $key, $value := $env }}
 {{- if not (kindIs "invalid" $value) }}
 {{ $key }}: {{ $value | quote }}
@@ -226,7 +233,7 @@ Writes the L1 accounts of the relayer to the keystore directory that the prover 
 */}}
 {{- define "prover.relayer.initContainer" -}}
 {{- $r := .Values.node.relayer | default dict -}}
-{{- if $r.enabled }}
+{{- if include "prover.relayer.mode" $r }}
 {{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env }}
 - name: setup-relayer-keystore
   image: {{ printf "%s:%s" (.Values.node.image.repository | default .Values.global.aztecImage.repository) (.Values.node.image.tag | default .Values.global.aztecImage.tag) | quote }}
@@ -247,7 +254,7 @@ Writes the L1 accounts of the relayer to the keystore directory that the prover 
     - name: RELAYER_PUBLISHER_COUNT
       value: {{ $r.publisherCount | quote }}
     - name: RELAYER_PAYEE_ADDRESS
-      value: {{ $r.payeeAddress | quote }}
+      value: {{ $r.payeeAddress | default "" | quote }}
     - name: WEB3_SIGNER_URL
       value: {{ ternary $env.WEB3_SIGNER_URL .Values.web3signerUrl (hasKey $env "WEB3_SIGNER_URL") | default "" | quote }}
     - name: KEY_STORE_DIRECTORY

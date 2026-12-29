@@ -80,17 +80,23 @@ expect_total "disabled prover" 0 PROVER_ENABLED=false PUBLISHERS_PER_PROVER=2 PR
 
 expect_relayer_indices "no relayer" ""
 expect_relayer_indices "relayer with two accounts" "9000,9001" \
-  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
+  PROVER_RELAYER='{"mode": "both", "publisher_mnemonic_start_index": 9000, "publishers": 2}'
 expect_relayer_indices "relayer that is off" "" \
-  PROVER_RELAYER='{"enabled": false, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
+  PROVER_RELAYER='{"mode": "off", "publisher_mnemonic_start_index": 9000, "publishers": 2}'
 expect_relayer_indices "relayer of a disabled prover" "" PROVER_ENABLED=false \
-  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
-expect_relayer_indices "relayer without key indices" error PROVER_RELAYER='{"enabled": true}'
+  PROVER_RELAYER='{"mode": "both", "publisher_mnemonic_start_index": 9000, "publishers": 2}'
+expect_relayer_indices "relayer without key indices" error PROVER_RELAYER='{"mode": "collect"}'
 expect_relayer_indices "relayer without accounts" error \
-  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 0}'
+  PROVER_RELAYER='{"mode": "both", "publisher_mnemonic_start_index": 9000, "publishers": 0}'
 expect_relayer_indices "relayer with a fraction" error \
-  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000.5, "publishers": 2}'
-expect_relayer_indices "relayer that is not JSON" error PROVER_RELAYER='{enabled = true}'
+  PROVER_RELAYER='{"mode": "both", "publisher_mnemonic_start_index": 9000.5, "publishers": 2}'
+expect_relayer_indices "relayer that is not JSON" error PROVER_RELAYER='{mode = both}'
+expect_relayer_indices "only a vault, without a relayer" "" PROVER_RELAYER='{"vault_address": "0x1111111111111111111111111111111111111111"}'
+# Terraform would leave out what it does not know, and deploy no relayer.
+expect_relayer_indices "relayer with the settings of an earlier version" error \
+  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
+expect_relayer_indices "scheduler with the setting of an earlier version" error \
+  PROVER_RELAYER='{"mode": "execute", "publisher_mnemonic_start_index": 9000, "publishers": 2, "partial_proofs": {"enabled": true}}'
 
 expect_environment_indices fast-inbox "8000,8001"
 expect_environment_indices mainnet ""
