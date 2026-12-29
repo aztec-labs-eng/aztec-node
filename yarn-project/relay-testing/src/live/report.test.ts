@@ -97,7 +97,7 @@ describe('report of a run', () => {
     proof,
     observation: { ...proof, observedAt: 1440 },
     executions: [makeExecution(makeFact(21, PROOF_BLOCK, 4))],
-    targetCalls: [{ ...makeFact(21, PROOF_BLOCK, 4), caller: EXECUTOR.toString() }],
+    targetCalls: [{ ...makeFact(21, PROOF_BLOCK, 4), caller: EXECUTOR.toString(), amount: 10n }],
   };
   const settled: RunFacts = {
     ...executed,
@@ -117,13 +117,13 @@ describe('report of a run', () => {
     buildRunReport({ manifest, run, facts, balances, events: parseOperatorLogs(logs) });
 
   /** Logs of an operator that offers its proof and the exit for a block. */
-  const makeLogs = (targetBlockNumber: bigint, proofHash = proof.hash, exitHash?: Hex) =>
+  const makeLogs = (targetBlockNumber: bigint, proofHash = proof.hash, exitHash?: Hex, status = 'accepted') =>
     [
       { time: 1_250_000, msg: 'Created EpochSession 1', uuid: '1', fromCheckpoint: 1, toCheckpoint: 9 },
       { time: 1_260_000, msg: 'Signed an exit for relay request', id: run.requestId, bundleId: 'b', hash: exitHash },
       { time: 1_270_000, msg: 'Offered the proof of epoch 3 to flashbots: accepted', id: 'b', hash: proofHash },
     ]
-      .map(entry => jsonStringify({ ...entry, targetBlockNumber, status: 'accepted' }))
+      .map(entry => jsonStringify({ ...entry, targetBlockNumber, status }))
       .join('\nNot JSON\n');
 
   it('has each step of a request that was executed and paid for', () => {
@@ -165,7 +165,11 @@ describe('report of a run', () => {
   });
 
   it('does not blame the relayer for what somebody else did first', () => {
-    const facts = { ...executed, executions: [], targetCalls: [{ ...makeFact(40, 121n, 0), caller: COMPETITOR }] };
+    const facts = {
+      ...executed,
+      executions: [],
+      targetCalls: [{ ...makeFact(40, 121n, 0), caller: COMPETITOR, amount: 10n }],
+    };
     const report = build(facts);
     expect(report.outcome.execution).toBe('done-by-somebody-else');
     expect(report.outcome.executedBy).toBeUndefined();
@@ -189,15 +193,25 @@ describe('report of a run', () => {
     ['the target did nothing', { targetCalls: [] }],
     ['The vault gave', { settlement: { ...settled.settlement!, credit: 0n } }],
     ['who does not have the first proof', { proof: { ...proof, proverId: COMPETITOR } }],
+    ['first proof was not found', { proof: undefined }],
     ['which was for', { settlement: { ...settled.settlement!, payee: COMPETITOR } }],
     ['for the execution', { settlement: { ...settled.settlement!, payee: zeroAddress } }],
   ])('has a problem if it is %s', (problem, facts) => {
     expect(build({ ...settled, ...facts }).problems).toEqual([expect.stringContaining(problem)]);
   });
 
-  it('has a problem if the recipient got less than what it should', () => {
-    const report = buildRunReport({ manifest, run, facts: settled, balances: { ...balances, recipientTokens: 14n } });
-    expect(report.problems).toEqual([expect.stringContaining('The recipient got 9')]);
+  it('takes what the recipient got from the call, and not from a balance that others change', () => {
+    const getProblems = (amount: bigint, recipientTokens: bigint) => {
+      const facts = { ...settled, targetCalls: [{ ...settled.targetCalls[0], amount }] };
+      return buildRunReport({ manifest, run, facts, balances: { ...balances, recipientTokens } }).problems;
+    };
+    expect(getProblems(9n, 1000n)).toEqual([expect.stringContaining('The recipient got 9')]);
+    expect(getProblems(10n, 0n)).toEqual([]);
+  });
+
+  it('has no change for a balance that was not read', () => {
+    const report = buildRunReport({ manifest, run, facts: settled, balances: { app: balances.app } });
+    expect(Object.keys(report.balances)).toEqual(['app']);
   });
 
   const laterExecution = { executions: [makeExecution(makeFact(21, PROOF_BLOCK + 1n, 0))] };
@@ -220,6 +234,9 @@ describe('report of a run', () => {
     ['competitor-won', {}, makeLogs(PROOF_BLOCK, hash(98))],
     ['missed', { ...waiting, proof: undefined }, makeLogs(110n)],
     ['waiting', { ...waiting, proof: undefined }, makeLogs(111n)],
+    ['waiting', { ...waiting, proof: undefined }, makeLogs(111n, proof.hash, undefined, 'unknown')],
+    ['fallback', {}, makeLogs(PROOF_BLOCK, proof.hash, hash(21), 'refused')],
+    ['missed', { ...waiting, proof: undefined }, makeLogs(111n, proof.hash, undefined, 'refused')],
   ])('says %s about the bundle (%#)', (outcome, facts, logs) => {
     expect(build({ ...executed, ...facts }, logs).outcome.bundle).toBe(outcome);
   });

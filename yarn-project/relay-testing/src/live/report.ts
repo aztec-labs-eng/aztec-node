@@ -1,4 +1,4 @@
-import { mapValues, maxBy } from '@aztec-labs/foundation/collection';
+import { maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import { computeMaxCost, unpackRelayTerms } from '@aztec-labs/relay-lib';
@@ -44,8 +44,8 @@ const EXECUTION_OUTCOMES = [
  * - `exit-dropped`: the proof is in that block, and the exit is not after it.
  * - `competitor-won`: the first proof is of another prover.
  * - `fallback`: the proof of the operator got to the chain in another way.
- * - `missed`: the block of each offer is there without the proof, which is not in the chain yet.
- * - `waiting`: the block of the last offer is not there yet.
+ * - `missed`: the proof is not in the chain yet, and no offer can put it there: its block passed, or it was refused.
+ * - `waiting`: the block of the last offer that was not refused is not there yet.
  */
 const BUNDLE_OUTCOMES = [
   'none',
@@ -236,7 +236,7 @@ export function buildRunReport({ manifest, run, facts, balances, events = [] }: 
       isSettled: settlement !== undefined,
       isCollected: settlement !== undefined && (!settlement.latencyTip || collections.length > 0),
     },
-    problems: findProblems(run, facts, balances),
+    problems: findProblems(run, facts),
     times: {
       submitted: Math.floor(run.createdAt / 1000),
       included: toNumber(request?.timestamp),
@@ -270,10 +270,12 @@ export function buildRunReport({ manifest, run, facts, balances, events = [] }: 
       protocolFee: settlement?.protocolFee,
       refund: settlement?.credit,
     },
-    balances: mapValues(run.balancesBefore, (before, name) => {
-      const after = balances[name] ?? before;
-      return { before, after, change: after - before };
-    }),
+    balances: Object.fromEntries(
+      Object.entries(run.balancesBefore).flatMap(([name, before]) => {
+        const after = balances[name];
+        return after === undefined ? [] : [[name, { before, after, change: after - before }]];
+      }),
+    ),
   };
 }
 
@@ -327,11 +329,12 @@ function getBundleOutcome({ requestId }: LiveRun, facts: RunFacts, events: Opera
   if (offers.length === 0) {
     return isInOrder ? 'unknown' : 'none';
   }
+  const possible = offers.filter(({ status }) => status !== 'refused');
   if (!proof) {
-    const lastTarget = maxBy(offers, ({ targetBlockNumber }) => targetBlockNumber)!.targetBlockNumber;
-    return lastTarget > facts.l1BlockNumber ? 'waiting' : 'missed';
+    const last = maxBy(possible, ({ targetBlockNumber }) => targetBlockNumber);
+    return last && last.targetBlockNumber > facts.l1BlockNumber ? 'waiting' : 'missed';
   }
-  const landed = offers.find(
+  const landed = possible.find(
     ({ hash, targetBlockNumber }) => hash === proof.hash && targetBlockNumber === proof.blockNumber,
   );
   if (landed) {
@@ -344,11 +347,7 @@ function getBundleOutcome({ requestId }: LiveRun, facts: RunFacts, events: Opera
   return isOurs ? 'fallback' : 'competitor-won';
 }
 
-function findProblems(
-  { core, action, balancesBefore }: LiveRun,
-  { executions, targetCalls, settlement, proof }: RunFacts,
-  balances: Record<string, bigint>,
-): string[] {
+function findProblems({ core, action }: LiveRun, { executions, targetCalls, settlement, proof }: RunFacts): string[] {
   const problems: string[] = [];
   const check = (isRight: boolean, problem: string) => {
     if (!isRight) {
@@ -361,7 +360,8 @@ function findProblems(
   check(!isCallExpected || targetCalls.length > 0, 'The request was executed, and the target did nothing');
 
   if (targetCalls.length > 0 && (action.type === 'sweep' || action.type === 'exit')) {
-    const received = (balances.recipientTokens ?? 0n) - (balancesBefore.recipientTokens ?? 0n);
+    // Not from its balance, which other runs change too.
+    const received = targetCalls[0].amount ?? 0n;
     check(received >= action.amount, `The recipient got ${received} base units of the token, and not ${action.amount}`);
   }
 
@@ -372,6 +372,7 @@ function findProblems(
     check(split === total, `The vault gave ${split} AZTEC base units, and the request had ${total}`);
     const paid = executions.at(0)?.payee ?? zeroAddress;
     check(isAddressEqual(payee, paid), `The vault paid ${payee} for the execution, which was for ${paid}`);
+    check(!latencyTip || proof !== undefined, 'The vault paid a latency tip, and the first proof was not found');
     const isFirstProver = !latencyTip || !proof || isAddressEqual(latencyTip.prover, proof.proverId);
     check(isFirstProver, `The vault paid the latency tip to ${latencyTip?.prover}, who does not have the first proof`);
   }

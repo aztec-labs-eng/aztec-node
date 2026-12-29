@@ -42,7 +42,7 @@ export type RunFacts = {
   /** There can never be more than one. */
   executions: (L1Fact & { submitter: Address; payee: Address; gasPayment: bigint; reimbursableGas: number })[];
   /** What the target logged, no matter who called it. */
-  targetCalls: (L1Fact & { caller?: Address })[];
+  targetCalls: (L1Fact & { caller?: Address; /** Tokens that the recipient got. */ amount?: bigint })[];
   settlement?: L1Fact & {
     payee: Address;
     gasPayment: bigint;
@@ -51,13 +51,19 @@ export type RunFacts = {
     latencyTip?: { prover: Address; netTip: bigint };
     protocolFee: bigint;
   };
-  /** What the vault paid to the prover with the latency tip, after the settlement, which itself pays the relayer. */
+  /**
+   * The payment of the vault to the prover with the latency tip, which has all that the vault owed it by then. The
+   * settlement itself pays the relayer.
+   */
   collections: (L1Fact & { beneficiary: Address; amount: bigint })[];
 };
 
 /** Reads from both chains all that happened with a run. It never depends on what an operator says. */
 export async function readRunFacts(session: LiveSession, run: LiveRun): Promise<RunFacts> {
   const head = await session.client.getBlock({ includeTransactions: false });
+  if (head.number < run.fromBlock) {
+    throw new Error(`The L1 RPC is behind: it is at block ${head.number}, and the run started at ${run.fromBlock}`);
+  }
   const l2Facts = await readL2Facts(session, run);
   const reader = new L1Reader(session, run, head.number);
   return {
@@ -238,7 +244,8 @@ class L1Reader {
         latencyTip: tip && { prover: tip.args.prover, netTip: tip.args.netTip },
         protocolFee: sumBigint(fees.map(({ args }) => args.amount)),
       },
-      collections: await asyncMap(collected.filter(isAfter), async event => ({
+      // The first one leaves nothing of this request, so the later ones are for others.
+      collections: await asyncMap(collected.filter(isAfter).slice(0, 1), async event => ({
         ...(await this.toFact(event)),
         ...event.args,
       })),
@@ -249,8 +256,14 @@ class L1Reader {
     return readInRanges(this.run.fromBlock, this.lastBlock, getEvents);
   }
 
-  private toCalls(events: (EventLocation & { args: { caller?: Address } })[]): Promise<RunFacts['targetCalls']> {
-    return asyncMap(events, async event => ({ ...(await this.toFact(event)), caller: event.args.caller }));
+  private toCalls(
+    events: (EventLocation & { args: { caller?: Address; amount?: bigint } })[],
+  ): Promise<RunFacts['targetCalls']> {
+    return asyncMap(events, async event => ({
+      ...(await this.toFact(event)),
+      caller: event.args.caller,
+      amount: event.args.amount,
+    }));
   }
 
   private async toFact({ transactionHash: hash, blockNumber }: EventLocation): Promise<L1Fact> {
