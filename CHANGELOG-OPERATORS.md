@@ -310,7 +310,7 @@ With `RELAYER_PARTIAL_PROOFS_EXITS=guarded`, a proof that latency tips do not pa
 - Prover accounts without code, such as from an EIP-7702 delegation.
 - Enough `RELAYER_MAX_IN_FLIGHT_WEI`. The proof and its executions count there together, which **can be more than the default of 0.2 ETH**, and the other executions share that limit.
 
-If L1 ever has only a part of such a bundle, the node logs an error and offers no other one until you start it once with another value of `RELAYER_PARTIAL_PROOFS_EXITS`.
+If L1 ever has only a part of such a bundle, also because of a reorg, the node logs an error with the transaction and its block. It offers no other one until you start it once with `RELAYER_PARTIAL_PROOFS_EXITS` set to `off` or `measure`.
 
 The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go, with `latency_tips` or `exits` in `aztec.reason` for what pays for them. In `ended_count`, `aztec.status` is `published`, `unprofitable`, `superseded`, `replaced` or `failed`. **If you ran an earlier build of this feature**, `unprofitable` takes the place of `tips` and `gas`, and a proof whose checkpoints L1 already has counts as `superseded`, so update the panels and alerts that use those. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
 

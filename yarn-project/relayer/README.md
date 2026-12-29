@@ -1278,7 +1278,7 @@ The relayer reports an error, and looks again until both are right, if the submi
 
 **One at a time.** There is one of these proofs at once, and no other is offered while it is not known what became of the last one. It uses two nonces of an account of the prover, which needs ETH for both transactions, and it never takes the last account that the other proofs need.
 
-**After a split.** If L1 has a part of a bundle and not the rest, the node offers no other of these proofs, also after a restart or a reorg, and logs an error with the hashes and the builders at each start. The other proofs go on. Check the builders, and then start the node once with another value of `RELAYER_PARTIAL_PROOFS_EXITS`. An execution that the relayer sends again with the same transaction, and that is mined in a later block, also counts as a split, although it paid.
+**After a split.** If L1 has a part of a bundle and not the rest, the node offers no other of these proofs, also after a restart or a reorg, and logs an error with the transaction that it saw, its block and the builders, again at each start. The other proofs go on. **A builder does not have to be the cause**: after an L1 reorg, the transactions of a bundle can be mined apart. Look at what happened, start the node once with `RELAYER_PARTIAL_PROOFS_EXITS` set to `off` or `measure`, and then again with `guarded`. An execution counts by the hash of its transaction. So one that the relayer signs again after the proof is not a split, unless it is the very same transaction.
 
 ### Collecting on request
 

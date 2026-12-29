@@ -229,6 +229,8 @@ Both minimum profits default to zero. That allows estimated break-even transacti
 
 `RELAYER_MAX_IN_FLIGHT_WEI` defaults to **0.2 ETH** across all relay publishers. It covers standalone and bundled executions, including executions after proof. It excludes proof publication, settlement and collection.
 
+The exception is a proof that [needs its exits to pay](#let-exits-pay-for-a-proof). The proof, its check and its exits all count, at their maximum cost, before the node signs any of them. **That can take more than the default 0.2 ETH**, and then the node sends no such proof. Other executions share the same budget and can wait while one is in flight.
+
 Suppose a signed transaction can cost 0.08 ETH. It leaves 0.12 ETH for other executions. If it lands for 0.03 ETH while the request awaits proof, it leaves 0.17 ETH. Once the exact request is proven and the transaction has landed, the full 0.2 ETH is available again, even if that transaction reverted. No refill or collection is needed.
 
 An outstanding signature can still land after a private target block passes. Its maximum cost stays reserved while it can be mined. A different transaction using the nonce can release the reservation. If a mined request disappears, the node waits until it can rule out later inclusion. A reorg can restore a reservation. The node does not send an execution that could cost more than the whole budget. It logs a warning once per request.
@@ -349,6 +351,26 @@ Both kinds of proof can carry exits, and both wait for planning. The wait ends w
 
 **Experimental proposal bundles.** With `PROVER_NODE_SAME_BLOCK_PUBLISH=on`, a builder can include a pending checkpoint proposal before a fast proof and its exits. This needs early proving, a source of pending signed blob transactions and a capable builder. For an app using checkpoint timing, an exit from that pending checkpoint needs `REQUIRE_PROVEN` so the executor enforces the proof in that block. Leave this feature off to wait until you observe the checkpoint on L1.
 
+### Let exits pay for a proof
+
+Some exits expire before the regular proof lands. By default, only latency tips can justify an earlier proof. With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` in the `both` mode, the exits you would otherwise lose can cover what the tips do not.
+
+```text
+Guarded delivery     Block N   [ proof, exit A, exit B, check ]
+```
+
+The check fails unless enough exits paid you. **Ethereum still keeps the proof if a builder includes it without the rest.** You then pay for the proof and whatever else landed, up to the amount the bundle reserved in flight. Use a builder only if you trust it to include the bundle whole or not at all.
+
+This is experimental and off by default. To use it:
+
+1. Check that the submission guard for your vault is on L1. Anyone can deploy it with `aztec relay-contracts deploy-guard`.
+2. Add `guarded` to `L1_BUILDER_<ID>_USES` for each builder you trust with it. No default builder has it.
+3. Set `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` to the part of the exits' value that counts when a proof starts. Other relayers can win some of them while you prove. Run with `measure` first to see what happens to such exits.
+4. Raise `RELAYER_MAX_IN_FLIGHT_WEI` if a whole bundle does not fit.
+5. Use prover publishers without code. An EIP-7702 delegation counts as code.
+
+**If Ethereum has only part of a bundle, the node stops offering these proofs**, even after a restart. An L1 reorg can cause that too. The error log names the transaction, its block and the builders. Look into it, start the node once with `off` or `measure`, and then set `guarded` again. Other proofs continue meanwhile.
+
 ### What happens after a miss
 
 - **Standalone execution.** One Protect submission normally covers up to three consecutive L1 blocks. If none includes it, the node rechecks the request for the next block. A direct builder offer covers one block.
@@ -394,6 +416,7 @@ Check the JSON-RPC response for an `error` even on HTTP 200. Expect `result.stat
 |---|---|
 | `starting` persists or `retrying` recurs | Inspect `lastError`, sync, signer access, RPC simulation support and disk space. For `misconfigured` check the vault and rollup. |
 | Requests appear but no calls go out | Check full transaction coverage, app and executor filters, timing, proofs, lookup failures, screening and publisher balances. Look at `aztec.relayer.request.without_payload_count`. |
+| Guarded proofs stopped | Find the error with the transaction and block that Ethereum had without the rest of the bundle. See [Let exits pay for a proof](#let-exits-pay-for-a-proof). |
 | No fast proofs start | Check the forwarder, available prover publishers, broker and agents, spare job slots, collected IDs and tip deadlines. The default estimate needs 30 minutes to prove plus a minute to land. |
 | The in-flight budget looks stuck | Compare `aztec.relayer.in_flight.committed`, `.available` and `.oldest_age` with the proven checkpoint and pending publisher nonces. |
 | Earnings appear low | Compare `aztec.relayer.window.earned` with `aztec.relayer.window.fees` for a complete 7- or 30-day window. Exclude regular proof fees for incremental relay margin. Subtract compute separately. Never add collected tips to earned tips a second time. |
@@ -488,7 +511,7 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `RELAYER_ALLOWED_APPS` | All apps | Comma-separated L2 addresses for execution. Also supplies the default tip list. An empty list is invalid. |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | 0 | Comma-separated executor IDs in the vault. Review the executors before adding any. |
 | `RELAYER_MIN_PROFIT_WEI` | 0 | Nonnegative estimated margin per execution after gas and settlement. |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | 200000000000000000 | Positive shared execution budget in wei. Includes early and bundled calls. |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | 200000000000000000 | Positive shared execution budget in wei. Includes early and bundled calls, and whole guarded bundles with their proof. |
 | `RELAYER_MONITORING_WINDOW_S` | 86400 | Stop at the earlier of the execution deadline or this interval from the L2 block used to build the transaction. Maximum 604800. |
 | `RPC_SIMULATE_PUBLIC_MAX_GAS_LIMIT` | 10000000000 | Limits public gas for L2 simulation of a pending transaction. |
 
@@ -526,7 +549,8 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `PROVER_AGENT_COUNT` | 1 | Local agents. Use 0 if all agents connect separately. |
 | `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | 0 | Minimum proof margin after estimated L1 costs. Include compute in your chosen floor. |
 | `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | 1800 | Expected proof time. The scheduler adds 60 seconds for inclusion. Set from measurements. |
-| `RELAYER_PARTIAL_PROOFS_EXITS` | off | Set measure in both mode to log and count the exits that more fast proofs would make possible. It never starts a proof for them. |
+| `RELAYER_PARTIAL_PROOFS_EXITS` | off | Set measure to count exits that an earlier proof would save. Set guarded to let them [pay for it](#let-exits-pay-for-a-proof). Needs the both mode. |
+| `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` | Required with guarded | Part of the value of those exits that counts to start a proof. Above 0 and at most 1. |
 | `PROVER_LATENCY_TIPS_ALLOWED_APPS` | Execution app list | Override the L2 apps whose tips can justify a fast proof. Omit both lists for all apps. |
 | `PROVER_NODE_MAX_PENDING_JOBS` | 10 | Reserve room for mandatory work. Use at least 2 for fast proving, or 0 for unlimited sessions. |
 | `PROVER_NODE_DISABLE_PROOF_PUBLISH` | false | Keep false to publish proofs and earn tips. |
@@ -563,8 +587,8 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `L1_BUILDER_IDS` | Known builders for exits and joint on mainnet | Comma-separated IDs replace the defaults. Use uppercase letters, digits and underscores. |
 | `L1_BUILDER_<ID>_URL` | Required for custom entries | Builder endpoint supporting eth_sendBundle. Use HTTPS on mainnet. Keep it separate from node and debug RPCs. |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Generated and persisted | Optional private key for this builder. Otherwise the node saves a separate generated key for each builder in `DATA_DIRECTORY`. |
-| `L1_BUILDER_<ID>_USES` | Required for custom entries | Comma-separated exit, proof, joint or proposal. Include joint for proof plus exits. |
-| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | false for custom entries | Set true only for a compatible builder. Required for joint and proposal. |
+| `L1_BUILDER_<ID>_USES` | Required for custom entries | Comma-separated exit, proof, joint, proposal or guarded. Include joint for proof plus exits. Guarded needs [full trust in the builder](#let-exits-pay-for-a-proof). |
+| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | false for custom entries | Set true only for a compatible builder. Required for joint, proposal and guarded. |
 | `L1_BUILDER_<ID>_BLOBS` | false for custom entries | Whether the builder accepts blob transactions with their blobs. Required for proposal. |
 
 ### Screening
