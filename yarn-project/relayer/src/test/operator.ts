@@ -206,6 +206,16 @@ export class TestOperator {
     this.options.allowedHosts = allowedHosts;
   }
 
+  /** Lets the relayer start with or without executing requests the next time, as the route `none` does. */
+  public setExecuting(isExecuting: boolean): void {
+    this.options.isExecuting = isExecuting;
+  }
+
+  /** What an operator can ask about what the vault owes, and to collect it. */
+  public get collector(): Pick<SettlementWorker, 'getPendingCollection' | 'collectPending'> {
+    return this.getRelayer().settlementWorker;
+  }
+
   /** The transactions in the journal of the relayer, whose outcome is not final. */
   public getAttempts() {
     return this.getRelayer().pool.attempts.getAttempts();

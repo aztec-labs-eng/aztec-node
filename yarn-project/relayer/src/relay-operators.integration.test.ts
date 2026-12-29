@@ -174,6 +174,30 @@ describeWithAnvil('several relay operators and Oxide deployments', () => {
     expect((await bob.getActions()).filter(action => action === 'collect')).toHaveLength(1);
   });
 
+  it('collects on request what it is owed once it does not execute any more', async () => {
+    const prover = network.addParty('prover');
+    const never = { minAmountWei: 10n ** 30n, maxAgeS: 1000 * DAY_S };
+    const alice = await network.addOperator('alice', { settlement: { proverIds: [prover], ...never } });
+    const request = await network.addRequest('execution');
+    await network.act();
+    await network.mineUntil(() => network.isExecuted(request), 'the execution');
+    alice.setExecuting(false);
+    await alice.restart();
+    const later = await network.addRequest('execution');
+    await network.prove(prover);
+    await network.mine(3);
+    await expect(network.isSettled(request)).resolves.toBe(false);
+
+    await expect(alice.collector.collectPending()).resolves.toEqual({ status: 'accepted' });
+    await network.act();
+    await network.mineUntil(() => alice.collector.getPendingCollection().run?.state !== 'running', 'the collection');
+    expect(alice.collector.getPendingCollection().run).toMatchObject({ state: 'finished', blockers: [] });
+    await expect(network.isSettled(request)).resolves.toBe(true);
+    await expect(network.isExecuted(later)).resolves.toBe(false);
+    const { payment } = await network.getShares(request);
+    expect((await network.getBalances()).earned).toMatchObject({ alice: payment });
+  });
+
   describe('with withdrawals from Oxide', () => {
     const hosts = ['fleet.one.test', 'fleet.two.test'];
     let deployments: TestOxideDeployment[];
