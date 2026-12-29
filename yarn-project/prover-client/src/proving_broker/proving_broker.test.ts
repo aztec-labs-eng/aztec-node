@@ -848,6 +848,30 @@ describe.each([
         expect(await nextJobIds(3)).toEqual([later, id, undefined]);
       });
 
+      it('saves a change of priority on the next request if it could not save it before', async () => {
+        const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5);
+        jest.spyOn(database, 'addProvingJob').mockRejectedValueOnce(new Error('db down'));
+        const change = () => enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        await expect(change()).rejects.toThrow('db down');
+        await change();
+        await restartBroker();
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([later, id, undefined]);
+      });
+
+      it('saves the last priority of a job that changed it while its revival was being saved', async () => {
+        const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 9);
+        await broker.cancelProvingJob(id);
+        const reviving = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);
+        const again = enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5, id);
+        await Promise.all([reviving, again]);
+        await restartBroker();
+        const later = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 6);
+
+        expect(await nextJobIds(3)).toEqual([id, later, undefined]);
+      });
+
       it('gives a job once, although its priority changed several times', async () => {
         const id = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, 5);
         await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, SPARE_CAPACITY_SLOT, id);

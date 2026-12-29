@@ -306,19 +306,17 @@ describe('BrokerCircuitProverFacade', () => {
       await expect(withTimeout(results[1], 5_000)).resolves.toBeDefined();
     }, 20_000);
 
-    it('stops once nobody needs it, and starts again for the next one that does', async () => {
+    it('goes back to spare capacity once nobody needs it, since the broker can have taken it', async () => {
       const controller = new AbortController();
       request(MANDATORY_SLOT, controller.signal);
       await retryFastUntil(() => failures === 1, 'a failure');
+      isBroken = false;
       controller.abort();
       await expect(results.pop()).rejects.toThrow('Aborted');
-      await sleep(2_500);
-      expect(failures).toEqual(1);
-
-      isBroken = false;
+      await retryFastUntil(() => sentSlots.length === 2, 'the priority that it needs now');
       request(MANDATORY_SLOT);
-      await retryFastUntil(() => sentSlots.length === 2, 'the job is raised');
-      expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, MANDATORY_SLOT]);
+      await retryFastUntil(() => sentSlots.length === 3, 'the job is raised');
+      expect(sentSlots).toEqual([SPARE_CAPACITY_SLOT, SPARE_CAPACITY_SLOT, MANDATORY_SLOT]);
     }, 20_000);
   });
 
@@ -507,6 +505,47 @@ describe('BrokerCircuitProverFacade', () => {
       await expect(outcome).resolves.toEqual('proven');
     });
 
+    it('gets it back if a cancellation without an answer reaches the broker after the next request', async () => {
+      const cancel = queue.cancelProvingJob.bind(queue);
+      jest.spyOn(queue, 'cancelProvingJob').mockRejectedValueOnce(new Error('No answer'));
+      const aborted = request();
+      const { id } = await waitForJob();
+      aborted.abort();
+      await sleep(100);
+      const { outcome } = request();
+      await sleep(100);
+      await cancel(id);
+      await prove(await waitForJob('the job again'));
+      await expect(outcome).resolves.toEqual('proven');
+    });
+
+    it('tries to cancel it until the broker answers', async () => {
+      jest.spyOn(queue, 'cancelProvingJob').mockRejectedValueOnce(new Error('No answer'));
+      const { abort } = request();
+      const { id } = await waitForJob();
+      abort();
+      await retryFastUntil(async () => (await getStatus(id)) === 'aborted', 'the cancellation');
+      await retryFastUntil(() => queueFacade['jobs'].size === 0, 'the facade to forget it');
+    });
+
+    it('gives the result to one that comes while the facade gets it for the last one, which left', async () => {
+      const [arrived, released] = [promiseWithResolvers<void>(), promiseWithResolvers<void>()];
+      const getProofOutput = proofStore.getProofOutput.bind(proofStore);
+      jest.spyOn(proofStore, 'getProofOutput').mockImplementationOnce(async uri => {
+        arrived.resolve();
+        await released.promise;
+        return getProofOutput(uri);
+      });
+      const aborted = request();
+      await prove(await waitForJob());
+      await arrived.promise;
+      aborted.abort();
+      await retryFastUntil(() => queueFacade['jobs'].size === 0, 'the job to be cancelled');
+      const { outcome } = request();
+      released.resolve();
+      await expect(withTimeout(outcome, 5_000)).resolves.toEqual('proven');
+    });
+
     it('gives the result to the next one if it ended while the last one left', async () => {
       const cancellation = holdCancellation();
       const aborted = request();
@@ -558,6 +597,47 @@ describe('BrokerCircuitProverFacade', () => {
         mandatory.abort();
         request(SlotNumber(9), makeInboxParityPrivateInputs(1));
         await expect(takeJobs()).resolves.toEqual([SlotNumber(9), SPARE_CAPACITY_SLOT, undefined]);
+      });
+
+      it('has the priority of a proof that cannot wait after the answer to an earlier change is lost', async () => {
+        const mandatory = request(MANDATORY_SLOT);
+        await retryFastUntil(() => queueFacade['jobs'].values().next().value?.accepted, 'the job to be accepted');
+        request(SPARE_CAPACITY_SLOT);
+        const enqueue = queue.enqueueProvingJob.bind(queue);
+        const change = promiseWithResolvers<void>();
+        jest.spyOn(queue, 'enqueueProvingJob').mockImplementationOnce(async job => {
+          await enqueue(job);
+          change.resolve();
+          throw new Error('No answer');
+        });
+        mandatory.abort();
+        await change.promise;
+        await sleep(100);
+        request(MANDATORY_SLOT);
+        request(SlotNumber(9), makeInboxParityPrivateInputs(1));
+        await expect(takeJobs()).resolves.toEqual([MANDATORY_SLOT, SlotNumber(9), undefined]);
+      });
+
+      it('has the priority of a restarted client, also if the old one was still saving its inputs', async () => {
+        const [arrived, released] = [promiseWithResolvers<void>(), promiseWithResolvers<void>()];
+        const saveProofInput = proofStore.saveProofInput.bind(proofStore);
+        jest.spyOn(proofStore, 'saveProofInput').mockImplementationOnce(async (...args) => {
+          arrived.resolve();
+          await released.promise;
+          return saveProofInput(...args);
+        });
+        request(SPARE_CAPACITY_SLOT);
+        await arrived.promise;
+        await queueFacade.stop();
+
+        queueFacade = new BrokerCircuitProverFacade(queue, proofStore, undefined, 50);
+        queueFacade.start();
+        request(MANDATORY_SLOT);
+        await retryFastUntil(() => queueFacade['jobs'].values().next().value?.accepted, 'the job to be accepted');
+        released.resolve();
+        await sleep(100);
+        request(SlotNumber(9), makeInboxParityPrivateInputs(1));
+        await expect(takeJobs()).resolves.toEqual([MANDATORY_SLOT, SlotNumber(9), undefined]);
       });
 
       it('has the priority of the shortest proof that needs it', async () => {

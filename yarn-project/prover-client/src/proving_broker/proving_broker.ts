@@ -387,8 +387,20 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
     return jobStatus;
   }
 
-  /** Gives a job that did not settle yet the slot of its last request. */
+  /**
+   * Gives a job that did not settle yet the slot of its last request. Saves it first, so that a request that comes after
+   * a failure finds the old slot, and saves the new one again.
+   */
   async #changePrioritySlot(job: ProvingJob): Promise<void> {
+    let current: ProvingJobMetadata | undefined;
+    do {
+      current = this.jobsCache.get(job.id);
+      if (!current || this.resultsCache.has(job.id)) {
+        return;
+      }
+      await this.database.addProvingJob(job);
+      // A revival, or another change, can have saved an older slot in the meantime.
+    } while (this.jobsCache.get(job.id) !== current);
     if (this.resultsCache.has(job.id)) {
       return;
     }
@@ -399,7 +411,6 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
     if (this.promises.has(job.id) && !this.inProgress.has(job.id)) {
       this.enqueueJobInternal(metadata);
     }
-    await this.database.addProvingJob(job);
   }
 
   async #cancelProvingJob(id: ProvingJobId): Promise<void> {

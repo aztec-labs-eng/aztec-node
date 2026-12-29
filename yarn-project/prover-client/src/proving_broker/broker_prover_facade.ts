@@ -8,7 +8,7 @@ import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, compactArray } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, RunningPromise, promiseWithResolvers } from '@aztec-labs/foundation/promise';
-import { sleep } from '@aztec-labs/foundation/sleep';
+import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import { truncate } from '@aztec-labs/foundation/string';
 import type { AvmCircuitInputs } from '@aztec-labs/stdlib/avm';
 import {
@@ -55,9 +55,9 @@ const SNAPSHOT_SYNC_INTERVAL_MS = 30_000;
 const MAX_CONCURRENT_JOB_SETTLED_REQUESTS = 10;
 const SNAPSHOT_SYNC_CHECK_MAX_REQUEST_SIZE = 1000;
 
-/** Waits between the first tries to change the priority of a job, and between all the others. */
-const PRIORITY_BACKOFF_MS = [1_000, 1_000, 2_000];
-const PRIORITY_RETRY_INTERVAL_MS = 5_000;
+/** Waits between the first tries to change the priority of a job or to cancel it, and between all the others. */
+const RETRY_BACKOFF_MS = [1_000, 1_000, 2_000];
+const RETRY_INTERVAL_MS = 5_000;
 
 /** A request for the result of a job. It leaves when its signal aborts, and the others go on. */
 type JobRequest = {
@@ -76,12 +76,19 @@ type ProvingJob = {
   inputsUri?: ProofUri;
   // eslint-disable-next-line aztec-custom/no-non-primitive-in-collections -- requests are told apart by identity
   requests: Set<JobRequest>;
-  /** The priority that the broker has it with, or undefined if the broker does not have it, or was told to cancel it. */
-  accepted?: { prioritySlot?: SlotNumber };
+  /**
+   * The priority that the broker has it with, or undefined if the broker does not have it, or was told to cancel it.
+   * Uncertain after a change that failed, since the broker can have made it.
+   */
+  accepted?: { prioritySlot?: SlotNumber; isUncertain?: boolean };
   /** Whether something is telling the broker what the requests need. Only one thing does, so that the order is kept. */
   isSyncing: boolean;
   /** Whether it was ever cancelled. A late cancellation can then take it back from those who asked for it afterwards. */
   wasCancelled: boolean;
+  /** Whether the last cancellation failed. Then the broker can still have the job, or can still get the cancellation. */
+  isCancelPending: boolean;
+  /** The wait before telling the broker something again. A change of the requests ends it. */
+  backoff: InterruptibleSleep;
 };
 
 export class BrokerCircuitProverFacade implements ServerCircuitProver {
@@ -126,7 +133,16 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
         provingJobType: ProvingRequestType[type],
       });
     } else {
-      job = { id, type, epochNumber, requests: new Set(), isSyncing: false, wasCancelled: false };
+      job = {
+        id,
+        type,
+        epochNumber,
+        requests: new Set(),
+        isSyncing: false,
+        wasCancelled: false,
+        isCancelPending: false,
+        backoff: new InterruptibleSleep(),
+      };
       this.jobs.set(id, job);
     }
 
@@ -135,7 +151,10 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     deferred.promise.catch(() => {});
     const request: JobRequest = { deferred, prioritySlot, inputs, unsubscribe: () => {} };
     const { requests } = job;
-    const syncJob = () => void this.syncWithBroker(job);
+    const syncJob = () => {
+      job.backoff.interrupt();
+      void this.syncWithBroker(job);
+    };
     const abort = () => {
       requests.delete(request);
       request.unsubscribe();
@@ -152,7 +171,8 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
   /**
    * Tells the broker what the requests of a job need now, one thing after the other, until there is nothing new to tell:
    * the job, a change of its priority, or that nobody needs it. So a request that comes while a cancellation is on its
-   * way reaches the broker after it, and gets the job back. Never throws.
+   * way reaches the broker after it, and gets the job back. A job whose cancellation failed stays in the map until the
+   * broker answers, so that the next request knows that the cancellation can still arrive. Never throws.
    */
   private async syncWithBroker(job: ProvingJob): Promise<void> {
     if (job.isSyncing) {
@@ -164,22 +184,30 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     // The job leaves the map if it ends, or if the facade stops.
     while (this.jobs.get(job.id) === job) {
       if (job.requests.size === 0) {
-        if (!job.accepted) {
+        if (!job.accepted && !job.isCancelPending) {
           this.jobs.delete(job.id);
           break;
         }
-        await this.cancelJob(job);
+        await this.cancelJob(job, failures);
+        if (job.isCancelPending && job.requests.size === 0) {
+          await job.backoff.sleep(getRetryDelayMs(failures++));
+        }
         continue;
       }
 
       const requests = Array.from(job.requests);
       const prioritySlot = getPrioritySlot(requests, job.accepted);
       const inputs = requests.find(request => request.inputs)?.inputs;
-      if (!inputs || (job.accepted && job.accepted.prioritySlot === prioritySlot)) {
+      const isUpToDate = job.accepted && !job.accepted.isUncertain && job.accepted.prioritySlot === prioritySlot;
+      if (!inputs || isUpToDate) {
         break;
       }
       try {
-        inputsUri ??= await this.proofStore.saveProofInput(job.id, job.type, inputs);
+        if (!inputsUri) {
+          inputsUri = await this.proofStore.saveProofInput(job.id, job.type, inputs);
+          // The facade can have stopped in the meantime, and the requests can have changed.
+          continue;
+        }
         await this.sendJob(job, inputsUri, prioritySlot);
         failures = 0;
       } catch (err) {
@@ -192,13 +220,14 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
           continue;
         }
         // Keeps trying, since a proof that cannot wait for spare capacity could wait for it until its deadline.
-        const delayMs = PRIORITY_BACKOFF_MS[failures++] ?? PRIORITY_RETRY_INTERVAL_MS;
+        job.accepted.isUncertain = true;
+        const delayMs = getRetryDelayMs(failures++);
         this.log.warn(`Cannot change the priority of job id=${job.id}. Will try again in ${delayMs}ms`, {
           provingJobId: job.id,
           prioritySlot,
           err,
         });
-        await sleep(delayMs);
+        await job.backoff.sleep(delayMs);
       }
     }
     job.isSyncing = false;
@@ -219,6 +248,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
 
     const { status } = await this.broker.enqueueProvingJob({ id, type, inputsUri, epochNumber, prioritySlot });
     job.accepted = { prioritySlot };
+    job.isCancelPending = false;
 
     const jobLogText = `id=${id} type=${ProvingRequestType[type]} epochNumber=${epochNumber}`;
     const jobLogData = {
@@ -251,13 +281,19 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     }
   }
 
-  /** Tells the broker that nobody needs a job. Does not throw, since the only cost of a failure is work in vain. */
-  private async cancelJob(job: ProvingJob): Promise<void> {
+  /** Tells the broker that nobody needs a job. Never throws. */
+  private async cancelJob(job: ProvingJob, previousFailures: number): Promise<void> {
     job.wasCancelled = true;
     try {
       await this.broker.cancelProvingJob(job.id);
+      job.isCancelPending = false;
     } catch (err) {
-      this.log.warn(`Error cancelling job id=${job.id}`, err);
+      job.isCancelPending = true;
+      // The end of an epoch can cancel many jobs at once, so only the first failure of each is a warning.
+      this.log[previousFailures === 0 ? 'warn' : 'debug'](`Error cancelling job id=${job.id}. Will try again`, {
+        provingJobId: job.id,
+        err,
+      });
     }
     job.accepted = undefined;
   }
@@ -302,10 +338,12 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
     await this.runningPromise.stop();
 
     // Reject any outstanding promises as stopped
-    for (const [_, v] of this.jobs) {
-      this.rejectRequests(v, new Error('Broker facade stopped'));
-    }
+    const jobs = Array.from(this.jobs.values());
     this.jobs.clear();
+    for (const job of jobs) {
+      this.rejectRequests(job, new Error('Broker facade stopped'));
+      job.backoff.interrupt();
+    }
   }
 
   private async updateCompletedJobs() {
@@ -464,8 +502,10 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
         this.rejectRequests(job, new Error(result.reason));
       }
 
-      // Job is now processed removed from our cache
-      this.jobs.delete(job.id);
+      // Job is now processed removed from our cache. If its last request left in the meantime, there can be a new one.
+      if (this.jobs.get(job.id) === job) {
+        this.jobs.delete(job.id);
+      }
       return true;
     };
 
@@ -787,4 +827,8 @@ function getPrioritySlot(requests: JobRequest[], accepted: ProvingJob['accepted'
   }
   // The job keeps the real slot that it has, see `ProvingJob.prioritySlot` of the broker interface.
   return accepted && !isSpareCapacitySlot(accepted.prioritySlot) ? accepted.prioritySlot : urgent.prioritySlot;
+}
+
+function getRetryDelayMs(previousFailures: number): number {
+  return RETRY_BACKOFF_MS[previousFailures] ?? RETRY_INTERVAL_MS;
 }
