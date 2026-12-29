@@ -1,3 +1,4 @@
+import { unique } from '@aztec-labs/foundation/collection';
 import { getEnv } from '@aztec-labs/foundation/config/env';
 
 import { RelayerConfigError } from './errors.js';
@@ -28,7 +29,7 @@ export function assertNoRemovedSettings(): void {
   const env = getEnv();
   const removed = Object.keys(REMOVED_SETTINGS).filter(name => env[name]);
   if (removed.length > 0) {
-    const advice = [...new Set(removed.map(name => REMOVED_SETTINGS[name]))].join(' ');
+    const advice = unique(removed.map(name => REMOVED_SETTINGS[name])).join(' ');
     throw new RelayerConfigError(
       `${removed.join(', ')} ${removed.length > 1 ? 'do' : 'does'} not exist any more, so remove ` +
         `${removed.length > 1 ? 'them' : 'it'}. ${advice}`,

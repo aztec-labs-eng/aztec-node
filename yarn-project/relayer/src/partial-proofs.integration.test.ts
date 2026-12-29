@@ -15,14 +15,11 @@ import { parseEther } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { AllowedApps } from './allowed-apps.js';
-import { AllowedHosts } from './allowed-hosts.js';
 import { createRelayer } from './factory.js';
 import type { TestOperator } from './test/operator.js';
-import { makeExecutionPolicy } from './test/policy.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { TestNetworkL1, type TestRelayNetwork, type TestRequest, splitTip } from './test/relay_network.js';
 import { VAULT_GAS } from './vault-costs.js';
-import { resolveRelayWorkerConfig } from './worker-config.js';
 
 const AZTEC = 10n ** 18n;
 const TIP = 10_000n * AZTEC;
