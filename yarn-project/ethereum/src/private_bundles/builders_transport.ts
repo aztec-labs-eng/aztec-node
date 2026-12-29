@@ -10,6 +10,7 @@ import { BuilderNetClient, type BundleRequestBody } from './buildernet_client.js
 import { type PrivateOffer, type RecordedOffer, canBeLeftOut } from './offer.js';
 import {
   type EndpointDelivery,
+  type IL1BuilderMetrics,
   MIN_DISPATCH_LEAD_MS,
   type OfferDelivery,
   type OfferShape,
@@ -43,6 +44,7 @@ export class BuildersTransport implements PrivateTransport {
   constructor(
     builders: L1Builder[],
     private readonly dateProvider = new DateProvider(),
+    private readonly metrics?: IL1BuilderMetrics,
     private readonly log: Logger = createLogger('ethereum:private-bundles'),
   ) {
     this.builders = new Map(
@@ -126,6 +128,7 @@ export class BuildersTransport implements PrivateTransport {
     const send = async (client: BuilderNetClient, i: number) => {
       const answer = await client.send(body, headers[i], { timeoutMs, signal });
       deliveries[i] = { endpointId: client.id, ...answer, sentAtMs, answeredAtMs: this.dateProvider.now() };
+      this.metrics?.recordAnswer(client.id, answer.status);
       this.log.info(`Offered ${offer.id} to builder ${client.id}: ${answer.status}`, {
         offerId: offer.id,
         ...deliveries[i],

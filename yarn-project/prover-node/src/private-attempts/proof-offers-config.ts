@@ -1,5 +1,6 @@
 import { defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
+  type IL1BuilderMetrics,
   type L1BuildersConfig,
   MIN_DISPATCH_LEAD_MS,
   type PrivateTransport,
@@ -46,6 +47,7 @@ export type ProofOffersDeps = {
   getAccounts: () => EthAddress[];
   /** Where the proofs with exits go, if the node makes them. */
   joint?: PrivateTransport;
+  builderMetrics?: IL1BuilderMetrics;
   dateProvider?: DateProvider;
 };
 
@@ -101,7 +103,7 @@ function resolveTiming(
 
 function resolveAloneTransport(
   config: ProofRouteConfig,
-  { getAccounts, dateProvider }: ProofOffersDeps,
+  { getAccounts, builderMetrics, dateProvider }: ProofOffersDeps,
 ): PrivateTransport | undefined {
   const {
     proverNodeProofRoute: route = 'ordinary',
@@ -144,5 +146,11 @@ function resolveAloneTransport(
         'L1_BUILDER_<ID>_USES.',
     );
   }
-  return createPrivateBundleTransport({ ...config, builders, accounts: getAccounts(), dateProvider });
+  return createPrivateBundleTransport({
+    ...config,
+    builders,
+    accounts: getAccounts(),
+    dateProvider,
+    metrics: builderMetrics,
+  });
 }

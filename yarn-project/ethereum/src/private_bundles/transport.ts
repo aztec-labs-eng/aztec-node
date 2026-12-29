@@ -43,6 +43,11 @@ export type OfferShape = {
   dataBytes: number;
 };
 
+/** Counts what each builder answered to the bundles that it was sent. Must not throw. */
+export interface IL1BuilderMetrics {
+  recordAnswer(builderId: string, status: EndpointDelivery['status']): void;
+}
+
 /**
  * Takes an offer to private endpoints, for its target block, or until then for an endpoint that takes single transactions.
  * It does not choose, sign or price transactions, and neither retries nor sends anything elsewhere. Only the HTTP client

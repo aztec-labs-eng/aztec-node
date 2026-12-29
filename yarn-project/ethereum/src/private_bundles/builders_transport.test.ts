@@ -1,6 +1,7 @@
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider, elapsed } from '@aztec-labs/foundation/timer';
 import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
@@ -11,7 +12,7 @@ import { type BuilderAnswer, type BundleRequest, FakeBundleBuilder } from '../te
 import type { L1Builder } from './builder_settings.js';
 import { BuildersTransport } from './builders_transport.js';
 import { type PrivateOffer, RecordedOffer } from './offer.js';
-import type { OfferShape } from './transport.js';
+import type { IL1BuilderMetrics, OfferShape } from './transport.js';
 
 const NOW_MS = 1_700_000_000_000;
 
@@ -266,6 +267,24 @@ describe('BuildersTransport', () => {
         status: 'accepted',
         endpoints: [{ status: 'unknown' }, { status: 'accepted' }, { status: 'refused' }],
       });
+    });
+
+    it('counts each answer once by its builder, also one that comes after another builder accepted', async () => {
+      const answers: [string, string][] = [];
+      const metrics: IL1BuilderMetrics = { recordAnswer: (id, status) => answers.push([id, status]) };
+      const settings = [builder, ...others].map((each, i) => each.getSettings({ id: 'ABC'[i] }));
+      transport = new BuildersTransport(settings, new ManualDateProvider(NOW_MS), metrics);
+      const late = promiseWithResolvers<void>();
+      builder.answer = async ({ id }) => {
+        await late.promise;
+        return { body: { jsonrpc: '2.0', id, result: { bundleHash } } };
+      };
+      others[1].answer = () => undefined;
+      await expect(offerToAll()).resolves.toMatchObject({ status: 'accepted' });
+      expect(answers).toEqual([['B', 'accepted']]);
+      late.resolve();
+      await retryFastUntil(() => answers.length === 3, 'the other answers');
+      expect(Object.fromEntries(answers)).toEqual({ A: 'accepted', B: 'accepted', C: 'unknown' });
     });
 
     it('is unknown if none accepts and one may have it, and refused only if none has it', async () => {

@@ -7,7 +7,7 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { getPrivateEndpointUrlProblem } from '../private_endpoint.js';
 import { type L1Builder, PrivateBundleConfigError } from './builder_settings.js';
 import { BuildersTransport } from './builders_transport.js';
-import type { PrivateTransport } from './transport.js';
+import type { IL1BuilderMetrics, PrivateTransport } from './transport.js';
 
 /**
  * Checks the settings of the builders against those of the node, and returns the transport for all of them. Experimental:
@@ -22,8 +22,9 @@ export function createPrivateBundleTransport(settings: {
   l1RpcUrls: string[];
   l1DebugRpcUrls?: string[];
   dateProvider?: DateProvider;
+  metrics?: IL1BuilderMetrics;
 }): PrivateTransport {
-  const { builders, accounts, dateProvider } = settings;
+  const { builders, accounts, dateProvider, metrics } = settings;
   for (const { id, url } of builders) {
     const problem = getPrivateEndpointUrlProblem(url.getValue(), settings);
     if (problem) {
@@ -38,7 +39,7 @@ export function createPrivateBundleTransport(settings: {
       );
     }
   }
-  return new BuildersTransport(builders, dateProvider);
+  return new BuildersTransport(builders, dateProvider, metrics);
 }
 
 function getAddressOfKey(id: string, key: SecretValue<Hex>): string {

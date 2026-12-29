@@ -1430,6 +1430,13 @@ export const PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT: MetricDefinition = {
     'Proofs that could go to a private endpoint first, by result: published, already-submitted, not-sent, or why it missed',
   valueType: ValueType.INT,
 };
+export const L1_BUILDER_OFFER_COUNT: MetricDefinition = {
+  name: 'aztec.l1_builder.offer_count',
+  description:
+    'Private bundles sent to each L1 builder, by its answer: accepted, refused, or unknown if there was none or it was not ' +
+    'clear. An accepted bundle can still miss its block',
+  valueType: ValueType.INT,
+};
 export const PROVER_NODE_ACTIVE_CHECKPOINTS: MetricDefinition = {
   name: 'aztec.prover_node.active_checkpoints',
   description: 'Current number of canonical CheckpointProvers in the store (i.e. checkpoints currently being proven)',
