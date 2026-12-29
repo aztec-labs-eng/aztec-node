@@ -172,17 +172,23 @@ describe('relay-contracts commands', () => {
     const deployGuard = () => run('deploy-guard', '--private-key', OWNER_KEY, '--manifest', manifestPath);
     await expect(deployGuard()).rejects.toThrow(/The proof forwarder is not at/);
     await run('deploy-forwarder', '--private-key', OWNER_KEY, '--manifest', manifestPath);
-    await deployGuard();
     const manifest = await readManifest();
     expect(manifest.transaction).toBeDefined();
     expect(manifest.proofForwarder).toBeDefined();
-    expect(manifest.submissionGuard).toBeDefined();
-    const printed = output.join('\n') + (await readFile(manifestPath, 'utf8'));
-    for (const secret of [RPC_KEY, key.slice(2), OWNER_KEY.slice(2)]) {
-      expect(printed).not.toContain(secret);
-    }
+    const expectNoSecrets = async () => {
+      const printed = output.join('\n') + (await readFile(manifestPath, 'utf8'));
+      for (const secret of [RPC_KEY, key.slice(2), OWNER_KEY.slice(2)]) {
+        expect(printed).not.toContain(secret);
+      }
+    };
+    await expectNoSecrets();
 
     await expect(verify('--manifest', manifestPath, '--new')).rejects.toThrow(/Failed checks: finality/);
+    await deployGuard();
+    const { submissionGuard } = await readManifest();
+    expect(submissionGuard).toBeDefined();
+    expect(output.join('\n')).toContain(submissionGuard!.toString());
+    await expectNoSecrets();
     await cheatCodes.mine(2);
     const checks = await verify('--manifest', manifestPath, '--new');
     expect(checks.filter(({ status }) => status === 'failed')).toEqual([]);

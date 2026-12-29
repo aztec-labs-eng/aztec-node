@@ -189,6 +189,7 @@ It prints the address, and adds it to the manifest. The address comes from the b
 - **Each account can have one plan in each block**, with up to 8 executions. All that the prover signs for the bundle has to be in it, with a weight of zero if the proof does not depend on it.
 - **It does not check the protocol fee.** The vault only takes changes for deadlines more than 7 days ahead, so a plan should have no tip with a later deadline.
 - **The plan has the lowest price of AZTEC that it accepts.** A proposal in the same block can lower the price by 1%.
+- **Gas.** Both transactions together add about 127,000 gas to the proof with one execution, and 206,000 with eight. With the rules of Amsterdam it is about 130,000 and 212,000. The first plan of an account adds 17,000 more, or 98,000 with Amsterdam.
 
 ## Deploying the adapter for Oxide
 
