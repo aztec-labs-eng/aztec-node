@@ -1300,6 +1300,57 @@ describe('L2BlockStream', () => {
       expect(handler.events.filter(e => e.type === 'blocks-added')).toHaveLength(1);
     });
 
+    it('keeps the local tips when the source reports a lower tip but still has the local one, then recovers', async () => {
+      const store = new TestL2TipsMemoryStore();
+      const storeHandler = new TestL2BlockStreamEventHandler(store);
+      const blockStream = new TestL2BlockStream(blockSource, store, storeHandler, undefined, { tipsOnly: true });
+      for (const tip of [8, 10]) {
+        setRemoteTips(tip);
+        await blockStream.work();
+      }
+      storeHandler.clearEvents();
+
+      // The source reports 8 as its proposed tip but still returns block 10, as when it syncs it between the two
+      // requests. Moving to 8 without a prune would leave the consumer with data from blocks 9 and 10.
+      setRemoteTips(8);
+      latest = 10;
+      await blockStream.work();
+      expect(storeHandler.events).toEqual([]);
+
+      // Next pass the source's answers agree that the chain ends at 8.
+      setRemoteTips(8);
+      await blockStream.work();
+      expect(storeHandler.events).toEqual([
+        { type: 'chain-pruned', block: makeBlockId(8), checkpointed: makeTipId(0), proven: makeTipId(0) },
+        { type: 'chain-proposed', ...makeProposedTip(8) },
+      ]);
+    });
+
+    it('prunes when the source returns a different block above the proposed tip it reported', async () => {
+      // Local synced to 10. A reorg replaces block 10, and the source reports its tips at 8, before it has synced the
+      // new chain up to 10. Block 9 is above that tip too, but block 10 has already proven the reorg.
+      localData.setProposed(10);
+      const forkedTip = { number: BlockNumber(10), hash: new Fr(forkedHashNumber(10)).toString() };
+      const otherTips = { checkpointed: makeTipId(0), proven: makeTipId(0), finalized: makeTipId(0) };
+      blockSource.getL2Tips
+        .mockResolvedValueOnce({ proposed: makeBlockId(8), ...otherTips })
+        .mockResolvedValue({ proposed: forkedTip, ...otherTips });
+      const forkedBlockData = makeBlockData(10, 10, forkedHashNumber(10));
+      blockSource.getBlockData.mockImplementation(query =>
+        'hash' in query && query.hash.toString() === forkedTip.hash
+          ? Promise.resolve(forkedBlockData)
+          : serveForkedBlockData(10, 10)(query),
+      );
+
+      const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { tipsOnly: true });
+      await blockStream.work();
+
+      expect(handler.events).toEqual([
+        { type: 'chain-pruned', block: makeBlockId(9), checkpointed: makeTipId(0), proven: makeTipId(0) },
+        { type: 'chain-proposed', block: forkedTip, header: forkedBlockData.header },
+      ]);
+    });
+
     it('still allows a legitimate prune to genesis when nothing is finalized', async () => {
       // Local synced to 10 with finalized still at 0 (nothing proven or finalized yet, e.g. a young chain). The
       // source forked from genesis: blocks 1-4 carry forked hashes. With no finalized floor, the walk may legally

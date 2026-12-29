@@ -175,6 +175,18 @@ export class L2BlockStream {
           proven: sourceTips.proven,
         });
         pruned = true;
+      } else if (latestBlockNumber > sourceTips.proposed.number) {
+        // There is no reorg and the source's tip is older than the local one (either the source synced more blocks
+        // after reporting its tips, or several nodes at different heights answer for it), so there is nothing new to
+        // sync. We therefore simply do nothing.
+        this.log.verbose(
+          `The source's proposed tip is older than the local one despite no reorg, keeping the local tips`,
+          {
+            localProposed: localTips.proposed.number,
+            sourceProposed: sourceTips.proposed.number,
+          },
+        );
+        return;
       }
 
       // Pass atomicity: a prune mid-download leaves the source unable to serve the planned blocks, so the snapshot's
