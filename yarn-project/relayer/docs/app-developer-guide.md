@@ -192,7 +192,7 @@ export async function fund({ relay, app }: App, from: AztecAddress, amount: bigi
 | `deposited` | The vault has it. L2 doesn't have its message yet, or you gave no L2 account | Resume |
 | `pending` | No L1 block has the transaction, or a reorg took it out | Resume. With a key, that sends the same signed transaction again. With a browser wallet, check that the wallet still has it. |
 | `not-deposited` | It reverted, or another transaction used its nonce. `transactionHash` tells which one. | Deposit again only if `isFinal` is true. A reorg can still bring the first one back. |
-| `unknown` | Nobody can tell. `reason` is `nonce-not-confirmed` if the RPC never showed the wallet's transaction, `history-unavailable` if the RPC doesn't have the blocks that would tell, and `contradictory` if the transaction isn't the deposit of the record. | Don't deposit again yet. Try another RPC, and look in the wallet's history. `candidates` has the transactions that can be the deposit. |
+| `unknown` | Nobody can tell. `reason` is `nonce-not-confirmed` if the RPC never showed the wallet's transaction, `history-unavailable` if the RPC doesn't have the blocks that would tell, and `contradictory` if the transaction isn't the deposit of the record. | Don't deposit again yet. Look for the transaction in the wallet, and pass its hash as `{ txHash }` to `relay.resumeFunding`, or try another RPC. `candidates` has the transactions that can be the deposit. |
 
 If the vault's allowance is lower than the amount, `fundApp` sets it to exactly the amount. It's never unlimited. An allowance that is enough stays as it is.
 

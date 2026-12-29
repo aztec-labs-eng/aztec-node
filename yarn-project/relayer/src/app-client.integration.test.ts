@@ -325,6 +325,36 @@ describeWithAnvil('client of apps', () => {
       await expectDeposits(1, AZTEC);
     });
 
+    it('does not say that nothing was sent if a wallet used another nonce and its hash was never saved', async () => {
+      const wallet = createWalletOfOther();
+      const store = makeStore();
+      const hashes: Hex[] = [];
+      const other = await createClient({
+        l1Client: {
+          ...wallet,
+          sendTransaction: async transaction => {
+            // The person sends something else first, which takes the nonce that the client asked for.
+            await send(PAYEE, '0x');
+            hashes.push(await wallet.sendTransaction!({ ...transaction, nonce: transaction.nonce + 1 }));
+            await l1.client.waitForTransactionReceipt({ hash: hashes[0] });
+            throw new Error('The page was closed');
+          },
+        } as RelayL1Wallet,
+      });
+      await approve(AZTEC);
+      await expect(other.fundApp(app, AZTEC, { from, save: store.save })).rejects.toThrow('The page was closed');
+      const record = await store.load();
+      expect(await other.resumeFunding(record, { from })).toMatchObject({
+        status: 'unknown',
+        reason: 'nonce-not-confirmed',
+        candidates: hashes,
+      });
+      expect(await l2.getBalance(app)).toBe(0n);
+      // The hash is in the history of the wallet.
+      expect(await other.resumeFunding({ txHash: hashes[0] }, { from })).toMatchObject({ status: 'delivered' });
+      await expectDeposits(1, AZTEC);
+    });
+
     it('makes another deposit of the same amount only when asked for it', async () => {
       const first = await client.fundApp(app, AZTEC, { from });
       const second = await client.fundApp(app, AZTEC, { from });
@@ -704,6 +734,17 @@ describeWithAnvil('client of apps', () => {
       await expect(client.sendRequest(request, interaction, { from })).rejects.toMatchObject({
         reason: 'history_unavailable',
       });
+      expect(interaction.send).not.toHaveBeenCalled();
+    });
+
+    it('does not show the URL of an RPC, which can have a key, if the simulation fails', async () => {
+      const request = await build();
+      const interaction = makeInteraction(request);
+      interaction.simulate.mockRejectedValue(new Error('Assertion failed at https://node.example/v2/secret-key'));
+      const error = await client.sendRequest(request, interaction, { from }).catch(err => err);
+      expect(error).toMatchObject({ reason: 'simulation_failed' });
+      expect(error.message).toContain('Assertion failed');
+      expect(error.message).not.toContain('secret-key');
       expect(interaction.send).not.toHaveBeenCalled();
     });
 

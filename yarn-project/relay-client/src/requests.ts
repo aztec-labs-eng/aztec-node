@@ -2,6 +2,7 @@ import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
 import { type ContractFunctionInteraction, NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { TxHash } from '@aztec-labs/aztec.js/tx';
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { Timer } from '@aztec-labs/foundation/timer';
 import {
@@ -225,7 +226,10 @@ export async function sendRequest(
   try {
     found = getRequestId((await interaction.simulate({ from, fee })).result);
   } catch (err) {
-    throw new RelayClientError('simulation_failed', `The transaction does not work in a simulation: ${err}`);
+    throw new RelayClientError(
+      'simulation_failed',
+      `The transaction does not work in a simulation: ${describeErrorWithoutUrls(err)}`,
+    );
   }
   if ((typeof found !== 'bigint' && !(found instanceof Fr)) || !new Fr(found).equals(id)) {
     throw new RelayClientError(

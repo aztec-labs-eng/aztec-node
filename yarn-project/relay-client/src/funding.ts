@@ -101,7 +101,10 @@ export type FundingResult = { record: RelayDepositRecord } & (
       isFinal: boolean;
     }
   | {
-      /** Nobody can tell whether the deposit was made. Look at the history of the account before making another one. */
+      /**
+       * Nobody can tell whether the deposit was made. Look for its transaction in the wallet before making another one,
+       * and give its hash to `resumeFunding`.
+       */
       status: 'unknown';
       /**
        * - `nonce-not-confirmed`: the RPC never showed the transaction of the wallet, which can have used another nonce.
