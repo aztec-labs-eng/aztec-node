@@ -14,7 +14,6 @@ const EXECUTION_SETTINGS: Setting[] = [
   'relayerMinProfitWei',
   'relayerExecutionTiming',
   'relayerExecutionTimingByApp',
-  'relayerMaxInFlightWei',
   'relayerMonitoringWindowS',
   'relayerVanillaEnabled',
   'relayerL1ResolversEnabled',
@@ -37,8 +36,11 @@ const PARTIAL_PROOF_SETTINGS: Setting[] = [
 
 const EXIT_SETTINGS: Setting[] = ['relayerPartialProofsExits', 'relayerPartialProofsExitShare'];
 
-/** The apps of the executions also limit the latency tips that pay for proofs, unless these have a list. */
-const SHARED_SETTINGS: Setting[] = ['relayerExecutionAuthorityIds', 'relayerAllowedApps'];
+/**
+ * For the executions and for the proofs. The apps of the executions also limit the latency tips that pay for proofs, unless
+ * these have a list.
+ */
+const SHARED_SETTINGS: Setting[] = ['relayerExecutionAuthorityIds', 'relayerAllowedApps', 'relayerMaxInFlightWei'];
 
 /**
  * Returns the names of the settings that the operator changed and that do nothing with the mode of the relayer, for the

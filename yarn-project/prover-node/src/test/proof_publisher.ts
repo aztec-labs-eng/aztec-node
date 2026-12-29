@@ -8,10 +8,13 @@ import {
 } from '@aztec-labs/ethereum/private-bundles';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
-import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { times } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import type { ProofSubmissionCost, PublishedProofCounter } from '@aztec-labs/stdlib/interfaces/server';
+import type { CheckpointData } from '@aztec-labs/stdlib/checkpoint';
+import type { ProofSpendLimit, ProofSubmissionCost, PublishedProofCounter } from '@aztec-labs/stdlib/interfaces/server';
+import { mock } from 'jest-mock-extended';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -53,6 +56,10 @@ export type TestProofPublisherOptions = {
   publishedProofCounter?: PublishedProofCounter;
   /** Is told of the transactions of the accounts. */
   l1TxObserver?: IL1TxObserver;
+  /** Limits what the proofs of part of an epoch can cost, as a relayer in the same node does. */
+  spendLimit?: ProofSpendLimit;
+  /** Whether the node knows that the epoch is over. Defaults to false. */
+  isEpochComplete?: () => Promise<boolean>;
   /** Runs each time that a private transport gets an offer, before it does anything. */
   beforeOffer?: () => Promise<unknown> | undefined;
   /** Defaults to the clock of the chain, which goes on. */
@@ -85,6 +92,8 @@ export class TestProofPublisher {
     relayVault,
     publishedProofCounter,
     l1TxObserver,
+    spendLimit,
+    isEpochComplete = () => Promise.resolve(false),
     beforeOffer,
     dateProvider = chain.dateProvider,
     overrides,
@@ -156,7 +165,13 @@ export class TestProofPublisher {
       l2BlockSource: {
         // Each checkpoint has one block.
         getBlockNumber: async () => BlockNumber.fromCheckpointNumber(await getSyncedProvenCheckpoint()),
+        isEpochComplete,
+        getCheckpointsData: () =>
+          Promise.resolve(
+            times(chain.checkpointCount, i => mock<CheckpointData>({ checkpointNumber: CheckpointNumber(i + 1) })),
+          ),
       },
+      getSpendLimit: () => spendLimit,
       dateProvider,
       config: { skipSubmitProof: false },
       privateAttempts: attempts,

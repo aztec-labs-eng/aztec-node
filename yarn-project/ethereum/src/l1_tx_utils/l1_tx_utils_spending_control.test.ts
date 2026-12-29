@@ -142,6 +142,68 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     expect(getSent()).toHaveLength(1);
   });
 
+  it('signs nothing that is not reserved, and leaves its nonce for the next one', async () => {
+    control.isReserved = () => false;
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: false }),
+    );
+    expect(control.reserved).toMatchObject([{ nonce: 0 }]);
+    expect(getSent()).toEqual([]);
+    expect(utils.state).toBe(TxUtilsState.IDLE);
+
+    const sending = utils.sendAndMonitorTransaction(request);
+    await retryFastUntil(() => getSent().length === 1, 'the next one');
+    await cheatCodes.mine();
+    await sending;
+    // An L1 transaction with nonce 0 has none when it is parsed.
+    expect(getSent()[0].nonce ?? 0).toEqual(0);
+  });
+
+  it('reserves what each signature can cost, once its nonce is known and before anything goes out', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    await stall(20);
+    await retryFastUntil(() => getSent().length === 2, 'replacement');
+    await cheatCodes.mine();
+    await sending;
+
+    expect(control.reserved).toMatchObject(
+      getSent().map(({ gas, maxFeePerGas, maxPriorityFeePerGas, nonce = 0 }, sentBefore) => ({
+        gasLimit: gas,
+        feesPerGas: { maxFeePerGas, maxPriorityFeePerGas },
+        nonce,
+        sentBefore,
+      })),
+    );
+  });
+
+  it('leaves the pending transaction as it is while its replacement cannot be reserved, and asks again', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    control.isReserved = () => false;
+    await stall(20);
+    await retryFastUntil(() => control.reserved.length === 2, 'the replacement to be asked for');
+    control.isReserved = () => true;
+    await stall(20);
+    await retryFastUntil(() => getSent().length === 2, 'replacement');
+    await cheatCodes.mine();
+
+    expect((await sending).receipt.status).toBe('success');
+    expect(getSent().map(isCancellation)).toEqual([false, false]);
+  });
+
+  it('reserves nothing for a cancellation', async () => {
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    const failure = expect(sending).rejects.toThrow(L1TxNotApprovedError);
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    control.isReserved = () => false;
+    control.isGivenUp = true;
+    await failure;
+    await retryFastUntil(() => getSent().length === 2, 'cancellation');
+    expect(getSent().map(isCancellation)).toEqual([false, true]);
+    expect(control.reserved).toHaveLength(1);
+  });
+
   it('cancels the transaction if neither its replacement nor itself are approved', async () => {
     const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
     const failure = expect(sending).rejects.toThrow(
@@ -205,7 +267,9 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
 
 class FakeControl implements L1TxSpendingControl {
   public readonly asked: { cost: L1TxCost; sentBefore: number }[] = [];
+  public readonly reserved: (L1TxCost & { nonce: number; sentBefore: number })[] = [];
   public isApproved: (cost: L1TxCost) => boolean = () => true;
+  public isReserved: () => boolean = () => true;
   public isGivenUp = false;
 
   constructor(private readonly countSent: () => number) {}
@@ -213,6 +277,11 @@ class FakeControl implements L1TxSpendingControl {
   public approve(cost: L1TxCost): Promise<boolean> {
     this.asked.push({ cost, sentBefore: this.countSent() });
     return Promise.resolve().then(() => this.isApproved(cost));
+  }
+
+  public reserve(cost: L1TxCost & { nonce: number }): Promise<boolean> {
+    this.reserved.push({ ...cost, sentBefore: this.countSent() });
+    return Promise.resolve().then(() => this.isReserved());
   }
 
   public isAbandoned(): boolean {

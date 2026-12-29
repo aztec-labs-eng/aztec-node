@@ -58,6 +58,12 @@ export interface L1TxSpendingControl {
    * short time. Cancellations, which cost 21,000 gas, do not need approval.
    */
   approve(cost: L1TxCost): Promise<boolean>;
+  /**
+   * Awaited after that approval and before the signature, once the nonce is known. Nothing is signed unless it returns
+   * true. If it does not for a replacement, the pending transaction stays as it is and this is asked again later. It must
+   * answer in a short time. Cancellations do not need it either.
+   */
+  reserve?(cost: L1TxCost & { nonce: number }): Promise<boolean>;
   /** Read while the transaction is pending. Once it returns true, the transaction is cancelled. */
   isAbandoned(): boolean;
 }

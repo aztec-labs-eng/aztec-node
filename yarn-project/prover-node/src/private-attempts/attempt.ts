@@ -150,6 +150,11 @@ export function getObligation(proof: {
   return isDiscretionary ? `epoch:${epoch}:until:${toCheckpoint}:${endArchiveRoot}${suffix}` : `epoch:${epoch}`;
 }
 
+/** Returns which proof the ordinary one of a full epoch is. */
+export function getFullProofId(epoch: EpochNumber): string {
+  return `epoch:${epoch}:full`;
+}
+
 /**
  * Returns which proof it is. The one of a full epoch is not the same as a partial one that was asked for, even with the
  * same checkpoints, since only the first one can go to the public pool in the end.
@@ -165,7 +170,7 @@ export function getProofId(proof: {
   if (isDiscretionary) {
     return getObligation(proof);
   }
-  return kind === 'full' ? `epoch:${epoch}:full` : `epoch:${epoch}:partial:${toCheckpoint}`;
+  return kind === 'full' ? getFullProofId(epoch) : `epoch:${epoch}:partial:${toCheckpoint}`;
 }
 
 /**

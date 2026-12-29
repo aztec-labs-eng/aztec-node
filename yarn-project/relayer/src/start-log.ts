@@ -15,7 +15,7 @@ type StartLogLine = { message: string; context?: object };
 
 /** Says what a relayer does with its settings, for the logs. Has no secrets, nor anything of a URL but its server. */
 export function describeRelayerSettings(settings: RelayerSettings, vault: RelayerVault): StartLogLine[] {
-  const { mode, payee, publishers, execution, exitShare, inactive } = settings;
+  const { mode, payee, publishers, maxInFlightWei, execution, exitShare, inactive } = settings;
   const vaultOrigin = vault.source === 'default' ? 'the default of this release' : 'from RELAYER_VAULT_ADDRESS';
   const lines: StartLogLine[] = [
     {
@@ -25,6 +25,12 @@ export function describeRelayerSettings(settings: RelayerSettings, vault: Relaye
     { message: `${MODE_DESCRIPTIONS[mode]}. RELAYER_MODE is '${mode}'`, context: { mode, payee, publishers } },
     ...(execution ? describeExecution(execution) : []),
   ];
+  if (maxInFlightWei !== undefined) {
+    lines.push({
+      message: `The node can have ${formatEther(maxInFlightWei)} ETH in flight for executions and partial proofs at once`,
+      context: { maxInFlightWei },
+    });
+  }
   if (exitShare !== undefined) {
     lines.push({
       message:
@@ -45,7 +51,6 @@ export function describeRelayerSettings(settings: RelayerSettings, vault: Relaye
 function describeExecution({
   policy,
   sender: { route },
-  maxInFlightWei,
   lookups,
   proofBundles,
   noBundlesReason,
@@ -65,7 +70,6 @@ function describeExecution({
         ? 'The relayer offers its executions in bundles with the proofs of the node'
         : `The relayer offers its executions apart from the proofs, since ${noBundlesReason ?? 'there are no bundles'}`,
     },
-    { message: `The relayer can have ${formatEther(maxInFlightWei)} ETH in flight for executions at once` },
     {
       message:
         `The relayer executes requests with the timing '${timing}'` +

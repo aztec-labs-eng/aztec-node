@@ -124,6 +124,28 @@ export type ProofCostApproval =
 /** The most that a nonce of the prover can still cost. */
 export type NonceSpend = { readonly sender: EthAddress; readonly nonce: number; readonly maxSpend: bigint };
 
+/** What some transactions of the prover can cost. It counts in a limit until this is disposed. */
+export interface HeldProofSpend extends Disposable {
+  /**
+   * Saves it, so that it counts until L1 uses each nonce, also after this is disposed and after a restart. Has to end
+   * before anybody else can have the transactions, which must not go out if it fails.
+   */
+  commit(): Promise<void>;
+}
+
+/** Limits what the proofs of part of an epoch can cost at once, together with whatever else counts in the limit. */
+export interface ProofSpendLimit {
+  /**
+   * Counts the most that some transactions can cost, before they are signed. Those with the same account and nonce count
+   * once, at the highest, so what adds nothing to what L1 can still mine always fits.
+   * @returns Why they cannot be signed now, if they cannot. Rejects if that is not known.
+   */
+  holdProofs(spends: NonceSpend[]): Promise<HeldProofSpend | { problem: string }>;
+
+  /** Counts transactions that can already be out, whether or not they fit. */
+  adoptProofs(spends: NonceSpend[]): Promise<void>;
+}
+
 /** A proof from the start of an epoch to one of its checkpoints, wanted only while it pays. */
 export type DiscretionaryProofRequest = {
   readonly epochNumber: EpochNumber;
@@ -170,12 +192,6 @@ export interface DiscretionaryProofSource {
    * publisher account is left for the proofs that it has to send.
    */
   estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined>;
-
-  /**
-   * Returns what the signed transactions of the proofs that need exits can cost, until a final L1 block has their nonces.
-   * There can be several for a nonce, and L1 mines one of them. Returns undefined if the prover did not read its records.
-   */
-  getGuardedSpend(): NonceSpend[] | undefined;
 
   /**
    * Returns whether the prover can send proofs that need exits: something prepares the exits, a builder takes such bundles,

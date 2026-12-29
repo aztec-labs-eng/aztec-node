@@ -9,6 +9,7 @@ import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import type {
   CollectPendingResult,
   PendingCollection,
+  ProofSpendLimit,
   PublishedProofCounter,
   RelayerApi,
   RelayerState,
@@ -67,6 +68,8 @@ export type RelayerServiceDeps = {
   collector: Pick<SettlementWorker, 'getPendingCollection' | 'collectPending'>;
   /** One of the components, if the prover of the node can use it. */
   exitPlanner?: ExitPlanner;
+  /** Limits the partial proofs of the node. Works from the start until the stores are closed. */
+  proofSpendLimit: ProofSpendLimit;
   telemetry?: TelemetryClient;
   dateProvider?: DateProvider;
   log?: Logger;
@@ -85,6 +88,8 @@ export class RelayerService implements RelayerApi {
   public readonly publishedProofCounter: PublishedProofCounter;
   /** Prepares exits for the prover of the node, if the operator wants that. Has none while the relayer does not run. */
   public readonly exitPlanner: ExitPlanner | undefined;
+  /** Limits what the partial proofs of the node can cost, also while the relayer does not run. Rejects once it stops. */
+  public readonly proofSpendLimit: ProofSpendLimit;
   private readonly collector: RelayerServiceDeps['collector'];
   private readonly settings: RelayerAccounts;
   private readonly vault: RelayerVault;
@@ -117,6 +122,7 @@ export class RelayerService implements RelayerApi {
     this.publishedProofCounter = deps.publishedProofCounter;
     this.collector = deps.collector;
     this.exitPlanner = deps.exitPlanner;
+    this.proofSpendLimit = deps.proofSpendLimit;
     this.checkKeyStore = deps.checkKeyStore;
     this.verifyDeployment = deps.verifyDeployment;
     this.dateProvider = deps.dateProvider ?? new DateProvider();

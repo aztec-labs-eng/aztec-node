@@ -1529,6 +1529,10 @@ describe('aztec node', () => {
         ],
         stores: new AsyncDisposableStack(),
         publishedProofCounter: { countPublished: () => {} },
+        proofSpendLimit: {
+          holdProofs: () => Promise.resolve({ problem: 'Not running' }),
+          adoptProofs: () => Promise.resolve(),
+        },
         collector: {
           getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
           collectPending: () => Promise.reject(new Error('Not running')),
@@ -1669,9 +1673,9 @@ describe('aztec node', () => {
                 policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
                 worker: resolveRelayWorkerConfig(),
                 sender: { route: { type: 'public' }, minProfitWei: 0n },
-                maxInFlightWei: 1n,
                 lookups: { l1Resolvers: true, gateways: false, appServers: false, allowedHosts: AllowedHosts.ALL },
               },
+              maxInFlightWei: 1n,
               settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
               inactive: [],
             },

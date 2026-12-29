@@ -92,7 +92,6 @@ describe('relayer deployment', () => {
     policy: makeExecutionPolicy(),
     worker: resolveRelayWorkerConfig(),
     sender: { route, minProfitWei: 0n },
-    maxInFlightWei: DEFAULT_MAX_IN_FLIGHT_WEI,
     lookups: { l1Resolvers: true, gateways: true, appServers: true, allowedHosts: AllowedHosts.ALL },
   });
 
@@ -115,6 +114,7 @@ describe('relayer deployment', () => {
       payee,
       publishers: [publisher],
       executionAuthorityIds: [0],
+      maxInFlightWei: DEFAULT_MAX_IN_FLIGHT_WEI,
       execution: makeExecution({ type: 'public' }),
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
       inactive: [],

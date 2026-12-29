@@ -2221,26 +2221,27 @@ export const RELAYER_EXECUTION_INCOME: MetricDefinition = {
 };
 export const RELAYER_IN_FLIGHT_ENABLED: MetricDefinition = {
   name: 'aztec.relayer.in_flight.enabled',
-  description: 'Whether the relayer limits what it has committed to executions at once (1), or not (0)',
+  description: 'Whether the relayer limits what is committed to executions and partial proofs at once (1), or not (0)',
   valueType: ValueType.INT,
 };
 export const RELAYER_IN_FLIGHT_COMMITTED: MetricDefinition = {
   name: 'aztec.relayer.in_flight.committed',
   description:
-    'ETH that the relayer has committed to executions: the most that each can cost until it is mined, and then what it ' +
-    'did cost until its request is proven on L1. Can be over the limit after an L1 reorg, or if the limit was lowered',
+    'ETH that is committed to executions and partial proofs: the most that each can cost until it is mined, and then, for ' +
+    'an execution, what it did cost until its request is proven on L1. Can be over the limit after an L1 reorg, or if the ' +
+    'limit was lowered',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
 export const RELAYER_IN_FLIGHT_LIMIT: MetricDefinition = {
   name: 'aztec.relayer.in_flight.limit',
-  description: 'Most ETH that the relayer can have committed to executions at once. Absent if there is no limit',
+  description: 'Most ETH that can be committed to executions and partial proofs at once. Absent if there is no limit',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
 export const RELAYER_IN_FLIGHT_AVAILABLE: MetricDefinition = {
   name: 'aztec.relayer.in_flight.available',
-  description: 'ETH that the relayer can still commit to executions. Absent if there is no limit',
+  description: 'ETH that can still be committed to executions and partial proofs. Absent if there is no limit',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };

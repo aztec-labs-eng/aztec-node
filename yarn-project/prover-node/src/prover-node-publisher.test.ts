@@ -37,6 +37,7 @@ import {
 } from 'viem';
 
 import { type EpochProofSubmission, ProverNodePublisher } from './prover-node-publisher.js';
+import { TestSpendLimit } from './test/spend_limit.js';
 
 /**
  * A packed attestations tuple for a committee of `committeeSize`, optionally with one of the bitmap's spare bits
@@ -602,6 +603,26 @@ describe('prover-node-publisher', () => {
         publisher.submitEpochProof({ ...args, discretionary: { approveCost, isAbandoned: () => false } }),
       ).resolves.toEqual('failed');
       expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('needs room in the limit again to send a partial proof again', async () => {
+      l1Utils.estimateGas.mockResolvedValue(1_500_000n);
+      const spendLimit = new TestSpendLimit();
+      const send = l1Utils.sendAndMonitorTransaction.getMockImplementation()!;
+      let nonce = 0;
+      l1Utils.sendAndMonitorTransaction.mockImplementation(async (request, gasConfig, blobs, opts) => {
+        const cost = { gasLimit: gasConfig!.gasLimit!, feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } };
+        if (!(await opts!.spendingControl!.reserve!({ ...cost, nonce }))) {
+          throw new L1TxNotApprovedError(false);
+        }
+        nonce++;
+        return await send(request, gasConfig, blobs, opts);
+      });
+      spendLimit.limit = 1_000_000n;
+      const args = { ...setupPublishData(65, 32, 33, 40), kind: 'partial' as const, spendLimit };
+      await expect(publisher.submitEpochProof(args)).rejects.toThrow(L1TxNotApprovedError);
+      expect(spendLimit.asked.map(([{ nonce }]) => nonce)).toEqual([0, 1]);
+      expect(nonce).toBe(1);
     });
   });
 

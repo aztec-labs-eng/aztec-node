@@ -182,7 +182,7 @@ export async function createRelayer(
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
-  const maxInFlightWei = settings.execution?.maxInFlightWei;
+  const { maxInFlightWei } = settings;
   const { proverIds, maxGasPrice } = settings.settlement;
   const id = settings.id ?? computeRelayerId(node, { vault: vault.address, payee: settings.payee, proverIds });
   const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
@@ -193,13 +193,7 @@ export async function createRelayer(
   await using stores = new AsyncDisposableStack();
   const attemptStore = await createL1AttemptStore(config, log.getBindings());
   stores.defer(() => attemptStore.close());
-  const ledgerOptions = {
-    limit: maxInFlightWei,
-    l1ChainId: node.l1ChainId,
-    now: dateProvider.now(),
-    // Also if exits cannot pay for proofs now, since those of an earlier run can still be mined.
-    getGuardedSpend: prover && (() => prover.getGuardedSpend()),
-  };
+  const ledgerOptions = { limit: maxInFlightWei, l1ChainId: node.l1ChainId, now: dateProvider.now() };
   const ledger = await openInFlightLedger(config, ledgerOptions, log.getBindings());
   stores.defer(() => ledger.close());
   const database = await openRelayRequestDatabase(config, log.getBindings());
@@ -280,6 +274,7 @@ export async function createRelayer(
     witnessFinder: new MessageWitnessFinder(blockSource),
     blockSource,
     getL1View: block => new L1BlockView(l1Client, contracts.outbox, block),
+    getLatestL1View: () => L1BlockView.latest(l1Client, contracts.outbox),
     getFinalL1View: () => L1BlockView.finalized(l1Client, contracts.outbox),
     isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
     onUnpayable: executions => accounting?.addUnpaid(executions),
@@ -594,6 +589,7 @@ export async function createRelayer(
     publishedProofCounter: requestTracker,
     collector: settlementWorker,
     exitPlanner: execution?.exitPlanner,
+    proofSpendLimit: inFlight,
     telemetry,
     dateProvider,
     log,

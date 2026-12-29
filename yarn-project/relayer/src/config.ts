@@ -88,7 +88,7 @@ export type RelayerConfig = {
   relayerExecutionTiming: RelayTiming;
   /** The timing of some apps, in place of the one above. */
   relayerExecutionTimingByApp?: AppTiming[];
-  /** Most that the relayer can have committed to executions at once, in wei. */
+  /** Most that the node can have committed at once to executions and to partial proofs, in wei. */
   relayerMaxInFlightWei: bigint;
   /** How long to try to execute a request, in seconds. */
   relayerMonitoringWindowS: number;
@@ -315,8 +315,10 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
   relayerMaxInFlightWei: {
     env: 'RELAYER_MAX_IN_FLIGHT_WEI',
     description:
-      'Most that the relayer can have committed at once to executions, in wei. Each one counts until it is mined and its ' +
-      'request is proven on L1, even if it reverted. It does not limit what the relayer can lose over time.',
+      'Most that the node can have committed at once to executions and to partial proofs, in wei. An execution counts until ' +
+      'it is mined and its request is proven on L1, even if it reverted. A partial proof, also one that the operator asks ' +
+      'for, counts until its nonce is used. The proofs of whole epochs do not count. It does not limit what can be lost ' +
+      'over time.',
     ...bigintConfigHelper(DEFAULT_MAX_IN_FLIGHT_WEI),
   },
   relayerMonitoringWindowS: {

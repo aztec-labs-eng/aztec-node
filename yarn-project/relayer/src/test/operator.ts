@@ -443,12 +443,7 @@ export class TestOperator {
     const stores = new AsyncDisposableStack();
     const attemptStore = await createL1AttemptStore(storeConfig);
     stores.defer(() => attemptStore.close());
-    const ledgerOptions = {
-      limit: maxInFlightWei,
-      l1ChainId,
-      now: dateProvider.now(),
-      getGuardedSpend: partial && (() => partial.prover.getGuardedSpend()),
-    };
+    const ledgerOptions = { limit: maxInFlightWei, l1ChainId, now: dateProvider.now() };
     const ledger = await openInFlightLedger(storeConfig, ledgerOptions);
     stores.defer(() => ledger.close());
     const database = await openRelayRequestDatabase(storeConfig);
@@ -518,6 +513,7 @@ export class TestOperator {
       witnessFinder: new MessageWitnessFinder(chain),
       blockSource,
       getL1View: block => new L1BlockView(client, contracts.outbox, block),
+      getLatestL1View: () => L1BlockView.latest(client, contracts.outbox),
       getFinalL1View: () => L1BlockView.finalized(client, contracts.outbox),
       isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
       onUnpayable: executions => accounting.addUnpaid(executions),

@@ -539,9 +539,22 @@ export class L1BlockView {
     public readonly block: Readonly<L1BlockId>,
   ) {}
 
+  /** Takes the last L1 block. */
+  public static latest(client: ViemPublicClient, outbox: EthAddress): Promise<L1BlockView> {
+    return L1BlockView.at(client, outbox, 'latest');
+  }
+
   /** Takes the last final L1 block, which no reorg can undo. */
-  public static async finalized(client: ViemPublicClient, outbox: EthAddress): Promise<L1BlockView> {
-    const { number, hash } = await client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+  public static finalized(client: ViemPublicClient, outbox: EthAddress): Promise<L1BlockView> {
+    return L1BlockView.at(client, outbox, 'finalized');
+  }
+
+  private static async at(
+    client: ViemPublicClient,
+    outbox: EthAddress,
+    blockTag: 'latest' | 'finalized',
+  ): Promise<L1BlockView> {
+    const { number, hash } = await client.getBlock({ blockTag, includeTransactions: false });
     return new L1BlockView(client, outbox, { number, hash });
   }
 
@@ -553,8 +566,8 @@ export class L1BlockView {
   }
 
   /**
-   * Returns the first nonce of an account that is not used. Only for a final block, since it is read by number, as not
-   * every RPC takes a hash here.
+   * Returns the first nonce of an account that is not used. It is read by number, as not every RPC takes a hash here. So
+   * after a reorg it is that of the block that has the number now.
    */
   public getTransactionCount(address: EthAddress): Promise<number> {
     return this.client.getTransactionCount({ address: address.toString(), blockNumber: this.block.number });

@@ -1,4 +1,5 @@
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
+import { uniqueBy } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
@@ -72,14 +73,17 @@ type ReservationKey = Pick<InFlightReservation, 'id' | 'sender' | 'nonce'>;
 /** A reservation as it was read, and what to put in its place, or undefined to delete it. */
 export type ReservationChange = { from: InFlightReservation; to: InFlightReservation | undefined };
 
-/**
- * Whether something could be reserved. If not, it is over the limit, its nonce was used for good, or it is not known what
- * the prover has in flight.
- */
-export type ReserveResult = 'reserved' | 'over-limit' | 'nonce-used' | 'unknown';
+/** Whether something could be reserved. If not, it is over the limit, or its nonce was used for good. */
+export type ReserveResult = 'reserved' | 'over-limit' | 'nonce-used';
 
-/** Returns what the proofs that need exits can still cost, which counts too, or undefined if nobody knows. */
-export type GuardedSpendSource = () => NonceSpend[] | undefined;
+/** What the transactions of the prover with one nonce can cost, of which L1 can mine one. */
+export type ProofReservation = NonceSpend & {
+  /** When it was first recorded, in milliseconds. */
+  readonly reservedAt: number;
+};
+
+/** Returns the first nonce of an account that some L1 block does not use. */
+export type NonceReader = (sender: EthAddress) => Promise<number>;
 
 /** How much is committed. */
 export type InFlightTotals = {
@@ -117,6 +121,13 @@ const ReservationSchema: ZodFor<InFlightReservation> = z.object({
     }),
   ),
   released: optional(z.enum(RELEASE_REASONS)),
+});
+
+const ProofReservationSchema: ZodFor<ProofReservation> = z.object({
+  sender: schemas.EthAddress,
+  nonce: z.number().int().nonnegative(),
+  maxSpend: schemas.BigInt,
+  reservedAt: z.number(),
 });
 
 /** A reservation of an earlier version, whose limit was for what was lost too. */
@@ -158,15 +169,23 @@ export function openInFlightLedger(
 }
 
 /**
- * Durable record of what the executions of the relayer can cost, or did cost, until their requests are proven. It is one
- * for all the accounts and deployments of the relayer on an L1 chain, since all of them spend the same ETH.
+ * Durable record of what the executions of the relayer can cost, or did cost, until their requests are proven, and of what
+ * the partial proofs of the node can cost. It is one for all the accounts and deployments of the relayer on an L1 chain,
+ * since all of them spend the same ETH.
+ *
+ * What a proof can cost counts until L1 uses its nonce, whatever used it and whether or not anybody pays for it. Nothing
+ * else is recorded about that, so a reorg that takes the nonce back makes it count again.
  *
  * Every change is on disk before it has any effect, and one that fails leaves everything as it was. The ledger does not
  * decide what is released. It keeps what was released until it is told to delete it, since an L1 reorg can bring it back.
  */
 export class InFlightLedger {
   private readonly reservations = new Map<string, InFlightReservation>();
-  /** What is about to be signed for proofs that need exits. Only in memory, since nobody has it before it is recorded. */
+  /** What the prover signed, also what L1 already mined, until that is final. */
+  private readonly proofs = new Map<string, ProofReservation>();
+  /** The first unused nonce of the accounts of those, the last time that it was read. Until then, all of theirs count. */
+  private readonly unusedNonces = new Map<string, number>();
+  /** What is about to be signed for proofs. Only in memory, since nobody has it before it is recorded. */
   private readonly held = new Set<NonceSpend[]>();
   /** Keeps changes from interleaving, since each depends on the total that the previous one left. */
   private readonly queue = new SerialQueue();
@@ -174,8 +193,8 @@ export class InFlightLedger {
   private constructor(
     private readonly store: AztecAsyncKVStore,
     private readonly map: AztecAsyncMap<string, string>, // key: account, nonce and request ID, value: JSON
+    private readonly proofMap: AztecAsyncMap<string, string>, // key: account and nonce, value: JSON
     private readonly limit: bigint | undefined,
-    private readonly getGuardedSpend: GuardedSpendSource,
   ) {
     this.queue.start();
   }
@@ -184,17 +203,11 @@ export class InFlightLedger {
    * Reads what is reserved. Takes over the reservations of earlier versions, also what they counted as lost.
    * @param opts.limit - Most that can be committed at once, in wei. Unset if there is no limit.
    * @param opts.now - In milliseconds.
-   * @param opts.getGuardedSpend - What the prover has in flight, if it can send proofs that need exits.
    * @throws If the record is of another L1 chain, where the same nonces are for other transactions.
    */
   public static async open(
     store: AztecAsyncKVStore,
-    {
-      limit,
-      l1ChainId,
-      now,
-      getGuardedSpend = () => [],
-    }: { limit?: bigint; l1ChainId: number; now: number; getGuardedSpend?: GuardedSpendSource },
+    { limit, l1ChainId, now }: { limit?: bigint; l1ChainId: number; now: number },
   ): Promise<InFlightLedger> {
     const chain = store.openSingleton<number>('l1ChainId');
     const recorded = await chain.getAsync();
@@ -204,7 +217,11 @@ export class InFlightLedger {
           `${l1ChainId}. Use another DATA_DIRECTORY for each L1 chain. Do not delete the record, since it has what was spent.`,
       );
     }
-    const ledger = new InFlightLedger(store, store.openMap<string, string>('reservations'), limit, getGuardedSpend);
+    const [map, proofMap] = [store.openMap<string, string>('reservations'), store.openMap<string, string>('proofs')];
+    const ledger = new InFlightLedger(store, map, proofMap, limit);
+    for (const [key, value] of await toArray(proofMap.entriesAsync())) {
+      ledger.proofs.set(key, jsonParseWithSchema(value, ProofReservationSchema));
+    }
     const migrated: InFlightReservation[] = [];
     for (const [key, value] of await toArray(ledger.map.entriesAsync())) {
       if ('spend' in JSON.parse(value)) {
@@ -227,11 +244,13 @@ export class InFlightLedger {
     await this.store.close();
   }
 
-  public getTotals(): InFlightTotals {
-    const counted = this.getAll().filter(isCounted);
+  /** @param opts.countsReleased - Whether to count the reservations that were released too. */
+  public getTotals({ countsReleased = false } = {}): InFlightTotals {
+    const counted = this.getAll().filter(item => countsReleased || isCounted(item));
+    const times = [...counted, ...this.getOpenProofs()].map(({ reservedAt }) => reservedAt);
     return {
-      committed: computeCommitted(counted, this.getProofSpend() ?? []),
-      oldestReservedAt: counted.length > 0 ? Math.min(...counted.map(({ reservedAt }) => reservedAt)) : undefined,
+      committed: computeCommitted(counted, this.getProofSpend()),
+      oldestReservedAt: times.length > 0 ? Math.min(...times) : undefined,
     };
   }
 
@@ -260,18 +279,72 @@ export class InFlightLedger {
 
   /**
    * Counts some transactions that are about to be signed as if they were in flight, until what this returns is disposed.
-   * They can be the ones of executions that are then reserved, which do not count twice.
-   * @returns Undefined if they do not fit together, or if what is in flight is not known.
+   * They can be the ones of executions or proofs that are then recorded, which do not count twice.
+   * @param opts.countsReleased - Whether to count the reservations that were released too, since a reorg can have brought
+   *   them back.
+   * @returns Undefined if they do not fit together.
    */
-  public hold(spends: NonceSpend[]): Promise<Disposable | undefined> {
+  public hold(spends: NonceSpend[], { countsReleased = false } = {}): Promise<Disposable | undefined> {
     return this.queue.put(() => {
+      const counted = this.getAll().filter(item => countsReleased || isCounted(item));
       const others = this.getProofSpend();
-      const isOver = !others || computeCommitted(this.getAll(), [...others, ...spends]) > (this.limit ?? 0n);
-      if (this.limit !== undefined && isOver) {
-        return Promise.resolve(undefined);
+      const next = computeCommitted(counted, [...others, ...spends]);
+      if (!this.isWithinLimit(next, computeCommitted(counted, others))) {
+        return undefined;
       }
-      this.held.add(spends);
-      return Promise.resolve({ [Symbol.dispose]: () => void this.held.delete(spends) });
+      // Not the array of the caller, which can be the same for two of these.
+      const held = [...spends];
+      this.held.add(held);
+      return { [Symbol.dispose]: () => void this.held.delete(held) };
+    });
+  }
+
+  /** Records what the prover signed, whatever the limit is. For a nonce that has something, the highest of both stays. */
+  public recordProofs(added: ProofReservation[]): Promise<void> {
+    return this.queue.put(async () => {
+      const changed = new Map<string, ProofReservation>();
+      for (const item of added) {
+        const key = getNonceKey(item);
+        const current = changed.get(key) ?? this.proofs.get(key);
+        if (!current || current.maxSpend < item.maxSpend) {
+          changed.set(key, { ...item, reservedAt: current?.reservedAt ?? item.reservedAt });
+        }
+      }
+      if (changed.size === 0) {
+        return;
+      }
+      await this.store.transactionAsync(async () => {
+        for (const [key, item] of changed) {
+          await this.proofMap.set(key, jsonStringify(item));
+        }
+      });
+      changed.forEach((item, key) => this.proofs.set(key, item));
+    });
+  }
+
+  /** Reads which nonces of the prover L1 has used, whose proofs do not count, and which not, whose proofs do. */
+  public syncProofs(readNonce: NonceReader): Promise<void> {
+    return this.queue.put(async () => {
+      const nonces = await readNonces([...this.proofs.values()], readNonce);
+      nonces.forEach((nonce, sender) => this.unusedNonces.set(sender, nonce));
+    });
+  }
+
+  /** Deletes the proofs that do not count and whose nonces a final L1 block has used, so that no reorg brings them back. */
+  public forgetFinalProofs(readFinalNonce: NonceReader): Promise<void> {
+    return this.queue.put(async () => {
+      const used = [...this.proofs.values()].filter(item => !this.isOpenProof(item));
+      const nonces = await readNonces(used, readFinalNonce);
+      const keys = used.filter(({ sender, nonce }) => nonce < nonces.get(sender.toString())!).map(getNonceKey);
+      if (keys.length === 0) {
+        return;
+      }
+      await this.store.transactionAsync(async () => {
+        for (const key of keys) {
+          await this.proofMap.delete(key);
+        }
+      });
+      keys.forEach(key => this.proofs.delete(key));
     });
   }
 
@@ -285,20 +358,29 @@ export class InFlightLedger {
       return 'reserved';
     }
     const spends = this.getProofSpend();
-    if (!spends) {
-      return 'unknown';
-    }
-    const all = this.getAll();
+    const all = this.getAll().filter(isCounted);
     const others = all.filter(other => getKey(other) !== getKey(added));
-    const committed = computeCommitted([...others, this.combine(added)], spends);
-    // What does not add anything fits, even if the total is over the limit.
-    return committed <= this.limit || committed <= computeCommitted(all, spends) ? 'reserved' : 'over-limit';
+    const next = computeCommitted([...others, this.combine(added)], spends);
+    return this.isWithinLimit(next, computeCommitted(all, spends)) ? 'reserved' : 'over-limit';
   }
 
-  /** Returns what the proofs that need exits can cost, with what is about to be signed for one. */
-  private getProofSpend(): NonceSpend[] | undefined {
-    const spends = this.getGuardedSpend();
-    return spends && [...spends, ...[...this.held].flat()];
+  /** Whether the total can go from one amount to another. What does not add anything fits, even over the limit. */
+  private isWithinLimit(next: bigint, current: bigint): boolean {
+    return this.limit === undefined || next <= this.limit || next <= current;
+  }
+
+  /** Returns what the proofs can cost, with what is about to be signed. */
+  private getProofSpend(): NonceSpend[] {
+    return [...this.getOpenProofs(), ...[...this.held].flat()];
+  }
+
+  /** Returns what the prover signed and L1 can still mine. */
+  private getOpenProofs(): ProofReservation[] {
+    return [...this.proofs.values()].filter(item => this.isOpenProof(item));
+  }
+
+  private isOpenProof({ sender, nonce }: ProofReservation): boolean {
+    return nonce >= (this.unusedNonces.get(sender.toString()) ?? 0);
   }
 
   /** Adds reservations for transactions that were signed without one, whatever the limit is. */
@@ -359,6 +441,21 @@ function getKey({ id, sender, nonce }: ReservationKey): string {
   return `${sender}:${nonce}:${id}`;
 }
 
+function getNonceKey({ sender, nonce }: Pick<NonceSpend, 'sender' | 'nonce'>): string {
+  return `${sender}:${nonce}`;
+}
+
+/** Reads the first unused nonce of each account of some transactions. Rejects if one cannot be read. */
+async function readNonces(items: Pick<NonceSpend, 'sender'>[], read: NonceReader): Promise<Map<string, number>> {
+  const senders = uniqueBy(
+    items.map(({ sender }) => sender),
+    String,
+  );
+  return new Map(
+    await Promise.all(senders.map(async (sender): Promise<[string, number]> => [`${sender}`, await read(sender)])),
+  );
+}
+
 export function isCounted({ released }: InFlightReservation): boolean {
   return released === undefined;
 }
@@ -369,16 +466,14 @@ export function getAmount({ spend, maxSpend }: InFlightReservation): bigint {
 }
 
 /**
- * Adds up the reservations that count, and what the proofs that need exits can cost. Those with the same account and nonce
- * count once, at the highest, since only one transaction can be mined.
+ * Adds up reservations and what proofs can cost. Those with the same account and nonce count once, at the highest, since
+ * only one transaction can be mined.
  */
 function computeCommitted(reservations: InFlightReservation[], spends: NonceSpend[]): bigint {
   const all = [
-    ...reservations
-      .filter(isCounted)
-      .map(item => ({ sender: item.sender, nonce: item.nonce, amount: getAmount(item) })),
+    ...reservations.map(item => ({ sender: item.sender, nonce: item.nonce, amount: getAmount(item) })),
     ...spends.map(({ sender, nonce, maxSpend: amount }) => ({ sender, nonce, amount })),
   ];
-  const groups = Map.groupBy(all, ({ sender, nonce }) => `${sender}:${nonce}`);
+  const groups = Map.groupBy(all, getNonceKey);
   return sumBigint([...groups.values()].map(group => maxBigint(...group.map(({ amount }) => amount))));
 }

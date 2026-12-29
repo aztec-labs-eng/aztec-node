@@ -34,7 +34,6 @@ import {
 import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
 import type { BuildersRelayRoute } from './sender-config.js';
 import { resolveRelayerSettings, resolveRelayerVault } from './settings.js';
-import { RELAY_TIMINGS } from './worker-config.js';
 
 const vault = EthAddress.random();
 const payee = EthAddress.random();
@@ -1044,11 +1043,6 @@ describe('relayer configuration', () => {
       expect(resolve(privateRoute('http://localhost:1234')).sender.route.type).toEqual('protect');
     });
 
-    it.each(RELAY_TIMINGS)('always limits what is in flight, with the timing %s', relayerExecutionTiming => {
-      expect(resolve({ relayerExecutionTiming }).maxInFlightWei).toBeGreaterThan(0n);
-      expect(resolve({ relayerExecutionTiming, relayerMaxInFlightWei: 5n }).maxInFlightWei).toEqual(5n);
-    });
-
     it.each<[string, Partial<NodeConfig>, RegExp]>([
       ['the public route on mainnet', { l1ChainId: mainnet.id }, /not available on mainnet/],
       [
@@ -1375,6 +1369,7 @@ describe('relayer configuration', () => {
       expect(collect).toEqual({
         ...both,
         mode: 'collect',
+        maxInFlightWei: undefined,
         execution: undefined,
         partialProofs: undefined,
         inactive: expect.any(Array),
@@ -1405,6 +1400,20 @@ describe('relayer configuration', () => {
       }
     });
 
+    it.each<RelayerMode>(['execute', 'prove', 'both'])(
+      'always limits what is in flight if it spends: %s',
+      relayerMode => {
+        const { relayerMaxInFlightWei, ...unlimited } = complete;
+        expect(resolve({ ...unlimited, relayerMode })!.maxInFlightWei).toBeGreaterThan(0n);
+        expect(resolve({ ...unlimited, relayerMaxInFlightWei, relayerMode })!.maxInFlightWei).toEqual(
+          relayerMaxInFlightWei,
+        );
+        expect(() => resolve({ ...complete, relayerMode, relayerMaxInFlightWei: 0n })).toThrow(
+          /RELAYER_MAX_IN_FLIGHT_WEI/,
+        );
+      },
+    );
+
     it('needs the settings of its own work only', () => {
       const keys = { relayerPublisherPrivateKeys: [new SecretValue(publisher)] };
       const minimal = { ...keys, relayerExecutionRoute: undefined };
@@ -1428,16 +1437,15 @@ describe('relayer configuration', () => {
         'RELAYER_MIN_PROFIT_WEI',
         'RELAYER_EXECUTION_TIMING',
         'RELAYER_EXECUTION_TIMING_BY_APP',
-        'RELAYER_MAX_IN_FLIGHT_WEI',
         'RELAYER_CCIP_READ_ENABLED',
         'RELAYER_APP_SERVERS_ENABLED',
         'RELAYER_OXIDE_ENABLED',
         'RELAYER_PROOF_BUNDLES_ENABLED',
       ];
-      // The apps also limit the tips.
+      // The apps also limit the tips, and the proofs are in flight too.
       expect(getInactive('prove')).toEqual(ofExecutions);
       expect(new Set(getInactive('collect'))).toEqual(
-        new Set([...ofExecutions, ...getInactive('execute'), 'RELAYER_ALLOWED_APPS']),
+        new Set([...ofExecutions, ...getInactive('execute'), 'RELAYER_ALLOWED_APPS', 'RELAYER_MAX_IN_FLIGHT_WEI']),
       );
       const unset = { relayerExecutionRoute: 'protect' as const };
       expect(getInactive('collect', { ...pick(complete, 'relayerPublisherPrivateKeys'), ...unset })).toEqual([]);

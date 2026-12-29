@@ -56,6 +56,10 @@ describe('RelayerService', () => {
       components: [],
       stores: new AsyncDisposableStack(),
       publishedProofCounter: { countPublished: () => {} },
+      proofSpendLimit: {
+        holdProofs: () => Promise.resolve({ problem: 'Not used' }),
+        adoptProofs: () => Promise.resolve(),
+      },
       collector: {
         getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
         collectPending: () => Promise.reject(new Error('Not running')),

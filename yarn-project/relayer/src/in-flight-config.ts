@@ -5,7 +5,7 @@ import { RelayerConfigError } from './errors.js';
 export const DEFAULT_MAX_IN_FLIGHT_WEI = 200_000_000_000_000_000n;
 
 /**
- * Returns the most that the operator accepts to have committed to executions at once, in wei.
+ * Returns the most that the operator accepts to have committed to executions and to partial proofs at once, in wei.
  * @throws RelayerConfigError if it is not an amount.
  */
 export function resolveMaxInFlightWei({

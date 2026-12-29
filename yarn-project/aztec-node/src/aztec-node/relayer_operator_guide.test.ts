@@ -194,7 +194,7 @@ describe('operator guide of the relayer', () => {
       publishers: relayer.publishers.length,
       route: relayer.execution?.sender.route.type,
       timing: relayer.execution?.policy.rules.timing,
-      maxInFlightWei: relayer.execution?.maxInFlightWei,
+      maxInFlightWei: relayer.maxInFlightWei,
       partialProofs: relayer.partialProofs && { ...relayer.partialProofs, proverId: undefined },
       agents: config.proverAgentCount,
     });

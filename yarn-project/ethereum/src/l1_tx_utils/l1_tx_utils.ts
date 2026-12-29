@@ -612,6 +612,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           ? this.guard.getNextNonce()
           : (requestedNonce ?? replaced?.nonce ?? (await this.chooseNonce(account)));
 
+        if (spendingControl?.reserve && !(await spendingControl.reserve({ gasLimit, feesPerGas, nonce }))) {
+          throw new L1TxNotApprovedError(false);
+        }
         baseState = { request, gasLimit, blobInputs, feesPerGas, nonce };
         const txData = this.makeTxData(baseState, { isCancelTx: false });
 
@@ -996,6 +999,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
               isGivenUp = true;
               break;
             }
+            keepUntil = l1Timestamp + stallTimeMs;
+            continue;
+          }
+          if (
+            spendingControl?.reserve &&
+            !(await spendingControl.reserve({ gasLimit, feesPerGas: newFeesPerGas, nonce }))
+          ) {
             keepUntil = l1Timestamp + stallTimeMs;
             continue;
           }

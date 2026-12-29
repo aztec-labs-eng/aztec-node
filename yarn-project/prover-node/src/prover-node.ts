@@ -21,7 +21,7 @@ import {
   type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
-  type NonceSpend,
+  type ProofSpendLimit,
   type ProofSubmissionCost,
   type ProverNodeApi,
   type PublishedProofCounter,
@@ -93,6 +93,8 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
   protected readonly earlyBlockProver: EarlyBlockProver | undefined;
   protected sessionManager: SessionManager | undefined;
   protected publishingService: ProofPublishingService | undefined;
+  /** Without one, the proofs of part of an epoch have no limit. */
+  protected proofSpendLimit: ProofSpendLimit | undefined;
 
   private readonly jobListeners = new JobListeners(this.log);
   private readonly config: ProverNodeOptions;
@@ -254,6 +256,21 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     this.publisherFactory.setPublishedProofCounter(counter);
   }
 
+  /**
+   * Makes the proofs of part of an epoch wait until there is a limit for them. To call before the node starts, if a relayer
+   * is created after that.
+   */
+  public waitForProofSpendLimit(): void {
+    const problem = 'the relayer of the node has not set its limit yet';
+    this.proofSpendLimit = { holdProofs: () => Promise.resolve({ problem }), adoptProofs: () => Promise.resolve() };
+  }
+
+  /** Sets what limits the cost of the proofs of part of an epoch, which gets those that can already be out. */
+  public async setProofSpendLimit(limit: ProofSpendLimit): Promise<void> {
+    await limit.adoptProofs(this.privateAttempts?.getPartialSpend() ?? []);
+    this.proofSpendLimit = limit;
+  }
+
   public getProverId() {
     return this.prover.getProverId();
   }
@@ -336,11 +353,6 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     return await this.publisherFactory.estimateSpareCost(this.privateAttempts?.getReplaceableAccounts());
   }
 
-  /** Returns what the proofs that need exits can still cost. See {@link DiscretionaryProofSource}. */
-  public getGuardedSpend(): NonceSpend[] | undefined {
-    return this.privateAttempts ? this.privateAttempts.getGuardedSpend() : [];
-  }
-
   public canNeedExits(): boolean {
     return this.privateAttempts?.canNeedExits() ?? false;
   }
@@ -361,6 +373,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
       config: { skipSubmitProof: !!this.config.proverNodeDisableProofPublish },
       metrics: this.jobMetrics,
       privateAttempts: this.privateAttempts,
+      getSpendLimit: () => this.proofSpendLimit,
       getProvenCheckpoint: () => this.rollupContract.getProvenCheckpointNumber(),
       isAlreadySubmitted: async submission => (await readRegistration(this.rollupContract, submission)).isUseless,
       bindings: this.log.getBindings(),

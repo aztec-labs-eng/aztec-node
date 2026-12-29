@@ -54,7 +54,7 @@ export type RiskedTransaction = {
   maxSpend: bigint;
 };
 
-/** Limits what the relayer can have committed to executions at once, on top of the profit that each one needs. */
+/** Limits what can be committed to executions and partial proofs at once, on top of the profit that each one needs. */
 export interface RelaySpendLimit {
   /**
    * Finds out what is committed as of the L1 block of a state, or a later one. Has to be called before the other methods.

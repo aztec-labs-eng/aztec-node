@@ -80,8 +80,9 @@ describe('InFlightTracker', () => {
   /** The requests that a part of the relayer works on, and those that a signer does. */
   let reserved: Set<string>;
   let signing: Set<string>;
-  /** What the proofs that need exits can cost, or undefined if the prover does not know. */
-  let proofSpend: NonceSpend[] | undefined;
+  /** The first nonce of each account of the prover that no L1 block uses, and that no final one does. */
+  let proverNonces: Map<string, number>;
+  let finalProverNonces: Map<string, number>;
 
   let request: IncludedRelayRequest;
 
@@ -109,7 +110,8 @@ describe('InFlightTracker', () => {
     unprovable = new Map();
     reserved = new Set();
     signing = new Set();
-    proofSpend = [];
+    proverNonces = new Map();
+    finalProverNonces = new Map();
     request = makeIncludedRequest(deployment, { blockNumber: L2_BLOCK });
     await start();
   });
@@ -129,7 +131,6 @@ describe('InFlightTracker', () => {
       limit,
       l1ChainId,
       now: dateProvider.now(),
-      getGuardedSpend: () => proofSpend,
     });
     const created: InFlightTracker = new InFlightTracker({
       ledger,
@@ -174,9 +175,20 @@ describe('InFlightTracker', () => {
             ? Promise.reject<BlockNumber>(new Error('The node is down'))
             : Promise.resolve(BlockNumber(provenBlock)),
       },
-      getL1View: ({ hash }) => ({ getOutboxRoot: () => readRoot(roots.get(hash) ?? Fr.ZERO) }),
+      getL1View: ({ hash }) => ({
+        getOutboxRoot: () => readRoot(roots.get(hash) ?? Fr.ZERO),
+        getTransactionCount: account => readL1(proverNonces.get(account.toString()) ?? 0),
+      }),
+      getLatestL1View: () =>
+        readL1({
+          block: l1Head,
+          getTransactionCount: account => readL1(proverNonces.get(account.toString()) ?? 0),
+        }),
       getFinalL1View: () =>
-        readRoot({ getOutboxRoot: () => readRoot(finalRoot), getTransactionCount: () => readL1(finalNonce) }),
+        readRoot({
+          getOutboxRoot: () => readRoot(finalRoot),
+          getTransactionCount: account => readL1(finalProverNonces.get(account.toString()) ?? finalNonce),
+        }),
       isSigning: id => signing.has(id.toString()),
       onUnpayable: executions => {
         executions.forEach(({ nonce }) => unpayable.add(nonce));
@@ -612,50 +624,235 @@ describe('InFlightTracker', () => {
     await expect(getMetric('in_flight.blocked_count')).resolves.toEqual({ value: 8 });
   });
 
-  describe('with proofs that need exits', () => {
+  describe('with the proofs of part of an epoch', () => {
     const prover = EthAddress.random();
     const spend = (maxSpend: bigint, at = 0, from = prover): NonceSpend => ({ sender: from, nonce: at, maxSpend });
+    const LEFT = LIMIT - RESERVED;
 
-    it('counts what they can cost, those with the same nonce once', async () => {
-      proofSpend = [spend(LIMIT - RESERVED), spend(1n), spend(1n, 1)];
-      expect(getCommitted()).toEqual(LIMIT - RESERVED + 1n);
+    /** Holds what some transactions can cost, or returns why it cannot. */
+    const hold = async (...spends: NonceSpend[]) => {
+      const held = await tracker.holdProofs(spends);
+      return 'problem' in held ? held.problem : held;
+    };
+
+    /** Does what the prover does for each proof that it sends. Returns whether it fit. */
+    const send = async (...spends: NonceSpend[]) => {
+      const held = await tracker.holdProofs(spends);
+      if ('problem' in held) {
+        return false;
+      }
+      using _ = held;
+      await held.commit();
+      return true;
+    };
+
+    /** Mines a block after which the first nonce of an account that is not used is another one. */
+    const useNonces = (count: number, { depth, from = prover }: { depth?: number; from?: EthAddress } = {}) => {
+      proverNonces.set(from.toString(), count);
+      mineL1({ depth });
+    };
+
+    it('counts what they can cost next to the executions, those with the same nonce once', async () => {
+      await expect(send(spend(LEFT), spend(1n))).resolves.toBe(true);
+      await expect(send(spend(1n, 1))).resolves.toBe(true);
+      expect(getCommitted()).toEqual(LEFT + 1n);
       await expect(reserve(RESERVED)).rejects.toMatchObject({ code: 'spend-limit' });
       await reserve(RESERVED - 1n);
       expect(getCommitted()).toEqual(LIMIT);
+      await expect(send(spend(1n, 2))).resolves.toBe(false);
     });
 
-    it('reserves nothing while it is not known what they can cost', async () => {
-      proofSpend = undefined;
-      await expect(reserve(1n)).rejects.toMatchObject({ code: 'stale' });
-      await expect(tracker.hold([spend(1n)])).resolves.toBeUndefined();
-      proofSpend = [];
-      await reserve(1n);
-    });
-
-    it('holds all of a plan if it is what is left, and not one wei more', async () => {
-      await reserve(RESERVED);
-      const left = LIMIT - RESERVED;
-      await expect(tracker.hold([spend(left), spend(1n, 1)])).resolves.toBeUndefined();
-      expect(getCommitted()).toEqual(RESERVED);
-      const held = await tracker.hold([spend(left - 1n), spend(1n, 1)]);
+    it('stops counting one while it is signed if it does not go out', async () => {
+      const held = await tracker.holdProofs([spend(LIMIT)]);
       expect(getCommitted()).toEqual(LIMIT);
-      held![Symbol.dispose]();
-      expect(getCommitted()).toEqual(RESERVED);
+      (held as Disposable)[Symbol.dispose]();
+      expect(getCommitted()).toEqual(0n);
     });
 
-    it('counts an exit once if it is reserved while its plan is held, and keeps it after that', async () => {
-      const held = await tracker.hold([spend(LIMIT - RESERVED), spend(RESERVED, nonce, sender)]);
-      await reserve(RESERVED);
-      expect(getCommitted()).toEqual(LIMIT);
-      held![Symbol.dispose]();
-      expect(getCommitted()).toEqual(RESERVED);
+    it('does not count one twice while another transaction with its nonce is signed', async () => {
+      await send(spend(LEFT));
+      const held = await tracker.holdProofs([spend(LEFT + 1n), spend(1n, 1)]);
+      expect(getCommitted()).toEqual(LEFT + 2n);
+      (held as Disposable)[Symbol.dispose]();
+      expect(getCommitted()).toEqual(LEFT);
     });
 
-    it('does not hold and reserve the same money at once', async () => {
-      const [reservation, held] = await Promise.allSettled([reserve(RESERVED), tracker.hold([spend(LIMIT)])]);
-      const isHeld = held.status === 'fulfilled' && held.value !== undefined;
-      expect(isHeld).toBe(reservation.status === 'rejected');
-      expect(getCommitted()).toEqual(isHeld ? LIMIT : RESERVED);
+    it('takes a replacement that adds nothing, even over the limit, and one that adds what is left', async () => {
+      await send(spend(LEFT, 0), spend(RESERVED, 1));
+      await expect(send(spend(LEFT, 0))).resolves.toBe(true);
+      await expect(send(spend(LEFT + 1n, 0))).resolves.toBe(false);
+      limit = LIMIT - 1n;
+      await restart();
+      await expect(send(spend(LEFT, 0), spend(RESERVED, 1))).resolves.toBe(true);
+      await expect(send(spend(RESERVED + 1n, 1))).resolves.toBe(false);
+      useNonces(1);
+      await expect(send(spend(LEFT - 1n, 1))).resolves.toBe(true);
+    });
+
+    it('says how much is left, or that one does not fit even alone', async () => {
+      limit = parseEther('0.2');
+      await restart();
+      await send(spend(parseEther('0.15')));
+      await expect(hold(spend(parseEther('0.1'), 1))).resolves.toMatch(/0\.1 ETH.* 0\.05 ETH left of 0\.2 ETH/);
+      await expect(hold(spend(parseEther('0.3'), 1))).resolves.toMatch(/0\.3 ETH.* 0\.2 ETH.* nothing else in flight/);
+    });
+
+    describe.each([
+      ['without restarts', () => Promise.resolve()],
+      ['with a restart after each step', () => restart()],
+    ])('%s', (_, afterStep) => {
+      const step = async (change: () => unknown) => {
+        await change();
+        await afterStep();
+        await tracker.sync();
+        return getCommitted();
+      };
+
+      it('frees each nonce of a proof and its check as soon as a block uses it', async () => {
+        expect(await step(() => send(spend(50n, 0), spend(7n, 1)))).toEqual(57n);
+        expect(await step(() => useNonces(1))).toEqual(7n);
+        expect(await step(() => useNonces(2))).toEqual(0n);
+      });
+
+      it('counts one again if a reorg takes its nonce back, until a final block uses it', async () => {
+        await step(() => send(spend(50n, 0), spend(7n, 1)));
+        expect(await step(() => useNonces(2))).toEqual(0n);
+        expect(await step(() => useNonces(1, { depth: 1 }))).toEqual(7n);
+        expect(await step(() => useNonces(0, { depth: 1 }))).toEqual(57n);
+        expect(await step(() => useNonces(2))).toEqual(0n);
+        finalProverNonces.set(prover.toString(), 1);
+        expect(await step(mineL1)).toEqual(0n);
+        expect(await step(() => useNonces(1, { depth: 1 }))).toEqual(7n);
+        // No reorg can do this. It shows what is still in the record.
+        expect(await step(() => useNonces(0, { depth: 1 }))).toEqual(7n);
+      });
+
+      it('counts one for as long as nothing uses its nonce', async () => {
+        await step(() => send(spend(50n)));
+        dateProvider.advanceTime(30 * 24 * 3600);
+        expect(await step(mineL1)).toEqual(50n);
+        expect(await step(() => useNonces(5, { from: EthAddress.random() }))).toEqual(50n);
+      });
+
+      it('accepts nothing new while a reorg has it over the limit', async () => {
+        await step(() => send(spend(LIMIT)));
+        await step(() => useNonces(1));
+        await step(() => send(spend(LIMIT, 1)));
+        expect(await step(() => useNonces(0, { depth: 1 }))).toEqual(2n * LIMIT);
+        await expect(send(spend(1n, 2))).resolves.toBe(false);
+        await expect(reserve(1n)).rejects.toMatchObject({ code: 'spend-limit' });
+        await expect(send(spend(LIMIT, 1))).resolves.toBe(true);
+      });
+    });
+
+    it('looks for a reorg before it accepts anything', async () => {
+      await send(spend(LIMIT));
+      useNonces(1);
+      await expect(send(spend(LEFT, 1))).resolves.toBe(true);
+      useNonces(0, { depth: 1 });
+      await expect(send(spend(1n, 2))).resolves.toBe(false);
+      useNonces(1);
+      await expect(send(spend(1n, 2))).resolves.toBe(true);
+      useNonces(0, { depth: 1 });
+      await expect(reserve(1n)).rejects.toMatchObject({ code: 'spend-limit' });
+    });
+
+    it('does not give the last room to a proof and to an execution at once', async () => {
+      const [reservation, sent] = await Promise.allSettled([reserve(RESERVED), send(spend(LIMIT))]);
+      const isSent = sent.status === 'fulfilled' && sent.value;
+      expect(isSent).toBe(reservation.status === 'rejected');
+      expect(getCommitted()).toEqual(isSent ? LIMIT : RESERVED);
+    });
+
+    it('accepts none while L1 cannot be read', async () => {
+      isL1Down = true;
+      await expect(tracker.holdProofs([spend(1n)])).rejects.toThrow('L1 is down');
+      isL1Down = false;
+      await expect(send(spend(1n))).resolves.toBe(true);
+    });
+
+    it('does not go out if it could not be recorded, and then counts for nothing', async () => {
+      let isFull = false;
+      openDatabase = failWhen(openDatabase, () => isFull);
+      await restart();
+      isFull = true;
+      await expect(send(spend(1n))).rejects.toThrow('disk full');
+      expect(getCommitted()).toEqual(0n);
+      isFull = false;
+      await expect(send(spend(1n))).resolves.toBe(true);
+    });
+
+    it('is only recorded if there is no limit, also while L1 is down', async () => {
+      limit = undefined;
+      await restart();
+      isL1Down = true;
+      await expect(send(spend(10n * LIMIT))).resolves.toBe(true);
+      isL1Down = false;
+      limit = LIMIT;
+      await restart();
+      expect(getCommitted()).toEqual(10n * LIMIT);
+    });
+
+    it('counts the ones that the prover knows of, whatever the limit is, and the highest for each nonce', async () => {
+      await send(spend(7n));
+      await tracker.adoptProofs([spend(5n), spend(LIMIT, 1), spend(1n, 1)]);
+      expect(getCommitted()).toEqual(7n + LIMIT);
+    });
+
+    describe('while the relayer does not run', () => {
+      it('limits them too, and sees which nonces are used', async () => {
+        await reserve(RESERVED);
+        sign();
+        await tracker.stop();
+        await expect(send(spend(LEFT + 1n))).resolves.toBe(false);
+        await expect(send(spend(LEFT))).resolves.toBe(true);
+        await expect(send(spend(1n, 1))).resolves.toBe(false);
+        useNonces(1);
+        await expect(send(spend(LEFT, 1))).resolves.toBe(true);
+        useNonces(0, { depth: 1 });
+        await expect(send(spend(1n, 2))).resolves.toBe(false);
+      });
+
+      it('counts the executions that a reorg could have brought back, which nobody looks for', async () => {
+        await reserve(RESERVED);
+        sign();
+        setStates(mined());
+        prove();
+        await tracker.sync();
+        expect(getCommitted()).toEqual(0n);
+        await tracker.stop();
+        await expect(send(spend(LIMIT - COST + 1n))).resolves.toBe(false);
+        await expect(send(spend(LIMIT - COST))).resolves.toBe(true);
+      });
+
+      it('accepts none once the record is closed', async () => {
+        await tracker.stop();
+        await ledger.close();
+        await expect(tracker.holdProofs([spend(1n)])).rejects.toThrow();
+        await start();
+      });
+    });
+
+    describe('that need exits', () => {
+      it('holds all of a plan if it is what is left, and not one wei more', async () => {
+        await reserve(RESERVED);
+        await expect(tracker.hold([spend(LEFT), spend(1n, 1)])).resolves.toBeUndefined();
+        expect(getCommitted()).toEqual(RESERVED);
+        const held = await tracker.hold([spend(LEFT - 1n), spend(1n, 1)]);
+        expect(getCommitted()).toEqual(LIMIT);
+        // The prover then records its own part of the plan.
+        await expect(send(spend(LEFT - 1n), spend(1n, 1))).resolves.toBe(true);
+        held![Symbol.dispose]();
+        expect(getCommitted()).toEqual(LIMIT);
+      });
+
+      it('counts an exit once if it is reserved while its plan is held, and keeps it after that', async () => {
+        const held = await tracker.hold([spend(LEFT), spend(RESERVED, nonce, sender)]);
+        await reserve(RESERVED);
+        expect(getCommitted()).toEqual(LIMIT);
+        held![Symbol.dispose]();
+        expect(getCommitted()).toEqual(RESERVED);
+      });
     });
   });
 

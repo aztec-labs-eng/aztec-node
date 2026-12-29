@@ -61,6 +61,7 @@ import {
   type TestProofPublisherOptions,
 } from '../test/proof_publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
+import { TestSpendLimit } from '../test/spend_limit.js';
 import type { IPrivateProofAttemptStore } from './attempt.js';
 import { PUBLIC_RESERVE_MS, type PrivateProofAttemptsDeps } from './private-proof-attempts.js';
 import type { ProofRouteConfig } from './proof-offers-config.js';
@@ -2261,7 +2262,7 @@ describe('private attempts of proofs', () => {
       expect(bundle.droppingTxHashes).toEqual([toHashes(bundle)[1]]);
       expect([proof.nonce, exit.nonce, check.nonce]).toEqual([0, 0, 1]);
       await isPlanOver();
-      expect(node!.attempts.getGuardedSpend()).toEqual(
+      expect(node!.attempts.getPartialSpend()).toEqual(
         [proof, check].map(({ nonce, gas, maxFeePerGas }) => ({
           sender: planner.planned[0].proof.sender,
           nonce,
@@ -2351,7 +2352,7 @@ describe('private attempts of proofs', () => {
       const count = builder.bundles.length;
       const account = getPlannedAccount();
       expect(node!.attempts.getPending()).toEqual([]);
-      expect(node!.attempts.getGuardedSpend()).toEqual([]);
+      expect(node!.attempts.getPartialSpend()).toEqual([]);
       expect(account.getPrivateTransaction()).toBeUndefined();
       await changeExitAccount();
       await submitGuarded(2);
@@ -2405,7 +2406,7 @@ describe('private attempts of proofs', () => {
       await restartNode();
       expect(builder.requests).toEqual([]);
       expect(node!.attempts.getPending()).toMatchObject([{ nonce: 0 }]);
-      expect(node!.attempts.getGuardedSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
+      expect(node!.attempts.getPartialSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
       expect(getPlannedAccount().getPrivateTransaction()).toMatchObject({ nonce: 0 });
     });
 
@@ -2518,7 +2519,7 @@ describe('private attempts of proofs', () => {
       await waitForNoPending();
       expect(node!.attempts.getStrandedAccounts()).toEqual([account.getSenderAddress()]);
       expect(account.getPrivateTransaction()).toMatchObject({ nonce: 1 });
-      expect(node!.attempts.getGuardedSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
+      expect(node!.attempts.getPartialSpend()).toMatchObject([{ nonce: 0 }, { nonce: 1 }]);
       await expectNothingSent();
 
       await restartNode();
@@ -2530,6 +2531,232 @@ describe('private attempts of proofs', () => {
       );
       expect(Number(next.nonce)).toBe(1);
       expect(BigInt(next.maxFeePerGas!)).toBeGreaterThan(planner.planned[0].proof.maxFeePerGas);
+    });
+  });
+
+  describe('with a limit for what partial proofs can cost', () => {
+    let spendLimit: TestSpendLimit;
+    let isEpochComplete: () => Promise<boolean>;
+    /** The nonces that the accounts signed with, in order. */
+    let signedNonces: number[];
+
+    beforeEach(async () => {
+      spendLimit = new TestSpendLimit();
+      isEpochComplete = () => Promise.resolve(false);
+      signedNonces = [];
+      keys.push(generatePrivateKey());
+      await fund();
+    });
+
+    const startLimited = async () => {
+      if (!relayVault) {
+        await deployForwarder();
+      }
+      await startNode(undefined, { spendLimit, isEpochComplete: () => isEpochComplete() });
+      for (const account of node!.accounts) {
+        const sign: SigningCallback = Reflect.get(account, 'signer');
+        Reflect.set(account, 'signer', (transaction: TransactionSerializable, address: EthAddress) => {
+          signedNonces.push(transaction.nonce!);
+          return sign(transaction, address);
+        });
+      }
+    };
+
+    /** Makes a proof by hand, unless something else is given. */
+    const submitPartial = (length = 1, overrides: Partial<PublishCandidate> = {}) =>
+      submit(length, { id: `partial-${length}`, kind: 'partial', ...overrides });
+    const discretionary = { approveCost: approveAll };
+
+    /** Waits for a transaction in the public pool, of any of the accounts. */
+    const waitForPool = async () => {
+      const getAll = async () => (await asyncMap(node!.accounts, a => getPool(a.getSenderAddress()))).flat();
+      await retryFastUntil(async () => (await getAll()).length > 0, 'the ordinary transaction', 20);
+      return (await getAll())[0];
+    };
+
+    const expectNothingSigned = async () => {
+      await expectNothingSent();
+      expect(signedNonces).toEqual([]);
+      expect(spendLimit.asked.length).toBeGreaterThan(0);
+      expect(spendLimit.recorded.size).toBe(0);
+      expect(builder.requests).toEqual([]);
+    };
+
+    /** Checks that what a transaction in the public pool can cost was recorded. */
+    const expectRecorded = ({ from, nonce, gas, maxFeePerGas }: Awaited<ReturnType<typeof waitForPool>>) =>
+      expect(spendLimit.get({ sender: EthAddress.fromString(from), nonce: Number(nonce) })).toEqual(
+        BigInt(gas) * BigInt(maxFeePerGas!),
+      );
+
+    it.each([
+      ['made by hand', {}],
+      ['that the relayer asked for', { discretionary }],
+    ])('sends one %s to the pool only once it fits, and records it before', async (_, overrides) => {
+      hasPlanner = false;
+      spendLimit.limit = 1n;
+      await startLimited();
+      const { outcome } = await submitPartial(1, overrides);
+      await expectNothingSigned();
+
+      const signedBefore: number[] = [];
+      spendLimit.beforeCommit = () => void signedBefore.push(signedNonces.length);
+      spendLimit.limit = 10n ** 30n;
+      await mine();
+      expectRecorded(await waitForPool());
+      expect(signedBefore).toEqual([0]);
+      expect(spendLimit.heldCount).toBe(0);
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it.each([
+      ['made by hand', {}],
+      ['that the relayer asked for', { discretionary }],
+    ])('does not sign one %s for the pool if it cannot be recorded, and does later', async (_, overrides) => {
+      hasPlanner = false;
+      spendLimit.beforeCommit = () => Promise.reject(new Error('disk full'));
+      await startLimited();
+      const { outcome } = await submitPartial(1, overrides);
+      await expectNothingSigned();
+      expect(spendLimit.heldCount).toBe(0);
+      spendLimit.beforeCommit = () => {};
+      await mine();
+      expectRecorded(await waitForPool());
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it.each([
+      ['made by hand', {}],
+      ['that the relayer asked for', { discretionary }],
+    ])('offers one %s in private only once it fits, and records it before', async (_, overrides) => {
+      spendLimit.limit = 1n;
+      await startLimited();
+      const { outcome } = await submitPartial(1, overrides);
+      await expectNothingSigned();
+
+      const requestsBefore: number[] = [];
+      spendLimit.beforeCommit = () => void requestsBefore.push(builder.requests.length);
+      spendLimit.limit = 10n ** 30n;
+      const bundle = await waitForBundle();
+      const { nonce, gas, maxFeePerGas } = parseTransaction(bundle.txs[0]);
+      const { sender } = planner.planned.at(-1)!.proof;
+      expect(spendLimit.get({ sender, nonce: nonce! })).toEqual(gas! * maxFeePerGas!);
+      expect(requestsBefore).toEqual([0]);
+      expect(spendLimit.heldCount).toBe(0);
+      await builder.mineHonestly(bundle);
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('offers no proof that cannot be recorded, and offers it later with the same nonce', async () => {
+      spendLimit.beforeCommit = () => Promise.reject(new Error('disk full'));
+      await startLimited();
+      const { outcome } = await submitPartial(1, { discretionary });
+      await retryFastUntil(() => signedNonces.length > 0, 'the proof to be signed');
+      await expectNothingSent();
+      expect(builder.requests).toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
+      expect(spendLimit.heldCount).toBe(0);
+      spendLimit.beforeCommit = () => {};
+      await mine();
+      await builder.mineHonestly(await waitForBundle());
+      expect(getNonces()).toEqual([0]);
+      await expect(outcome).resolves.toEqual('published');
+    });
+
+    it('does not limit the ordinary proof of an epoch, which goes while a partial one waits', async () => {
+      hasPlanner = false;
+      spendLimit.limit = 1n;
+      await startLimited();
+      const partial = await submitPartial(1);
+      await expectNothingSigned();
+      const full = await submit();
+      await waitForPool();
+      await mine();
+      await expect(full.outcome).resolves.toEqual('published');
+      await expect(partial.outcome).resolves.toEqual('superseded');
+      expect(spendLimit.recorded.size).toBe(0);
+    });
+
+    it('does not limit one made by hand that has all of an epoch that is over', async () => {
+      hasPlanner = false;
+      spendLimit.limit = 1n;
+      isEpochComplete = () => Promise.resolve(true);
+      await startLimited();
+      const { outcome } = await submitPartial(CHECKPOINTS);
+      await waitForPool();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      expect(spendLimit.asked).toEqual([]);
+    });
+
+    it.each<[string, number, () => Promise<boolean>]>([
+      ['the epoch is not over', CHECKPOINTS, () => Promise.resolve(false)],
+      ['it does not have the last checkpoint', CHECKPOINTS - 1, () => Promise.resolve(true)],
+      ['the node cannot tell', CHECKPOINTS, () => Promise.reject(new Error('The archiver is down'))],
+    ])('limits one made by hand if %s', async (_, length, isComplete) => {
+      hasPlanner = false;
+      spendLimit.limit = 1n;
+      isEpochComplete = isComplete;
+      await startLimited();
+      await submitPartial(length);
+      await expectNothingSigned();
+    });
+
+    it('knows after a restart what its private partial proofs can cost, and not the full ones', async () => {
+      await startLimited();
+      await submitPartial(1);
+      await waitForBundle();
+      const { sender } = planner.planned[0].proof;
+      await changeExitAccount();
+      await submitOfEpoch(1);
+      await waitForBundles(2);
+      expect(planner.planned[1].proof.sender).not.toEqual(sender);
+      await restartNode();
+      const spent = node!.attempts.getPartialSpend();
+      expect(spent).toEqual([{ sender, nonce: 0, maxSpend: spendLimit.get({ sender, nonce: 0 }) }]);
+    });
+
+    describe('for those that need their exits', () => {
+      beforeEach(async () => {
+        builders = [builder.getSettings({ uses: ['proof', 'joint', 'guarded'] })];
+        await deployForwarder({ withGuard: true });
+        await chain.cheatCodes.etch(planner.guarded!.executor, SINGLE_REQUEST_EXECUTOR);
+      });
+
+      const guarded = {
+        approveCost: async (cost: ProofSubmissionCost): Promise<ProofCostApproval | undefined> =>
+          (await approveAll(cost)) && { needsExits: true },
+      };
+
+      it.each([
+        ['part of an epoch', 1, false],
+        ['all of an epoch that is over', CHECKPOINTS, true],
+      ])('records the proof of %s and its check, each with its nonce', async (_, length, isComplete) => {
+        isEpochComplete = () => Promise.resolve(isComplete);
+        await startLimited();
+        const { outcome } = await submitPartial(length, { discretionary: guarded });
+        const bundle = await waitForBundle();
+        const [proof, , check] = bundle.txs.map(tx => parseTransaction(tx));
+        const { sender } = planner.planned[0].proof;
+        for (const { nonce, gas, maxFeePerGas } of [proof, check]) {
+          expect(spendLimit.get({ sender, nonce: nonce! })).toEqual(gas! * maxFeePerGas!);
+        }
+        expect(spendLimit.recorded.size).toBe(2);
+        await builder.mineHonestly(bundle);
+        await expect(outcome).resolves.toEqual('published');
+      });
+
+      it('signs none if the proof fits and its check does not', async () => {
+        await startLimited();
+        spendLimit.holdProofs = spends => {
+          spendLimit.asked.push(spends);
+          return Promise.resolve({ problem: 'It does not fit' });
+        };
+        await submitPartial(1, { discretionary: guarded });
+        await expectNothingSigned();
+        expect(spendLimit.asked[0]).toHaveLength(2);
+      });
     });
   });
 

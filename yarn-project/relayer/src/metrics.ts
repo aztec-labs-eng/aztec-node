@@ -465,7 +465,7 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
   }
 }
 
-/** What the relayer has committed to executions. */
+/** What the relayer has committed to executions and partial proofs. */
 export type InFlightStatus = {
   /** Whether it was compared with the last L1 block a short time ago. */
   isValid: boolean;
@@ -479,7 +479,7 @@ export type InFlightStatus = {
   oldestAge?: number;
 };
 
-/** Telemetry of what the relayer has committed to executions whose requests are not proven. */
+/** Telemetry of what is committed to executions whose requests are not proven, and to partial proofs. */
 export class InFlightMetrics {
   private readonly blocked: UpDownCounter;
   private readonly released: UpDownCounter;

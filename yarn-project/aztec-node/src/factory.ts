@@ -858,6 +858,9 @@ export async function createAztecNodeService(
         },
       );
 
+      if (relayerSettings) {
+        proverNode.waitForProofSpendLimit();
+      }
       if (!options.dontStartProverNode) {
         started.push(proverNode);
         await proverNode.start();
@@ -925,6 +928,7 @@ export async function createAztecNodeService(
         proverNode?.setExitPlanner(relayer.exitPlanner);
       }
       proverNode?.setPublishedProofCounter(relayer.publishedProofCounter);
+      await proverNode?.setProofSpendLimit(relayer.proofSpendLimit);
       relayer.start();
       started.push(relayer);
     }

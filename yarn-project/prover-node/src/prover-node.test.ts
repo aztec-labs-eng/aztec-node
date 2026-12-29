@@ -33,6 +33,7 @@ import type {
   EpochProverManager,
   ITxProvider,
   MerkleTreeReadOperations,
+  ProofSpendLimit,
   WorldStateSyncStatus,
   WorldStateSynchronizer,
   WorldStateSynchronizerStatus,
@@ -50,11 +51,13 @@ import type { EarlyBlockProver } from './early-block-prover.js';
 import type { EpochExpirySweep } from './epoch-expiry-sweep.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
 import type { FailureUploader } from './failure-uploader.js';
+import type { PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import type { ProofPublishingService } from './proof-publishing-service.js';
 import type { ProverNodePublisher } from './prover-node-publisher.js';
 import { ProverNode } from './prover-node.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
+import { TestSpendLimit } from './test/spend_limit.js';
 import { StubCheckpointProver } from './test/stub-checkpoint-prover.js';
 
 describe('ProverNode', () => {
@@ -1136,7 +1139,41 @@ describe('ProverNode', () => {
     follower['lastProcessedCheckpoint'] = checkpoint;
   }
 
-  function createProverNode(config: ConstructorParameters<typeof TestProverNode>[10]): TestProverNode {
+  describe('with a limit for the proofs of part of an epoch', () => {
+    const spends = [{ sender: EthAddress.random(), nonce: 3, maxSpend: 5n }];
+    let limit: TestSpendLimit;
+
+    beforeEach(() => {
+      const privateAttempts = mock<PrivateProofAttempts>();
+      privateAttempts.getPartialSpend.mockReturnValue(spends);
+      proverNode = createProverNode({}, privateAttempts);
+      limit = new TestSpendLimit();
+    });
+
+    it('has none without a relayer', () => {
+      expect(proverNode.getSpendLimit()).toBeUndefined();
+    });
+
+    it('waits for the one of the relayer, which gets the proofs that can already be out', async () => {
+      proverNode.waitForProofSpendLimit();
+      await expect(proverNode.getSpendLimit()!.holdProofs(spends)).resolves.toHaveProperty('problem');
+      await proverNode.setProofSpendLimit(limit);
+      expect(limit.get(spends[0])).toEqual(5n);
+      expect(proverNode.getSpendLimit()).toBe(limit);
+    });
+
+    it('goes on waiting if those cannot be recorded', async () => {
+      proverNode.waitForProofSpendLimit();
+      limit.adoptProofs = () => Promise.reject(new Error('disk full'));
+      await expect(proverNode.setProofSpendLimit(limit)).rejects.toThrow('disk full');
+      await expect(proverNode.getSpendLimit()!.holdProofs(spends)).resolves.toHaveProperty('problem');
+    });
+  });
+
+  function createProverNode(
+    config: ConstructorParameters<typeof TestProverNode>[10],
+    privateAttempts?: PrivateProofAttempts,
+  ): TestProverNode {
     const node = new TestProverNode(
       prover,
       publisherFactory,
@@ -1149,6 +1186,10 @@ describe('ProverNode', () => {
       l1Metrics,
       avmSimulator,
       config,
+      undefined,
+      undefined,
+      undefined,
+      privateAttempts,
     );
     // Inject the session manager and publishing service without going through start() —
     // start() wires the publisher + block stream + ticker, none of which these unit tests
@@ -1377,6 +1418,10 @@ class TestProverNode extends ProverNode {
 
   public setPublishingService(svc: ProofPublishingService): void {
     this.publishingService = svc;
+  }
+
+  public getSpendLimit(): ProofSpendLimit | undefined {
+    return this.proofSpendLimit;
   }
 
   public getEpochProofStatus(): EpochProofStatus {

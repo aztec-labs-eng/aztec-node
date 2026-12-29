@@ -79,8 +79,6 @@ export type ExecutionSettings = {
   policy: ExecutionPolicy;
   worker: RelayWorkerConfig;
   sender: RelaySenderConfig;
-  /** Most that the relayer can have committed to executions at once, in wei. */
-  maxInFlightWei: bigint;
   lookups: RelayLookupConfig;
 } & ProofBundlesSettings;
 
@@ -96,6 +94,11 @@ export type RelayerSettings = RelayerAccounts & {
   accounting?: RelayAccountingConfig;
   /** IDs of the executors in the vault that the relayer uses. */
   executionAuthorityIds: number[];
+  /**
+   * Most that the node can have committed at once to executions and to partial proofs, in wei. Unset if the relayer starts
+   * no new work.
+   */
+  maxInFlightWei?: bigint;
   /** Unset if the relayer does not execute requests. */
   execution?: ExecutionSettings;
   /** Unset if the relayer does not look at the addresses that take part in its calls, nor at who else it pays. */
@@ -154,6 +157,7 @@ export function resolveRelayerSettings(
     id,
     accounting: config.relayerAccountingEnabled ? resolveAccounting(config, accounts, settlement, prover) : undefined,
     executionAuthorityIds: checkExecutionAuthorityIds(config.relayerExecutionAuthorityIds),
+    maxInFlightWei: executes || provesForTips ? resolveMaxInFlightWei(config) : undefined,
     execution,
     screening,
     settlement,
@@ -183,7 +187,6 @@ function resolveExecutionSettings(
       executionAuthorityIds: config.relayerExecutionAuthorityIds,
     }),
     sender: resolveRelaySenderConfig(config, accounts, buildersDeps),
-    maxInFlightWei: resolveMaxInFlightWei(config),
     lookups: {
       l1Resolvers: config.relayerL1ResolversEnabled,
       gateways: config.relayerL1ResolversEnabled && config.relayerCcipReadEnabled,

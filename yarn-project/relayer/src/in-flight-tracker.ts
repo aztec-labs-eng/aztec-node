@@ -1,5 +1,5 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
-import { maxBigint } from '@aztec-labs/foundation/bigint';
+import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -8,7 +8,8 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayCodecError, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
+import type { HeldProofSpend, NonceSpend, ProofSpendLimit } from '@aztec-labs/stdlib/interfaces/server';
+import { formatEther } from 'viem';
 
 import type { RelayCall } from './call-assembler.js';
 import { describeError } from './errors.js';
@@ -57,7 +58,9 @@ export type InFlightTrackerDeps = {
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockNumber'>;
   /** Looks at an L1 block that is known. */
-  getL1View: (block: L1BlockId) => Pick<L1BlockView, 'getOutboxRoot'>;
+  getL1View: (block: L1BlockId) => Pick<L1BlockView, 'getOutboxRoot' | 'getTransactionCount'>;
+  /** Looks at the last L1 block. */
+  getLatestL1View: () => Promise<Pick<L1BlockView, 'block' | 'getTransactionCount'>>;
   /** Looks at the last final L1 block. */
   getFinalL1View: () => Promise<Pick<L1BlockView, 'getOutboxRoot' | 'getTransactionCount'>>;
   /** Whether a signer works on a transaction for a request, even if the relayer gave up on it. */
@@ -94,8 +97,11 @@ type Evidence = {
  *
  * An L1 reorg can undo any of that, and then it counts again. So what was released stays in the record until it is final,
  * and nothing is reserved until all has been compared with the L1 block that the journal is at.
+ *
+ * The partial proofs of the node share the limit. Each of their nonces counts until L1 uses it. They only need the ledger
+ * and L1, so they can also go while this does not run.
  */
-export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
+export class InFlightTracker implements RelayerComponent, RelaySpendLimit, ProofSpendLimit {
   public readonly name = 'in-flight-tracker';
 
   /** Set while it runs. */
@@ -232,6 +238,45 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     return this.getLedger().hold(spends);
   }
 
+  /** See {@link ProofSpendLimit}. Without a limit, this only records what the proofs can cost. */
+  public async holdProofs(spends: NonceSpend[]): Promise<HeldProofSpend | { problem: string }> {
+    const { ledger, limit, dateProvider } = this.deps;
+    const countsReleased = limit !== undefined && !(await this.tryRefreshForProofs());
+    const held = await ledger.hold(spends, { countsReleased });
+    if (!held) {
+      return { problem: describeLackOfRoom(spends, limit!, ledger.getTotals({ countsReleased }).committed) };
+    }
+    const reservedAt = dateProvider.now();
+    return {
+      commit: () => ledger.recordProofs(spends.map(spend => ({ ...spend, reservedAt }))),
+      [Symbol.dispose]: () => held[Symbol.dispose](),
+    };
+  }
+
+  /** See {@link ProofSpendLimit}. */
+  public adoptProofs(spends: NonceSpend[]): Promise<void> {
+    const reservedAt = this.deps.dateProvider.now();
+    return this.deps.ledger.recordProofs(spends.map(spend => ({ ...spend, reservedAt })));
+  }
+
+  /**
+   * Updates what counts to the last L1 block, for a proof. If the executions cannot be compared with it, which happens
+   * while the relayer does not run, only does that for the proofs and returns false. Throws if L1 cannot be read.
+   */
+  private async tryRefreshForProofs(): Promise<boolean> {
+    const view = await this.deps.getLatestL1View();
+    if (this.ledger) {
+      try {
+        await this.refresh(view);
+        return true;
+      } catch (err) {
+        this.deps.log.verbose(`Counting also the executions that stopped counting: ${describeError(err)}`);
+      }
+    }
+    await this.deps.ledger.syncProofs(sender => view.getTransactionCount(sender));
+    return false;
+  }
+
   public check(call: RelayCall, tx: RiskedTransaction): void {
     this.assertReserved(this.getLedger().checkReserve(this.toReservation(call, tx)), tx);
   }
@@ -338,7 +383,7 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   }
 
   private async compareWithHead(): Promise<{ head: L1BlockId; isComplete: boolean }> {
-    const { pool, reservations, getL1View, isSigning } = this.deps;
+    const { pool, reservations, getL1View, getFinalL1View, isSigning, log } = this.deps;
     const ledger = this.getLedger();
     await pool.syncHead();
 
@@ -362,7 +407,9 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     if (this.notFound.blockHash !== head.hash) {
       this.notFound = { blockHash: head.hash, ids: new Set() };
     }
-    const comparison = new Comparison(this.deps, getL1View(head), this.notFound.ids, this.failedLookups);
+    const view = getL1View(head);
+    await ledger.syncProofs(sender => view.getTransactionCount(sender));
+    const comparison = new Comparison(this.deps, view, this.notFound.ids, this.failedLookups);
     const changes: ReservationChange[] = [];
     const outcomes: InFlightReservation[] = [];
     for (const item of evidence) {
@@ -376,6 +423,11 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     // What was reserved again in the meantime counts in full, so it can wait for the next comparison.
     const applied = await ledger.update(changes);
     applied.forEach(change => this.report(change));
+    try {
+      await ledger.forgetFinalProofs(async sender => await (await getFinalL1View()).getTransactionCount(sender));
+    } catch (err) {
+      log.verbose(`Keeping the proofs that do not count any more in the record: ${describeError(err)}`);
+    }
     return { head, isComplete: comparison.isComplete };
   }
 
@@ -426,10 +478,11 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
     const { committed } = this.getLedger().getTotals();
     const isOverLimit = limit !== undefined && committed > limit;
     if (isOverLimit && !this.isOverLimit) {
-      log.warn('The relayer has more in flight than its limit, so it executes nothing more until that goes down', {
-        committed,
-        limit,
-      });
+      log.warn(
+        'The relayer has more in flight than its limit, so it executes nothing more and the node sends no more partial ' +
+          'proofs until that goes down',
+        { committed, limit },
+      );
     } else if (!isOverLimit && this.isOverLimit) {
       log.info('What the relayer has in flight is under its limit again', { committed, limit });
     }
@@ -464,9 +517,6 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   ): void {
     if (result === 'nonce-used') {
       throw new RelayRejectedError('stale', 'new-state', `Nonce ${nonce} of ${sender} is already used for good`);
-    }
-    if (result === 'unknown') {
-      throw new RelayRejectedError('stale', 'new-state', 'What the proofs that need exits can cost is not known yet');
     }
     if (result === 'over-limit') {
       const { limit, metrics } = this.deps;
@@ -636,6 +686,18 @@ class Comparison {
   private getFinalView() {
     return (this.finalView ??= this.deps.getFinalL1View());
   }
+}
+
+/** Says why some transactions of a proof do not fit in the limit. */
+function describeLackOfRoom(spends: NonceSpend[], limit: bigint, committed: bigint): string {
+  const cost = sumBigint(spends.map(({ maxSpend }) => maxSpend));
+  const left = maxBigint(0n, limit - committed);
+  return (
+    `it can cost up to ${formatEther(cost)} ETH, and ` +
+    (cost > limit
+      ? `RELAYER_MAX_IN_FLIGHT_WEI is ${formatEther(limit)} ETH, so it does not fit even with nothing else in flight`
+      : `RELAYER_MAX_IN_FLIGHT_WEI has ${formatEther(left)} ETH left of ${formatEther(limit)} ETH`)
+  );
 }
 
 /** Whether an error says that a proof is not there, and not only that L1 or the node could not tell. */

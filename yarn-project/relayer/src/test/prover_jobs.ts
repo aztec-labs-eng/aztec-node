@@ -7,7 +7,6 @@ import type {
   EpochProvingJobEvent,
   EpochProvingJobSource,
   EpochProvingJobState,
-  NonceSpend,
   ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
 
@@ -38,10 +37,6 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
   /** Number of listeners. */
   public get listenerCount(): number {
     return this.listeners.size;
-  }
-
-  public getGuardedSpend(): NonceSpend[] {
-    return [];
   }
 
   public canNeedExits(): boolean {

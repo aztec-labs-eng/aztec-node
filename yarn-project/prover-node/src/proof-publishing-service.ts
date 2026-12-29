@@ -14,6 +14,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type {
   DiscretionaryProofRequest,
   ProofCostApproval,
+  ProofSpendLimit,
   ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
@@ -137,7 +138,7 @@ export type ProofPublishingServiceConfig = {
 
 export type ProofPublishingServiceDeps = {
   publisherFactory: PublisherFactoryLike;
-  l2BlockSource: Pick<L2BlockSource, 'getBlockNumber'>;
+  l2BlockSource: Pick<L2BlockSource, 'getBlockNumber' | 'isEpochComplete' | 'getCheckpointsData'>;
   dateProvider: DateProvider;
   config: ProofPublishingServiceConfig;
   metrics?: Pick<ProverNodeJobMetrics, 'recordProofSubmissionUnaffordable'>;
@@ -147,6 +148,8 @@ export type ProofPublishingServiceDeps = {
   getProvenCheckpoint?: () => Promise<CheckpointNumber>;
   /** Returns whether L1 has a proof of the prover that makes this one useless. Only used after a private offer. */
   isAlreadySubmitted?: (submission: EpochProofSubmission) => Promise<boolean>;
+  /** Returns what limits the cost of the proofs of part of an epoch, if anything does now. */
+  getSpendLimit?: () => ProofSpendLimit | undefined;
   bindings?: LoggerBindings;
 };
 
@@ -167,11 +170,14 @@ const PUBLISHER_ACQUIRE_RETRY_DELAY_MS = 1_000;
 /** Backoff when no publisher can afford the submission: a balance only changes with a new L1 block or a top-up. */
 const PUBLISHER_UNAFFORDABLE_RETRY_DELAY_MS = 12_000;
 
-/** Wait before trying a discretionary candidate again, since costs and accounts only change with new L1 blocks. */
-const DISCRETIONARY_RETRY_DELAY_MS = 12_000;
+/** Wait before trying a refused candidate again, since costs, accounts and room only change with new L1 blocks. */
+const REFUSED_RETRY_DELAY_MS = 12_000;
 
 /** Most time to wait for the approval of a cost. A signature waits for it, and the cost is of this moment. */
 const APPROVAL_TIMEOUT_MS = 5_000;
+
+/** Most time to wait for the record of what proofs can cost. The proofs of full epochs, which do not need it, wait too. */
+const SPEND_LIMIT_TIMEOUT_MS = 5_000;
 
 type InFlightCandidate = {
   id: string;
@@ -275,11 +281,16 @@ export class ProofPublishingService {
   private discretionaryDone: Promise<void> = Promise.resolve();
   /** Pending retry of all the discretionary candidates, after one that had no account. */
   private discretionaryRetryTimer: NodeJS.Timeout | undefined;
-  /** Pending retries of the discretionary candidates that were not sent for another reason, by their ID. */
-  private readonly refusedDiscretionary = new Map<string, NodeJS.Timeout>();
+  /**
+   * Pending retries, by their ID, of the discretionary candidates that were not sent for another reason, and of the
+   * mandatory ones that do not fit in the limit.
+   */
+  private readonly refused = new Map<string, NodeJS.Timeout>();
   private stopped = false;
   /** Candidates for which the lack of an affordable publisher has already been logged. */
   private readonly unaffordableCandidates = new Set<string>();
+  /** Candidates that did not fit in the limit, for which that has already been logged. */
+  private readonly candidatesWithoutRoom = new Set<string>();
   /** Pending drain retry after a failed publisher acquisition, so repeated failures never stack up retry timers. */
   private retryTimer: NodeJS.Timeout | undefined;
 
@@ -287,7 +298,7 @@ export class ProofPublishingService {
     this.log = createLogger('prover-node:proof-publishing-service', deps.bindings);
     this.drainQueue.start();
     deps.privateAttempts?.onChange(() => {
-      this.clearDiscretionaryRetries();
+      this.clearRetries();
       this.scheduleDrain();
     });
   }
@@ -401,7 +412,7 @@ export class ProofPublishingService {
     this.stopped = true;
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
-    this.clearDiscretionaryRetries();
+    this.clearRetries();
     this.mandatoryOffer?.controller.abort();
     this.discretionaryRun?.controller.abort();
     await this.drainQueue.end();
@@ -475,7 +486,9 @@ export class ProofPublishingService {
         seen = proven;
         await this.settleOffered();
       }
-      const ready = this.stopped ? [] : this.getReadyWinners(proven).filter(({ id }) => !heldBack.has(id));
+      const ready = this.stopped
+        ? []
+        : this.getReadyWinners(proven).filter(({ id }) => !heldBack.has(id) && !this.refused.has(id));
       if (ready.length === 0) {
         return proven;
       }
@@ -508,7 +521,7 @@ export class ProofPublishingService {
     proven: BlockNumber,
     areOthersReady: boolean,
   ): Promise<void> {
-    const submission = this.toSubmission(winner);
+    const submission = await this.toLimitedSubmission(winner);
     const step = await this.getNextStep(submission);
     if (step === 'wait') {
       return;
@@ -545,7 +558,7 @@ export class ProofPublishingService {
     if (bucket.candidates.has(winner.id)) {
       const stranded = this.deps.privateAttempts?.getStrandedAccounts() ?? [];
       const preferredAccounts = [...replaceable.map(({ sender }) => sender), ...stranded];
-      await this.publishWinner(winner.epoch, winner, bucket, preferredAccounts);
+      await this.publishWinner(winner.epoch, winner, submission, bucket, preferredAccounts);
     }
   }
 
@@ -562,7 +575,8 @@ export class ProofPublishingService {
     const winners = Array.from(this.epochs.values()).map(bucket => {
       this.dropUseless(bucket, proven);
       const ready = Array.from(bucket.candidates.values()).filter(candidate => this.canGo(candidate, proven));
-      return maxBy(ready, ({ endBlock }) => endBlock);
+      // Of two with the same blocks, the one of the full epoch goes if the other one waits for room in the limit.
+      return maxBy(ready, ({ id, endBlock }) => endBlock * 2 + (this.refused.has(id) ? 0 : 1));
     });
     const getDeadlineMs = ({ deadline }: PublishCandidate) => deadline?.getTime() ?? Number.MAX_SAFE_INTEGER;
     return compactArray(winners).sort((a, b) => getDeadlineMs(a) - getDeadlineMs(b) || a.epoch - b.epoch);
@@ -690,6 +704,9 @@ export class ProofPublishingService {
         }
         if (result.type === 'already-submitted') {
           this.settleWinner(bucket, winner, result.type);
+        }
+        if (result.type === 'not-sent' && result.lacksRoom) {
+          this.retryLater(winner);
         }
         return result.type === 'ordinary';
       }
@@ -855,7 +872,7 @@ export class ProofPublishingService {
     const mandatoryEpochs = new Set(candidates.filter(c => this.canGo(c, proven)).map(({ epoch }) => epoch));
     const ready = candidates
       .filter(c => c.discretionary && c.startBlock - 1 <= proven && !mandatoryEpochs.has(c.epoch))
-      .filter(c => !this.refusedDiscretionary.has(c.id))
+      .filter(c => !this.refused.has(c.id))
       // Those that need a proposal go last, since they can easily lose their chance.
       .sort((a, b) => +!!a.pendingProposal - +!!b.pendingProposal || a.epoch - b.epoch || b.endBlock - a.endBlock);
     for (const candidate of ready) {
@@ -870,12 +887,25 @@ export class ProofPublishingService {
     }
   }
 
-  /** Lets the discretionary candidates that were not sent be tried again, since L1 changed. */
-  private clearDiscretionaryRetries(): void {
+  /** Lets the candidates that were not sent be tried again, since L1 changed. */
+  private clearRetries(): void {
     clearTimeout(this.discretionaryRetryTimer);
     this.discretionaryRetryTimer = undefined;
-    this.refusedDiscretionary.forEach(timer => clearTimeout(timer));
-    this.refusedDiscretionary.clear();
+    this.refused.forEach(timer => clearTimeout(timer));
+    this.refused.clear();
+  }
+
+  /** Leaves a candidate that was not sent for the next L1 block, or for some time later. The others do not wait for it. */
+  private retryLater({ id }: PublishCandidate): void {
+    clearTimeout(this.refused.get(id));
+    if (this.stopped) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      this.refused.delete(id);
+      this.scheduleDrain();
+    }, REFUSED_RETRY_DELAY_MS);
+    this.refused.set(id, timer);
   }
 
   /** Sends a discretionary candidate, and resolves it unless it has to be tried again. Never throws. */
@@ -898,15 +928,10 @@ export class ProofPublishingService {
       this.discretionaryRetryTimer = setTimeout(() => {
         this.discretionaryRetryTimer = undefined;
         this.scheduleDrain();
-      }, DISCRETIONARY_RETRY_DELAY_MS);
+      }, REFUSED_RETRY_DELAY_MS);
       return;
     }
-    const retryTimer = setTimeout(() => {
-      this.refusedDiscretionary.delete(candidate.id);
-      this.scheduleDrain();
-    }, DISCRETIONARY_RETRY_DELAY_MS);
-    this.refusedDiscretionary.set(candidate.id, retryTimer);
-    // The others do not wait for it.
+    this.retryLater(candidate);
     this.scheduleDrain();
   }
 
@@ -941,7 +966,7 @@ export class ProofPublishingService {
       }
       this.log.info(`Publishing discretionary candidate ${candidate.id}`, context);
       const submission: EpochProofSubmission = {
-        ...this.toSubmission(candidate),
+        ...(await this.toLimitedSubmission(candidate)),
         discretionary: {
           approveCost: cost => this.approve(run, approveCost, cost),
           isAbandoned: () => run.abandonedAs !== undefined,
@@ -1041,11 +1066,11 @@ export class ProofPublishingService {
   private async publishWinner(
     epoch: EpochNumber,
     winner: PublishCandidate,
+    submission: EpochProofSubmission,
     bucket: EpochBucket,
     preferredAccounts: EthAddress[],
   ): Promise<void> {
     const { privateAttempts, config } = this.deps;
-    const submission = this.toSubmission(winner);
     const publisher = await this.acquirePublisher(winner, bucket, { preferredAccounts });
     // The candidate may have been withdrawn or have expired while the publisher was being acquired.
     if (!publisher || !bucket.candidates.has(winner.id)) {
@@ -1077,10 +1102,21 @@ export class ProofPublishingService {
       this.retriable.set(winner.id, attemptId);
     }
     const canTryAgain = this.retriable.has(winner.id);
+    const waitForRoom = () => {
+      this.inFlight = undefined;
+      if (inFlight.isWithdrawn) {
+        this.resolveCandidate(bucket, winner.id, 'withdrawn');
+      } else {
+        this.retryLater(winner);
+      }
+    };
     const isUnsettled = async (result: SubmitEpochProofResult) =>
       canTryAgain && result === 'unknown' && !inFlight.isWithdrawn && !(await this.isLastChance(winner));
     let lastPublisher = publisher;
-    let result = await this.runPublish(winner, publisher, revertLimit);
+    let result = await this.runPublish(winner, submission, publisher, revertLimit);
+    if (result === 'no-room') {
+      return waitForRoom();
+    }
     const canSendAnother = canTryAgain && toOutcome(result) === 'failed' && !revertLimit?.isReached();
     if (canSendAnother && !(await isUnsettled(result))) {
       // The rollup rejects the second proof of the same checkpoints, so this one reverts if the other one landed right
@@ -1100,7 +1136,10 @@ export class ProofPublishingService {
         return;
       }
       lastPublisher = another;
-      result = await this.runPublish(winner, another, revertLimit);
+      result = await this.runPublish(winner, submission, another, revertLimit);
+      if (result === 'no-room') {
+        return waitForRoom();
+      }
     }
     if (await isUnsettled(result)) {
       // Another transaction would revert if this one lands, so the candidate waits for the end of this one.
@@ -1267,13 +1306,69 @@ export class ProofPublishingService {
     };
   }
 
+  /** Returns a submission whose cost is limited, unless the operator has no limit. The limit is not for whole epochs. */
+  private async toLimitedSubmission(candidate: PublishCandidate): Promise<EpochProofSubmission> {
+    const submission = this.toSubmission(candidate);
+    const limit = this.deps.getSpendLimit?.();
+    if (!limit) {
+      return submission;
+    }
+    const holdProofs: ProofSpendLimit['holdProofs'] = async spends => {
+      const holding = limit.holdProofs(spends);
+      try {
+        const held = await executeTimeout(() => holding, SPEND_LIMIT_TIMEOUT_MS, 'room for a proof in the limit');
+        if ('problem' in held) {
+          this.reportLackOfRoom(candidate, held.problem);
+          return held;
+        }
+        return {
+          commit: () => executeTimeout(() => held.commit(), SPEND_LIMIT_TIMEOUT_MS, 'record of what a proof can cost'),
+          [Symbol.dispose]: () => held[Symbol.dispose](),
+        };
+      } catch (err) {
+        void holding.then(
+          late => 'problem' in late || late[Symbol.dispose](),
+          () => {},
+        );
+        const problem = `it is not known what else is in flight: ${describeErrorWithoutUrls(err)}`;
+        this.reportLackOfRoom(candidate, problem);
+        return { problem };
+      }
+    };
+    return { ...submission, spendLimit: { holdProofs }, isWholeEpoch: await this.isWholeEpoch(candidate) };
+  }
+
+  /** Returns whether a proof has all of an epoch that is over, whatever it was made for. False if that is not certain. */
+  private async isWholeEpoch({ kind, epoch, fromCheckpoint, toCheckpoint }: PublishCandidate): Promise<boolean> {
+    if (kind === 'full') {
+      return true;
+    }
+    const { l2BlockSource } = this.deps;
+    try {
+      const checkpoints = (await l2BlockSource.isEpochComplete(epoch))
+        ? await l2BlockSource.getCheckpointsData({ epoch })
+        : [];
+      const [first, last] = [checkpoints.at(0), checkpoints.at(-1)];
+      return first?.checkpointNumber === fromCheckpoint && last?.checkpointNumber === toCheckpoint;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Logged once for each candidate, since it is tried again with each L1 block. */
+  private reportLackOfRoom({ id, epoch, toCheckpoint }: PublishCandidate, problem: string): void {
+    const context = { candidateId: id, epoch, toCheckpoint };
+    const level = this.candidatesWithoutRoom.has(id) ? 'verbose' : 'warn';
+    this.candidatesWithoutRoom.add(id);
+    this.log[level](`Not signing a transaction with partial proof ${id} for now: ${problem}`, context);
+  }
+
   private async runPublish(
     candidate: PublishCandidate,
+    submitArgs: EpochProofSubmission,
     publisher: PublisherLike,
     revertLimit: RevertLimit | undefined,
-  ): Promise<SubmitEpochProofResult> {
-    const submitArgs = this.toSubmission(candidate);
-
+  ): Promise<SubmitEpochProofResult | 'no-room'> {
     if (this.deps.config.skipSubmitProof) {
       try {
         await publisher.analyzeEpochProofSubmission(submitArgs);
@@ -1293,6 +1388,9 @@ export class ProofPublishingService {
     try {
       return await publisher.submitEpochProof(submitArgs, revertLimit);
     } catch (err) {
+      if (err instanceof L1TxNotApprovedError) {
+        return 'no-room';
+      }
       this.log.error(`Error publishing candidate ${candidate.id}`, err, {
         candidateId: candidate.id,
         epoch: candidate.epoch,
@@ -1311,9 +1409,10 @@ export class ProofPublishingService {
     bucket.candidates.delete(id);
     bucket.resolvers.delete(id);
     this.unaffordableCandidates.delete(id);
+    this.candidatesWithoutRoom.delete(id);
     this.retriable.delete(id);
-    clearTimeout(this.refusedDiscretionary.get(id));
-    this.refusedDiscretionary.delete(id);
+    clearTimeout(this.refused.get(id));
+    this.refused.delete(id);
     if (resolve) {
       this.log.info(`Candidate ${id} resolved as ${outcome}`, { candidateId: id, outcome });
       resolve(outcome);

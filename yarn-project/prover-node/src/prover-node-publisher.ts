@@ -33,7 +33,9 @@ import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
 import type {
   DiscretionaryProofRequest,
+  NonceSpend,
   ProofRecordingStatus,
+  ProofSpendLimit,
   ProofSubmissionCost,
   ProofTransactionPurpose,
   PublishedProofCounter,
@@ -115,6 +117,10 @@ export type EpochProofSubmission = {
    * the same private bundle.
    */
   pendingProposal?: PendingProposalSource;
+  /** Limits what its transactions can cost, if the operator does. */
+  spendLimit?: Pick<ProofSpendLimit, 'holdProofs'>;
+  /** Whether it has all of an epoch that is over, so that the limit is not for it. */
+  isWholeEpoch?: boolean;
 };
 
 /** Limits how many ordinary transactions of a proof L1 can charge for without having the proof. */
@@ -201,6 +207,17 @@ export async function isApprovedOnTerms(
     return approval !== undefined && needsExits;
   }
   return !needsExits && minimumNew !== undefined && approval.minimumNew <= minimumNew;
+}
+
+/**
+ * Returns the limit for the transactions of a proof, or undefined if there is none for it. One that needs exits is not an
+ * ordinary proof, even if it has all of an epoch, and comes with a check that costs too.
+ */
+export function getSpendLimit(
+  { spendLimit, isWholeEpoch }: Pick<EpochProofSubmission, 'spendLimit' | 'isWholeEpoch'>,
+  { needsExits }: Pick<PreparedEpochProof, 'needsExits'>,
+): EpochProofSubmission['spendLimit'] {
+  return isWholeEpoch && !needsExits ? undefined : spendLimit;
 }
 
 export class ProverNodePublisher {
@@ -801,8 +818,7 @@ export class ProverNodePublisher {
     });
     try {
       const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
-      const spendingControl =
-        args.discretionary && this.toSpendingControl(args.discretionary, { recordsProof, minimumNew });
+      const spendingControl = this.makeSpendingControl(args, { recordsProof, minimumNew });
       const opts = { spendingControl, followUnansweredSend: true, purpose: getProofPurpose(args) };
       const { receipt, state } = await this.l1TxUtils.sendAndMonitorTransaction(
         { to, data },
@@ -834,15 +850,43 @@ export class ProverNodePublisher {
     }
   }
 
-  private toSpendingControl(
-    discretionary: DiscretionarySubmission,
+  /** Returns what decides on the costs of a proof, or undefined if it goes at any. */
+  private makeSpendingControl(
+    args: SubmissionInputs,
     { recordsProof, minimumNew }: Pick<SubmissionRoute, 'recordsProof' | 'minimumNew'>,
-  ): L1TxSpendingControl {
+  ): L1TxSpendingControl | undefined {
+    const { discretionary } = args;
+    const limit = getSpendLimit(args, {});
+    if (!discretionary && !limit) {
+      return undefined;
+    }
     return {
       approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
-        isApprovedOnTerms(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, { minimumNew }),
-      isAbandoned: () => discretionary.isAbandoned(),
+        discretionary
+          ? isApprovedOnTerms(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, { minimumNew })
+          : Promise.resolve(true),
+      reserve:
+        limit &&
+        (({ gasLimit, feesPerGas: { maxFeePerGas }, nonce }) =>
+          this.reserveSpend(limit, { sender: this.getSenderAddress(), nonce, maxSpend: gasLimit * maxFeePerGas })),
+      isAbandoned: () => discretionary?.isAbandoned() ?? false,
     };
+  }
+
+  /** Records what a transaction can cost before it is signed. Returns false if it does not fit, or cannot be recorded. */
+  private async reserveSpend(limit: Pick<ProofSpendLimit, 'holdProofs'>, spend: NonceSpend): Promise<boolean> {
+    const result = await limit.holdProofs([spend]);
+    if ('problem' in result) {
+      return false;
+    }
+    using held = result;
+    try {
+      await held.commit();
+      return true;
+    } catch (err) {
+      this.log.warn(`Not sending a proof, since what it can cost was not recorded: ${describeErrorWithoutUrls(err)}`);
+      return false;
+    }
   }
 
   /**

@@ -28,7 +28,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
-import type { NonceSpend, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { HeldProofSpend, NonceSpend, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type Block, type Hex, size } from 'viem';
 
@@ -40,6 +40,7 @@ import {
   type ProverNodePublisher,
   type RevertLimit,
   getProofPurpose,
+  getSpendLimit,
   hasProofEvent,
   isApprovedOnTerms,
 } from '../prover-node-publisher.js';
@@ -48,6 +49,7 @@ import {
   type IPrivateProofAttemptStore,
   type PrivateProofAttempt,
   type PrivateProofProgress,
+  getFullProofId,
   getObligation,
   getProofId,
 } from './attempt.js';
@@ -100,8 +102,11 @@ export type PrivateProofOfferResult =
   | { type: 'offered' }
   /** It has no exits, and those without them go the ordinary way. */
   | { type: 'ordinary' }
-  /** Nobody can have it. Another account may do better if this one lacks funds. */
-  | { type: 'not-sent'; reason: string; lacksFunds?: boolean };
+  /**
+   * Nobody can have it. Another account may do better if this one lacks funds. With `lacksRoom`, what it can cost does not
+   * fit in what the operator accepts to have in flight.
+   */
+  | { type: 'not-sent'; reason: string; lacksFunds?: boolean; lacksRoom?: boolean };
 
 /**
  * What became of an offer once L1 had its block. With `split`, L1 has some of a proof that needed its exits and not all,
@@ -182,6 +187,7 @@ type OfferProblem =
   | 'guarded-stopped'
   | 'l1-moved'
   | 'l1-unknown'
+  | 'not-recorded'
   | 'too-late';
 
 const PROPOSAL_CHANGED = 'the proposal that it needs is not pending any more';
@@ -192,6 +198,7 @@ const PROBLEM_REASONS: Record<OfferProblem, string> = {
   'proposal-changed': PROPOSAL_CHANGED,
   'l1-moved': 'there is a new L1 block',
   'l1-unknown': 'L1 cannot be read',
+  'not-recorded': 'what it can cost could not be recorded',
   'too-late': 'there was no time left before the next L1 block',
   'guarded-stopped': 'the outcome of another proof that needed its exits is not known, or L1 had it without them',
 };
@@ -473,11 +480,14 @@ export class PrivateProofAttempts {
     );
   }
 
-  /** Returns what the proofs that need their exits can still cost. See {@link DiscretionaryProofSource}. */
-  public getGuardedSpend(): NonceSpend[] | undefined {
-    return this.journals?.bundles
-      .getBundles()
-      .filter(isGuardedBundle)
+  /**
+   * Returns what the transactions of the proofs that were not for a whole epoch can cost, with those that an L1 reorg could
+   * bring back. One of an earlier version that does not say what it was for is among them.
+   */
+  public getPartialSpend(): NonceSpend[] {
+    const bundles = this.journals?.bundles.getBundles() ?? [];
+    return bundles
+      .filter(({ id }) => !isOfFullEpoch(this.attempts.get(id)))
       .flatMap(({ transactions }) => transactions)
       .filter(({ role, state }) => role !== 'exit' && (state.type === 'pending' || !state.irreversible))
       .map(({ sender, nonce, maxSpend }) => ({ sender, nonce, maxSpend }));
@@ -759,6 +769,12 @@ export class PrivateProofAttempts {
       return guarded;
     }
     using plan = guarded?.plan;
+    // Before the ordinary exits are planned, so that those only get what this leaves.
+    const held = await getSpendLimit(submission, prepared)?.holdProofs(getSpends(draft, plan));
+    if (held && 'problem' in held) {
+      return { type: 'not-sent', reason: held.problem, lacksRoom: true };
+    }
+    using spend = held;
     const signed = guarded ? await this.signGuarded(draft, guarded) : await this.signProof(draft);
     if ('type' in signed) {
       return signed;
@@ -813,7 +829,7 @@ export class PrivateProofAttempts {
     this.updateStates();
 
     // Signing and saving took time. Nobody has the transactions until this passes.
-    const problem = await this.findProblem(draft, plan);
+    const problem = (await this.findProblem(draft, plan)) ?? (await this.recordSpend(spend, id));
     if (problem) {
       return (await this.tryDiscard(id, recorded)) ? notSent(problem) : { type: 'offered' };
     }
@@ -839,6 +855,17 @@ export class PrivateProofAttempts {
     this.deliveries.add(delivery);
     void delivery.finally(() => this.deliveries.delete(delivery));
     return { type: 'offered' };
+  }
+
+  /** Records what a bundle can cost, if it has to be. Never throws. */
+  private async recordSpend(spend: HeldProofSpend | undefined, id: string): Promise<OfferProblem | undefined> {
+    try {
+      await spend?.commit();
+      return undefined;
+    } catch (err) {
+      this.log.warn(`Cannot record what a private proof can cost: ${describeErrorWithoutUrls(err)}`, { id });
+      return 'not-recorded';
+    }
   }
 
   /** Signs a proof, and waits for the exits that there are for it. */
@@ -1457,6 +1484,18 @@ function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 
 /** What a transport has to take for a proof that needs its exits. */
 function getGuardedShape(dataBytes: number): OfferShape {
   return { type: 'proof', dataBytes, hasExits: true, isGuarded: true };
+}
+
+/** Returns what the transactions of an offer can cost: the proof, and its check if it needs exits. */
+function getSpends({ request, prepared, nonce, fees }: OfferDraft, plan: GuardedProofPlan | undefined): NonceSpend[] {
+  const sender = request.publisher.l1TxUtils.getSenderAddress();
+  const calls = plan ? [plan.proof, plan.check] : [prepared];
+  return calls.map(({ gasLimit }, i) => ({ sender, nonce: nonce + i, maxSpend: gasLimit * fees.maxFeePerGas }));
+}
+
+/** Returns whether an attempt is known to be of the ordinary proof of a full epoch. */
+function isOfFullEpoch(attempt: PrivateProofAttempt | undefined): boolean {
+  return !!attempt?.proofId && attempt.proofId === getFullProofId(attempt.epoch);
 }
 
 /** Returns the transaction that a proof would have alone, for the planner of its exits. */

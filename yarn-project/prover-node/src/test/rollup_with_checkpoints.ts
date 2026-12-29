@@ -110,6 +110,11 @@ export class RollupWithCheckpoints {
     return EthAddress.fromString(this.rollup.address);
   }
 
+  /** Returns how many checkpoints its first epoch has. */
+  public get checkpointCount(): number {
+    return this.headers.length;
+  }
+
   public async getVerifier(): Promise<EthAddress> {
     const { address } = this.rollup;
     return EthAddress.fromString(
