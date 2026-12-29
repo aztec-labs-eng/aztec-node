@@ -169,7 +169,8 @@ export function getProofId(proof: {
 }
 
 /**
- * Durable storage for the attempts, for the progress of mandatory proofs, and for the proofs without their exits. It must never lose or skip one silently.
+ * Durable storage for the attempts, for the progress of mandatory proofs, and for the proofs without their exits. It must
+ * never lose or skip one silently.
  */
 export interface IPrivateProofAttemptStore {
   /** Writes an attempt. Resolves once it is on disk. */

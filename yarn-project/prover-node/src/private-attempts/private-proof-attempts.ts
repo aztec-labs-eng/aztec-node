@@ -104,8 +104,8 @@ export type PrivateProofOfferResult =
   | { type: 'not-sent'; reason: string; lacksFunds?: boolean };
 
 /**
- * What became of an offer once L1 had its block. With `split`, L1 has some of a proof that needed its exits and not all, and
- * the same offer also counts as one of the others.
+ * What became of an offer once L1 had its block. With `split`, L1 has some of a proof that needed its exits and not all,
+ * and the same offer also counts as one of the others.
  */
 export type PrivateProofOutcome = 'published' | 'refused' | 'not-included' | 'reverted' | 'without-proof' | 'split';
 
@@ -1454,12 +1454,12 @@ function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 
   return signal.aborted || isWanted?.() === false;
 }
 
-/** Returns the transaction that a proof would have alone, for the planner of its exits. */
 /** What a transport has to take for a proof that needs its exits. */
 function getGuardedShape(dataBytes: number): OfferShape {
   return { type: 'proof', dataBytes, hasExits: true, isGuarded: true };
 }
 
+/** Returns the transaction that a proof would have alone, for the planner of its exits. */
 function toPlannedProof({ request, prepared: { to, data, gasLimit }, fees }: OfferDraft): PlannedProof {
   const { submission, publisher } = request;
   const { epochNumber: epoch, fromCheckpoint, toCheckpoint, publicInputs } = submission;
