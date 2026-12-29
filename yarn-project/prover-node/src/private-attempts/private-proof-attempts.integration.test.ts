@@ -1751,15 +1751,19 @@ describe('private attempts of proofs', () => {
       let canSave: boolean;
       let saved: { toCheckpoint: number; isDiscretionary: boolean; offers: number }[];
 
-      beforeEach(async () => {
-        canSave = true;
-        saved = [];
-        discretionaryFallback = 'ordinary';
+      const restartWithRecorder = async (fallback?: DiscretionaryFallback) => {
+        discretionaryFallback = fallback;
         const recordProof = ({ toCheckpoint, isDiscretionary }: { toCheckpoint: number; isDiscretionary: boolean }) => {
           saved.push({ toCheckpoint, isDiscretionary, offers: builder.requests.length });
           return canSave ? Promise.resolve() : Promise.reject(new Error('disk full'));
         };
         await restartNode({}, { claimRecorder: { recordProof } });
+      };
+
+      beforeEach(async () => {
+        canSave = true;
+        saved = [];
+        await restartWithRecorder('ordinary');
       });
 
       it('saves it before a builder gets the proof', async () => {
@@ -1787,6 +1791,38 @@ describe('private attempts of proofs', () => {
         await mine();
         await retryFastUntil(() => saved.length > before, 'the proof to be saved again', 20);
         await expectNothingSent();
+      });
+
+      it('saves each of several proofs before that one leaves, also one that replaces another', async () => {
+        await restartWithRecorder();
+        const waitForOffer = (length: number) =>
+          retryFastUntil(() => builder.bundles.length === length, `the proof of ${length} checkpoints`, 30);
+        const getFirstSave = (length: number) => saved.find(({ toCheckpoint }) => toCheckpoint === length);
+        await submitDiscretionary();
+        await submitDiscretionary(2, 'next');
+        await builder.mineHonestly(await waitForBundle());
+        await waitForOffer(2);
+        const offersOfTwo = builder.requests.length;
+        await mine();
+        await submitDiscretionary(3, 'longer');
+        await waitForOffer(3);
+        expect(getFirstSave(1)!.offers).toBe(0);
+        expect(getFirstSave(2)!.offers).toBeLessThan(offersOfTwo);
+        expect(getFirstSave(3)!.offers).toBeLessThan(builder.requests.length);
+        expect(builder.bundles.map(({ txs }) => parseTransaction(txs[0]).nonce)).toEqual([0, 1, 1]);
+      });
+
+      it('does not replace a proof that missed its block if what the longer one can earn cannot be saved', async () => {
+        await restartWithRecorder();
+        await submitDiscretionary();
+        const { txs } = await waitForBundle();
+        await mine();
+        canSave = false;
+        await submitDiscretionary(2, 'longer');
+        await retryFastUntil(() => saved.at(-1)?.toCheckpoint === 2, 'the longer proof to be saved');
+        await expectNothingSent();
+        expect(builder.bundles).toHaveLength(1);
+        await expect(builder.mine(txs[0])).resolves.toEqual(['success']);
       });
     });
 
