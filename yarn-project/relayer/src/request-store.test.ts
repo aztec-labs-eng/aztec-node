@@ -97,9 +97,13 @@ describe('RelayRequestStore', () => {
   const pruneTo = async (number: number) =>
     store.prune({ type: 'chain-pruned', block: await getBlockId(number), checkpointed: genesis, proven: genesis });
 
-  const finalize = async (number: number, timestamp: bigint) =>
+  const finalize = async (number: number, timestamp: bigint, checkpoint = 0) =>
     store.finalize(
-      { type: 'chain-finalized', block: await getBlockId(number), checkpoint: { ...genesis.checkpoint } },
+      {
+        type: 'chain-finalized',
+        block: await getBlockId(number),
+        checkpoint: { ...genesis.checkpoint, number: CheckpointNumber(checkpoint) },
+      },
       timestamp,
     );
 
@@ -642,6 +646,31 @@ describe('RelayRequestStore', () => {
       await expect(commitToProof(proofOf(1), { needsRoom: true })).resolves.toBeUndefined();
       await store.forget([requests[0].id]);
       await expect(commitToProof(proofOf(2), { needsRoom: true })).resolves.toBeUndefined();
+    });
+
+    it('forgets a proof whose last checkpoint never landed once another one with its number is final', async () => {
+      await addBlock(1);
+      await commitToProof(proofOf(1, 2));
+      await addBlock(2);
+      await finalize(1, 6000n, 1);
+      await expect(store.getCommittedProofs()).resolves.toEqual([proofOf(1, 2)]);
+      await finalize(2, 7000n, 2);
+      await expect(store.getCommittedProofs()).resolves.toEqual([]);
+      makeStore();
+      await store.load();
+      await expect(store.getCommittedProofs()).resolves.toEqual([]);
+    });
+
+    it('forgets a proof whose epoch was pruned once the checkpoints that replace it are final', async () => {
+      await addBlock(1);
+      await commitToProof(proofOf(1, 2));
+      await pruneTo(0);
+      await finalize(0, 6000n);
+      await expect(store.getCommittedProofs()).resolves.toEqual([proofOf(1, 2)]);
+      await addBlock(1);
+      await addBlock(2);
+      await finalize(2, 7000n, 2);
+      await expect(store.getCommittedProofs()).resolves.toEqual([]);
     });
 
     it('says so if it cannot save a proof', async () => {
