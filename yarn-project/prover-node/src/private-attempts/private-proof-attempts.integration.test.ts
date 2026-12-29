@@ -104,7 +104,7 @@ describe('private attempts of proofs', () => {
   /** What the archiver says that L1 has proven, if it is behind. */
   let syncedCheckpoint: CheckpointNumber | undefined;
   /** Runs once the archiver has read what L1 has proven, and before the node gets it. */
-  let onSyncedRead: (() => void) | undefined;
+  let onSyncedRead: (() => Promise<void> | void) | undefined;
   /** The relay vault that the node is configured with, if any. */
   let relayVault: EthAddress | undefined;
   /** The costs that a node asked to approve for discretionary proofs. */
@@ -125,7 +125,7 @@ describe('private attempts of proofs', () => {
   ) => {
     const getSyncedProvenCheckpoint = async () => {
       const proven = syncedCheckpoint ?? (await getProven());
-      onSyncedRead?.();
+      await onSyncedRead?.();
       return proven;
     };
     const options = {
@@ -1385,6 +1385,28 @@ describe('private attempts of proofs', () => {
       await mine();
       await expect(outcome).resolves.toEqual('published');
       await expectSentAfterReorgs();
+    });
+
+    it('sends the proof again if the reorg happens while the node looks for one', async () => {
+      // The node only sees the reorg when it looks at the proof, and not a moment later by itself.
+      await startNode({ pollIntervalMs: 60_000 });
+      const shorter = await submit(1);
+      await waitForBundle();
+      const { outcome } = await submit();
+      await expect(shorter.outcome).resolves.toEqual('superseded');
+      await expectReplacement();
+      await mine();
+      await expect(outcome).resolves.toEqual('published');
+      // The service looks again for other proofs right after it publishes one.
+      await sleep(500);
+      onSyncedRead = async () => {
+        onSyncedRead = undefined;
+        await reorgProof();
+      };
+      node!.service.onChainProven(BlockNumber(CHECKPOINTS));
+      await waitForOrdinary();
+      await mine();
+      await retryFastUntil(async () => (await getProven()) === CHECKPOINTS, 'the proof to be on L1 again');
     });
 
     it('sends the proof again if it took the nonce of a private one of another epoch', async () => {

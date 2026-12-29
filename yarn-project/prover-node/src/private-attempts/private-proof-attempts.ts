@@ -689,12 +689,8 @@ export class PrivateProofAttempts {
   }
 
   private async poll(): Promise<void> {
-    const previous = this.head?.hash;
     try {
-      const { hash } = await this.sync();
-      if (hash !== previous && this.attempts.size > 0) {
-        this.listener();
-      }
+      await this.sync();
     } catch (err) {
       this.logSyncError(err);
     }
@@ -715,6 +711,10 @@ export class PrivateProofAttempts {
         this.head = { number, hash, timestamp };
         this.tieAccounts();
         await this.forgetSettled();
+        // Whoever asked for the sync can be working on what it knew of the block before.
+        if (this.attempts.size > 0) {
+          this.listener();
+        }
       }
       this.lastSyncError = undefined;
       return { number, hash, timestamp };
