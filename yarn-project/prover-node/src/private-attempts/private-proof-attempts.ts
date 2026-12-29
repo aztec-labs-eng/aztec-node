@@ -67,6 +67,8 @@ const MAX_SPENT_NONCES = { mandatory: 3, discretionary: 1 };
 /** How often to look for a new L1 block, and while a proof waits for one that can come at any moment. */
 const POLL_INTERVAL_MS = 4_000;
 const DUE_BLOCK_POLL_INTERVAL_MS = 500;
+/** How long a planner that was told to stop has to give the exits that it signed. */
+const EXIT_HANDOVER_MS = 100;
 
 /** Fee margin over the replacement of a private transaction, in hundredths, for the balance of its account. */
 const REPLACEMENT_FEE_MARGIN = 125n;
@@ -106,6 +108,8 @@ export type PrivateProofRequest = {
   publisher: Pick<ProverNodePublisher, 'prepareEpochProof' | 'finishPreparedEpochProof' | 'l1TxUtils'>;
   /** Aborted when something else goes first. What was sent stays sent. */
   signal: AbortSignal;
+  /** Aborted when something else waits for the end of this offer. The proof then goes with the exits that are signed. */
+  hurry?: AbortSignal;
   /** Returns false once the proof must not be offered. Defaults to true. */
   isWanted?: () => boolean;
 };
@@ -120,7 +124,7 @@ export type ProofOffers = {
   fullProofPublicAfterBlocks: number;
   /** Time before the slot of the target block at which a proof stops waiting for exits. */
   dispatchLeadMs: number;
-  /** Most time that a discretionary proof waits for exits. A mandatory one only takes what is ready. */
+  /** Most time that a proof waits for exits. */
   maxExitPlanningMs: number;
 };
 
@@ -147,8 +151,10 @@ export type PrivateProofAttemptsDeps = {
 type ExitPlanning = {
   /** Waits until the planner is done, or for some time. Never throws. */
   wait(timeoutMs: number): Promise<void>;
-  /** Returns the exits that are ready, and stops the planner if it is not done. */
-  finish(): SignedBundleTransaction[];
+  /** Stops the planner if it is not done, and returns the exits that are signed and can still be offered. Never throws. */
+  finish(): Promise<SignedBundleTransaction[]>;
+  /** Stops the planner. */
+  stop(): void;
 };
 
 type L1Head = Pick<Block<bigint, false, 'latest'>, 'number' | 'hash' | 'timestamp'>;
@@ -424,10 +430,13 @@ export class PrivateProofAttempts {
 
   /** Whether the time of a proof is so close to its deadline that it only has time to go to the public pool. */
   public async isInReserve(deadline: Date | undefined): Promise<boolean> {
+    return deadline !== undefined && (await this.getReserveStartMs(deadline)) <= this.deps.dateProvider.now();
+  }
+
+  private async getReserveStartMs(deadline: Date): Promise<number> {
     // The window of the network only makes the reserve shorter.
     const windowMs = await this.deps.getSubmissionWindowMs().catch(() => Infinity);
-    const reserveMs = Math.min(PUBLIC_RESERVE_MS, windowMs * MAX_RESERVE_SHARE);
-    return deadline !== undefined && deadline.getTime() - this.deps.dateProvider.now() <= reserveMs;
+    return deadline.getTime() - Math.min(PUBLIC_RESERVE_MS, windowMs * MAX_RESERVE_SHARE);
   }
 
   /** Remembers that a mandatory proof goes to the public pool, before it does. Never throws. */
@@ -666,18 +675,22 @@ export class PrivateProofAttempts {
     if (isAbandoned(request) || getTimeLeft() <= 0) {
       return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
     }
+    const planUntilMs = await this.getPlanningDeadlineMs(submission, targetTimeMs, offers);
     const planning =
       jointIds.length > 0
         ? this.startPlanning(
             { epoch, fromCheckpoint, toCheckpoint, endArchiveRoot, sender, to, data, gasLimit, ...fees },
             { id, endpointIds: jointIds, target, proposal: pendingProposal && toPlannedProposal(pendingProposal) },
-            signal,
+            request,
           )
         : undefined;
+    const sign = () => l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
     let exits: SignedBundleTransaction[] = [];
     let signed: { hash: Hex; serializedTransaction: Hex };
     try {
-      await planning?.wait(this.getPlanningDeadlineMs(submission, targetTimeMs, offers) - dateProvider.now());
+      // Nothing that happens during the wait changes what a mandatory proof costs, so its signer does not add to it.
+      const signing = discretionary ? undefined : sign();
+      await Promise.all([signing, planning?.wait(planUntilMs - dateProvider.now())]);
       if (discretionary && planning && !(await isApprovedWithMinimum(discretionary, cost, minimumNew))) {
         return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
       }
@@ -687,14 +700,15 @@ export class PrivateProofAttempts {
       if (pendingProposal && !(await pendingProposal.isPending())) {
         return notSent('proposal-changed');
       }
-      signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
+      signed = await (signing ?? sign());
       const { hash: headHash } = await this.sync();
       const isMoved = headHash !== target.parent.hash;
       if (isAbandoned(request) || isMoved || getTimeLeft() <= 0) {
         return notSent(isMoved ? 'l1-moved' : isAbandoned(request) ? 'unwanted' : 'too-late');
       }
+      exits = (await planning?.finish()) ?? [];
     } finally {
-      exits = planning?.finish() ?? [];
+      planning?.stop();
     }
     const { hash, serializedTransaction } = signed;
     const transport = exits.length > 0 ? joint : alone;
@@ -770,14 +784,16 @@ export class PrivateProofAttempts {
     return { type: 'offered' };
   }
 
-  /** Returns until when an offer waits for its exits. A mandatory proof only takes those that are ready. */
-  private getPlanningDeadlineMs(
-    { discretionary }: EpochProofSubmission,
+  /** Returns until when an offer waits for its exits. */
+  private async getPlanningDeadlineMs(
+    { kind, deadline }: EpochProofSubmission,
     targetTimeMs: number,
     { maxExitPlanningMs, dispatchLeadMs }: ProofOffers,
-  ): number {
+  ): Promise<number> {
+    // The time in which the proof of a full epoch goes to the public pool is not for exits.
+    const reserveStartMs = kind === 'full' && deadline ? await this.getReserveStartMs(deadline) : Infinity;
     const nowMs = this.deps.dateProvider.now();
-    return discretionary ? Math.min(nowMs + maxExitPlanningMs, targetTimeMs - dispatchLeadMs) : nowMs;
+    return Math.floor(Math.min(nowMs + maxExitPlanningMs, targetTimeMs - dispatchLeadMs, reserveStartMs));
   }
 
   /** Gives an offer to its endpoints, and forgets it if none of them can have it. Never throws. */
@@ -870,7 +886,12 @@ export class PrivateProofAttempts {
   }
 
   /** Starts preparing the exits of a proof, which nothing waits for unless the caller does. */
-  private startPlanning(proof: PlannedProof, bundle: PlannedBundle, abandoned: AbortSignal): ExitPlanning {
+  private startPlanning(
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    { signal: abandoned, hurry }: Pick<PrivateProofRequest, 'signal' | 'hurry'>,
+  ): ExitPlanning {
+    const { dateProvider } = this.deps;
     const controller = new AbortController();
     const signal = AbortSignal.any([abandoned, controller.signal]);
     let exits: SignedBundleTransaction[] = [];
@@ -889,15 +910,19 @@ export class PrivateProofAttempts {
         if (timeoutMs <= 0) {
           return;
         }
-        const wait = (timeout: AbortSignal) => execWithSignal(() => done, AbortSignal.any([abandoned, timeout]));
+        const wait = (timeout: AbortSignal) =>
+          execWithSignal(() => done, AbortSignal.any(compactArray([abandoned, hurry, timeout])));
         await executeTimeout(wait, timeoutMs, 'planning the exits of a proof').catch(() => {
           this.log.verbose(`Not waiting longer for the exits of a proof`, { bundleId: bundle.id, timeoutMs });
         });
       },
-      finish: () => {
+      finish: async () => {
         controller.abort();
-        return exits;
+        // A planner answers at once after this. One that does not must not hold up the proof.
+        await executeTimeout(signal => execWithSignal(() => done, signal), EXIT_HANDOVER_MS).catch(() => {});
+        return exits.filter(({ validUntilMs = Infinity }) => validUntilMs > dateProvider.now());
       },
+      stop: () => controller.abort(),
     };
   }
 

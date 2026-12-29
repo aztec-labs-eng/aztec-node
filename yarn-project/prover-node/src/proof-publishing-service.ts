@@ -183,6 +183,10 @@ type MandatoryOffer = {
   candidate: PublishCandidate;
   /** Aborted once another one is better. */
   controller: AbortController;
+  /** Aborted once one of another epoch can go too, which only waits for this one. */
+  hurry: AbortController;
+  /** The proven block number when it was chosen. */
+  proven: BlockNumber;
 };
 
 /** A mandatory candidate that L1 has a proof for, after a private attempt that could have changed how it went. */
@@ -316,12 +320,24 @@ export class ProofPublishingService {
       deadline: candidate.deadline?.toISOString(),
       isDiscretionary: !!candidate.discretionary,
     });
-    const offered = this.mandatoryOffer?.candidate;
-    if (!candidate.discretionary && offered?.epoch === candidate.epoch && candidate.endBlock > offered.endBlock) {
-      this.mandatoryOffer?.controller.abort();
-    }
+    this.interruptMandatoryOffer(candidate);
     this.scheduleDrain();
     return promise;
+  }
+
+  /** Ends the private offer of a mandatory candidate that a new one makes useless, or its wait if the new one can go too. */
+  private interruptMandatoryOffer(candidate: PublishCandidate): void {
+    if (!this.mandatoryOffer || candidate.discretionary) {
+      return;
+    }
+    const { candidate: offered, controller, hurry, proven } = this.mandatoryOffer;
+    if (offered.epoch !== candidate.epoch) {
+      if (this.canGo(candidate, proven)) {
+        hurry.abort();
+      }
+    } else if (candidate.endBlock > offered.endBlock) {
+      controller.abort();
+    }
   }
 
   /**
@@ -472,7 +488,7 @@ export class ProofPublishingService {
       this.supersedeRivals(bucket, winner, proven);
       this.isPublishingMandatory = true;
       try {
-        await this.advance(winner, bucket, proven);
+        await this.advance(winner, bucket, proven, ready.length > 1);
         // One that is still there waits for another L1 block, or for an account.
         heldBack.add(winner.id);
       } finally {
@@ -481,8 +497,16 @@ export class ProofPublishingService {
     }
   }
 
-  /** Does what can be done now with a mandatory candidate, and resolves it if that is the end of it. */
-  private async advance(winner: PublishCandidate, bucket: EpochBucket, proven: BlockNumber): Promise<void> {
+  /**
+   * Does what can be done now with a mandatory candidate, and resolves it if that is the end of it.
+   * @param areOthersReady - Whether there are others that wait for this one, of other epochs.
+   */
+  private async advance(
+    winner: PublishCandidate,
+    bucket: EpochBucket,
+    proven: BlockNumber,
+    areOthersReady: boolean,
+  ): Promise<void> {
     const submission = this.toSubmission(winner);
     const step = await this.getNextStep(submission);
     if (step === 'wait') {
@@ -507,8 +531,15 @@ export class ProofPublishingService {
     await this.stopDiscretionaryOffer();
     const pending = this.getPendingAttempts(winner.epoch).filter(({ isDiscretionary }) => isDiscretionary);
     const replaceable = [...pending, ...this.getAbandonedAttempts(proven)];
-    if (step === 'offer' && !(await this.offerMandatory(winner, submission, bucket, replaceable))) {
-      return;
+    if (step === 'offer') {
+      const hurry = new AbortController();
+      if (areOthersReady) {
+        hurry.abort();
+      }
+      const offer: MandatoryOffer = { candidate: winner, controller: new AbortController(), hurry, proven };
+      if (!(await this.offerMandatory(offer, submission, bucket, replaceable))) {
+        return;
+      }
     }
     if (bucket.candidates.has(winner.id)) {
       const preferredAccounts = replaceable.map(({ sender }) => sender);
@@ -620,17 +651,17 @@ export class ProofPublishingService {
    * @param replaceable - The attempts that this one can replace.
    */
   private async offerMandatory(
-    winner: PublishCandidate,
+    offer: MandatoryOffer,
     submission: EpochProofSubmission,
     bucket: EpochBucket,
     replaceable: PrivateProofAttempt[],
   ): Promise<boolean> {
     const privateAttempts = this.deps.privateAttempts!;
+    const { candidate: winner, controller, hurry } = offer;
     // Set before the first wait, so that whatever happens to the candidate from now on is seen at the end.
     const inFlight: InFlightCandidate = { id: winner.id };
     this.inFlight = inFlight;
-    const controller = new AbortController();
-    this.mandatoryOffer = { candidate: winner, controller };
+    this.mandatoryOffer = offer;
     if (this.hasDiscretionaryTwin(winner)) {
       this.abandonDiscretionary('superseded');
     }
@@ -648,6 +679,7 @@ export class ProofPublishingService {
             endBlock: winner.endBlock,
             publisher: lease.publisher,
             signal: controller.signal,
+            hurry: hurry.signal,
             isWanted: () => !inFlight.isWithdrawn,
           })
           .finally(() => lease.release());

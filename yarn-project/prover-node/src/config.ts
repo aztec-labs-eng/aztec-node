@@ -209,10 +209,9 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
   proverNodeMaxExitPlanningMs: {
     env: 'PROVER_NODE_MAX_EXIT_PLANNING_MS',
     description:
-      'Most time that a proof that the prover does not have to send waits for an exit of the relayer, in milliseconds. ' +
-      `With 0, it only takes an exit that is ready by the time it is signed, as mandatory proofs always do. Defaults to ` +
-      `${DEFAULT_MAX_EXIT_PLANNING_MS}, which is also the most that it can be. Only valid with ` +
-      'RELAYER_PROOF_BUNDLES_ENABLED.',
+      'Most time that a proof waits for the exits of the relayer, in milliseconds. With 0, it only takes those that are ' +
+      `signed by the time it is. Defaults to ${DEFAULT_MAX_EXIT_PLANNING_MS}, which is also the most that it can be. ` +
+      'Only valid with RELAYER_PROOF_BUNDLES_ENABLED.',
     parseEnv: numberConfigHelper(DEFAULT_MAX_EXIT_PLANNING_MS).parseEnv,
   },
   proverNodeSameBlockPublish: {

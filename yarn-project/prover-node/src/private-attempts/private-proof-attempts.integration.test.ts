@@ -57,7 +57,7 @@ import {
 } from '../test/proof_publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
 import type { IPrivateProofAttemptStore } from './attempt.js';
-import type { PrivateProofAttemptsDeps } from './private-proof-attempts.js';
+import { PUBLIC_RESERVE_MS, type PrivateProofAttemptsDeps } from './private-proof-attempts.js';
 import type { ProofRouteConfig } from './proof-offers-config.js';
 import { createPrivateProofAttemptStore } from './store.js';
 
@@ -83,12 +83,14 @@ class TestPlanner implements ExitPlanner {
   /** More exits that go after the first one, each from an account of its own. */
   public readonly others: { account: PrivateKeyAccount; to?: Hex; data?: Hex }[] = [];
   public overrides: { to?: Hex; data?: Hex; nonce?: number; maxPriorityFeePerGas?: bigint } = {};
-  public before: () => Promise<void> | void = () => {};
+  public before: (signal: AbortSignal) => Promise<void> | void = () => {};
   public account: PrivateKeyAccount = privateKeyToAccount(generatePrivateKey());
+  /** Until when its exits can be offered. */
+  public validUntilMs: number | undefined;
 
-  public async planExits(proof: PlannedProof, bundle: PlannedBundle) {
+  public async planExits(proof: PlannedProof, bundle: PlannedBundle, signal: AbortSignal) {
     this.planned.push({ proof, bundle });
-    await this.before();
+    await this.before(signal);
     if (!this.hasExit) {
       return [];
     }
@@ -98,7 +100,8 @@ class TestPlanner implements ExitPlanner {
       await signBundleTransaction(this.account, exit),
       ...(await asyncMap(this.others, ({ account, ...call }) => signBundleTransaction(account, { ...exit, ...call }))),
     ];
-    return signed.map(({ serializedTransaction }) => ({ serializedTransaction, isRecorded: () => true }));
+    const { validUntilMs } = this;
+    return signed.map(({ serializedTransaction }) => ({ serializedTransaction, isRecorded: () => true, validUntilMs }));
   }
 }
 
@@ -2766,28 +2769,70 @@ describe('private attempts of proofs', () => {
         await restartNode();
       });
 
-      it('is for the next L1 block even if its slot is close, and waits for an exit until shortly before', async () => {
-        planner.before = () => new Promise(() => {});
-        await setTimeLeft(3500);
-        await submitDiscretionary();
-        const bundle = await waitForBundle();
-        expect(bundle.txs).toHaveLength(1);
-        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
-        const [{ bundle: planned }] = planner.planned;
-        const timeLeftMs = Number(planned.target.timestamp) * 1000 - chain.dateProvider.now();
-        expect(timeLeftMs).toBeGreaterThan(0);
-        expect(timeLeftMs).toBeLessThan(2100);
+      describe.each<[string, () => Promise<{ outcome: Promise<unknown> }>]>([
+        ['one of a full epoch', () => submit()],
+        ['a partial one that the prover has to send', () => submit(CHECKPOINTS, { kind: 'partial' })],
+        ['one that only tips pay for', () => submitDiscretionary()],
+      ])('with %s', (_, submitProof) => {
+        it('is for the next L1 block even if its slot is close, and waits for an exit until shortly before', async () => {
+          planner.before = () => new Promise(() => {});
+          await setTimeLeft(3500);
+          await submitProof();
+          const bundle = await waitForBundle();
+          expect(bundle.txs).toHaveLength(1);
+          expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+          const [{ bundle: planned }] = planner.planned;
+          const timeLeftMs = Number(planned.target.timestamp) * 1000 - chain.dateProvider.now();
+          expect(timeLeftMs).toBeGreaterThan(0);
+          expect(timeLeftMs).toBeLessThan(2100);
+        });
+
+        it('does not wait for an exit if there is only time to send the proof', async () => {
+          const { promise, resolve } = promiseWithResolvers<void>();
+          planner.before = () => promise;
+          await setTimeLeft(1900);
+          await submitProof();
+          const bundle = await waitForBundle();
+          resolve();
+          expect(bundle.txs).toHaveLength(1);
+          expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+        });
+
+        it('takes the exits that are signed when the wait ends, if others are not', async () => {
+          planner.before = signal => new Promise(resolve => signal.addEventListener('abort', () => resolve()));
+          await setTimeLeft(2500);
+          await submitProof();
+          expect((await waitForBundle()).txs).toHaveLength(2);
+        });
       });
 
-      it('does not wait for an exit if there is only time to send the proof', async () => {
-        const { promise, resolve } = promiseWithResolvers<void>();
-        planner.before = () => promise;
-        await setTimeLeft(1900);
-        await submitDiscretionary();
-        const bundle = await waitForBundle();
-        resolve();
-        expect(bundle.txs).toHaveLength(1);
-        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+      it('leaves out an exit that got too old', async () => {
+        planner.validUntilMs = chain.dateProvider.now() - 1;
+        await setTimeLeft(11_000);
+        await submit();
+        expect((await waitForBundle()).txs).toHaveLength(1);
+      });
+
+      it('does not wait for exits in the time that a full proof has to go to the public pool', async () => {
+        planner.before = () => new Promise(() => {});
+        await setTimeLeft(11_000);
+        const timer = new Timer();
+        await submit(CHECKPOINTS, { deadline: new Date(chain.dateProvider.now() + PUBLIC_RESERVE_MS + 1500) });
+        expect((await waitForBundle()).txs).toHaveLength(1);
+        expect(timer.ms()).toBeLessThan(3500);
+      });
+
+      it('stops waiting for exits once a mandatory proof of another epoch can go too', async () => {
+        planner.before = signal => new Promise(resolve => signal.addEventListener('abort', () => resolve()));
+        await setTimeLeft(11_000);
+        const first = await makeCandidate();
+        const other = await makeOfEpoch(1);
+        void node!.service.submit(first);
+        await retryFastUntil(() => planner.planned.length === 1, 'the plan of the first one');
+        const timer = new Timer();
+        void node!.service.submit(other);
+        expect((await waitForBundle()).txs).toHaveLength(2);
+        expect(timer.ms()).toBeLessThan(2500);
       });
 
       it('sends it at once if an exit is ready early', async () => {
@@ -2818,16 +2863,6 @@ describe('private attempts of proofs', () => {
         expect(planner.planned[1].bundle.target.parent).toEqual({ number, hash });
         await builder.mineHonestly(bundle);
         await expect(outcome).resolves.toEqual('published');
-      });
-
-      it('sends a mandatory proof without waiting for an exit', async () => {
-        planner.before = () => new Promise(() => {});
-        await setTimeLeft(11_000);
-        const timer = new Timer();
-        await submit();
-        const bundle = await waitForBundle();
-        expect(bundle.txs).toHaveLength(1);
-        expect(timer.ms()).toBeLessThan(2500);
       });
     });
 
