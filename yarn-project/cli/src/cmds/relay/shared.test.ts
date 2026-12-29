@@ -3,10 +3,30 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { OXIDE_WITHDRAWAL_ADAPTER_ADDRESS, type RelayManifest } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { mkdtemp, readdir, rm, symlink } from 'fs/promises';
+import { createServer } from 'http';
+import type { AddressInfo } from 'net';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import { createManifestFile, readManifestFile, updateManifestFile } from './shared.js';
+import { createManifestFile, createNodeClient, readManifestFile, updateManifestFile } from './shared.js';
+
+describe('client of an L2 node', () => {
+  it('stops waiting for an answer that never ends', async () => {
+    const server = createServer((_, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      const interval = setInterval(() => response.write(' '), 10);
+      response.on('close', () => clearInterval(interval));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const client = createNodeClient(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 100);
+      await expect(client.getBlockNumber()).rejects.toThrow('The L2 node does not answer');
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 30_000);
+});
 
 describe('manifest file', () => {
   let directory: string;

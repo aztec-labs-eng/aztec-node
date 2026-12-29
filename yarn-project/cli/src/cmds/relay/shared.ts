@@ -21,6 +21,9 @@ import { type LocalAccount, mnemonicToAccount, privateKeyToAccount } from 'viem/
 
 const POLLING_INTERVAL_MS = 1000;
 
+/** For the whole answer of an L2 node. It can take some seconds to check the proof of a transaction. */
+const NODE_TIMEOUT_MS = 60_000;
+
 /** How long to wait for another command to change a manifest, which only takes it some milliseconds. */
 const LOCK_TIMEOUT_MS = 5000;
 const LOCK_POLLING_INTERVAL_MS = 20;
@@ -57,20 +60,26 @@ export async function getReadingClient(rpcUrls: string[], chainId?: number): Pro
 }
 
 /** Returns a client of an L2 node. The default one logs its URL, which can have a key, whenever a request fails. */
-export function createNodeClient(url: string): AztecNode {
+export function createNodeClient(url: string, timeoutMs = NODE_TIMEOUT_MS): AztecNode {
+  const fetchFromNode: JsonRpcFetch = (_url, body, extraHeaders) =>
+    retry(
+      () => post(url, body, timeoutMs, extraHeaders),
+      'Request to the L2 node',
+      makeBackoff([1, 2, 3]),
+      undefined,
+      true,
+    );
   return createAztecNodeClient(url, { fetch: fetchFromNode });
 }
 
-/** Requests something from an Aztec node, without its URL in any error or log. */
-export const fetchFromNode: JsonRpcFetch = (url, body, extraHeaders) =>
-  retry(() => post(url, body, extraHeaders), 'Request to the L2 node', makeBackoff([1, 2, 3]), undefined, true);
-
-async function post(url: string, body: unknown, extraHeaders?: Record<string, string>) {
+async function post(url: string, body: unknown, timeoutMs: number, extraHeaders?: Record<string, string>) {
   let response: Response;
   let text: string;
   try {
     const headers = { 'content-type': 'application/json', ...extraHeaders };
-    response = await fetch(url, { method: 'POST', body: jsonStringify(body), headers });
+    // Also for the text, which a node could send forever.
+    const signal = AbortSignal.timeout(timeoutMs);
+    response = await fetch(url, { method: 'POST', body: jsonStringify(body), headers, signal });
     text = await response.text();
   } catch {
     throw new Error('The L2 node does not answer. Check its URL.');
