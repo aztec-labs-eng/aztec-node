@@ -20,6 +20,7 @@ import { readdir } from 'fs/promises';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
+import { LiveTestError } from './errors.js';
 import { LiveJournal } from './journal.js';
 import { type LiveSession, type LiveSessionOptions, openLiveSession } from './session.js';
 import { assertReady, setUpLiveTest } from './setup.js';
@@ -107,7 +108,7 @@ describe('setup of a live test', () => {
         salt: new Fr(8),
       },
       release,
-      timeoutS: 0.4,
+      timeoutS: 30,
       pollingIntervalS: 0.01,
       log: createLogger('relay-testing:test'),
     };
@@ -155,16 +156,27 @@ describe('setup of a live test', () => {
   it('ends with the same state if it is stopped before and after each transaction', async () => {
     const stops = new Set<string>();
     let isStopped = false;
+    const assertRunning = () => {
+      if (isStopped) {
+        // Nothing waits after an error of this type, as if the process was not there any more.
+        throw new LiveTestError('not_included', 'The process stopped');
+      }
+    };
     // The first time that it gets to each place, the process sends nothing more.
     const stop = (place: string) => {
-      if (isStopped || !stops.has(place)) {
+      if (!isStopped && !stops.has(place)) {
         stops.add(place);
         isStopped = true;
-        throw new Error('The process stopped');
       }
+      assertRunning();
     };
     const stoppingClient: ExtendedViemWalletClient = {
       ...client,
+      // What sends hides why it failed, so the process also stops when it looks for its transaction.
+      getTransactionCount: async args => {
+        assertRunning();
+        return await client.getTransactionCount(args);
+      },
       sendRawTransaction: async args => {
         stop(`before ${args.serializedTransaction}`);
         const hash = await client.sendRawTransaction(args);
@@ -178,7 +190,7 @@ describe('setup of a live test', () => {
     let session: LiveSession | undefined;
     for (let restarts = 0; !session && restarts < 150; restarts++) {
       isStopped = false;
-      session = await run(DEPOSITS, { client: stoppingClient, timeoutS: 0.15 }).catch(() => undefined);
+      session = await run(DEPOSITS, { client: stoppingClient }).catch(() => undefined);
     }
     expect(session).toBeDefined();
     await expectSetUp(session!);

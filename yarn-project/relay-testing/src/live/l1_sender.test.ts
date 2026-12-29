@@ -17,7 +17,9 @@ import { makeLiveConfig, makeTemporaryDirectory } from './test/config.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
 const RECIPIENT = EthAddress.fromNumber(0xb0b).toString();
-const OPTIONS: L1SenderOptions = { timeoutS: 0.5, pollingIntervalS: 0.02 };
+const OPTIONS: L1SenderOptions = { timeoutS: 30, pollingIntervalS: 0.02 };
+/** Only for what never gets into a block. It looks at least once, however slow the machine is. */
+const SHORT_WAIT = { timeoutS: 0.2 };
 
 describe('sender of the L1 transactions of a live test', () => {
   let anvil: Anvil;
@@ -105,7 +107,7 @@ describe('sender of the L1 transactions of a live test', () => {
   });
 
   it.each([true, false])('goes on with the same transaction after a lost answer (RPC took it: %s)', async takesIt => {
-    await makeSender({}, makeBrokenClient(takesIt))
+    await makeSender(takesIt ? {} : SHORT_WAIT, makeBrokenClient(takesIt))
       .send('mint', mint)
       .then(
         () => expect(takesIt).toBe(true),
@@ -141,7 +143,7 @@ describe('sender of the L1 transactions of a live test', () => {
   it('stops if the nonce was used in a final block and it cannot find how', async () => {
     // The process stops after the RPC takes the transaction, and then the RPC forgets old receipts.
     await cheatCodes.setAutomine(false, { silent: true });
-    await expect(makeSender({ timeoutS: 0.2 }).send('mint', mint)).rejects.toThrow('Run this again');
+    await expect(makeSender(SHORT_WAIT).send('mint', mint)).rejects.toThrow('Run this again');
     await cheatCodes.setAutomine(true, { silent: true });
     await cheatCodes.mine();
     await cheatCodes.mineUntilFinalized(await cheatCodes.blockNumber());
@@ -157,7 +159,7 @@ describe('sender of the L1 transactions of a live test', () => {
 
   it('makes another transaction only once the failure of the first one is final', async () => {
     await cheatCodes.setAutomine(false, { silent: true });
-    await expect(makeSender().send('mint', mint)).rejects.toThrow('Run this again');
+    await expect(makeSender(SHORT_WAIT).send('mint', mint)).rejects.toThrow('Run this again');
     const code = await cheatCodes.getBytecode(mint.to);
     await cheatCodes.etch(mint.to, '0xfe');
     await cheatCodes.mine();
@@ -197,7 +199,7 @@ describe('sender of the L1 transactions of a live test', () => {
   it('can pay a base fee that is several times higher, and says what waits for a lower one', async () => {
     await cheatCodes.setAutomine(false, { silent: true });
     const { baseFeePerGas } = await client.getBlock();
-    const sent = makeSender({ timeoutS: 0.2 }).send('mint', mint);
+    const sent = makeSender(SHORT_WAIT).send('mint', mint);
     await expect(sent).rejects.toThrow('Run this again');
     const [{ hash, nonce }] = journal.getL1Operation('mint')!.attempts;
 
@@ -221,7 +223,7 @@ describe('sender of the L1 transactions of a live test', () => {
 
   it('goes on after a person replaces a transaction that waits', async () => {
     await cheatCodes.setAutomine(false, { silent: true });
-    await expect(makeSender({ timeoutS: 0.2 }).send('mint', mint)).rejects.toThrow('Run this again');
+    await expect(makeSender(SHORT_WAIT).send('mint', mint)).rejects.toThrow('Run this again');
     const [{ nonce }] = journal.getL1Operation('mint')!.attempts;
     const [{ maxFeePerGas }] = await makeSender().findWaiting();
     const fees = { maxFeePerGas: maxFeePerGas * 2n, maxPriorityFeePerGas: maxFeePerGas };
@@ -253,7 +255,7 @@ describe('sender of the L1 transactions of a live test', () => {
 
   it('does not send again what is over the limits of now', async () => {
     const aztec = 10n;
-    await expect(makeSender({}, makeBrokenClient(false)).send('first', { ...mint, aztec })).rejects.toThrow();
+    await expect(makeSender(SHORT_WAIT, makeBrokenClient(false)).send('first', { ...mint, aztec })).rejects.toThrow();
     journal.close();
     journal = await LiveJournal.open(directory.path);
     await expect(makeSender({ maxAztec: 9n }).recover()).rejects.toMatchObject({ reason: 'over_limit' });

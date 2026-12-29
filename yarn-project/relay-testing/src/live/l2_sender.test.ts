@@ -21,7 +21,9 @@ import { LiveJournal } from './journal.js';
 import { L2Sender } from './l2_sender.js';
 import { makeLiveConfig, makeTemporaryDirectory } from './test/config.js';
 
-const OPTIONS = { timeoutS: 0.3, pollingIntervalS: 0.01 };
+const OPTIONS = { timeoutS: 30, pollingIntervalS: 0.01 };
+/** Only for what never gets into a block. It looks at least once, however slow the machine is. */
+const SHORT_WAIT = { ...OPTIONS, timeoutS: 0.2 };
 
 /** A chain with one block on which all the transactions are built, whose rules the tests change. */
 class FakeNode {
@@ -106,21 +108,21 @@ describe('sender of the L2 transactions of a live test', () => {
   let seed: number;
 
   const log = createLogger('relay-testing:test');
-  const makeSender = () => {
+  const makeSender = (options = OPTIONS) => {
     const inner = mock<AztecNode>({
       sendTx: tx => node.sendTx(tx),
       getTxReceipt: hash => node.getTxReceipt(hash) as never,
       getBlockData: query => node.getBlockData(query),
       isValidTx: () => node.isValidTx(),
     });
-    return new L2Sender(inner, journal, OPTIONS, log);
+    return new L2Sender(inner, journal, options, log);
   };
 
   /** Returns a sender with only what is on disk, as another process has. */
-  const restart = async () => {
+  const restart = async (options = OPTIONS) => {
     journal.close();
     journal = await LiveJournal.open(directory.path);
-    return makeSender();
+    return makeSender(options);
   };
 
   /** Sends an operation as a wallet does, which makes another transaction each time. */
@@ -169,7 +171,7 @@ describe('sender of the L2 transactions of a live test', () => {
 
   it('sends the same bytes again when a node loses the transaction', async () => {
     node.mode = 'loses';
-    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    await expect(send(makeSender(SHORT_WAIT))).rejects.toThrow('Run this again');
     node.mode = 'includes';
     const sender = await restart();
     await sender.recover();
@@ -192,7 +194,7 @@ describe('sender of the L2 transactions of a live test', () => {
     ['lost the block that it was built on', () => (node.hasAnchor = false)],
   ])('makes another transaction once the first one %s', async (_name, change) => {
     node.mode = 'loses';
-    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    await expect(send(makeSender(SHORT_WAIT))).rejects.toThrow('Run this again');
     change();
     // Nobody asks for the operation here, so this only finds out that there is nothing to send.
     await (await restart()).recover();
@@ -214,10 +216,10 @@ describe('sender of the L2 transactions of a live test', () => {
 
   it('sends the same bytes again when a node fails, which does not say that it refuses them', async () => {
     node.mode = 'fails';
-    const error = await send(makeSender()).catch(err => err);
+    const error = await send(makeSender(SHORT_WAIT)).catch(err => err);
     expect(error.message).toContain('Run this again');
     expect(error.message).not.toContain('secret');
-    await expect((await restart()).recover()).rejects.toThrow('Run this again');
+    await expect((await restart(SHORT_WAIT)).recover()).rejects.toThrow('Run this again');
     node.mode = 'includes';
     await send(makeSender());
     expect(getAttempts()).toHaveLength(1);
@@ -225,7 +227,7 @@ describe('sender of the L2 transactions of a live test', () => {
 
   it('finds an earlier transaction that got to the chain after all', async () => {
     node.mode = 'loses';
-    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    await expect(send(makeSender(SHORT_WAIT))).rejects.toThrow('Run this again');
     node.mode = 'refuses';
     await expect(send(await restart())).rejects.toThrow('Invalid tx');
     const [first, second] = getAttempts();
@@ -243,18 +245,18 @@ describe('sender of the L2 transactions of a live test', () => {
     const { txHash } = await send(makeSender());
     node.drop(txHash.toString());
     node.hasAnchor = false;
-    await expect(send(await restart())).rejects.toThrow('Run this again');
+    await expect(send(await restart(SHORT_WAIT))).rejects.toThrow('Run this again');
     expect(getAttempts()).toHaveLength(1);
     expect(journal.getL2Operation('claim')!.included).toBeDefined();
   });
 
   it('waits for a node that is behind the block that a transaction was built on', async () => {
     node.mode = 'loses';
-    await expect(send(makeSender())).rejects.toThrow('Run this again');
+    await expect(send(makeSender(SHORT_WAIT))).rejects.toThrow('Run this again');
     node.mode = 'includes';
     node.hasAnchor = false;
     node.blockNumber = 4;
-    await expect(send(await restart())).rejects.toThrow('Run this again');
+    await expect(send(await restart(SHORT_WAIT))).rejects.toThrow('Run this again');
     expect(getAttempts()).toHaveLength(1);
   });
 
