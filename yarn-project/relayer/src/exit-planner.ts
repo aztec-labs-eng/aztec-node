@@ -432,6 +432,11 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return 0;
     }
     const results = unwrapRelayResult(simulated);
+    const dropped = results.filter(({ status }) => status === 'rejected').length;
+    // Once nobody waits, the screening stops, and that would count as dropped too.
+    if (!signal.aborted) {
+      this.metrics.recordSimulated(results.length - dropped, dropped);
+    }
     const timer = setTimeout(stopSigning, this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
     try {
       await Promise.all(
@@ -444,7 +449,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     } finally {
       clearTimeout(timer);
     }
-    return results.filter(({ status }) => status === 'rejected').length;
+    return dropped;
   }
 
   private async confirmAndSign(

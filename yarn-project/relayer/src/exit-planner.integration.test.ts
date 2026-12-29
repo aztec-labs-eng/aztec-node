@@ -15,7 +15,7 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { RelayFlag, RelayPayloadType, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
-import { Metrics } from '@aztec-labs/telemetry-client';
+import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
@@ -288,6 +288,30 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       expect(getTotal(Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT)).toEqual([count]);
       const [forgone] = getTotal(Metrics.RELAYER_EXIT_PLAN_FORGONE_PROFIT);
       expect(Number(forgone) > 0).toBe(count > 0);
+    });
+
+    it('counts the exits that the simulation leaves out and those that it keeps, unless a reorg takes its block', async () => {
+      const telemetry = new InMemoryMetrics();
+      await useOperator(3, { telemetry });
+      const failing = network.makeRequest(
+        'execution',
+        {},
+        { flags: RelayFlag.REQUIRE_PROVEN, target: EthAddress.random() },
+      );
+      const good = times(2, () => network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN }));
+      await addAll([failing, ...good]);
+      const getCounts = async () => {
+        const points = (await telemetry.collect())[Metrics.RELAYER_EXIT_PLAN_SIMULATED_COUNT.name];
+        return Object.fromEntries(points.map(({ attributes, value }) => [attributes[Attributes.STATUS], value]));
+      };
+      // So that the reorg does not take back what the requests need.
+      await network.mine(2);
+      operator.beforeSimulation = () => network.l1.cheatCodes.reorgWithReplacement(1);
+      await expect(plan()).resolves.toEqual([]);
+      operator.beforeSimulation = undefined;
+      await expect(getCounts()).resolves.toEqual({ passed: 0, dropped: 0 });
+      await expect(plan()).resolves.toHaveLength(2);
+      await expect(getCounts()).resolves.toEqual({ passed: 2, dropped: 1 });
     });
 
     it('leaves the accounts and the money of those that do not go to the others', async () => {

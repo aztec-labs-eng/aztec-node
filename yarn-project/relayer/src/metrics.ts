@@ -277,10 +277,12 @@ export class RelayWorkerMetrics {
 }
 
 const EXIT_PLAN_RESULTS = ['signed', 'none', 'failed'] as const;
+const SIMULATED_EXIT_RESULTS = ['passed', 'dropped'] as const;
 
 /** Telemetry of the exits that the relayer prepares to go in the same block as a proof. */
 export class ExitPlannerMetrics {
   private readonly plans: UpDownCounter;
+  private readonly simulated: UpDownCounter;
   private readonly freePlaces: UpDownCounter;
   private readonly forgoneProfit: UpDownCounter;
   private readonly timeLeft: Histogram;
@@ -290,9 +292,18 @@ export class ExitPlannerMetrics {
     this.plans = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_COUNT, {
       [Attributes.STATUS]: [...EXIT_PLAN_RESULTS],
     });
+    this.simulated = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_SIMULATED_COUNT, {
+      [Attributes.STATUS]: [...SIMULATED_EXIT_RESULTS],
+    });
     this.freePlaces = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_FREE_PLACE_COUNT);
     this.forgoneProfit = createUpDownCounterWithDefault(meter, Metrics.RELAYER_EXIT_PLAN_FORGONE_PROFIT);
     this.timeLeft = meter.createHistogram(Metrics.RELAYER_EXIT_PLAN_TIME_LEFT);
+  }
+
+  /** Counts the exits of a bundle that its last simulation kept and left out. */
+  public recordSimulated(passed: number, dropped: number): void {
+    this.simulated.add(passed, { [Attributes.STATUS]: 'passed' });
+    this.simulated.add(dropped, { [Attributes.STATUS]: 'dropped' });
   }
 
   /**

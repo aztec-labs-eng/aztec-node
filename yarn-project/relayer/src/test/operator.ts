@@ -171,7 +171,7 @@ export class TestOperator {
   /** Whether what it sends gets lost on the way to L1. */
   public dropsTransactions = false;
   /** Called before its L1 RPC simulates. If it throws, that is the answer. */
-  public beforeSimulation: (() => void) | undefined;
+  public beforeSimulation: (() => Promise<void> | void) | undefined;
   /** Awaited before one of its accounts signs a transaction. */
   public beforeSigning: (() => Promise<void>) | undefined;
   private relayer: RunningRelayer | undefined;
@@ -188,13 +188,13 @@ export class TestOperator {
     const dataDirectory = await mkdtemp(join(tmpdir(), `relay-operator-${options.name}-`));
     const rpc: RecordingRpcServer = await startRecordingRpcServer({
       forwardTo: network.l1.rpcUrl,
-      answer: (method, forward) => {
+      answer: async (method, forward) => {
         if (method === 'eth_simulateV1') {
-          operator.beforeSimulation?.();
+          await operator.beforeSimulation?.();
         }
         return method === 'eth_sendRawTransaction' && operator.dropsTransactions
           ? keccak256(rpc.requests.at(-1)!.params[0] as Hex)
-          : forward();
+          : await forward();
       },
     });
     const operator: TestOperator = new TestOperator(network, options, dataDirectory, () => rpc);

@@ -2134,6 +2134,12 @@ export const RELAYER_EXIT_PLAN_COUNT: MetricDefinition = {
     'Proofs that the relayer was asked for an exit for, to go in the same private bundle, by result: signed, none or failed',
   valueType: ValueType.INT,
 };
+export const RELAYER_EXIT_PLAN_SIMULATED_COUNT: MetricDefinition = {
+  name: 'aztec.relayer.exit_plan.simulated_count',
+  description:
+    'Exits in the last simulation of a bundle, after its proof, by whether they passed it: passed or dropped',
+  valueType: ValueType.INT,
+};
 export const RELAYER_EXIT_PLAN_FREE_PLACE_COUNT: MetricDefinition = {
   name: 'aztec.relayer.exit_plan.free_place_count',
   description:
