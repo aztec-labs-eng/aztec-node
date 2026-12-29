@@ -8,9 +8,10 @@ import type { AztecAsyncKVStore, AztecAsyncMap, Key } from '@aztec-labs/kv-store
 import { type RelayDeployment, type RelayTerms, computeRelayDomain } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block, type L2BlockId } from '@aztec-labs/stdlib/block';
+import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -134,6 +135,21 @@ describe('RelayRequestStore', () => {
     makeStore();
     jest.restoreAllMocks();
   };
+
+  it('refuses the database of a release with another schema, and leaves its requests there', async () => {
+    const request = makeRequest();
+    await addBlock(1, [request]);
+    await database.close();
+    const [directory] = await readdir(dataDirectory);
+    const versionFile = join(dataDirectory, directory, DATABASE_VERSION_FILE_NAME);
+    const version = await readFile(versionFile, 'utf-8');
+    await writeFile(versionFile, JSON.stringify({ ...JSON.parse(version), schemaVersion: 1_000_000 }));
+    await expect(openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 })).rejects.toThrow();
+
+    await writeFile(versionFile, version);
+    await open();
+    await expect(getIds('all')).resolves.toEqual([request.id]);
+  });
 
   it('returns every kind of request as it was saved after opening it again', async () => {
     const payload = makeExecutionPayload(1000);
