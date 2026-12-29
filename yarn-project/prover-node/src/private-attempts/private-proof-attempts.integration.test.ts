@@ -2351,7 +2351,7 @@ describe('private attempts of proofs', () => {
           const before = await chain.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
           node!.service.withdraw('guarded-1');
           await mineSome(bundle);
-          await retryFastUntil(() => Reflect.get(node!.attempts, 'splits').size > 0, 'the split to be seen');
+          await retryFastUntil(() => !node!.attempts.canNeedExits(), 'the split to be seen');
           await changeExitAccount();
           await expectNoOffer();
 
@@ -2364,8 +2364,11 @@ describe('private attempts of proofs', () => {
           await changeExitAccount();
           await expectNoOffer();
 
+          expect(node!.attempts.canNeedExits()).toBe(false);
+
           await restartNode({ clearsSplits: true });
           await restartNode();
+          expect(node!.attempts.canNeedExits()).toBe(true);
           const count = builder.bundles.length;
           await submitGuarded(2);
           await waitForBundles(count + 1);
@@ -2376,7 +2379,7 @@ describe('private attempts of proofs', () => {
       it('goes on with the proofs that have to be sent, and with those that pay alone', async () => {
         await submitGuarded();
         await builder.mine((await waitForBundle()).txs[0]);
-        await retryFastUntil(() => Reflect.get(node!.attempts, 'splits').size > 0, 'the split to be seen');
+        await retryFastUntil(() => !node!.attempts.canNeedExits(), 'the split to be seen');
         await changeExitAccount();
         approval = { minimumNew: 1 };
         planner.overrides = {};

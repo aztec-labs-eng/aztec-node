@@ -11,6 +11,7 @@ import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -79,6 +80,8 @@ describe('InFlightTracker', () => {
   /** The requests that a part of the relayer works on, and those that a signer does. */
   let reserved: Set<string>;
   let signing: Set<string>;
+  /** What the proofs that need exits can cost, or undefined if the prover does not know. */
+  let proofSpend: NonceSpend[] | undefined;
 
   let request: IncludedRelayRequest;
 
@@ -106,6 +109,7 @@ describe('InFlightTracker', () => {
     unprovable = new Map();
     reserved = new Set();
     signing = new Set();
+    proofSpend = [];
     request = makeIncludedRequest(deployment, { blockNumber: L2_BLOCK });
     await start();
   });
@@ -121,7 +125,12 @@ describe('InFlightTracker', () => {
     metrics = new InMemoryMetrics();
     const inFlightMetrics: InFlightMetrics = new InFlightMetrics(metrics, () => created.getStatus());
     const { l1ChainId } = deployment;
-    ledger = await InFlightLedger.open(await openDatabase(), { limit, l1ChainId, now: dateProvider.now() });
+    ledger = await InFlightLedger.open(await openDatabase(), {
+      limit,
+      l1ChainId,
+      now: dateProvider.now(),
+      getGuardedSpend: () => proofSpend,
+    });
     const created: InFlightTracker = new InFlightTracker({
       ledger,
       limit,
@@ -601,6 +610,53 @@ describe('InFlightTracker', () => {
     await reserve(10n);
     expect(tracker.getStatus().available).toEqual(0n);
     await expect(getMetric('in_flight.blocked_count')).resolves.toEqual({ value: 8 });
+  });
+
+  describe('with proofs that need exits', () => {
+    const prover = EthAddress.random();
+    const spend = (maxSpend: bigint, at = 0, from = prover): NonceSpend => ({ sender: from, nonce: at, maxSpend });
+
+    it('counts what they can cost, those with the same nonce once', async () => {
+      proofSpend = [spend(LIMIT - RESERVED), spend(1n), spend(1n, 1)];
+      expect(getCommitted()).toEqual(LIMIT - RESERVED + 1n);
+      await expect(reserve(RESERVED)).rejects.toMatchObject({ code: 'spend-limit' });
+      await reserve(RESERVED - 1n);
+      expect(getCommitted()).toEqual(LIMIT);
+    });
+
+    it('reserves nothing while it is not known what they can cost', async () => {
+      proofSpend = undefined;
+      await expect(reserve(1n)).rejects.toMatchObject({ code: 'stale' });
+      await expect(tracker.hold([spend(1n)])).resolves.toBeUndefined();
+      proofSpend = [];
+      await reserve(1n);
+    });
+
+    it('holds all of a plan if it is what is left, and not one wei more', async () => {
+      await reserve(RESERVED);
+      const left = LIMIT - RESERVED;
+      await expect(tracker.hold([spend(left), spend(1n, 1)])).resolves.toBeUndefined();
+      expect(getCommitted()).toEqual(RESERVED);
+      const held = await tracker.hold([spend(left - 1n), spend(1n, 1)]);
+      expect(getCommitted()).toEqual(LIMIT);
+      held![Symbol.dispose]();
+      expect(getCommitted()).toEqual(RESERVED);
+    });
+
+    it('counts an exit once if it is reserved while its plan is held, and keeps it after that', async () => {
+      const held = await tracker.hold([spend(LIMIT - RESERVED), spend(RESERVED, nonce, sender)]);
+      await reserve(RESERVED);
+      expect(getCommitted()).toEqual(LIMIT);
+      held![Symbol.dispose]();
+      expect(getCommitted()).toEqual(RESERVED);
+    });
+
+    it('does not hold and reserve the same money at once', async () => {
+      const [reservation, held] = await Promise.allSettled([reserve(RESERVED), tracker.hold([spend(LIMIT)])]);
+      const isHeld = held.status === 'fulfilled' && held.value !== undefined;
+      expect(isHeld).toBe(reservation.status === 'rejected');
+      expect(getCommitted()).toEqual(isHeld ? LIMIT : RESERVED);
+    });
   });
 
   it('tells what does not fit now from what does not fit by itself, with the amounts and the setting', async () => {

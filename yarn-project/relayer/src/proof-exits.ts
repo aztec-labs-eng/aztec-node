@@ -39,6 +39,8 @@ export type ProofExitsDeps = {
   maxSettlementGasPrice: bigint;
   /** The time that the prover needs for a proof, in seconds. */
   provingTimeS: number;
+  /** How many L1 accounts the relayer has, since each exit of a bundle needs its own. */
+  accountCount: number;
   /** The part of what the exits are worth that counts to start a proof, above 0 and at most 1. */
   share: number;
 };
@@ -137,7 +139,8 @@ export class ProofExits {
     maxFeePerGas: bigint,
   ): bigint {
     const inTime = exits.filter(({ deadline }) => deadline >= landsAt);
-    return sumWeights(weighExits(inTime, terms)) - GUARD_GAS * maxFeePerGas;
+    const paying = weighExits(inTime, terms).slice(0, this.deps.accountCount);
+    return sumWeights(paying) - GUARD_GAS * maxFeePerGas;
   }
 
   /** Returns the part of what exits contribute that counts to start a proof, since others can win them until it is done. */

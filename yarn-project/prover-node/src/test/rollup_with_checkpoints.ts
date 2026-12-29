@@ -184,12 +184,13 @@ export class RollupWithCheckpoints {
 
   /**
    * Adds a checkpoint in the next slot, and moves L1 to it.
+   * @returns How to forget its checkpoint, for a test that takes L1 back to before it.
    */
-  public async propose(options: ProposalOptions = {}): Promise<void> {
+  public async propose(options: ProposalOptions = {}): Promise<() => void> {
     const { timestamp, transaction, addCheckpoint } = await this.prepareProposal(options);
     await this.cheatCodes.warp(Number(timestamp), { silent: true });
     await this.waitFor(await this.client.sendTransaction(transaction));
-    addCheckpoint();
+    return addCheckpoint();
   }
 
   /**

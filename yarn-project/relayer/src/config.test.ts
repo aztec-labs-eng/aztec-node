@@ -77,12 +77,11 @@ function resolveFromEnv(config: NodeConfig, ...otherRoles: KeyStore[]) {
 }
 
 /** Resolves settings as the node does with a keystore directory. */
-function resolveFromFiles(
-  overrides: Partial<RelayerConfig & RelayerAccountSourceConfig & RelayerProverConfig>,
-  ...keyStores: [KeyStore, ...KeyStore[]]
-) {
+function resolveFromFiles(overrides: Partial<NodeConfig>, ...keyStores: [KeyStore, ...KeyStore[]]) {
   const config = makeConfig({ keyStoreDirectory: '/keystore', relayerPayeeAddress: undefined, ...overrides });
-  return resolveRelayerSettings(config, new KeystoreManager(mergeKeystores(keyStores)));
+  return resolveRelayerSettings(config, new KeystoreManager(mergeKeystores(keyStores)), {
+    builders: config.l1Builders?.map(builder => ({ ...builder, authKey: builder.authKey! })),
+  });
 }
 
 describe('relayer configuration', () => {
@@ -695,6 +694,66 @@ describe('relayer configuration', () => {
         expect(measuresExits).toBe(relayerMode === 'both');
         expect(inactive.includes('RELAYER_PARTIAL_PROOFS_EXITS')).toBe(relayerMode !== 'both');
       }
+    });
+
+    describe('with exits that pay for them', () => {
+      const keyStore: KeyStore = { schemaVersion: 1, prover: makeProver(), relayer };
+      const makeBuilder = (uses: L1BuilderUse[]): L1Builder => ({
+        id: 'A',
+        url: new SecretValue('https://builder.example'),
+        authKey: new SecretValue(randomKey()),
+        uses,
+        droppingTxHashes: true,
+        blobs: false,
+      });
+      const guarded: Partial<NodeConfig> = {
+        ...enabled,
+        relayerMode: 'both',
+        relayerPartialProofsExits: 'guarded',
+        relayerPartialProofsExitShare: 0.5,
+        l1Builders: [makeBuilder(['joint', 'guarded'])],
+      };
+      const resolveAll = (overrides: Partial<NodeConfig> = {}) =>
+        resolveFromFiles({ ...guarded, ...overrides }, keyStore)!;
+
+      it('need the share of them that counts, with no default', () => {
+        expect(resolveAll()).toMatchObject({ exitShare: 0.5, measuresExits: false });
+        expect(resolveAll({ relayerPartialProofsExitShare: 1 }).exitShare).toBe(1);
+        for (const relayerPartialProofsExitShare of [undefined, 0, -0.1, 1.01, NaN]) {
+          const resolve = () => resolveAll({ relayerPartialProofsExitShare });
+          expect(resolve).toThrow(RelayerConfigError);
+          expect(resolve).toThrow(/RELAYER_PARTIAL_PROOFS_EXIT_SHARE/);
+        }
+      });
+
+      it.each<[string, Partial<NodeConfig>, RegExp]>([
+        [
+          'a builder trusted with them',
+          { l1Builders: [makeBuilder(['joint', 'proof', 'exit'])] },
+          /guarded in its L1_BUILDER/,
+        ],
+        ['bundles', { relayerProofBundlesEnabled: false }, /RELAYER_PROOF_BUNDLES_ENABLED is false/],
+        ['a limit of what is in flight', { relayerMaxInFlightWei: 0n }, /RELAYER_MAX_IN_FLIGHT_WEI/],
+      ])('do not start without %s', (_, overrides, message) => {
+        expect(() => resolveAll(overrides)).toThrow(RelayerConfigError);
+        expect(() => resolveAll(overrides)).toThrow(message);
+      });
+
+      it('say everything that is missing at once', () => {
+        expect(() => resolveAll({ relayerPartialProofsExitShare: undefined, l1Builders: [] })).toThrow(
+          /RELAYER_PARTIAL_PROOFS_EXIT_SHARE.*L1_BUILDER_IDS.*guarded in its/,
+        );
+      });
+
+      it('do nothing in a mode that does not execute and start proofs, whatever is missing', () => {
+        for (const relayerMode of ['execute', 'prove', 'collect'] as const) {
+          const { exitShare, inactive } = resolveAll({ relayerMode, l1Builders: undefined });
+          expect(exitShare).toBeUndefined();
+          expect(inactive).toEqual(
+            expect.arrayContaining(['RELAYER_PARTIAL_PROOFS_EXITS', 'RELAYER_PARTIAL_PROOFS_EXIT_SHARE']),
+          );
+        }
+      });
     });
   });
 

@@ -509,6 +509,7 @@ export async function createRelayer(
           minExitProfitWei: settings.execution.sender.minProfitWei,
           maxSettlementGasPrice: maxGasPrice,
           provingTimeS: settings.partialProofs.provingTimeS,
+          accountCount: settings.publishers.length,
           share: settings.exitShare,
         })
       : undefined;

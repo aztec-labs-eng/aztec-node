@@ -39,7 +39,7 @@ import { type RelayCallScreener, RelayCallSimulator } from '../call-simulator.js
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { ExitMeasurement } from '../exit-measurement.js';
-import { RelayExitPlanner } from '../exit-planner.js';
+import { type GuardedProofDeps, RelayExitPlanner } from '../exit-planner.js';
 import { createScreening } from '../factory.js';
 import { openInFlightLedger } from '../in-flight-ledger.js';
 import { InFlightTracker } from '../in-flight-tracker.js';
@@ -59,6 +59,7 @@ import type { PartialProofsConfig } from '../partial-proofs-config.js';
 import { PartialProofs } from '../partial-proofs.js';
 import { PendingRequests, type PendingTxSource, createWorthCheck } from '../pending-requests.js';
 import { ProjectedWitnessFinder } from '../projected-witnesses.js';
+import { ProofExits, type ProofExitsDeps } from '../proof-exits.js';
 import { ProofLatency } from '../proof-latency.js';
 import { ProofPricer } from '../proof-pricer.js';
 import { ProvableCheckpoints } from '../provable-checkpoints.js';
@@ -76,6 +77,7 @@ import type { RelaySettlementConfig } from '../settlement-config.js';
 import { SettlementTracker } from '../settlement-tracker.js';
 import { SettlementWorker } from '../settlement-worker.js';
 import { VaultSender } from '../vault-sender.js';
+import { WaitingExits } from '../waiting-exits.js';
 import { type RelayTiming, resolveRelayWorkerConfig } from '../worker-config.js';
 import { ANY_BASE_FEE } from './base_fees.js';
 import type { TestL2Chain } from './l2_chain.js';
@@ -118,6 +120,8 @@ export type TestOperatorOptions = {
   provingJobs?: EpochProvingJobSource;
   /** Proves part of an epoch if tips pay for it, with that prover. */
   partialProofs?: { prover: DiscretionaryProofSource; config: PartialProofsConfig };
+  /** Lets exits pay for those proofs too, through some guard. */
+  guarded?: Pick<GuardedProofDeps, 'guard' | 'forwarder'> & Pick<ProofExitsDeps, 'share' | 'blockSource'>;
   /** Where to record the exits that more of those proofs would make possible. They are not measured without it. */
   exitTelemetry?: TelemetryClient;
   /** Whether its prover can offer a proof in the same block as the proposal of its last checkpoint. */
@@ -424,12 +428,17 @@ export class TestOperator {
       }),
     );
     const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
-    const { maxInFlightWei } = this.options;
+    const { maxInFlightWei, guarded } = this.options;
 
     const stores = new AsyncDisposableStack();
     const attemptStore = await createL1AttemptStore(storeConfig);
     stores.defer(() => attemptStore.close());
-    const ledgerOptions = { limit: maxInFlightWei, l1ChainId, now: dateProvider.now() };
+    const ledgerOptions = {
+      limit: maxInFlightWei,
+      l1ChainId,
+      now: dateProvider.now(),
+      getGuardedSpend: partial && (() => partial.prover.getGuardedSpend()),
+    };
     const ledger = await openInFlightLedger(storeConfig, ledgerOptions);
     stores.defer(() => ledger.close());
     const database = await openRelayRequestDatabase(storeConfig);
@@ -626,6 +635,11 @@ export class TestOperator {
         sender,
         blockSource: chain,
         getL1State,
+        guarded: guarded && {
+          ...guarded,
+          payee,
+          getTerms: async (proof, state) => await partialProofs?.getGuardedTerms(proof, state),
+        },
         maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
         signTimeoutMs,
         dateProvider,
@@ -715,6 +729,21 @@ export class TestOperator {
             getL1State,
             config: partial.config,
             metrics: new PartialProofMetrics(telemetry),
+            exits:
+              guarded &&
+              worker &&
+              new ProofExits({
+                ...guarded,
+                waiting: new WaitingExits({ tracker, worker, reservations, inFlight }),
+                pool,
+                baseFees: ANY_BASE_FEE,
+                proverId: partial.config.proverId,
+                minProfitWei: partial.config.minProfitWei,
+                minExitProfitWei: 0n,
+                maxSettlementGasPrice: maxGasPrice,
+                provingTimeS: partial.config.provingTimeS,
+                accountCount: accounts.length,
+              }),
             observer: exitMeasurement,
             dateProvider,
             log,

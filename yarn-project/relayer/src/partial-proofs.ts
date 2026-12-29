@@ -409,9 +409,10 @@ export class PartialProofs implements RelayerComponent {
       }
       const proof = { ...prefix, landsAt, cost };
       const terms = await proofExits.getTerms(proof, getEarlier(schedule, proof), schedule, prices, state);
-      if (terms) {
-        const contribution = proofExits.getContribution(exits, proof, terms, maxFeePerGas);
-        candidates.push({ ...proof, cost: cost - proofExits.discount(contribution, maxFeePerGas) });
+      const contribution = terms ? proofExits.getContribution(exits, proof, terms, maxFeePerGas) : 0n;
+      const counted = proofExits.discount(contribution, maxFeePerGas);
+      if (terms && counted > 0n) {
+        candidates.push({ ...proof, cost: cost - counted });
       }
     }
     const margin = getStartMargin({ ...submission, gasLimit: submission.gasLimit + GUARD_GAS });

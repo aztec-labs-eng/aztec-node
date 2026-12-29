@@ -5,13 +5,16 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
 import { AllowedApps } from './allowed-apps.js';
 import { ExitMeasurement } from './exit-measurement.js';
 import { PartialProofMetrics, ProofExitMetrics } from './metrics.js';
+import { PARTIAL_PROOFS_EXITS } from './partial-proofs-config.js';
 import { PartialProofs, type PartialProofsL1State } from './partial-proofs.js';
+import { ProofExits } from './proof-exits.js';
 import { ProofPricer } from './proof-pricer.js';
 import { ProvableCheckpoints } from './provable-checkpoints.js';
 import type { RelayRequest } from './request.js';
@@ -21,6 +24,7 @@ import { TestL2Chain } from './test/l2_chain.js';
 import { TestProverJobs } from './test/prover_jobs.js';
 import { makeIncludedRequest } from './test/requests.js';
 import { VAULT_GAS } from './vault-costs.js';
+import { WaitingExits } from './waiting-exits.js';
 
 const GWEI = 10n ** 9n;
 const ETH = 10n ** 18n;
@@ -32,7 +36,8 @@ const PROOF_GAS = 3_000_000n;
 const EPOCH = EpochNumber(3);
 
 /** AZTEC and ETH are worth the same here, and there is no fee for the protocol. */
-describe.each([false, true])('PartialProofs, if it measures the exits of others: %s', isMeasuring => {
+describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits is '%s'", mode => {
+  const isMeasuring = mode === 'measure';
   const deployment: RelayDeployment = {
     l1ChainId: 31337,
     rollupVersion: 7,
@@ -50,6 +55,11 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
   let metrics: InMemoryMetrics;
   let partialProofs: PartialProofs;
   let exitMeasurement: ExitMeasurement;
+  let exits: TestExits;
+  /** Last L1 slot of the epoch, in seconds. The exits that wait for the proof of all of it are not lost. */
+  let epochEnd: number;
+  /** The part of what the exits are worth that counts to start a proof. */
+  let share: number;
   let restart: (allowedApps: AllowedApps, provesNextCheckpoint?: boolean) => Promise<void>;
   let firstOfNextEpoch: number;
   /** Whether the store has no room for more tips. */
@@ -74,9 +84,12 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
     chain = new TestL2Chain({ getRoots: () => Promise.resolve([]) });
     times(10, () => chain.addTx([]));
     prover = new TestProverJobs(chain);
+    prover.takesGuardedProofs = true;
     metrics = new InMemoryMetrics();
     isStoreFull = false;
     isStoreBroken = false;
+    epochEnd = START_S;
+    share = 1;
     l1 = { block: 100n, gasPrice: GWEI, provers: [], isDown: false };
     setGasPrice(GWEI);
     const requests = {
@@ -106,7 +119,7 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
     };
     const maxGasPrice = 1000n * GWEI;
     // Worth more than any proof costs, and in all the checkpoints.
-    const exits = new TestExits(deployment);
+    exits = new TestExits(deployment);
     times(chain.length, i => exits.add(i + 1, ETH, GWEI, { deadline: BigInt(START_S + 24 * 3600) }));
     exitMeasurement = new ExitMeasurement({
       ...exits,
@@ -147,6 +160,22 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
         getL1State: () => (l1.isDown ? Promise.reject(new Error('L1 is down')) : Promise.resolve(getState())),
         config: { proverId, minProfitWei: MIN_PROFIT, provingTimeS: PROVING_TIME_S, allowedApps },
         metrics: new PartialProofMetrics(metrics),
+        exits:
+          mode === 'guarded'
+            ? new ProofExits({
+                waiting: new WaitingExits(exits),
+                pool,
+                baseFees: ANY_BASE_FEE,
+                blockSource: { getL1Constants: getEpochEndingAt },
+                proverId,
+                minProfitWei: MIN_PROFIT,
+                minExitProfitWei: 0n,
+                maxSettlementGasPrice: maxGasPrice,
+                provingTimeS: PROVING_TIME_S,
+                accountCount: 2,
+                share,
+              })
+            : undefined,
         observer: isMeasuring ? exitMeasurement : undefined,
         dateProvider,
         pollIntervalMs: 3600_000,
@@ -187,6 +216,11 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
       getReceipt: () => Promise.resolve(undefined),
       getTipFeesBps: deadlines => Promise.resolve(new Map(deadlines.map(deadline => [deadline, 0]))),
     };
+  };
+  const getEpochEndingAt = async () => {
+    const constants = await chain.getL1Constants();
+    const [, end] = getTimestampRangeForEpoch(EPOCH, constants);
+    return { ...constants, l1GenesisTime: BigInt(epochEnd) - end };
   };
   const getEpoch = (checkpoint: number) => (checkpoint < firstOfNextEpoch ? EPOCH : EpochNumber(EPOCH + 1));
   const getTime = () => Math.floor(dateProvider.now() / 1000);
@@ -248,7 +282,7 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
   };
   const getMetric = async (name: string) => (await metrics.collect())[`aztec.relayer.partial_proof.${name}`]?.[0].value;
 
-  it('starts nothing for exits, whatever they are worth', async () => {
+  it('starts nothing for exits that the proof of the epoch is in time for, whatever they are worth', async () => {
     await mine(2);
     await exitMeasurement.sync();
     const { 'aztec.relayer.proof_exit.proof_count': counted } = await metrics.collect();
@@ -1025,5 +1059,165 @@ describe.each([false, true])('PartialProofs, if it measures the exits of others:
     prover.end(prover.requests[0].jobId, 'superseded');
     await mine();
     expect(await getEnded()).toEqual({ superseded: 1 });
+  });
+
+  if (mode !== 'guarded') {
+    it('starts nothing for exits that would be lost either', async () => {
+      epochEnd = START_S + 8 * 3600;
+      exits.add(2, ETH, GWEI, { deadline: BigInt(START_S + 3600) });
+      await mine(2);
+      expect(getAsked()).toEqual([]);
+    });
+    return;
+  }
+
+  describe('with exits that would be lost without a proof', () => {
+    /** Enough to start a proof by itself, with the margin for gas. */
+    const ENOUGH = getCost(GWEI) + MIN_PROFIT + ETH / 500n;
+
+    beforeEach(() => {
+      epochEnd = START_S + 8 * 3600;
+    });
+
+    const addExit = (checkpoint: number, value = ENOUGH, lastsS = 3600) =>
+      exits.add(checkpoint, value, GWEI, { deadline: BigInt(getTime() + lastsS) });
+
+    /** What the prover has to send now, for the last proof that it was asked for. */
+    const getTerms = () => {
+      const { epochNumber: epoch, toCheckpoint, endArchiveRoot } = prover.requests.at(-1)!;
+      const { gasLimit, maxFeePerGas } = prover.cost!;
+      return partialProofs.getGuardedTerms({ epoch, toCheckpoint, endArchiveRoot, gasLimit, maxFeePerGas }, getState());
+    };
+
+    const finishProof = () => prover.update(prover.requests.at(-1)!.jobId, 'publishing-proof');
+
+    const approve = () => prover.requests.at(-1)!.approveCost(prover.cost!);
+
+    it('starts a proof that only they pay for, which the prover can only send with them', async () => {
+      addExit(3);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+      finishProof();
+      await expect(approve()).resolves.toEqual({ needsExits: true });
+      await expect(getTerms()).resolves.toMatchObject({ provenBefore: 0, offer: { tips: [] } });
+      await mine(3);
+      expect(getWanted()).toEqual([3]);
+      prover.end(prover.requests[0].jobId);
+      await mine();
+      expect(await getEnded()).toEqual({ published: 1 });
+    });
+
+    it('adds them to the latency tips that are not enough', async () => {
+      const tip = addTip(2, MIN_PROFIT);
+      addExit(3, ENOUGH - MIN_PROFIT / 2n);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+      expect(getSelected()).toEqual([tip]);
+      finishProof();
+      await expect(approve()).resolves.toEqual({ needsExits: true });
+      await expect(getTerms()).resolves.toMatchObject({ offer: { tips: [{ id: tip.toString() }] } });
+    });
+
+    it('does not need them for a proof that latency tips pay for alone', async () => {
+      addTip(3, ETH);
+      addExit(3, ETH);
+      await mine();
+      finishProof();
+      await expect(approve()).resolves.toEqual({ minimumNew: 1 });
+      await expect(getTerms()).resolves.toBeUndefined();
+    });
+
+    it('lets a proof that started for tips need them, once the tips are not enough', async () => {
+      const tip = addTip(3, ETH);
+      await mine();
+      addExit(3, ENOUGH);
+      await mine();
+      finishProof();
+      await expect(approve()).resolves.toEqual({ minimumNew: 1 });
+      removeTip(tip);
+      await mine();
+      expect(getWanted()).toEqual([3]);
+      await expect(approve()).resolves.toEqual({ needsExits: true });
+    });
+
+    it('stops a proof that loses them', async () => {
+      const id = addExit(3);
+      await mine();
+      exits.reserved.add(id);
+      await mine(6);
+      // The relayer can have them because of this same proof.
+      expect(getWanted()).toEqual([3]);
+      exits.proven = 3;
+      await mine(6);
+      expect(getWanted()).toEqual([]);
+    });
+
+    it.each([
+      ['the prover cannot send it', () => void (prover.takesGuardedProofs = false)],
+      [
+        'the prover has to make another one before the deadline',
+        () => void prover.prove(5, { status: 'publishing-proof' }),
+      ],
+      ['a proof of latency tips is in time for them', () => void addTip(4, ETH)],
+    ])('starts none if %s', async (_, prepare) => {
+      prepare();
+      addExit(3);
+      await mine();
+      expect(getAsked().filter(end => end === 3)).toEqual([]);
+      await mine();
+      expect(getAsked().filter(end => end === 3)).toEqual([]);
+    });
+
+    it('starts none for those that expire before the proof is done', async () => {
+      addExit(3, ENOUGH, PROVING_TIME_S);
+      await mine();
+      expect(getAsked()).toEqual([]);
+    });
+
+    it('starts one only if a part of what they are worth is enough', async () => {
+      share = 0.5;
+      await restart(AllowedApps.ALL);
+      addExit(3);
+      await mine();
+      expect(getAsked()).toEqual([]);
+      addExit(3);
+      addExit(3, ETH / 100n);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+    });
+
+    it('counts no more exits than the relayer has accounts for', async () => {
+      times(4, () => addExit(3, ENOUGH / 3n));
+      await mine();
+      expect(getAsked()).toEqual([]);
+      addExit(3, (ENOUGH * 3n) / 4n);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+    });
+
+    it('starts no other one meanwhile, unless latency tips pay for it', async () => {
+      addExit(3);
+      await mine();
+      addExit(5, 2n * ENOUGH);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+      addTip(7, ETH);
+      await mine();
+      expect(getAsked()).toEqual([3, 7]);
+    });
+
+    it.each([
+      ['another proof may be first', () => void prover.prove(1, { status: 'publishing-proof' })],
+      ['the prover cannot send it any more', () => void (prover.takesGuardedProofs = false)],
+      ['a reorg took its checkpoints', () => replaceBlock(3)],
+    ])('does not let the prover sign while %s', async (_, change) => {
+      addExit(3);
+      await mine();
+      finishProof();
+      await expect(approve()).resolves.toBeDefined();
+      change();
+      await expect(getTerms()).resolves.toBeUndefined();
+      await expect(approve()).resolves.toBeUndefined();
+    });
   });
 });
