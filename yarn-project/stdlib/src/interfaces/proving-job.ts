@@ -363,18 +363,29 @@ type ProvingJobShape = {
    *   messages share it, and it must not wait behind the slot of a later one.
    *
    * A job requested again under another slot keeps the slot it has. Its slot is the one of the request that
-   * created it, or of the request that brought it back after it was cancelled. The only exception is between
-   * {@link SPARE_CAPACITY_SLOT} and a real slot, where the job takes the slot of the last request. So the producer has to
-   * ask for a job with the highest priority of all the proofs that wait for it.
+   * created it, or of the request that brought it back after it was cancelled. The only exception is if one of the two is
+   * a {@link getSpareCapacitySlot | slot for spare capacity}, where the job takes the slot of the last request. So the
+   * producer has to ask for a job with the highest priority of all the proofs that wait for it.
    */
   prioritySlot?: SlotNumber;
 };
 
+/** The slots from this one on are for spare capacity. No real slot gets there, and no epoch has as many checkpoints. */
+const FIRST_SPARE_CAPACITY_SLOT = Number.MAX_SAFE_INTEGER - 0xffff;
+
 /**
- * Priority slot of the jobs that only run while there is nothing else to prove. They go behind every other job, also
- * those of later epochs.
+ * Returns the priority slot of the jobs of a proof that only run while there is nothing else to prove. They go behind
+ * every job with a real slot, also those of later epochs. Among them, those of the shorter proofs of an epoch go first.
+ * @param checkpointCount - How many checkpoints the proof has.
  */
-export const SPARE_CAPACITY_SLOT = SlotNumber(Number.MAX_SAFE_INTEGER);
+export function getSpareCapacitySlot(checkpointCount: number): SlotNumber {
+  return SlotNumber(Math.min(FIRST_SPARE_CAPACITY_SLOT + checkpointCount, Number.MAX_SAFE_INTEGER));
+}
+
+/** Returns whether a job with this priority slot only runs while there is nothing else to prove. */
+export function isSpareCapacitySlot(prioritySlot: SlotNumber | undefined): boolean {
+  return prioritySlot !== undefined && prioritySlot >= FIRST_SPARE_CAPACITY_SLOT;
+}
 
 export const ProvingJob: z.ZodType<ProvingJobShape, any> = z.object({
   id: ProvingJobId,

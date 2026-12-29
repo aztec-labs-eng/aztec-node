@@ -9,7 +9,7 @@ import {
   type ProvingJob,
   type ProvingJobId,
   type ProvingJobStatus,
-  SPARE_CAPACITY_SLOT,
+  getSpareCapacitySlot,
   makePublicInputsAndRecursiveProof,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { InboxParityPrivateInputs } from '@aztec-labs/stdlib/parity';
@@ -23,6 +23,8 @@ import { BrokerCircuitProverFacade } from './broker_prover_facade.js';
 import { InlineProofStore } from './proof_store/index.js';
 import { ProvingBroker } from './proving_broker.js';
 import { InMemoryBrokerDatabase } from './proving_broker_database/memory.js';
+
+const SPARE_CAPACITY_SLOT = getSpareCapacitySlot(1);
 
 type InboxParityProof = Awaited<ReturnType<MockProver['getInboxParityProof']>>;
 
@@ -556,6 +558,14 @@ describe('BrokerCircuitProverFacade', () => {
         mandatory.abort();
         request(SlotNumber(9), makeInboxParityPrivateInputs(1));
         await expect(takeJobs()).resolves.toEqual([SlotNumber(9), SPARE_CAPACITY_SLOT, undefined]);
+      });
+
+      it('has the priority of the shortest proof that needs it', async () => {
+        const [, shortest] = [3, 1, 2].map(length => request(getSpareCapacitySlot(length)));
+        const other = makeInboxParityPrivateInputs(1);
+        request(getSpareCapacitySlot(2), other);
+        await expect(takeJobs()).resolves.toEqual([getSpareCapacitySlot(1), getSpareCapacitySlot(2), undefined]);
+        shortest.abort();
       });
 
       it('takes the priority of the next request after a cancellation', async () => {

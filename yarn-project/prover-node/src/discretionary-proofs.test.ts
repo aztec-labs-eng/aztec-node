@@ -17,7 +17,8 @@ import {
   type EpochProvingJobState,
   type ProofCostApproval,
   type ProofSubmissionCost,
-  SPARE_CAPACITY_SLOT,
+  getSpareCapacitySlot,
+  isSpareCapacitySlot,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
@@ -68,7 +69,7 @@ describe('Discretionary proofs', () => {
 
       await node.waitForState(job.jobId, 'completed');
       expect(node.l1.sent).toEqual([{ from: 1, to: 2, isDiscretionary: true, account: expect.anything() }]);
-      expect(node.trees.map(tree => tree.prioritySlot)).toEqual([SPARE_CAPACITY_SLOT]);
+      expect(node.trees.map(tree => tree.prioritySlot)).toEqual([getSpareCapacitySlot(2)]);
       expect(asked).toEqual([node.l1.cost]);
     });
 
@@ -303,7 +304,7 @@ describe('Discretionary proofs', () => {
       expect(node.stateOf(discretionary.jobId)).toBe('cancelled');
       // The proving jobs of both are the same ones, so they must go on.
       expect(node.trees[0].aborted).toBe(false);
-      expect(node.trees[1].prioritySlot).toBeLessThan(SPARE_CAPACITY_SLOT);
+      expect(isSpareCapacitySlot(node.trees[1].prioritySlot)).toBe(false);
 
       discretionary.release();
       node.finishProofs();
@@ -395,7 +396,7 @@ describe('Discretionary proofs', () => {
 });
 
 /** A top tree that proves nothing, and tells how it was used. */
-type FakeTree = { prioritySlot: number; aborted?: boolean; done: PromiseWithResolvers<void> };
+type FakeTree = { prioritySlot: SlotNumber; aborted?: boolean; done: PromiseWithResolvers<void> };
 
 /** An L1 account whose state the test can change. */
 class FakeAccount {

@@ -14,7 +14,7 @@ import {
   type ProvingJobProducer,
   type ProvingJobSettledResult,
   type ProvingJobStatus,
-  SPARE_CAPACITY_SLOT,
+  isSpareCapacitySlot,
   tryStop,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
@@ -308,8 +308,8 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
       // Identity check is metadata-only: `inputsUri` now lives in the database, not memory, and job ids
       // are content-addressed (same id ⇒ same inputs), so a mismatch shows up in id/type/epochNumber.
       // `prioritySlot` is left out: it is not derived from the inputs, so two requests for the same job can carry
-      // different slots. The job keeps the slot of the request that created or revived it, unless it starts or stops
-      // waiting for spare capacity.
+      // different slots. The job keeps the slot of the request that created or revived it, unless one is
+      // for spare capacity.
       assert.deepStrictEqual(
         { id: job.id, type: job.type, epochNumber: job.epochNumber },
         { id: existing?.id, type: existing?.type, epochNumber: existing?.epochNumber },
@@ -355,8 +355,8 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
           epochNumber: job.epochNumber,
         });
         this.instrumentation.incCachedJobs(job.type);
-        const isSpare = job.prioritySlot === SPARE_CAPACITY_SLOT;
-        if (isSpare !== (existing?.prioritySlot === SPARE_CAPACITY_SLOT)) {
+        const hasSpareSlot = isSpareCapacitySlot(job.prioritySlot) || isSpareCapacitySlot(existing?.prioritySlot);
+        if (hasSpareSlot && job.prioritySlot !== existing?.prioritySlot) {
           await this.#changePrioritySlot(job);
         }
         // Return the job's current status. This reads the fulfilled proof value from the DB when needed;
@@ -886,14 +886,15 @@ type ProvingQueues = {
 
 /**
  * Orders jobs by epoch and slot: the older epoch first, then the lower priority slot. A job without a priority slot
- * goes ahead of the jobs of its epoch that have one. Jobs for spare capacity go behind all the others. Each proof type's queue is kept in this order.
+ * goes ahead of the jobs of its epoch that have one. Jobs for spare capacity go behind all the others, in the same order
+ * among them. Each proof type's queue is kept in this order.
  */
 function provingJobComparator(
   a: Pick<ProvingJob, 'epochNumber' | 'prioritySlot'>,
   b: Pick<ProvingJob, 'epochNumber' | 'prioritySlot'>,
 ): -1 | 0 | 1 {
-  const isSpareA = a.prioritySlot === SPARE_CAPACITY_SLOT;
-  if (isSpareA !== (b.prioritySlot === SPARE_CAPACITY_SLOT)) {
+  const isSpareA = isSpareCapacitySlot(a.prioritySlot);
+  if (isSpareA !== isSpareCapacitySlot(b.prioritySlot)) {
     return isSpareA ? 1 : -1;
   }
   if (a.epochNumber !== b.epochNumber) {

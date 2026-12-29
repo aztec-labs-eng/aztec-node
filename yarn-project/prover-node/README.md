@@ -705,7 +705,7 @@ node chooses the slot of each job so that it is the last slot of the earliest ep
 | Block-level job of a block proven before its checkpoint lands | The block's own slot |
 | Block-level job of a checkpoint registered after its epoch is complete | The last slot of the epoch |
 | Top-tree job | The highest slot that the block-level jobs of its proof's checkpoints carry |
-| Top-tree job of a discretionary proof | One that puts it behind every other job, of any epoch |
+| Top-tree job of a discretionary proof | One that puts it behind every other job, of any epoch, and behind those of shorter discretionary proofs of its epoch |
 | Inbox parity proof of a checkpoint without L1-to-L2 messages | None |
 
 - A partial epoch proof can end at any checkpoint of a running epoch. With the own slot, the blocks of later
@@ -729,7 +729,7 @@ node chooses the slot of each job so that it is the last slot of the earliest ep
 The broker keeps the slot with the job in its database, so a job has the same slot after a broker restart. A job
 requested again under another slot keeps the slot it has, unless it was cancelled in between: then it takes the
 slot of the request that brings it back. A job of a discretionary proof takes the slot of the first mandatory proof
-that requests it.
+that requests it, and goes back to its own if no mandatory proof needs it any more.
 
 The slot of a checkpoint's jobs is fixed when the checkpoint is registered. If the archiver cannot say whether the
 epoch is complete, the checkpoint gets its own slot and a warning is logged. Its jobs then go ahead of the jobs of

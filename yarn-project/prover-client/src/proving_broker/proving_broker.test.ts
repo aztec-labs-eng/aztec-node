@@ -1,4 +1,5 @@
 import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { timesAsync } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import {
@@ -6,7 +7,7 @@ import {
   type ProvingJob,
   type ProvingJobId,
   type ProvingJobStatus,
-  SPARE_CAPACITY_SLOT,
+  getSpareCapacitySlot,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
 import { jest } from '@jest/globals';
@@ -16,10 +17,12 @@ import { join } from 'path';
 
 import { type ProverBrokerConfig, defaultProverBrokerConfig } from './config.js';
 import { makeInputsUri, makeOutputsUri, makeRandomProvingJobId } from './fixtures.js';
-import { ProvingBroker } from './proving_broker.js';
+import { PROOF_TYPES_IN_PRIORITY_ORDER, ProvingBroker } from './proving_broker.js';
 import type { ProvingBrokerDatabase } from './proving_broker_database.js';
 import { InMemoryBrokerDatabase } from './proving_broker_database/memory.js';
 import { KVBrokerDatabase } from './proving_broker_database/persisted.js';
+
+const SPARE_CAPACITY_SLOT = getSpareCapacitySlot(1);
 
 class TestProvingBroker extends ProvingBroker {
   declare public jobsCache: ProvingBroker['jobsCache'];
@@ -747,6 +750,62 @@ describe.each([
         });
 
         expect(await nextJobIds(4)).toEqual([sameEpoch, laterEpoch, spare, undefined]);
+      });
+
+      it('gives the jobs of the shorter proof first among those for spare capacity, whatever their type', async () => {
+        const longRoot = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, getSpareCapacitySlot(10));
+        const shortMerge = await enqueue(ProvingRequestType.CHECKPOINT_MERGE_ROLLUP, getSpareCapacitySlot(7));
+        const shortRootRollup = await enqueue(ProvingRequestType.ROOT_ROLLUP, getSpareCapacitySlot(7));
+        const olderLong = makeRandomProvingJobId(EpochNumber(0));
+        await broker.enqueueProvingJob({
+          id: olderLong,
+          type: ProvingRequestType.ROOT_ROLLUP,
+          epochNumber: EpochNumber(0),
+          inputsUri: makeInputsUri(),
+          prioritySlot: getSpareCapacitySlot(12),
+        });
+        // An agent that accepts nothing else does not wait for the shorter proof.
+        await expect(nextJobId(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP)).resolves.toEqual(longRoot);
+        const anotherLongRoot = await enqueue(ProvingRequestType.CHECKPOINT_ROOT_ROLLUP, getSpareCapacitySlot(10));
+
+        expect(await nextJobIds(4)).toEqual([olderLong, shortRootRollup, shortMerge, anotherLongRoot]);
+      });
+
+      it('keeps the order of the other jobs, with or without jobs for spare capacity', async () => {
+        const types = [
+          ProvingRequestType.PUBLIC_VM,
+          ProvingRequestType.CHECKPOINT_ROOT_ROLLUP,
+          ProvingRequestType.ROOT_ROLLUP,
+        ];
+        const slots = [undefined, SlotNumber(3), SlotNumber(9), SlotNumber(4)];
+        const jobs = [2, 1].flatMap(epochNumber =>
+          types.flatMap(type =>
+            slots.map(prioritySlot => ({ epochNumber: EpochNumber(epochNumber), type, prioritySlot })),
+          ),
+        );
+        const byRank = [...jobs].sort(
+          (a, b) =>
+            a.epochNumber - b.epochNumber ||
+            (a.prioritySlot ?? -1) - (b.prioritySlot ?? -1) ||
+            PROOF_TYPES_IN_PRIORITY_ORDER.indexOf(a.type) - PROOF_TYPES_IN_PRIORITY_ORDER.indexOf(b.type),
+        );
+        const spare = types.flatMap(type =>
+          [1, 5].map(length => ({ epochNumber: EpochNumber(1), type, prioritySlot: getSpareCapacitySlot(length) })),
+        );
+
+        for (const withSpare of [jobs, spare.flatMap((job, i) => [job, ...jobs.slice(i * 4, i * 4 + 4)])]) {
+          // Its jobs do not time out during the test.
+          const freshBroker = new ProvingBroker(new InMemoryBrokerDatabase());
+          for (const job of withSpare) {
+            await freshBroker.enqueueProvingJob({
+              ...job,
+              id: makeRandomProvingJobId(job.epochNumber),
+              inputsUri: makeInputsUri(),
+            });
+          }
+          const given = await timesAsync(withSpare.length, () => freshBroker.getProvingJob());
+          expect(given.slice(0, jobs.length)).toMatchObject(byRank.map(job => ({ job })));
+        }
       });
 
       it('takes a job out of spare capacity once a proof that cannot wait needs it, also after a restart', async () => {

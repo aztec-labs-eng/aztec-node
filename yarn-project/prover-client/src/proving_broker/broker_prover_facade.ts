@@ -4,7 +4,7 @@ import type {
   RECURSIVE_PROOF_LENGTH,
 } from '@aztec-labs/constants';
 import { asyncPool } from '@aztec-labs/foundation/async-pool';
-import { EpochNumber, type SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, compactArray } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { type PromiseWithResolvers, RunningPromise, promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -19,8 +19,8 @@ import {
   type ProvingJobResultsMap,
   type ProvingJobStatus,
   type PublicInputsAndRecursiveProof,
-  SPARE_CAPACITY_SLOT,
   type ServerCircuitProver,
+  isSpareCapacitySlot,
   makeProvingJobId,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { InboxParityPrivateInputs, ParityPublicInputs } from '@aztec-labs/stdlib/parity';
@@ -268,7 +268,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
       return;
     }
     for (const request of job.requests) {
-      if (request.prioritySlot !== SPARE_CAPACITY_SLOT) {
+      if (!isSpareCapacitySlot(request.prioritySlot)) {
         request.inputs = undefined;
       }
     }
@@ -370,7 +370,7 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
    * broker does not tell when it drops one.
    */
   private async forgetDroppedJobs(): Promise<void> {
-    const isWaiting = (job: ProvingJob) => !job.isSyncing && job.accepted?.prioritySlot === SPARE_CAPACITY_SLOT;
+    const isWaiting = (job: ProvingJob) => !job.isSyncing && isSpareCapacitySlot(job.accepted?.prioritySlot);
     const waiting = Array.from(this.jobs.values()).filter(isWaiting);
     await asyncPool(MAX_CONCURRENT_JOB_SETTLED_REQUESTS, waiting, async job => {
       const answer = await this.broker.getProvingJobStatus(job.id).catch(() => undefined);
@@ -781,10 +781,10 @@ export class BrokerCircuitProverFacade implements ServerCircuitProver {
 
 /** Returns the priority that a job needs, which is the highest one among its requests. */
 function getPrioritySlot(requests: JobRequest[], accepted: ProvingJob['accepted']): SlotNumber | undefined {
-  const urgent = requests.filter(({ prioritySlot }) => prioritySlot !== SPARE_CAPACITY_SLOT);
-  if (urgent.length === 0) {
-    return SPARE_CAPACITY_SLOT;
+  const urgent = requests.find(({ prioritySlot }) => !isSpareCapacitySlot(prioritySlot));
+  if (!urgent) {
+    return SlotNumber(Math.min(...compactArray(requests.map(({ prioritySlot }) => prioritySlot))));
   }
   // The job keeps the real slot that it has, see `ProvingJob.prioritySlot` of the broker interface.
-  return accepted && accepted.prioritySlot !== SPARE_CAPACITY_SLOT ? accepted.prioritySlot : urgent[0].prioritySlot;
+  return accepted && !isSpareCapacitySlot(accepted.prioritySlot) ? accepted.prioritySlot : urgent.prioritySlot;
 }

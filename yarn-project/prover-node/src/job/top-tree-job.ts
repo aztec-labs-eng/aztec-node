@@ -10,7 +10,7 @@ import {
   TopTreeCancelledError,
   type TopTreeOrchestrator,
 } from '@aztec-labs/prover-client/orchestrator';
-import { SPARE_CAPACITY_SLOT } from '@aztec-labs/stdlib/interfaces/server';
+import { getSpareCapacitySlot } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 
@@ -193,7 +193,7 @@ export class TopTreeJob {
       // The highest slot the checkpoints' block-level jobs carry, so the broker never hands out a checkpoint root
       // ahead of a block-level job this proof still waits for.
       const prioritySlot = this.deps.useSpareCapacity
-        ? SPARE_CAPACITY_SLOT
+        ? getSpareCapacitySlot(this.snapshot.length)
         : SlotNumber(Math.max(...this.snapshot.map(j => j.prioritySlot)));
       const defaultProve = (): Promise<TopTreeProof> =>
         this.topTree.prove(
