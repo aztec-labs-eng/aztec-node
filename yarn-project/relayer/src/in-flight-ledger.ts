@@ -8,6 +8,7 @@ import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { type ZodFor, optional, schemas } from '@aztec-labs/foundation/schemas';
 import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
 import { createDurableStore } from '@aztec-labs/node-lib/factories';
+import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { z } from 'zod';
 
@@ -71,8 +72,14 @@ type ReservationKey = Pick<InFlightReservation, 'id' | 'sender' | 'nonce'>;
 /** A reservation as it was read, and what to put in its place, or undefined to delete it. */
 export type ReservationChange = { from: InFlightReservation; to: InFlightReservation | undefined };
 
-/** Whether something could be reserved. If not, it is over the limit, or its nonce was used for good. */
-export type ReserveResult = 'reserved' | 'over-limit' | 'nonce-used';
+/**
+ * Whether something could be reserved. If not, it is over the limit, its nonce was used for good, or it is not known what
+ * the prover has in flight.
+ */
+export type ReserveResult = 'reserved' | 'over-limit' | 'nonce-used' | 'unknown';
+
+/** Returns what the proofs that need exits can still cost, which counts too, or undefined if nobody knows. */
+export type GuardedSpendSource = () => NonceSpend[] | undefined;
 
 /** How much is committed. */
 export type InFlightTotals = {
@@ -159,6 +166,8 @@ export function openInFlightLedger(
  */
 export class InFlightLedger {
   private readonly reservations = new Map<string, InFlightReservation>();
+  /** What is about to be signed for proofs that need exits. Only in memory, since nobody has it before it is recorded. */
+  private readonly held = new Set<NonceSpend[]>();
   /** Keeps changes from interleaving, since each depends on the total that the previous one left. */
   private readonly queue = new SerialQueue();
 
@@ -166,6 +175,7 @@ export class InFlightLedger {
     private readonly store: AztecAsyncKVStore,
     private readonly map: AztecAsyncMap<string, string>, // key: account, nonce and request ID, value: JSON
     private readonly limit: bigint | undefined,
+    private readonly getGuardedSpend: GuardedSpendSource,
   ) {
     this.queue.start();
   }
@@ -174,11 +184,17 @@ export class InFlightLedger {
    * Reads what is reserved. Takes over the reservations of earlier versions, also what they counted as lost.
    * @param opts.limit - Most that can be committed at once, in wei. Unset if there is no limit.
    * @param opts.now - In milliseconds.
+   * @param opts.getGuardedSpend - What the prover has in flight, if it can send proofs that need exits.
    * @throws If the record is of another L1 chain, where the same nonces are for other transactions.
    */
   public static async open(
     store: AztecAsyncKVStore,
-    { limit, l1ChainId, now }: { limit?: bigint; l1ChainId: number; now: number },
+    {
+      limit,
+      l1ChainId,
+      now,
+      getGuardedSpend = () => [],
+    }: { limit?: bigint; l1ChainId: number; now: number; getGuardedSpend?: GuardedSpendSource },
   ): Promise<InFlightLedger> {
     const chain = store.openSingleton<number>('l1ChainId');
     const recorded = await chain.getAsync();
@@ -188,7 +204,7 @@ export class InFlightLedger {
           `${l1ChainId}. Use another DATA_DIRECTORY for each L1 chain. Do not delete the record, since it has what was spent.`,
       );
     }
-    const ledger = new InFlightLedger(store, store.openMap<string, string>('reservations'), limit);
+    const ledger = new InFlightLedger(store, store.openMap<string, string>('reservations'), limit, getGuardedSpend);
     const migrated: InFlightReservation[] = [];
     for (const [key, value] of await toArray(ledger.map.entriesAsync())) {
       if ('spend' in JSON.parse(value)) {
@@ -214,7 +230,7 @@ export class InFlightLedger {
   public getTotals(): InFlightTotals {
     const counted = this.getAll().filter(isCounted);
     return {
-      committed: computeCommitted(counted),
+      committed: computeCommitted(counted, this.getProofSpend() ?? []),
       oldestReservedAt: counted.length > 0 ? Math.min(...counted.map(({ reservedAt }) => reservedAt)) : undefined,
     };
   }
@@ -242,6 +258,23 @@ export class InFlightLedger {
     });
   }
 
+  /**
+   * Counts some transactions that are about to be signed as if they were in flight, until what this returns is disposed.
+   * They can be the ones of executions that are then reserved, which do not count twice.
+   * @returns Undefined if they do not fit together, or if what is in flight is not known.
+   */
+  public hold(spends: NonceSpend[]): Promise<Disposable | undefined> {
+    return this.queue.put(() => {
+      const others = this.getProofSpend();
+      const isOver = !others || computeCommitted(this.getAll(), [...others, ...spends]) > (this.limit ?? 0n);
+      if (this.limit !== undefined && isOver) {
+        return Promise.resolve(undefined);
+      }
+      this.held.add(spends);
+      return Promise.resolve({ [Symbol.dispose]: () => void this.held.delete(spends) });
+    });
+  }
+
   /** Returns what `reserve` would do now. */
   public checkReserve(added: NewReservation): ReserveResult {
     const { spend } = this.get(added) ?? {};
@@ -251,11 +284,21 @@ export class InFlightLedger {
     if (this.limit === undefined) {
       return 'reserved';
     }
+    const spends = this.getProofSpend();
+    if (!spends) {
+      return 'unknown';
+    }
     const all = this.getAll();
     const others = all.filter(other => getKey(other) !== getKey(added));
-    const committed = computeCommitted([...others, this.combine(added)]);
+    const committed = computeCommitted([...others, this.combine(added)], spends);
     // What does not add anything fits, even if the total is over the limit.
-    return committed <= this.limit || committed <= computeCommitted(all) ? 'reserved' : 'over-limit';
+    return committed <= this.limit || committed <= computeCommitted(all, spends) ? 'reserved' : 'over-limit';
+  }
+
+  /** Returns what the proofs that need exits can cost, with what is about to be signed for one. */
+  private getProofSpend(): NonceSpend[] | undefined {
+    const spends = this.getGuardedSpend();
+    return spends && [...spends, ...[...this.held].flat()];
   }
 
   /** Adds reservations for transactions that were signed without one, whatever the limit is. */
@@ -326,10 +369,16 @@ export function getAmount({ spend, maxSpend }: InFlightReservation): bigint {
 }
 
 /**
- * Adds up the reservations that count. Those with the same account and nonce count once, at the highest, since only one
- * transaction can be mined.
+ * Adds up the reservations that count, and what the proofs that need exits can cost. Those with the same account and nonce
+ * count once, at the highest, since only one transaction can be mined.
  */
-function computeCommitted(reservations: InFlightReservation[]): bigint {
-  const groups = Map.groupBy(reservations.filter(isCounted), ({ sender, nonce }) => `${sender}:${nonce}`);
-  return sumBigint([...groups.values()].map(group => maxBigint(...group.map(getAmount))));
+function computeCommitted(reservations: InFlightReservation[], spends: NonceSpend[]): bigint {
+  const all = [
+    ...reservations
+      .filter(isCounted)
+      .map(item => ({ sender: item.sender, nonce: item.nonce, amount: getAmount(item) })),
+    ...spends.map(({ sender, nonce, maxSpend: amount }) => ({ sender, nonce, amount })),
+  ];
+  const groups = Map.groupBy(all, ({ sender, nonce }) => `${sender}:${nonce}`);
+  return sumBigint([...groups.values()].map(group => maxBigint(...group.map(({ amount }) => amount))));
 }

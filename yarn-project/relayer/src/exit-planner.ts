@@ -1,33 +1,52 @@
+import { GUARDED_PROOF_ABI, SUBMISSION_GUARD_ABI } from '@aztec-labs/ethereum/contracts';
 import {
   type ExitPlanner,
+  type GuardedProofPlan,
   MAX_BUNDLE_EXITS,
   MAX_EXIT_DATA_BYTES,
   type PlannedBundle,
+  type PlannedCall,
   type PlannedProof,
   type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
 import { SharedPublisherReads } from '@aztec-labs/ethereum/publisher-manager';
-import { minBigint } from '@aztec-labs/foundation/bigint';
+import { maxBigint, minBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { type DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
+import { FORWARDER_RESERVED_GAS } from '@aztec-labs/relay-deployment';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
-import { keccak256, size } from 'viem';
+import { type ContractFunctionArgs, type Hex, decodeFunctionData, encodeFunctionData, keccak256, size } from 'viem';
 
 import type { ArgsLookups } from './args-lookups.js';
 import { type ProjectedRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
-import type { RelayCallSimulator } from './call-simulator.js';
+import type { CallAfterProof, RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import { type ExpectedProof, createExpectedProof } from './expected-proofs.js';
+import {
+  type ExitIncome,
+  type GuardedProofGas,
+  type GuardedTerms,
+  type SubmissionPlan,
+  type WeighedExit,
+  computeMinGasPayment,
+  computeNeeded,
+  fitExits,
+  sumWeights,
+  weighExits,
+} from './guarded-plan.js';
 import type { L1RelaySender, RelayBundleSlot } from './l1-relay-sender.js';
 import type { CanonicalL1State, RelayTransaction } from './l1-state.js';
+import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { ExitPlannerMetrics } from './metrics.js';
 import type { PreparedBundledCall } from './prepared-call.js';
 import type { ProjectedWitnessFinder } from './projected-witnesses.js';
-import { RelayRejectedError, toRelayResult, unwrapRelayResult } from './rejection.js';
+import { RelayRejectedError, type RelayRejection, toRelayResult, unwrapRelayResult } from './rejection.js';
 import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RequestReservation, RequestReservations } from './request-reservations.js';
@@ -39,6 +58,21 @@ import { type WorkItem, getInclusionKey } from './work-queue.js';
 const MAX_CANDIDATES = 2 * MAX_BUNDLE_EXITS;
 /** Longest time to sign and record the exits after their simulation. Those that are ready go without the others. */
 const SIGN_TIMEOUT_MS = 1000;
+
+/** Gas that the guard can take in the first simulation, for the proof and for the check. A plan takes much less. */
+const GUARD_SIMULATION_GAS = 600_000n;
+
+/** What makes a proof depend on its exits, for a relayer that lets exits pay for proofs. */
+export type GuardedProofDeps = {
+  /** The contract that checks it. */
+  guard: EthAddress;
+  /** The one that the proofs go through, which the guard calls. */
+  forwarder: EthAddress;
+  /** Who the executions pay to. */
+  payee: EthAddress;
+  /** Returns what the exits have to pay for a proof, or undefined if it should not go with exits now. */
+  getTerms: (proof: PlannedProof, state: CanonicalL1State) => Promise<GuardedTerms | undefined>;
+};
 
 export type RelayExitPlannerDeps = {
   /** Has the store of requests that is open at each moment. */
@@ -52,14 +86,20 @@ export type RelayExitPlannerDeps = {
   lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof' | 'getEarlyEnd'>;
   /** Starts the lookups that a proof that is ready allows. They go on after this. */
   startLookups?: () => Promise<void>;
-  simulator: Pick<RelayCallSimulator, 'simulateAfterProof' | 'overheadGas'>;
+  simulator: Pick<RelayCallSimulator, 'simulateAfterProof' | 'estimateGuarded' | 'simulateGuarded' | 'overheadGas'>;
   /** Knows the requests that may have been executed from the mempool, which are not for this. */
-  inFlight: { wasFromMempool(id: Fr): boolean };
+  inFlight: {
+    wasFromMempool(id: Fr): boolean;
+    /** Counts what some transactions can cost until it is disposed, or returns undefined if they do not fit. */
+    hold(spends: NonceSpend[]): Promise<Disposable | undefined>;
+  };
   sender: Pick<L1RelaySender, 'estimateProfit' | 'tryReserveForBundle'>;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getBlockData' | 'getCheckpointData' | 'getProposedCheckpointData'>;
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
+  /** Unset if no proof can need exits. */
+  guarded?: GuardedProofDeps;
   /** Most gas that the transactions of a simulation can have together, with the proof. */
   maxSimulationGas: bigint;
   signTimeoutMs?: number;
@@ -67,6 +107,8 @@ export type RelayExitPlannerDeps = {
   telemetry?: TelemetryClient;
   log?: Logger;
 };
+
+type ProofArgs = ContractFunctionArgs<typeof SUBMISSION_GUARD_ABI, 'nonpayable', 'submitProof'>[1];
 
 /** What all the candidates for a proof share. */
 type Plan = {
@@ -95,6 +137,9 @@ type ReadyExit = {
 /** One that nobody else can execute meanwhile, with the account that would sign it. */
 type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBundleSlot };
 
+/** One of those with what it earns, for a proof that needs exits. */
+type PayingExit = ExitIncome & { reserved: ReservedExit };
+
 /**
  * Prepares the exits that go in the same block as the proof that they wait for. Only takes requests that the worker would
  * execute after that proof, with the same checks. Those that look best get an account each, and then one simulation runs the
@@ -105,6 +150,10 @@ type ReservedExit = ReadyExit & { reservation: RequestReservation; slot: RelayBu
  * An exit is simulated after the ones before it. If one of those is then left out, by this or by a builder, it can do
  * something else in the block. The planner accepts that instead of running every combination, as the contracts check
  * each execution on their own.
+ *
+ * For a proof that does not pay by itself, it only takes the exits that would be lost without it, and all of them together
+ * have to pay for the proof. A first simulation says what each one pays, and a second one runs exactly what is signed, with
+ * a check that goes last and fails if they do not pay enough.
  *
  * Never sends anything. What it signs is only valid for the bundle, and the journal ties each request to the account and
  * nonce that signed it. If the bundle misses its block, the worker executes the requests after the proof, as any other.
@@ -119,6 +168,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   /** Plans in progress. These promises never reject. */
   private readonly plans = new Set<Promise<unknown>>();
   private hasWarnedAboutGas = false;
+  private hasWarnedAboutLimit = false;
 
   constructor(private readonly deps: RelayExitPlannerDeps) {
     this.log = deps.log ?? createLogger('relayer:exit-planner');
@@ -141,20 +191,66 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    * Never throws. Returns nothing while the relayer does not run. What still goes on once this returns, such as a slow
    * signer, keeps its request and its account until it ends.
    */
-  public planExits(
+  public async planExits(
     proof: PlannedProof,
     bundle: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction[]> {
+    const signed: SignedBundleTransaction[] = [];
+    await this.run(proof, bundle, signal, signed, plan => this.findExits(plan));
+    return Object.values(signed);
+  }
+
+  /**
+   * Never throws. Returns nothing while the relayer does not run, or if exits cannot pay for proofs. The exits are only
+   * those that would be lost without the proof. The others can go after it, as any other.
+   */
+  public async planGuardedProof(
+    proof: PlannedProof & { nonce: number },
+    bundle: PlannedBundle,
+    signal: AbortSignal,
+  ): Promise<GuardedProofPlan | undefined> {
+    const { guarded } = this.deps;
+    if (!guarded || bundle.proposal) {
+      return undefined;
+    }
+    let result: GuardedProofPlan | undefined;
+    const signed: SignedBundleTransaction[] = [];
+    const isInTime = await this.run(proof, bundle, signal, signed, async plan => {
+      const prepared = await this.prepareGuarded(guarded, proof.nonce, plan);
+      if (plan.signal.aborted) {
+        // Nobody waits for it any more.
+        prepared?.[Symbol.dispose]();
+      } else {
+        result = prepared;
+      }
+    });
+    if (isInTime) {
+      return result;
+    }
+    result?.[Symbol.dispose]();
+    return undefined;
+  }
+
+  /**
+   * Runs a plan until somebody stops waiting for it. Never throws.
+   * @returns Whether it was done by then.
+   */
+  private run(
+    proof: PlannedProof,
+    bundle: PlannedBundle,
+    signal: AbortSignal,
+    signed: SignedBundleTransaction[],
+    prepare: (plan: Omit<Plan, 'state'>) => Promise<void>,
+  ): Promise<boolean> {
     if (!this.stopping) {
-      return Promise.resolve([]);
+      return Promise.resolve(false);
     }
     const expected = createExpectedProof({ ...proof, status: 'publishing-proof' });
     const signing = new AbortController();
     const end = AbortSignal.any([signal, this.stopping.signal, signing.signal]);
-    const signed: SignedBundleTransaction[] = [];
     let hasFailed = false;
-    const plan = this.findExits({ proof, expected, bundle, signal: end, stopSigning: () => signing.abort(), signed })
+    const plan = prepare({ proof, expected, bundle, signal: end, stopSigning: () => signing.abort(), signed })
       .catch(err => {
         hasFailed = true;
         this.log.warn(`Cannot prepare exits for the proof of epoch ${proof.epoch}: ${describeError(err)}`);
@@ -164,9 +260,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return execWithSignal(() => plan, end)
       .catch(() => {})
       .then(() => {
-        const exits = Object.values(signed);
-        this.metrics.recordPlan(exits.length > 0 ? 'signed' : hasFailed ? 'failed' : 'none');
-        return exits;
+        this.metrics.recordPlan(Object.values(signed).length > 0 ? 'signed' : hasFailed ? 'failed' : 'none');
+        return !end.aborted;
       });
   }
 
@@ -203,6 +298,204 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       reserved.forEach(({ slot }) => slot[Symbol.dispose]());
       await Promise.all(reserved.map(({ reservation }) => reservation.end()));
     }
+  }
+
+  /** Works out and signs the exits that pay for a proof. Returns undefined if there are not enough. */
+  private async prepareGuarded(
+    guarded: GuardedProofDeps,
+    nonce: number,
+    base: Omit<Plan, 'state'>,
+  ): Promise<GuardedProofPlan | undefined> {
+    const { proof, bundle, signal, signed, stopSigning } = base;
+    const state = await this.getStateForBundle(bundle);
+    const terms = state && (await guarded.getTerms(proof, state));
+    if (!terms) {
+      return undefined;
+    }
+    const args = readProofArgs(guarded, proof, terms);
+    const plan = { ...base, state };
+    const estimate = { proof: proof.gasLimit + GUARD_SIMULATION_GAS, check: GUARD_SIMULATION_GAS };
+    const maxGas = this.getGasForExits({ ...proof, gasLimit: estimate.proof + estimate.check }, bundle, state);
+    const items = maxGas === undefined ? [] : await this.findLostItems(terms, signal);
+    if (maxGas === undefined || items.length === 0) {
+      return undefined;
+    }
+    const ready = await this.prepareAll(items, plan);
+    const { reserved } = await this.reserve(
+      ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
+      maxGas,
+      plan,
+    );
+    try {
+      const paying =
+        reserved.length > 0 ? await this.estimate(guarded, args, reserved, estimate, terms, plan) : undefined;
+      // Anything can have changed since, and from here on it is about what is signed.
+      const current = paying && (await guarded.getTerms(proof, state));
+      if (!current || signal.aborted) {
+        return undefined;
+      }
+      const { maxFeePerGas } = proof;
+      const gas = { proof: maxBigint(proof.gasLimit, paying.gas.proof), check: paying.gas.check, maxFeePerGas };
+      const needed = computeNeeded(current, gas);
+      const getSpends = (exits: readonly WeighedExit<PayingExit>[]): NonceSpend[] => [
+        { sender: proof.sender, nonce, maxSpend: gas.proof * maxFeePerGas },
+        { sender: proof.sender, nonce: nonce + 1, maxSpend: gas.check * maxFeePerGas },
+        ...exits.map(({ exit: { maxCost, reserved } }) => ({
+          sender: reserved.slot.account,
+          nonce: reserved.slot.nonce,
+          maxSpend: maxCost,
+        })),
+      ];
+      const weighed = weighExits(paying.exits, current);
+      const fitted =
+        needed > 0n ? await fitExits(weighed, needed, exits => this.deps.inFlight.hold(getSpends(exits))) : undefined;
+      if (!fitted) {
+        const weight = sumWeights(weighed);
+        const context = { epoch: proof.epoch, bundleId: bundle.id, needed, weight, exits: weighed.length };
+        this.log.verbose(`The exits do not pay for the proof of epoch ${proof.epoch}, or cannot be in flight`, context);
+        if (weight >= needed && !this.hasWarnedAboutLimit) {
+          this.hasWarnedAboutLimit = true;
+          this.log.warn(
+            'Exits would pay for a proof, but it can cost more together with them than what RELAYER_MAX_IN_FLIGHT_WEI leaves',
+            { ...context, maxSpend: sumBigint(getSpends([]).map(({ maxSpend }) => maxSpend)) },
+          );
+        }
+        return undefined;
+      }
+      using stack = new DisposableStack();
+      stack.use(fitted.result);
+
+      const submission = makeSubmission(guarded, args, fitted.exits, needed, current, plan);
+      const { proofCall, checkCall } = encodeSubmission(guarded, submission, args, gas);
+      // In the same order as before, since an exit can depend on another one.
+      const exits = fitted.exits.toSorted(
+        (a, b) => reserved.indexOf(a.exit.reserved) - reserved.indexOf(b.exit.reserved),
+      );
+      const simulated = await this.deps.simulator.simulateGuarded(
+        exits.map(({ exit }) => toCallAfterProof(exit.reserved)),
+        toTransaction({ ...proof, ...proofCall }),
+        toTransaction({ ...proof, ...checkCall }),
+        signal,
+      );
+      if (simulated.status === 'rejected') {
+        this.logRejected(simulated.rejection, plan);
+        return undefined;
+      }
+      const working = exits.flatMap((exit, i) => {
+        const result = simulated.value[i];
+        return result.status === 'ok' ? [{ ...exit, prepared: result.value }] : [];
+      });
+      this.metrics.recordSimulated(working.length, exits.length - working.length);
+      const canGo = async (all: WeighedExit<PayingExit>[]) =>
+        sumWeights(all) >= needed && isEnough(await guarded.getTerms(proof, state), all, needed, gas);
+      if (!(await canGo(working)) || signal.aborted) {
+        return undefined;
+      }
+
+      const timer = setTimeout(stopSigning, this.deps.signTimeoutMs ?? SIGN_TIMEOUT_MS);
+      const accepted: WeighedExit<PayingExit>[] = [];
+      try {
+        await Promise.all(
+          working.map(({ prepared, ...weighed }, i) =>
+            this.accept(weighed.exit.reserved.item, async () => {
+              signed[i] = await this.confirmAndSign(weighed.exit.reserved, prepared, plan);
+              accepted.push(weighed);
+            }),
+          ),
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+      if (sumWeights(accepted) < needed || signal.aborted) {
+        return undefined;
+      }
+      this.log.info(`Prepared ${accepted.length} exits that pay for the proof of epoch ${proof.epoch}`, {
+        ...{ epoch: proof.epoch, toCheckpoint: proof.toCheckpoint, bundleId: bundle.id, needed },
+        ...{ latencyIncome: current.offer.income, weight: sumWeights(accepted) },
+        maxSpend: sumBigint(getSpends(accepted).map(({ maxSpend }) => maxSpend)),
+      });
+      const held = stack.move();
+      return {
+        proof: proofCall,
+        exits: Object.values(signed),
+        check: checkCall,
+        confirm: () => canGo(accepted),
+        [Symbol.dispose]: () => held.dispose(),
+      };
+    } finally {
+      reserved.forEach(({ slot }) => slot[Symbol.dispose]());
+      await Promise.all(reserved.map(({ reservation }) => reservation.end()));
+    }
+  }
+
+  /**
+   * Runs some exits after a proof that needs next to nothing from them, to know what each one pays and how much gas the
+   * proof and its check take. Its plan does not leave this function, so that nobody can sign it.
+   */
+  private async estimate(
+    guarded: GuardedProofDeps,
+    args: ProofArgs,
+    reserved: ReservedExit[],
+    gas: Pick<GuardedProofGas, 'proof' | 'check'>,
+    terms: GuardedTerms,
+    plan: Plan,
+  ): Promise<{ exits: PayingExit[]; gas: Pick<GuardedProofGas, 'proof' | 'check'> } | undefined> {
+    const incomes = reserved.map(exit => toPayingExit(exit, 0n));
+    const all = incomes.map(exit => ({ exit, income: 0n, weight: 1n }));
+    const submission = makeSubmission(guarded, args, all, 1n, terms, plan);
+    const { proofCall, checkCall } = encodeSubmission(guarded, submission, args, gas);
+    const { proof } = plan;
+    const result = await this.deps.simulator.estimateGuarded(
+      reserved.map(toCallAfterProof),
+      toTransaction({ ...proof, ...proofCall }),
+      toTransaction({ ...proof, ...checkCall }),
+    );
+    if (result.status === 'rejected') {
+      this.logRejected(result.rejection, plan);
+      return undefined;
+    }
+    const { proofGasUsed, checkGasUsed, gasPayments } = result.value;
+    return {
+      exits: reserved.flatMap((exit, i) => {
+        const gasPayment = gasPayments[i];
+        return gasPayment === undefined ? [] : [toPayingExit(exit, gasPayment)];
+      }),
+      gas: { proof: withMargin(proofGasUsed + FORWARDER_RESERVED_GAS), check: withMargin(checkGasUsed) },
+    };
+  }
+
+  private logRejected({ code, message }: RelayRejection, { proof, bundle, state }: Plan): void {
+    const context = { bundleId: bundle.id, block: state.block.number, code };
+    this.log.verbose(`There are no exits that pay for the proof of epoch ${proof.epoch}: ${message}`, context);
+  }
+
+  /** Returns the requests that need the proof of their own block and that would be lost without it, up to a limit. */
+  private async findLostItems(terms: GuardedTerms, signal: AbortSignal): Promise<Readonly<WorkItem>[]> {
+    const { provenBefore, offer, lastDeadline, getOtherProofTime } = terms;
+    const waiting = this.deps.worker
+      .getWaitingForProof()
+      .filter(({ id }) => this.canTake(id))
+      .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
+    const items: Readonly<WorkItem>[] = [];
+    for (const item of waiting) {
+      if (items.length >= MAX_CANDIDATES || signal.aborted) {
+        break;
+      }
+      const candidate = await this.deps.tracker.requests.getExecutable(item.id);
+      if (!candidate || !hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN)) {
+        continue;
+      }
+      const { core, inclusion } = candidate.request;
+      const { deadline, executionAuthorityId } = unpackRelayTerms(core);
+      const { checkpointNumber: checkpoint } = inclusion;
+      const isNew = checkpoint > provenBefore && checkpoint <= offer.toCheckpoint;
+      const isLost = deadline <= lastDeadline && deadline < getOtherProofTime(checkpoint);
+      // The guard only looks at the receipts of the first executor.
+      if (isNew && isLost && executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID) {
+        items.push(item);
+      }
+    }
+    return items;
   }
 
   /** Returns the requests that wait for a proof, up to a limit, those with the highest tips. */
@@ -455,14 +748,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    */
   private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<number> {
     const { proof, bundle, signal, state, stopSigning, signed } = plan;
-    const calls = exits.map(({ projected, slot: { account: sender, fees, assertWorthIt } }) => ({
-      projected,
-      sender,
-      fees,
-      assertWorthIt,
-    }));
     const simulated = await this.deps.simulator.simulateAfterProof(
-      calls,
+      exits.map(toCallAfterProof),
       toTransaction(proof),
       signal,
       bundle.proposal,
@@ -524,6 +811,102 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
     return block?.blockHash.toString() === inclusion.blockHash;
   }
+}
+
+/**
+ * Reads what the proof is from the transaction that it would have alone.
+ * @throws If the terms are not for that same proof.
+ */
+function readProofArgs({ forwarder }: GuardedProofDeps, { to, data }: PlannedProof, terms: GuardedTerms): ProofArgs {
+  const [args, minimumNew] = decodeFunctionData({ abi: GUARDED_PROOF_ABI, data }).args;
+  if (!forwarder.equals(EthAddress.fromString(to)) || args.end - minimumNew !== BigInt(terms.provenBefore)) {
+    throw new Error('The proof does not go through the forwarder with all the checkpoints that are not proven');
+  }
+  return args;
+}
+
+function makeSubmission(
+  { payee }: GuardedProofDeps,
+  args: ProofArgs,
+  exits: readonly WeighedExit<PayingExit>[],
+  needed: bigint,
+  { offer, ethPerFeeAsset, provenBefore }: GuardedTerms,
+  { proof, bundle: { target } }: Plan,
+): SubmissionPlan {
+  const deadlines = offer.tips.map(({ deadline }) => deadline);
+  return {
+    targetBlock: target.number,
+    parentHash: target.parent.hash,
+    publisher: proof.sender.toString(),
+    payee: payee.toString(),
+    proofCallHash: keccak256(proof.data),
+    provenBefore: BigInt(provenBefore),
+    tipDeadline: deadlines.length > 0 ? Number(minBigint(...deadlines)) : 0,
+    minEthPerFeeAsset: ethPerFeeAsset,
+    needed,
+    exits: exits
+      .map(({ exit: { reserved, minGasPayment }, weight }) => ({
+        requestId: reserved.item.id.toString(),
+        minGasPayment,
+        weight,
+      }))
+      .sort((a, b) => (a.requestId < b.requestId ? -1 : 1)),
+  };
+}
+
+function encodeSubmission(
+  { guard }: GuardedProofDeps,
+  plan: SubmissionPlan,
+  args: ProofArgs,
+  gas: Pick<GuardedProofGas, 'proof' | 'check'>,
+): { proofCall: PlannedCall; checkCall: PlannedCall } {
+  const abi = SUBMISSION_GUARD_ABI;
+  const toCall = (data: Hex, gasLimit: bigint) => ({ to: guard.toString(), data, gasLimit });
+  return {
+    proofCall: toCall(encodeFunctionData({ abi, functionName: 'submitProof', args: [plan, args] }), gas.proof),
+    checkCall: toCall(encodeFunctionData({ abi, functionName: 'assertTips', args: [plan] }), gas.check),
+  };
+}
+
+/** Returns whether a plan holds with the terms of now: it does not need more, and none of its exits is worth less. */
+function isEnough(
+  terms: GuardedTerms | undefined,
+  exits: WeighedExit<PayingExit>[],
+  needed: bigint,
+  gas: GuardedProofGas,
+): boolean {
+  if (!terms || computeNeeded(terms, gas) > needed) {
+    return false;
+  }
+  const current = weighExits(
+    exits.map(({ exit }) => exit),
+    terms,
+  );
+  return exits.every(({ exit, weight }) => current.some(other => other.exit === exit && other.weight >= weight));
+}
+
+function toPayingExit(reserved: ReservedExit, gasPayment: bigint): PayingExit {
+  const { item, candidate, projected, slot } = reserved;
+  const { terms, netRelayTip, gasLimit } = projected.call;
+  return {
+    id: item.id.toString(),
+    checkpoint: candidate.request.inclusion.checkpointNumber,
+    deadline: terms.deadline,
+    owed: gasPayment + terms.relayTip,
+    minGasPayment: computeMinGasPayment(gasPayment),
+    netRelayTip,
+    maxCost: gasLimit * slot.fees.maxFeePerGas,
+    reserved,
+  };
+}
+
+function toCallAfterProof({ projected, slot: { account: sender, fees, assertWorthIt } }: ReservedExit): CallAfterProof {
+  return { projected, sender, fees, assertWorthIt };
+}
+
+/** What a transaction uses can be a little more in the block than in the simulation. */
+function withMargin(gasUsed: bigint): bigint {
+  return (gasUsed * 12n) / 10n;
 }
 
 function toTransaction({ sender, ...proof }: PlannedProof): RelayTransaction {

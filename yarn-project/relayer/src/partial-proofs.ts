@@ -18,10 +18,12 @@ import {
 
 import { describeError } from './errors.js';
 import { type ExpectedProof, ExpectedProofs } from './expected-proofs.js';
+import { type ExitIncome, GUARD_GAS, type GuardedTerms } from './guarded-plan.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { type LatencyTip, LatencyTips, type LatencyTipsDeps } from './latency-tips.js';
 import type { PartialProofMetrics, PartialProofOutcome } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
+import type { ProofExits } from './proof-exits.js';
 import {
   type OptionalProof,
   type PlannedProof,
@@ -72,6 +74,8 @@ export type EpochPrefix = {
   readonly endArchiveRoot: Fr;
 };
 
+type EpochPrefixId = Pick<EpochPrefix, 'epoch' | 'toCheckpoint' | 'endArchiveRoot'>;
+
 /** A proof that the relayer asked for, and still wants. */
 type WantedProof = EpochPrefix & {
   readonly startedAtMs: number;
@@ -86,6 +90,9 @@ type WantedProof = EpochPrefix & {
   /** First L1 block since which it does not pay. */
   unprofitableSince?: bigint;
 };
+
+/** The transaction with a proof that needs exits, as the prover would send it without them. */
+export type GuardedProof = EpochPrefixId & Pick<ProofSubmissionCost, 'gasLimit' | 'maxFeePerGas'>;
 
 /** What is known about the proofs on an L1 block, once the ones that pay were asked for. */
 export type ProofOutlook = {
@@ -125,6 +132,8 @@ export type PartialProofsDeps = {
   getL1State: () => Promise<PartialProofsL1State>;
   config: PartialProofsConfig;
   metrics: Pick<PartialProofMetrics, 'recordStarted' | 'recordEnded'>;
+  /** Set if exits can pay for proofs too. */
+  exits?: Pick<ProofExits, 'getExits' | 'getTerms' | 'getContribution' | 'discount'>;
   /** Is told about each L1 block. Cannot fail, delay anything or answer. */
   observer?: { observe(outlook: ProofOutlook): void };
   dateProvider?: DateProvider;
@@ -139,6 +148,10 @@ export type PartialProofsDeps = {
  *
  * The prover also asks this right before it signs each transaction, and signs nothing unless the proof still pays with
  * what the transaction can cost. The proofs that the prover has to make do not depend on anything here.
+ *
+ * If exits can pay for proofs, one of these proofs at a time can lack income that exits would add. The prover then only
+ * sends it in a bundle with them, and whoever prepares that bundle asks here what they have to pay. A proof that pays with
+ * latency tips alone never depends on any exit.
  */
 export class PartialProofs implements RelayerComponent {
   public readonly name = 'partial-proofs';
@@ -154,6 +167,8 @@ export class PartialProofs implements RelayerComponent {
   /** Proofs that were sent, until L1 shows which tips they won. */
   private published: { offer: ProofOffer; publishedAtMs: number }[] = [];
   private readonly wanted = new Map<string, WantedProof>();
+  /** The key of the only one of those that can need exits. */
+  private guardedKey: string | undefined;
   /** Tips that a transaction was approved for since the last try to start a proof. */
   private readonly approvedTips = new Set<string>();
   private running: RunningPromise | undefined;
@@ -225,8 +240,13 @@ export class PartialProofs implements RelayerComponent {
   }
 
   private release(wanted: WantedProof): void {
-    this.wanted.delete(wanted.key);
+    this.forget(wanted.key);
     wanted.job?.release();
+  }
+
+  private forget(key: string): void {
+    this.wanted.delete(key);
+    this.guardedKey = this.guardedKey === key ? undefined : this.guardedKey;
   }
 
   private isWanted(wanted: WantedProof): boolean {
@@ -251,13 +271,17 @@ export class PartialProofs implements RelayerComponent {
       await this.checkResults(proven, state);
       await this.forgetEnded(state);
       const prices = await this.getPrices(proven, state);
-      const submission = this.wanted.size > 0 || prices.tips.length > 0 ? await this.estimateCost() : undefined;
+      const exits = await this.getExits(state);
+      const canPay = prices.tips.length > 0 || exits.length > 0;
+      const submission = this.wanted.size > 0 || canPay ? await this.estimateCost() : undefined;
       if (submission) {
         const market = getMarket(prices, submission);
         const cost = prices.getFixedCost(submission);
         this.reviewPublic(prices, cost, state);
-        this.review(market, cost, state);
+        await this.chooseGuarded(prices, submission, state);
+        this.review(market, cost, state, await this.getExitIncome(this.guardedKey, prices, submission, state));
         await this.startAll(market, cost, submission, state);
+        await this.startWithExits(exits, prices, submission, state);
       }
       this.deps.observer?.observe(this.getOutlook(prices, submission, state));
       this.lastError = undefined;
@@ -355,6 +379,140 @@ export class PartialProofs implements RelayerComponent {
     }
   }
 
+  /** Returns the exits that could pay for another proof, or none if there is no use for them now. */
+  private async getExits(state: PartialProofsL1State): Promise<ExitIncome[]> {
+    const { exits, prover } = this.deps;
+    return exits && !this.guardedKey && prover.canNeedExits() ? await exits.getExits(state, false) : [];
+  }
+
+  /** Asks for the best proof that pays if exits are added to its latency tips, unless there is another one already. */
+  private async startWithExits(
+    exits: ExitIncome[],
+    prices: ProofPrices,
+    submission: ProofSubmissionCost,
+    state: PartialProofsL1State,
+  ): Promise<void> {
+    const { exits: proofExits, config, tracker } = this.deps;
+    if (!proofExits || exits.length === 0 || this.guardedKey || tracker.requests.isFull || !submission.recordsProof) {
+      return;
+    }
+    const { maxFeePerGas } = submission;
+    const cost = prices.getFixedCost(submission);
+    const landsAt = this.getLandingTime(state) + this.getProvingTime();
+    const schedule = this.getSchedule(cost, state);
+    const ends = [...exits, ...prices.tips].map(({ checkpoint }) => checkpoint);
+    const prefixes = await this.findPrefixes(ends, state);
+    const candidates: PlannedProof[] = [];
+    for (const prefix of prefixes.values()) {
+      if (this.wanted.has(prefix.key) || this.failures.get(prefix.key)?.block === state.block.number) {
+        continue;
+      }
+      const proof = { ...prefix, landsAt, cost };
+      const terms = await proofExits.getTerms(proof, getEarlier(schedule, proof), schedule, prices, state);
+      if (terms) {
+        const contribution = proofExits.getContribution(exits, proof, terms, maxFeePerGas);
+        candidates.push({ ...proof, cost: cost - proofExits.discount(contribution, maxFeePerGas) });
+      }
+    }
+    const margin = getStartMargin({ ...submission, gasLimit: submission.gasLimit + GUARD_GAS });
+    const chosen = chooseProof(schedule, candidates, prices, config.minProfitWei, margin);
+    if (chosen && !this.stopping.signal.aborted) {
+      const { key } = chosen.candidate;
+      this.guardedKey = key;
+      await this.startProof(prefixes.get(key)!, chosen.offer);
+    }
+  }
+
+  /** Lets one of the proofs that do not pay any more need exits, if it pays with them and no other one does. */
+  private async chooseGuarded(prices: ProofPrices, submission: ProofSubmissionCost, state: PartialProofsL1State) {
+    const { exits, prover, config } = this.deps;
+    if (!exits || this.guardedKey || this.wanted.size === 0 || !prover.canNeedExits()) {
+      return;
+    }
+    const cost = prices.getFixedCost(submission);
+    const review = (income?: ReadonlyMap<string, bigint>) =>
+      reviewProofs(this.getSchedule(cost, state, income), getMarket(prices, submission), config.minProfitWei);
+    for (const [key, { verdict }] of review()) {
+      if (verdict === 'keep' || verdict === 'wait') {
+        continue;
+      }
+      const income = await this.getExitIncome(key, prices, submission, state);
+      if (review(income).get(key)?.verdict === 'keep') {
+        this.guardedKey = key;
+        return;
+      }
+    }
+  }
+
+  /** Returns what exits add to a proof, by its key. Those of its own offer count, since that one can miss its block. */
+  private async getExitIncome(
+    key: string | undefined,
+    prices: ProofPrices,
+    submission: ProofSubmissionCost,
+    state: PartialProofsL1State,
+  ): Promise<ReadonlyMap<string, bigint>> {
+    const { exits, prover } = this.deps;
+    const wanted = key === undefined ? undefined : this.wanted.get(key);
+    if (!exits || !wanted || !submission.recordsProof || !prover.canNeedExits()) {
+      return new Map();
+    }
+    const terms = await this.computeTerms(wanted, prices, submission, state);
+    if (!terms) {
+      return new Map();
+    }
+    const income = await exits.getExits(state, true);
+    const isReady = this.getJob(wanted)?.status === 'publishing-proof';
+    const landsAt = state.nextBlock.timestamp + (isReady ? 0n : this.getProvingTime(wanted.startedAtMs));
+    const proof = { ...wanted, landsAt, cost: 0n };
+    const contribution = exits.getContribution(income, proof, terms, submission.maxFeePerGas);
+    return new Map([[wanted.key, maxBigint(contribution, 0n)]]);
+  }
+
+  /** Works out what exits have to add to a proof, whether or not it pays without them. */
+  private async computeTerms(
+    wanted: WantedProof,
+    prices: ProofPrices,
+    submission: ProofSubmissionCost,
+    state: PartialProofsL1State,
+  ): Promise<GuardedTerms | undefined> {
+    const schedule = this.getSchedule(prices.getFixedCost(submission), state);
+    const proof = schedule.optional.find(({ key }) => key === wanted.key);
+    return (
+      proof &&
+      (await this.deps.exits?.getTerms(
+        { ...proof, epoch: wanted.epoch, landsAt: state.nextBlock.timestamp },
+        this.getAllEarlier(schedule, proof),
+        schedule,
+        prices,
+        state,
+      ))
+    );
+  }
+
+  /**
+   * Returns what the exits after a proof have to pay for it to be sent, as of the L1 block of a state, or undefined if it
+   * should not go with exits. Has to be asked again before each thing that depends on it, since anything can change.
+   */
+  public async getGuardedTerms(
+    { gasLimit, maxFeePerGas, ...proof }: GuardedProof,
+    state: PartialProofsL1State,
+  ): Promise<GuardedTerms | undefined> {
+    const wanted = this.wanted.get(getPrefixKey(proof));
+    if (!wanted || wanted.key !== this.guardedKey || !this.deps.prover.canNeedExits()) {
+      return undefined;
+    }
+    const submission = { gasLimit, maxFeePerGas, recordsProof: true };
+    if (await this.getTerms(wanted, submission, state)) {
+      return undefined;
+    }
+    const prices = await this.getPrices(await state.getProvenCheckpoint(), state);
+    const terms = (await this.isInChain(wanted, state))
+      ? await this.computeTerms(wanted, prices, submission, state)
+      : undefined;
+    // With the proof of another transaction before it, it would not add what its own data says.
+    return this.isWanted(wanted) && terms?.provenBefore === prices.proven ? terms : undefined;
+  }
+
   /** Returns the prefixes of the epochs that end at some checkpoints, if L1 has the ones of this node or is about to. */
   private async findPrefixes(ends: CheckpointNumber[], state: PartialProofsL1State): Promise<Map<string, EpochPrefix>> {
     const { checkpoints: source } = this.deps;
@@ -370,7 +528,7 @@ export class PartialProofs implements RelayerComponent {
       const last = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint);
       if (last && (await source.isProvable(last, state))) {
         const endArchiveRoot = last.archive.root;
-        const key = `${epoch}:${toCheckpoint}:${endArchiveRoot}`;
+        const key = getPrefixKey({ epoch, toCheckpoint, endArchiveRoot });
         const fromCheckpoint = checkpoints[0].checkpointNumber;
         prefixes.set(key, { key, epoch, fromCheckpoint, toCheckpoint, endArchiveRoot });
       }
@@ -392,7 +550,7 @@ export class PartialProofs implements RelayerComponent {
       this.approvedTips.clear();
       const selected = await this.selectTips(offer);
       if (!selected) {
-        this.wanted.delete(key);
+        this.forget(key);
         // The store changed since the offer was made.
         this.seen = undefined;
         return;
@@ -405,7 +563,7 @@ export class PartialProofs implements RelayerComponent {
         onNotSent: () => this.forgetApproval(wanted),
       });
       if ('refusal' in result) {
-        this.wanted.delete(key);
+        this.forget(key);
         // Otherwise, a prover that is busy while the tips change would fill the store with requests that it has to keep.
         await requests.unselectTips(selected.filter(id => !this.isTipInUse(id.toString())));
         if (result.refusal === 'checkpoints-not-ready' && this.seenNext === endArchiveRoot.toString()) {
@@ -422,11 +580,13 @@ export class PartialProofs implements RelayerComponent {
         return;
       }
     } catch (err) {
-      this.wanted.delete(key);
+      this.forget(key);
       throw err;
     }
-    metrics.recordStarted();
-    const message = `Proving epoch ${epoch} up to checkpoint ${toCheckpoint}, since latency tips pay for it`;
+    const needsExits = this.guardedKey === key;
+    metrics.recordStarted(needsExits);
+    const payer = needsExits ? 'exits' : 'latency tips';
+    const message = `Proving epoch ${epoch} up to checkpoint ${toCheckpoint}, since ${payer} pay for it`;
     this.log[this.failures.has(key) ? 'verbose' : 'info'](message, context);
   }
 
@@ -482,10 +642,19 @@ export class PartialProofs implements RelayerComponent {
     }
   }
 
-  /** Gives up the proofs that have not paid for some blocks, and those that L1 does not need any more. */
-  private review(market: TipMarket, cost: bigint, state: PartialProofsL1State): void {
+  /**
+   * Gives up the proofs that have not paid for some blocks, and those that L1 does not need any more.
+   * @param exitIncome - What exits add to them, by their key.
+   */
+  private review(
+    market: TipMarket,
+    cost: bigint,
+    state: PartialProofsL1State,
+    exitIncome: ReadonlyMap<string, bigint>,
+  ): void {
     const { minProfitWei } = this.deps.config;
-    for (const [key, { verdict, offer }] of reviewProofs(this.getSchedule(cost, state), market, minProfitWei)) {
+    const schedule = this.getSchedule(cost, state, exitIncome);
+    for (const [key, { verdict, offer }] of reviewProofs(schedule, market, minProfitWei)) {
       const wanted = this.wanted.get(key);
       if (!wanted) {
         continue;
@@ -506,7 +675,8 @@ export class PartialProofs implements RelayerComponent {
 
   /** Says on what terms the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
   private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
-    const terms = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
+    const alone = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
+    const terms = alone ?? (await this.getTermsWithExits(wanted, submission));
     terms?.offer.tips.forEach(({ id }) => this.approvedTips.add(id));
     // They can be others than when the proof started.
     const isSaved = !!terms && !!(await this.selectTips(terms.offer));
@@ -515,9 +685,20 @@ export class PartialProofs implements RelayerComponent {
       return undefined;
     }
     this.lastSubmission = submission;
-    wanted.offer = wanted.signedOffer = terms.offer;
+    wanted.signedOffer = terms.offer;
+    if (!alone) {
+      return { needsExits: true };
+    }
+    wanted.offer = alone.offer;
     wanted.publicSubmission = submission.isPublic ? submission : wanted.publicSubmission;
-    return { minimumNew: terms.minimumNew };
+    return { minimumNew: alone.minimumNew };
+  }
+
+  /** Whether the exits are enough is for whoever prepares them. */
+  private async getTermsWithExits(wanted: WantedProof, submission: ProofSubmissionCost) {
+    return this.isWanted(wanted) && this.guardedKey === wanted.key && submission.recordsProof
+      ? await this.getGuardedTerms({ ...wanted, ...submission }, await this.deps.getL1State())
+      : undefined;
   }
 
   /** Lets the other proofs count the tips of one that cannot land now. */
@@ -526,9 +707,10 @@ export class PartialProofs implements RelayerComponent {
     this.seen = undefined;
   }
 
-  private async getTerms(wanted: WantedProof, submission: ProofSubmissionCost) {
+  /** Returns what a proof pays with latency tips alone, or undefined if that is not enough. */
+  private async getTerms(wanted: WantedProof, submission: ProofSubmissionCost, knownState?: PartialProofsL1State) {
     await this.tips.update(this.stopping.signal);
-    const state = await this.deps.getL1State();
+    const state = knownState ?? (await this.deps.getL1State());
     if (!(await this.isInChain(wanted, state))) {
       return undefined;
     }
@@ -536,17 +718,30 @@ export class PartialProofs implements RelayerComponent {
     const prices = await this.getPrices(proven, state, submission.feeAssetPriceModifier);
     const schedule = this.getSchedule(prices.getFixedCost(submission), state);
     const proof = schedule.optional.find(({ key }) => key === wanted.key);
-    // A transaction that was signed before can land on its own, while the other proofs still have to be approved.
-    const signed = schedule.optional.filter(({ key }) => key !== wanted.key && this.wanted.get(key)?.signedOffer);
     if (!proof) {
       return undefined;
     }
-    const earlier = sortByEnd([...signed, ...getEarlier(schedule, proof)]);
+    const earlier = this.getAllEarlier(schedule, proof);
     return priceProof(proof, earlier, getMarket(prices, submission), this.deps.config.minProfitWei);
   }
 
-  /** Returns all the proofs that can land. */
-  private getSchedule(cost: bigint, state: PartialProofsL1State): ProofSchedule {
+  /** Returns the proofs that can land before one that is about to be signed. */
+  private getAllEarlier(schedule: ProofSchedule, proof: PlannedProof): PlannedProof[] {
+    // A transaction that was signed before can land on its own, while the other proofs still have to be approved.
+    const signed = schedule.optional.filter(({ key }) => key !== proof.key && this.wanted.get(key)?.signedOffer);
+    return sortByEnd([...signed, ...getEarlier(schedule, proof)]);
+  }
+
+  /**
+   * Returns all the proofs that can land.
+   * @param cost - What each one costs.
+   * @param exitIncome - How much less some of them cost since exits pay for them, by their key.
+   */
+  private getSchedule(
+    cost: bigint,
+    state: PartialProofsL1State,
+    exitIncome: ReadonlyMap<string, bigint> = new Map(),
+  ): ProofSchedule {
     const landingTime = this.getLandingTime(state);
     const mandatory = this.proofs.getProofs({ isMandatory: true });
     const published = this.published.map(
@@ -566,7 +761,7 @@ export class PartialProofs implements RelayerComponent {
         fromCheckpoint,
         toCheckpoint,
         landsAt: landingTime + (isReady ? 0n : this.getProvingTime(startedAtMs)),
-        cost,
+        cost: cost - (exitIncome.get(key) ?? 0n),
         isReady,
       };
     });
@@ -602,8 +797,9 @@ export class PartialProofs implements RelayerComponent {
   private finish(wanted: WantedProof, outcome: PartialProofOutcome, state: PartialProofsL1State): void {
     const { key, epoch, toCheckpoint } = wanted;
     const offer = wanted.signedOffer ?? wanted.offer;
+    const needsExits = this.guardedKey === key;
     this.release(wanted);
-    this.deps.metrics.recordEnded(outcome, outcome === 'published' ? offer.income : 0n);
+    this.deps.metrics.recordEnded(outcome, needsExits, outcome === 'published' ? offer.income : 0n);
     const isRepeated = this.failures.get(key)?.outcome === outcome;
     if (outcome === 'published') {
       this.published.push({ offer, publishedAtMs: this.dateProvider.now() });
@@ -666,6 +862,10 @@ export class PartialProofs implements RelayerComponent {
       );
     }
   }
+}
+
+function getPrefixKey({ epoch, toCheckpoint, endArchiveRoot }: EpochPrefixId): string {
+  return `${epoch}:${toCheckpoint}:${endArchiveRoot}`;
 }
 
 function getOutcome(status: EpochProvingJobState): PartialProofOutcome {

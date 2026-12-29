@@ -28,6 +28,7 @@ import { inspect } from '@aztec-labs/foundation/inspect';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
+import { FORWARDER_RESERVED_GAS } from '@aztec-labs/relay-deployment';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
 import type {
@@ -51,7 +52,6 @@ import {
   parseEventLogs,
 } from 'viem';
 
-import { FORWARDER_RESERVED_GAS } from './gas_constants.js';
 import {
   type CalldataStats,
   type EstimatedSubmitProofStats,

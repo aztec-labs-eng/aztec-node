@@ -1,10 +1,13 @@
 import type { L1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import {
+  type SubmissionGuardBindings,
   type VaultBindings,
   findBindingMismatches,
+  findSubmissionGuard,
   isWrongContractError,
   parseLedger,
   readVaultBindings,
@@ -18,19 +21,27 @@ export type NodeDeployment = { l1ChainId: number; rollupVersion: number } & Pick
   'rollupAddress' | 'inboxAddress' | 'outboxAddress' | 'feeJuiceAddress' | 'governanceAddress'
 >;
 
-/** The vault cannot be used with this node, and the operator has to act. */
-export class RelayVaultMismatchError extends Error {
+/** Something on L1 keeps the relayer from working with the settings that it has, and the operator has to act. */
+export class RelayDeploymentError extends Error {
   constructor(
     message: string,
-    { source }: RelayerVault,
-    /** Whether the same address may pass a later check, such as when the vault is not deployed yet. */
+    /** Whether the same settings may pass a later check, such as when a contract is not deployed yet. */
     public readonly canRecover: boolean,
     options?: ErrorOptions,
   ) {
+    super(message, options);
+    this.name = 'RelayDeploymentError';
+  }
+}
+
+/** The vault cannot be used with this node. */
+export class RelayVaultMismatchError extends RelayDeploymentError {
+  constructor(message: string, { source }: RelayerVault, canRecover: boolean, options?: ErrorOptions) {
     super(
       source === 'default'
         ? `${message} It is the default of this release. Set RELAYER_VAULT_ADDRESS to use another one.`
         : `${message} Check RELAYER_VAULT_ADDRESS.`,
+      canRecover,
       options,
     );
     this.name = 'RelayVaultMismatchError';
@@ -107,6 +118,36 @@ export async function verifyRelayVault(
   }
 
   return { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault: vault.address };
+}
+
+/**
+ * Checks that L1 has what proofs that need exits depend on: the guard for this node, and publishers without code.
+ * @param guard.executor - The first executor of the vault, if it has one.
+ * @param publishers - The L1 accounts of the prover. The guard refuses the ones with delegated code.
+ * @throws RelayDeploymentError with everything that is missing. Any other error means that L1 could not be read.
+ */
+export async function verifyGuardedProofs(
+  client: ViemPublicClient,
+  { executor = EthAddress.ZERO, ...guard }: Omit<SubmissionGuardBindings, 'executor'> & { executor?: EthAddress },
+  publishers: EthAddress[],
+): Promise<void> {
+  const [found, codes] = await Promise.all([
+    findSubmissionGuard(client, { ...guard, executor }),
+    Promise.all(publishers.map(publisher => client.getCode({ address: publisher.toString() }))),
+  ]);
+  const withCode = publishers.filter((_, i) => (codes[i] ?? '0x') !== '0x');
+  const problems = compactArray([
+    'problem' in found ? found.problem : undefined,
+    withCode.length > 0
+      ? `these accounts of the prover have code, such as from a delegation: ${withCode.join(', ')}`
+      : undefined,
+  ]);
+  if (problems.length > 0) {
+    throw new RelayDeploymentError(
+      `RELAYER_PARTIAL_PROOFS_EXITS is 'guarded', and it cannot work: ${problems.join('; and ')}.`,
+      true,
+    );
+  }
 }
 
 async function readBindings(client: ViemPublicClient, vault: RelayerVault): Promise<VaultBindings> {

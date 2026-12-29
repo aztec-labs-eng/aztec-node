@@ -8,11 +8,13 @@ import {
 import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { compactArray, getKeys, pick } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import { L1TxMetrics } from '@aztec-labs/node-lib/metrics';
+import { computeProofForwarderAddress, computeSubmissionGuardAddress } from '@aztec-labs/relay-deployment';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type {
   DiscretionaryProofSource,
@@ -35,7 +37,7 @@ import { CallScreener } from './call-screener.js';
 import { RelayCallSimulator } from './call-simulator.js';
 import { CallTracer } from './call-tracer.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig, RelayerProverConfig } from './config.js';
-import { type NodeDeployment, verifyRelayVault } from './deployment.js';
+import { type NodeDeployment, verifyGuardedProofs, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { ExitMeasurement } from './exit-measurement.js';
@@ -44,6 +46,7 @@ import { openInFlightLedger } from './in-flight-ledger.js';
 import { InFlightTracker } from './in-flight-tracker.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State, L1BlockView } from './l1-state.js';
+import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import {
   AccountingMetrics,
@@ -61,6 +64,7 @@ import { PayeeScreener } from './payee-screener.js';
 import { PendingRequests, type PendingTxSource, createWorthCheck } from './pending-requests.js';
 import type { PrivateRpcIdentity } from './private-rpc-identity.js';
 import { ProjectedWitnessFinder } from './projected-witnesses.js';
+import { ProofExits } from './proof-exits.js';
 import { ProofLatency } from './proof-latency.js';
 import { ProofPricer } from './proof-pricer.js';
 import { ProvableCheckpoints } from './provable-checkpoints.js';
@@ -85,6 +89,7 @@ import { SettlementTracker } from './settlement-tracker.js';
 import { SettlementWorker } from './settlement-worker.js';
 import { describeRelayerSettings } from './start-log.js';
 import { VaultSender } from './vault-sender.js';
+import { WaitingExits } from './waiting-exits.js';
 
 /**
  * How many times the screening service can be asked about all the addresses of a relay request. Its answers last for some
@@ -149,7 +154,10 @@ export async function createRelayer(
     RelayerAccountSourceConfig &
     Pick<RelayerProverConfig, 'proverId'> &
     Omit<DataStoreConfig, 'rollupAddress'> &
-    L1TxUtilsConfig,
+    L1TxUtilsConfig & {
+      /** The contract that the operator chose for the proofs, if it is not the one of the vault. */
+      relayProofForwarderAddress?: EthAddress;
+    },
   settings: RelayerSettings,
   vault: RelayerVault,
   node: NodeDeployment,
@@ -185,7 +193,13 @@ export async function createRelayer(
   await using stores = new AsyncDisposableStack();
   const attemptStore = await createL1AttemptStore(config, log.getBindings());
   stores.defer(() => attemptStore.close());
-  const ledgerOptions = { limit: maxInFlightWei, l1ChainId: node.l1ChainId, now: dateProvider.now() };
+  const ledgerOptions = {
+    limit: maxInFlightWei,
+    l1ChainId: node.l1ChainId,
+    now: dateProvider.now(),
+    // Also if exits cannot pay for proofs now, since those of an earlier run can still be mined.
+    getGuardedSpend: prover && (() => prover.getGuardedSpend()),
+  };
   const ledger = await openInFlightLedger(config, ledgerOptions, log.getBindings());
   stores.defer(() => ledger.close());
   const database = await openRelayRequestDatabase(config, log.getBindings());
@@ -297,6 +311,7 @@ export async function createRelayer(
   if (settings.execution?.sender.route.type === 'protect' && !privateRpcIdentity) {
     throw new Error('The relayer needs the identity of the node for its private endpoint');
   }
+  const forwarder = config.relayProofForwarderAddress ?? computeProofForwarderAddress(vault.address);
   const createWorker = ({
     policy,
     worker: workerConfig,
@@ -410,6 +425,15 @@ export async function createRelayer(
         sender,
         blockSource,
         getL1State,
+        guarded:
+          settings.exitShare === undefined
+            ? undefined
+            : {
+                guard: computeSubmissionGuardAddress(forwarder),
+                forwarder,
+                payee: settings.payee,
+                getTerms: async (proof, state) => await partialProofs?.getGuardedTerms(proof, state),
+              },
         maxSimulationGas: proofBundles.maxSimulationGas,
         dateProvider,
         telemetry,
@@ -473,6 +497,21 @@ export async function createRelayer(
           log: log.createChild('exit-measurement'),
         })
       : undefined;
+  const proofExits =
+    settings.exitShare !== undefined && settings.execution && settings.partialProofs && worker
+      ? new ProofExits({
+          waiting: new WaitingExits({ tracker: requestTracker, worker, reservations, inFlight }),
+          pool: publisherPool,
+          baseFees,
+          blockSource,
+          proverId: settings.partialProofs.proverId,
+          minProfitWei: settings.partialProofs.minProfitWei,
+          minExitProfitWei: settings.execution.sender.minProfitWei,
+          maxSettlementGasPrice: maxGasPrice,
+          provingTimeS: settings.partialProofs.provingTimeS,
+          share: settings.exitShare,
+        })
+      : undefined;
   const partialProofs: PartialProofs | undefined =
     settings.partialProofs && provingJobs && prover
       ? new PartialProofs({
@@ -492,6 +531,7 @@ export async function createRelayer(
           getL1State,
           config: settings.partialProofs,
           metrics: new PartialProofMetrics(telemetry),
+          exits: proofExits,
           observer: exitMeasurement,
           dateProvider,
           log: log.createChild('partial-proofs'),
@@ -523,6 +563,14 @@ export async function createRelayer(
 
   const verifyDeployment = async () => {
     const deployment = await verifyRelayVault(l1Client, vault, node, log);
+    if (settings.exitShare !== undefined) {
+      const executor = await (await getL1State()).getExecutor(DEFAULT_EXECUTION_AUTHORITY_ID);
+      await verifyGuardedProofs(
+        l1Client,
+        { ...contracts, forwarder, executor: executor && EthAddress.fromString(executor) },
+        keyStoreManager.createProverSigners()?.signers.map(({ address }) => address) ?? [],
+      );
+    }
     await keyStoreManager.validateRelayerSigners();
     // Before that, the last final block that the node knows can be much older than the one on L1.
     await waitForInitialSync();

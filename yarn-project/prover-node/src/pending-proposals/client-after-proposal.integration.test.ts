@@ -6,7 +6,7 @@ import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { getNestedErrorData } from '@aztec-labs/ethereum/utils';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { deployProofForwarder } from '@aztec-labs/relay-deployment';
+import { FORWARDER_RESERVED_GAS, deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_PROOF_FORWARDER_ABI } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
@@ -15,7 +15,6 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
 
 import { getProverNodeConfigFromEnv } from '../config.js';
-import { FORWARDER_RESERVED_GAS } from '../gas_constants.js';
 import { ProverNodePublisher } from '../prover-node-publisher.js';
 import { RollupWithCheckpoints } from '../test/rollup_with_checkpoints.js';
 import { createClientAfterProposal } from './client-after-proposal.js';

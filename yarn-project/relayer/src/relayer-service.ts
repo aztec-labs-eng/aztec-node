@@ -17,7 +17,7 @@ import type {
 } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
-import { RelayVaultMismatchError } from './deployment.js';
+import { RelayDeploymentError } from './deployment.js';
 import { describeError } from './errors.js';
 import { RelayerMetrics } from './metrics.js';
 import type { RelayerAccounts } from './settings.js';
@@ -227,7 +227,7 @@ export class RelayerService implements RelayerApi {
     const message = describeError(err);
     this.lastError = { message, timestamp: this.dateProvider.now() };
 
-    if (err instanceof RelayVaultMismatchError) {
+    if (err instanceof RelayDeploymentError) {
       this.state = 'misconfigured';
       this.log.error(`Relayer cannot run: ${message}`, undefined, { canRecover: err.canRecover });
       return err.canRecover;

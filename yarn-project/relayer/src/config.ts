@@ -20,7 +20,11 @@ import { privateKeyToAddress } from 'viem/accounts';
 import { RelayerConfigError } from './errors.js';
 import { DEFAULT_MAX_IN_FLIGHT_WEI } from './in-flight-config.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG, MAX_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
-import { DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S, type PartialProofsExits } from './partial-proofs-config.js';
+import {
+  DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S,
+  PARTIAL_PROOFS_EXITS,
+  type PartialProofsExits,
+} from './partial-proofs-config.js';
 import { DEFAULT_BUNDLE_SIMULATION_MAX_GAS } from './proof-bundles-config.js';
 import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
 import {
@@ -122,6 +126,7 @@ export type RelayerConfig = {
   relayerPartialProofsMinProfitWei: bigint;
   /** Whether to measure the exits that more of those proofs would make possible. */
   relayerPartialProofsExits: PartialProofsExits;
+  relayerPartialProofsExitShare?: number;
   /** Time that the prover takes to prove part of an epoch, in seconds. */
   relayerPartialProofsProvingTimeS: number;
   /** L2 apps whose latency tips can pay for such a proof. Defaults to the ones whose requests the relayer executes. */
@@ -430,9 +435,19 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     env: 'RELAYER_PARTIAL_PROOFS_EXITS',
     description:
       "With 'measure', the relayer logs and counts the exits that more proofs of part of an epoch would make possible, and " +
-      "what became of them. It never starts a proof for them. 'off' by default. Has no effect unless RELAYER_MODE is " +
-      "'both'.",
-    ...enumConfigHelper<PartialProofsExits>(['off', 'measure'], 'off'),
+      "what became of them. It never starts a proof for them. With 'guarded', exits that would expire otherwise can also " +
+      'pay for a proof, which then only goes in a private bundle with them, to builders with the use guarded. That needs ' +
+      "the submission guard on L1 and RELAYER_PARTIAL_PROOFS_EXIT_SHARE. 'off' by default. Has no effect unless " +
+      "RELAYER_MODE is 'both'.",
+    ...enumConfigHelper<PartialProofsExits>([...PARTIAL_PROOFS_EXITS], 'off'),
+  },
+  relayerPartialProofsExitShare: {
+    env: 'RELAYER_PARTIAL_PROOFS_EXIT_SHARE',
+    description:
+      'How much of what exits are worth counts to start a proof that needs them, above 0 and at most 1. The rest is for ' +
+      "those that others win or that are lost until the proof is done. Needed if RELAYER_PARTIAL_PROOFS_EXITS is 'guarded', " +
+      'and not used otherwise.',
+    parseEnv: (val: string) => Number(val),
   },
   relayerPartialProofsMinProfitWei: {
     env: 'RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI',

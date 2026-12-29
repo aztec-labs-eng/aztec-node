@@ -107,7 +107,7 @@ class TestPlanner implements ExitPlanner {
   public disposedCount = 0;
 
   public async planGuardedProof(
-    proof: PlannedProof,
+    proof: PlannedProof & { nonce: number },
     bundle: PlannedBundle,
     signal: AbortSignal,
   ): Promise<GuardedProofPlan | undefined> {

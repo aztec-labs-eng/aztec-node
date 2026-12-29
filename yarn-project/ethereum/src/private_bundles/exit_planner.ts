@@ -88,11 +88,11 @@ export interface ExitPlanner {
   /**
    * Returns what to sign for a proof that does not pay without exits, or undefined if it cannot pay in this block. The
    * bundle must never have the proof without the check, and nothing of it can go anywhere else.
-   * @param proof - The transaction that the proof would have alone.
+   * @param proof - The transaction that the proof would have alone. Its account has the next nonce free too, for the check.
    * @param signal - Aborted when nobody waits any longer. The answer is then undefined.
    */
   planGuardedProof(
-    proof: PlannedProof,
+    proof: PlannedProof & { nonce: number },
     bundle: PlannedBundle,
     signal: AbortSignal,
   ): Promise<GuardedProofPlan | undefined>;

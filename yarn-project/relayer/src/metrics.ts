@@ -650,22 +650,34 @@ export class PartialProofMetrics {
 
   constructor(client: TelemetryClient) {
     const meter = client.getMeter('Relayer');
-    this.started = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_STARTED_COUNT);
+    const byReason = { [Attributes.REASON]: ['latency_tips', 'exits'] };
+    this.started = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_STARTED_COUNT, byReason);
     this.ended = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_ENDED_COUNT, {
+      ...byReason,
       [Attributes.STATUS]: [...PARTIAL_PROOF_OUTCOMES],
     });
-    this.expectedIncome = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PARTIAL_PROOF_EXPECTED_INCOME);
+    this.expectedIncome = createUpDownCounterWithDefault(
+      meter,
+      Metrics.RELAYER_PARTIAL_PROOF_EXPECTED_INCOME,
+      byReason,
+    );
   }
 
-  public recordStarted(): void {
-    this.started.add(1);
+  /** @param needsExits - Whether it does not pay with latency tips alone. */
+  public recordStarted(needsExits: boolean): void {
+    this.started.add(1, { [Attributes.REASON]: toPayer(needsExits) });
   }
 
-  /** @param expectedIncome - What the tips that it was sent for are worth, in wei. */
-  public recordEnded(outcome: PartialProofOutcome, expectedIncome = 0n): void {
-    this.ended.add(1, { [Attributes.STATUS]: outcome });
-    this.expectedIncome.add(toEth(expectedIncome));
+  /** @param expectedIncome - What the latency tips that it was sent for are worth, in wei. */
+  public recordEnded(outcome: PartialProofOutcome, needsExits: boolean, expectedIncome = 0n): void {
+    const reason = { [Attributes.REASON]: toPayer(needsExits) };
+    this.ended.add(1, { ...reason, [Attributes.STATUS]: outcome });
+    this.expectedIncome.add(toEth(expectedIncome), reason);
   }
+}
+
+function toPayer(needsExits: boolean): string {
+  return needsExits ? 'exits' : 'latency_tips';
 }
 
 export const EXIT_SCOPES = ['all', 'would_expire'] as const;

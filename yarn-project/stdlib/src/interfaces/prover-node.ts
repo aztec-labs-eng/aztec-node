@@ -176,6 +176,12 @@ export interface DiscretionaryProofSource {
    * There can be several for a nonce, and L1 mines one of them. Returns undefined if the prover did not read its records.
    */
   getGuardedSpend(): NonceSpend[] | undefined;
+
+  /**
+   * Returns whether the prover can send proofs that need exits: something prepares the exits, a builder takes such bundles,
+   * and L1 never had part of one without the rest since the operator last allowed them. It can still not send one now.
+   */
+  canNeedExits(): boolean;
 }
 
 /**

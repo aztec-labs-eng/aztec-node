@@ -1,9 +1,11 @@
-import { uniqueBy } from '@aztec-labs/foundation/collection';
+import type { L1Builder } from '@aztec-labs/ethereum/private-bundles';
+import { compactArray, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import type { AllowedApps } from './allowed-apps.js';
 import type { RelayerConfig, RelayerProverConfig } from './config.js';
 import { RelayerConfigError } from './errors.js';
+import type { ProofBundlesSettings } from './proof-bundles-config.js';
 
 /** When the relayer asks the prover of its node to prove part of an epoch. */
 export type PartialProofsConfig = {
@@ -20,8 +22,13 @@ export type PartialProofsConfig = {
 /** The prover in the accounts of the node. */
 export type NodeProver = { id: EthAddress; publishers: EthAddress[] };
 
-/** What the relayer does about the exits that more of those proofs would make possible. */
-export type PartialProofsExits = 'off' | 'measure';
+export const PARTIAL_PROOFS_EXITS = ['off', 'measure', 'guarded'] as const;
+
+/**
+ * What the relayer does about the exits that more of those proofs would make possible: nothing, only measure them, or let
+ * them pay for proofs, in bundles with a check.
+ */
+export type PartialProofsExits = (typeof PARTIAL_PROOFS_EXITS)[number];
 
 export const DEFAULT_PARTIAL_PROOFS_PROVING_TIME_S = 1800;
 
@@ -87,4 +94,31 @@ export function resolvePartialProofsConfig(
     throw new RelayerConfigError('RELAYER_PARTIAL_PROOFS_PROVING_TIME_S is below 0.');
   }
   return { proverId, minProfitWei, provingTimeS, allowedApps };
+}
+
+/**
+ * Checks that the node has all that it takes for exits to pay for proofs, for an operator that asks for it.
+ * @param execution - The settings of the executions, whose exits would pay.
+ * @returns The part of what the exits are worth that counts to start a proof.
+ * @throws RelayerConfigError with everything that is missing.
+ */
+export function resolveProofExitShare(
+  { relayerPartialProofsExitShare: share }: Pick<RelayerConfig, 'relayerPartialProofsExitShare'>,
+  { proofBundles, noBundlesReason }: ProofBundlesSettings,
+  builders: readonly Pick<L1Builder, 'uses'>[] = [],
+): number {
+  const isShareValid = share !== undefined && share > 0 && share <= 1;
+  const missing = compactArray([
+    isShareValid
+      ? undefined
+      : 'RELAYER_PARTIAL_PROOFS_EXIT_SHARE, above 0 and at most 1, with how much of the exits counts to start a proof',
+    proofBundles ? undefined : `bundles with proofs and exits, and there are none: ${noBundlesReason}`,
+    builders.some(({ uses }) => uses.includes('guarded'))
+      ? undefined
+      : 'an L1 builder that is trusted to keep such bundles whole, with guarded in its L1_BUILDER_<ID>_USES',
+  ]);
+  if (!isShareValid || missing.length > 0) {
+    throw new RelayerConfigError(`RELAYER_PARTIAL_PROOFS_EXITS is 'guarded', which needs ${missing.join('; and ')}.`);
+  }
+  return share;
 }

@@ -81,6 +81,8 @@ export interface RelaySpendLimit {
 /** An L1 account that is reserved to sign one call for a bundle. Free again when this is disposed, if it was not used. */
 export interface RelayBundleSlot extends Disposable {
   readonly account: EthAddress;
+  /** The nonce that the transaction will have. */
+  readonly nonce: number;
   /** What the transaction has to pay per gas. The call is simulated with these fees. */
   readonly fees: L1Fees;
 
@@ -256,6 +258,7 @@ export class L1RelaySender implements RelaySender {
       };
       return {
         account: lease.address,
+        nonce: this.getNonce(lease.address),
         fees,
         assertWorthIt,
         sign: (prepared, signal) =>

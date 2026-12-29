@@ -28,7 +28,12 @@ import { resolveMaxInFlightWei } from './in-flight-config.js';
 import { getInactiveSettings } from './inactive-settings.js';
 import type { BuildersDeps } from './l1-builders.js';
 import { type OxideLookupConfig, resolveOxideLookupConfig } from './oxide-config.js';
-import { type NodeProver, type PartialProofsConfig, resolvePartialProofsConfig } from './partial-proofs-config.js';
+import {
+  type NodeProver,
+  type PartialProofsConfig,
+  resolvePartialProofsConfig,
+  resolveProofExitShare,
+} from './partial-proofs-config.js';
 import { type ProofBundlesSettings, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayerMode, getRelayerWork } from './relayer-mode.js';
@@ -100,6 +105,8 @@ export type RelayerSettings = RelayerAccounts & {
   provesNextCheckpoint?: boolean;
   /** Unset if the relayer does not ask for proofs. */
   partialProofs?: PartialProofsConfig;
+  /** Set if exits can pay for those proofs too. How much of what they are worth counts to start one. */
+  exitShare?: number;
   /** Whether to measure the exits that more of those proofs would make possible. */
   measuresExits?: boolean;
   /** Names of the settings that the operator changed, and that do nothing with this mode. */
@@ -134,25 +141,30 @@ export function resolveRelayerSettings(
   const prover = getNodeProver(config.proverId, keyStoreManager);
   const settlement = resolveRelaySettlementConfig(config, prover?.id);
   const screening = resolveRelayScreeningConfig(config);
+  const execution = executes
+    ? resolveExecutionSettings(
+        config,
+        { payee: accounts.payee, accounts: keyStoreManager!.getAllAddresses() },
+        buildersDeps,
+      )
+    : undefined;
   return {
     ...accounts,
     mode,
     id,
     accounting: config.relayerAccountingEnabled ? resolveAccounting(config, accounts, settlement, prover) : undefined,
     executionAuthorityIds: checkExecutionAuthorityIds(config.relayerExecutionAuthorityIds),
-    execution: executes
-      ? resolveExecutionSettings(
-          config,
-          { payee: accounts.payee, accounts: keyStoreManager!.getAllAddresses() },
-          buildersDeps,
-        )
-      : undefined,
+    execution,
     screening,
     settlement,
     provesNextCheckpoint: provesForTips && config.proverNodeSameBlockPublish === 'on',
     partialProofs: provesForTips
       ? resolvePartialProofsConfig(config, resolveTipApps(config), settlement.proverIds, prover)
       : undefined,
+    exitShare:
+      execution && provesForTips && config.relayerPartialProofsExits === 'guarded'
+        ? resolveProofExitShare(config, execution, buildersDeps.builders)
+        : undefined,
     measuresExits: executes && provesForTips && config.relayerPartialProofsExits === 'measure',
     inactive: getInactiveSettings(config),
   };

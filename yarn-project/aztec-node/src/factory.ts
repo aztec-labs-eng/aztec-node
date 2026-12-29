@@ -852,6 +852,7 @@ export async function createAztecNodeService(
           keyStoreManager,
           avmSimulator,
           proofOffers,
+          clearsSplits: config.relayerPartialProofsExits !== 'guarded',
           l1TxObserver: sentTransactions,
           funder,
         },

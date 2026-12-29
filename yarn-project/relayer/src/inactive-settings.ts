@@ -35,6 +35,8 @@ const PARTIAL_PROOF_SETTINGS: Setting[] = [
   'proverLatencyTipsAllowedApps',
 ];
 
+const EXIT_SETTINGS: Setting[] = ['relayerPartialProofsExits', 'relayerPartialProofsExitShare'];
+
 /** The apps of the executions also limit the latency tips that pay for proofs, unless these have a list. */
 const SHARED_SETTINGS: Setting[] = ['relayerExecutionAuthorityIds', 'relayerAllowedApps'];
 
@@ -47,7 +49,7 @@ export function getInactiveSettings(config: RelayerConfig): EnvVar[] {
   const unused = [
     ...(executes ? [] : EXECUTION_SETTINGS),
     ...(provesForTips ? [] : PARTIAL_PROOF_SETTINGS),
-    ...(executes && provesForTips ? [] : ['relayerPartialProofsExits' as const]),
+    ...(executes && provesForTips ? [] : EXIT_SETTINGS),
     ...(executes || provesForTips ? [] : SHARED_SETTINGS),
   ];
   return unused

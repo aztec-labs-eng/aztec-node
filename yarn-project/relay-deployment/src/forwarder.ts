@@ -11,6 +11,12 @@ import { deployThroughProxy } from './proxy.js';
 import { type RelayRelease, assertManifestOfRelease } from './release.js';
 
 /**
+ * Gas that a relay proof forwarder keeps from the rollup to record the proof, as its `RESERVED_GAS`. It mostly does not
+ * use it, but a transaction needs a limit with all of it on top of what it uses.
+ */
+export const FORWARDER_RESERVED_GAS = (350_000n * 64n) / 63n + 15_000n;
+
+/**
  * Deploys the contract with which provers record their proofs in the vault of a manifest, unless it is there already. Any
  * account can do it.
  * @returns The manifest with the address of the forwarder.

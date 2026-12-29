@@ -3,7 +3,7 @@ export * from './deploy.js';
 export * from './errors.js';
 export * from './find.js';
 export { computeProofForwarderAddress } from './forwarder-address.js';
-export { deployProofForwarder } from './forwarder.js';
+export { FORWARDER_RESERVED_GAS, deployProofForwarder } from './forwarder.js';
 export type { RollupProtocol } from './network.js';
 export * from './prepare.js';
 export { readInRanges } from '@aztec-labs/relay-lib/client';

@@ -15,7 +15,7 @@ type StartLogLine = { message: string; context?: object };
 
 /** Says what a relayer does with its settings, for the logs. Has no secrets, nor anything of a URL but its server. */
 export function describeRelayerSettings(settings: RelayerSettings, vault: RelayerVault): StartLogLine[] {
-  const { mode, payee, publishers, execution, inactive } = settings;
+  const { mode, payee, publishers, execution, exitShare, inactive } = settings;
   const vaultOrigin = vault.source === 'default' ? 'the default of this release' : 'from RELAYER_VAULT_ADDRESS';
   const lines: StartLogLine[] = [
     {
@@ -25,6 +25,14 @@ export function describeRelayerSettings(settings: RelayerSettings, vault: Relaye
     { message: `${MODE_DESCRIPTIONS[mode]}. RELAYER_MODE is '${mode}'`, context: { mode, payee, publishers } },
     ...(execution ? describeExecution(execution) : []),
   ];
+  if (exitShare !== undefined) {
+    lines.push({
+      message:
+        'Exits that would expire otherwise can pay for a proof, which then only goes in a bundle with them, to the ' +
+        `builders with the use guarded. ${exitShare} of what they are worth counts to start one`,
+      context: { exitShare },
+    });
+  }
   if (inactive.length > 0) {
     lines.push({
       message: `These settings do nothing with that mode, and can stay: ${inactive.join(', ')}`,

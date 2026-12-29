@@ -61,6 +61,8 @@ export type ProverNodeDeps = {
   proofOffers?: ProofOffers;
   /** Is told of the L1 transactions that the prover signs. */
   l1TxObserver?: IL1TxObserver;
+  /** Whether the operator runs without proofs that need their exits, which lets them go again in a later run. */
+  clearsSplits?: boolean;
   /** Tops up the publishers of the prover. Whoever creates it starts and stops it. */
   funder?: PublisherFunder;
 };
@@ -181,6 +183,7 @@ export async function createProverNode(
       l1ChainId: config.l1ChainId,
       rollup: config.rollupAddress,
       offers: deps.proofOffers,
+      clearsSplits: deps.clearsSplits,
       findAccount: address => publisherFactory.findAccountByAddress(address),
       getSubmissionWindowMs: async () => {
         const { proofSubmissionEpochs, epochDuration, slotDuration } = await archiver.getL1Constants();

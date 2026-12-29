@@ -7,6 +7,7 @@ import type {
   EpochProvingJobEvent,
   EpochProvingJobSource,
   EpochProvingJobState,
+  NonceSpend,
   ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
 
@@ -17,6 +18,8 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
   /** What a transaction with a proof can cost, or undefined if the prover has no account for it. */
   public cost: ProofSubmissionCost | undefined;
   public refusal: DiscretionaryProofRefusal | undefined;
+  /** Whether it can send proofs that need exits. */
+  public takesGuardedProofs = false;
   /** Runs when somebody asks for a proof. If it throws, that is the answer. */
   public beforeAnswer: (() => void | Promise<void>) | undefined;
   /** The proofs that it was asked for, whether or not somebody still wants them. */
@@ -35,6 +38,14 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
   /** Number of listeners. */
   public get listenerCount(): number {
     return this.listeners.size;
+  }
+
+  public getGuardedSpend(): NonceSpend[] {
+    return [];
+  }
+
+  public canNeedExits(): boolean {
+    return this.takesGuardedProofs;
   }
 
   public estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined> {

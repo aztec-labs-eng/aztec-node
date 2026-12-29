@@ -1,17 +1,15 @@
 import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { MAX_BUNDLE_EXITS } from '@aztec-labs/ethereum/private-bundles';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
-import type { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
-import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import type { DiscretionaryProofSource, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import { computeGasLimit, subtractTipFee } from './call-assembler.js';
+import { subtractTipFee } from './call-assembler.js';
 import { computeProfit, estimateRelayPrice } from './call-price.js';
 import { describeError } from './errors.js';
 import type { L1Fees } from './l1-state.js';
@@ -21,26 +19,18 @@ import type { PartialProofsConfig } from './partial-proofs-config.js';
 import { type EpochPrefix, type ProofOutlook, getMarket, getStartMargin } from './partial-proofs.js';
 import { type PlannedProof, type ProofOffer, type TipMarket, landAfter, sortByEnd } from './proof-plan.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
-import { toRelayResult } from './rejection.js';
 import { computeRelayFees } from './relay-fees.js';
-import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
-import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
 import { isIncluded } from './request.js';
 import { estimateSettlementCost } from './vault-costs.js';
-import { type WorkItem, getInclusionKey } from './work-queue.js';
+import { type WaitingExit, WaitingExits, type WaitingExitsDeps } from './waiting-exits.js';
 
 /** Most exits to follow until something becomes of them. The others wait for one of these to end. */
 const MAX_FOLLOWED = 1000;
 
-export type ExitMeasurementDeps = {
-  /** Has the store of requests that is open at each moment. */
-  tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getExecutable'> };
-  /** Knows which requests wait for a proof. */
-  worker: Pick<RelayWorker, 'getWaitingForProof'>;
-  reservations: Pick<RequestReservations, 'isReserved' | 'getHistories'>;
-  inFlight: { wasFromMempool(id: Fr): boolean };
+export type ExitMeasurementDeps = WaitingExitsDeps & {
+  tracker: { readonly requests: Pick<RelayRequestStore, 'get'> };
   prover: Pick<DiscretionaryProofSource, 'estimateDiscretionaryProofCost'>;
   pool: Pick<RelayPublisherPool, 'getFeeMarket'>;
   baseFees: Pick<BaseFeeHistory, 'peekLowBaseFee'>;
@@ -53,12 +43,6 @@ export type ExitMeasurementDeps = {
   metrics: Pick<ProofExitMetrics, 'recordFound' | 'recordEnded' | 'recordProof'>;
   log?: Logger;
 };
-
-/** What a request says about its execution, which never changes. */
-type ExitTerms = { id: Fr; terms: RelayTerms; gasLimit: bigint };
-
-/** A request that waits for a proof of its own block. */
-type WaitingExit = ExitTerms & { checkpoint: CheckpointNumber };
 
 /** One that does not lose money, in wei. */
 type PricedExit = WaitingExit & {
@@ -89,8 +73,7 @@ export class ExitMeasurement implements RelayerComponent {
 
   private readonly log: Logger;
   private readonly followed = new Map<string, FollowedExit>();
-  /** The exits that waited for a proof on the last block, by their ID and block. Unset for those that do not count. */
-  private known = new Map<string, WaitingExit | undefined>();
+  private readonly waiting: WaitingExits;
   /** The last proof that would have started for the exits of each scope, until L1 has another one in its place. */
   private readonly imagined = new Map<ExitScope, Candidate>();
   private lastSubmission: ProofSubmissionCost | undefined;
@@ -100,6 +83,7 @@ export class ExitMeasurement implements RelayerComponent {
 
   constructor(private readonly deps: ExitMeasurementDeps) {
     this.log = deps.log ?? createLogger('relayer:exit-measurement');
+    this.waiting = new WaitingExits(deps);
   }
 
   public start(): Promise<void> {
@@ -153,23 +137,8 @@ export class ExitMeasurement implements RelayerComponent {
     fees: L1Fees,
     settlementCost: bigint,
   ): Promise<PricedExit[]> {
-    const { worker, reservations, inFlight } = this.deps;
-    const histories = reservations.getHistories();
-    const items = worker.getWaitingForProof().filter(({ id }) => {
-      const history = histories.get(id.toString());
-      return !reservations.isReserved(id) && !inFlight.wasFromMempool(id) && !history?.isPending && !history?.wasMined;
-    });
-    const known = new Map<string, WaitingExit | undefined>();
-    for (const item of items) {
-      if (this.isStopped) {
-        return [];
-      }
-      const key = `${item.id}:${item.inclusionKey}`;
-      known.set(key, this.known.has(key) ? this.known.get(key) : await this.readExit(item));
-    }
-    this.known = known;
-
-    const exits = compactArray([...known.values()]).filter(({ terms }) => terms.deadline >= landsAt);
+    const waiting = await this.waiting.getAll({ isStopped: () => this.isStopped });
+    const exits = waiting.filter(({ terms }) => terms.deadline >= landsAt);
     const tipFees = await state.getTipFeesBps(exits.map(({ terms }) => terms.deadline));
     const settledTips = new Set(market.tips.filter(({ deadline }) => deadline >= landsAt).map(({ id }) => id));
     return exits
@@ -179,24 +148,6 @@ export class ExitMeasurement implements RelayerComponent {
         return { ...exit, earnings, value };
       })
       .filter(({ value }) => value >= 0n);
-  }
-
-  /** Reads a request that waits for a proof. Returns undefined if it can be executed without it, or not at all. */
-  private async readExit({ id, inclusionKey }: Readonly<WorkItem>): Promise<WaitingExit | undefined> {
-    const candidate = await this.deps.tracker.requests.getExecutable(id);
-    if (
-      !candidate ||
-      getInclusionKey(candidate.request) !== inclusionKey ||
-      !hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN)
-    ) {
-      return undefined;
-    }
-    const { core, inclusion } = candidate.request;
-    const terms = unpackRelayTerms(core);
-    const gasLimit = await toRelayResult(() => Promise.resolve(computeGasLimit(terms, candidate.payload)));
-    return gasLimit.status === 'ok' && terms.executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID
-      ? { id, terms, gasLimit: gasLimit.value, checkpoint: inclusion.checkpointNumber }
-      : undefined;
   }
 
   /** Returns the proofs that need exits to pay, and those that land without them. */
@@ -385,7 +336,7 @@ function getShorter(others: readonly PlannedProof[], { toCheckpoint }: PlannedPr
  * it is signed with. The executor never pays for more than the request says, so with less gas it earns the same or more.
  */
 function getEarnings(
-  { terms, gasLimit }: ExitTerms,
+  { terms, gasLimit }: WaitingExit,
   tipFeeBps: number,
   state: ProofOutlook['state'],
   fees: L1Fees,

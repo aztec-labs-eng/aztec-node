@@ -341,6 +341,10 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     return this.privateAttempts ? this.privateAttempts.getGuardedSpend() : [];
   }
 
+  public canNeedExits(): boolean {
+    return this.privateAttempts?.canNeedExits() ?? false;
+  }
+
   // ---------------- Service lifecycle ----------------
 
   async start() {

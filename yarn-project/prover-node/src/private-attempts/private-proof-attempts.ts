@@ -479,6 +479,12 @@ export class PrivateProofAttempts {
       .map(({ sender, nonce, maxSpend }) => ({ sender, nonce, maxSpend }));
   }
 
+  /** Whether proofs that need exits can be offered, as far as it does not depend on the block. */
+  public canNeedExits(): boolean {
+    const endpoints = this.getJointTransport()?.getEndpointsFor(getGuardedShape(0)) ?? [];
+    return !!this.planner && endpoints.length > 0 && !!this.journals && !this.hasSplit();
+  }
+
   /** Returns the transactions of the prover in bundles, proofs and checks, that can still be mined. */
   private getOpenTransactions(): BundledTransaction[] {
     const bundles = this.journals?.bundles.getBundles() ?? [];
@@ -895,8 +901,7 @@ export class PrivateProofAttempts {
   private async planGuarded(draft: OfferDraft): Promise<GuardedOfferPlan | PrivateProofOfferResult> {
     const { id, request, prepared, target } = draft;
     const joint = this.getJointTransport();
-    const shape: OfferShape = { type: 'proof', dataBytes: size(prepared.data), hasExits: true, isGuarded: true };
-    const endpointIds = joint?.getEndpointsFor(shape) ?? [];
+    const endpointIds = joint?.getEndpointsFor(getGuardedShape(size(prepared.data))) ?? [];
     if (!this.planner || !joint || endpointIds.length === 0) {
       return { type: 'not-sent', reason: 'no builder can have a proof that needs its exits' };
     }
@@ -909,7 +914,11 @@ export class PrivateProofAttempts {
     }
     const controller = new AbortController();
     const signal = AbortSignal.any([request.signal, controller.signal]);
-    const planning = this.planner.planGuardedProof(toPlannedProof(draft), { id, endpointIds, target }, signal);
+    const planning = this.planner.planGuardedProof(
+      { ...toPlannedProof(draft), nonce: draft.nonce },
+      { id, endpointIds, target },
+      signal,
+    );
     try {
       const wait = (timeout: AbortSignal) => execWithSignal(() => planning, AbortSignal.any([request.signal, timeout]));
       const plan = await executeTimeout(wait, timeoutMs, 'planning the exits that a proof needs');
@@ -1220,7 +1229,11 @@ export class PrivateProofAttempts {
     const isOpen = [...this.attempts.values()].some(
       attempt => attempt.id !== id && attempt.needsExits && this.isOpen(attempt),
     );
-    return isOpen || this.hasUnknownOutcome || [...this.splits.values()].some(({ isCleared }) => !isCleared);
+    return isOpen || this.hasUnknownOutcome || this.hasSplit();
+  }
+
+  private hasSplit(): boolean {
+    return [...this.splits.values()].some(({ isCleared }) => !isCleared);
   }
 
   /**
@@ -1434,6 +1447,11 @@ function isAbandoned({ signal, isWanted }: Pick<PrivateProofRequest, 'signal' | 
 }
 
 /** Returns the transaction that a proof would have alone, for the planner of its exits. */
+/** What a transport has to take for a proof that needs its exits. */
+function getGuardedShape(dataBytes: number): OfferShape {
+  return { type: 'proof', dataBytes, hasExits: true, isGuarded: true };
+}
+
 function toPlannedProof({ request, prepared: { to, data, gasLimit }, fees }: OfferDraft): PlannedProof {
   const { submission, publisher } = request;
   const { epochNumber: epoch, fromCheckpoint, toCheckpoint, publicInputs } = submission;

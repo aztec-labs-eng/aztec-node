@@ -8,6 +8,7 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayCodecError, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { RelayCall } from './call-assembler.js';
 import { describeError } from './errors.js';
@@ -221,6 +222,14 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
 
   public hasRoomFor(call: RelayCall, tx: RiskedTransaction): boolean {
     return this.getLedger().checkReserve(this.toReservation(call, tx)) === 'reserved';
+  }
+
+  /**
+   * Counts all that a proof that needs exits can cost, with those exits, until what this returns is disposed. To call
+   * before any of it is signed, and after `refresh`. Returns undefined if it does not fit in the limit.
+   */
+  public hold(spends: NonceSpend[]): Promise<Disposable | undefined> {
+    return this.getLedger().hold(spends);
   }
 
   public check(call: RelayCall, tx: RiskedTransaction): void {
@@ -455,6 +464,9 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   ): void {
     if (result === 'nonce-used') {
       throw new RelayRejectedError('stale', 'new-state', `Nonce ${nonce} of ${sender} is already used for good`);
+    }
+    if (result === 'unknown') {
+      throw new RelayRejectedError('stale', 'new-state', 'What the proofs that need exits can cost is not known yet');
     }
     if (result === 'over-limit') {
       const { limit, metrics } = this.deps;

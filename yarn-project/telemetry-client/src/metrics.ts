@@ -2363,21 +2363,24 @@ export const RELAYER_PROOF_RECORDING_COUNT: MetricDefinition = {
 };
 export const RELAYER_PARTIAL_PROOF_STARTED_COUNT: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.started_count',
-  description: 'Proofs of part of an epoch that the relayer asked the prover for, because latency tips paid for them',
+  description:
+    'Proofs of part of an epoch that the relayer asked the prover for, by reason: latency tips paid for them, or they ' +
+    'needed exits too',
   valueType: ValueType.INT,
 };
 export const RELAYER_PARTIAL_PROOF_ENDED_COUNT: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.ended_count',
   description:
     'Proofs of part of an epoch that the relayer asked for and that are over, by outcome: published, ' +
-    'unprofitable if it was given up because it did not pay, superseded, replaced or failed',
+    'unprofitable if it was given up because it did not pay, superseded, replaced or failed. The reason says if they ' +
+    'needed exits to pay',
   valueType: ValueType.INT,
 };
 export const RELAYER_PARTIAL_PROOF_EXPECTED_INCOME: MetricDefinition = {
   name: 'aztec.relayer.partial_proof.expected_income',
   description:
     'Value in ETH of the latency tips that the published proofs of part of an epoch were sent for. A projection: the ' +
-    'prover may not win them',
+    'prover may not win them. For those that needed exits, it does not have what the exits earned',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };

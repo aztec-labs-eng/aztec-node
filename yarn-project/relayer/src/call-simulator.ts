@@ -77,6 +77,15 @@ export type CallAfterProof = {
 /** What a call did, as numbers and a few addresses, so that nothing else that its target produced stays in memory. */
 type Execution = { gasUsed: bigint; reimbursableGas: number; gasPayment: bigint; participants?: CallParticipants };
 
+/** What a proof, the calls after it and the check that goes last did in a simulation. */
+export type GuardedSimulation = {
+  /** Gas that the transactions with the proof and with the check used. */
+  proofGasUsed: bigint;
+  checkGasUsed: bigint;
+  /** What the executor charged for the gas of each call, in AZTEC base units. Unset for those that failed. */
+  gasPayments: (bigint | undefined)[];
+};
+
 /** Runs assembled calls as they would be mined, and returns the ones that can be sent. */
 export class RelayCallSimulator {
   private readonly slots = new Semaphore(MAX_CONCURRENT_SIMULATIONS);
@@ -132,36 +141,88 @@ export class RelayCallSimulator {
     proposal?: PlannedProposal,
   ): Promise<RelayResult<RelayResult<PreparedBundledCall>[]>> {
     return toRelayResult(async () => {
-      if (this.screener && !this.tracesTransfers) {
-        throw new RelayRejectedError('screening-failed', 'new-state', 'Traces cannot show a call after a proof');
+      const { txs, executions } = await this.runAfterProof(calls, proof, { proposal });
+      return await this.prepareBundled(calls, txs, executions, signal);
+    });
+  }
+
+  /**
+   * Does the same for a proof that needs the calls, with the check that goes last and fails if they did not pay enough. It
+   * rejects them all if the check fails too. Never throws.
+   */
+  public simulateGuarded(
+    calls: CallAfterProof[],
+    proof: RelayTransaction,
+    check: RelayTransaction,
+    signal?: AbortSignal,
+  ): Promise<RelayResult<RelayResult<PreparedBundledCall>[]>> {
+    return toRelayResult(async () => {
+      const { txs, executions } = await this.runAfterProof(calls, proof, { check });
+      return await this.prepareBundled(calls, txs, executions, signal);
+    });
+  }
+
+  /** Finds out what the same transactions use and pay. Screens nothing, so nothing of it can be signed. Never throws. */
+  public estimateGuarded(
+    calls: CallAfterProof[],
+    proof: RelayTransaction,
+    check: RelayTransaction,
+  ): Promise<RelayResult<GuardedSimulation>> {
+    return toRelayResult(async () => {
+      const { executions, gasUsed } = await this.runAfterProof(calls, proof, { check });
+      const gasPayments = executions.map(result => (result.status === 'ok' ? result.value.gasPayment : undefined));
+      return { proofGasUsed: gasUsed.proof, checkGasUsed: gasUsed.check, gasPayments };
+    });
+  }
+
+  /** Runs calls after a proof. Throws a RelayRejectedError if the proof fails, or the check if there is one. */
+  private async runAfterProof(
+    calls: CallAfterProof[],
+    proof: RelayTransaction,
+    { proposal, check }: { proposal?: PlannedProposal; check?: RelayTransaction },
+  ) {
+    if (this.screener && !this.tracesTransfers) {
+      throw new RelayRejectedError('screening-failed', 'new-state', 'Traces cannot show a call after a proof');
+    }
+    const txs = calls.map(({ projected: { call }, sender, fees }) => makeTransaction(call, sender, fees));
+    const { state } = calls[0].projected.call;
+    const read = async ([proofResult, ...others]: SimulatedTransaction[]) => {
+      const checkResult = check && others[calls.length];
+      if (proofResult.status === 'failure') {
+        throw new RelayRejectedError('not-proven', 'new-state', 'The proof that goes before the calls would fail');
       }
-      const txs = calls.map(({ projected: { call }, sender, fees }) => makeTransaction(call, sender, fees));
-      const { state } = calls[0].projected.call;
-      const read = ([proofResult, ...results]: SimulatedTransaction[]) => {
-        if (proofResult.status === 'failure') {
-          throw new RelayRejectedError('not-proven', 'new-state', 'The proof that goes before the calls would fail');
-        }
-        return Promise.all(
-          results.map((result, i) =>
-            toRelayResult(() => Promise.resolve(this.readExecution(calls[i].projected.call, result))),
-          ),
-        );
-      };
-      const executions = await this.run(state, [proof, ...txs], read, proposal);
-      signal?.throwIfAborted();
-      return await Promise.all(
-        calls.map(({ projected, fees, assertWorthIt }, i) =>
-          toRelayResult(async () => {
-            const execution = unwrapRelayResult(executions[i]);
-            const { price, screenedUntilMs } = await this.priceAndScreen(projected.call, txs[i], fees, execution, {
-              assertWorthIt,
-              signal,
-            });
-            return new PreparedBundledCall(projected, txs[i], price, screenedUntilMs);
-          }),
+      if (checkResult?.status === 'failure') {
+        throw new RelayRejectedError('unprofitable', 'new-state', 'The calls would not pay enough for the proof');
+      }
+      const executions = await Promise.all(
+        calls.map(({ projected: { call } }, i) =>
+          toRelayResult(() => Promise.resolve(this.readExecution(call, others[i]))),
         ),
       );
-    });
+      return { executions, gasUsed: { proof: proofResult.gasUsed, check: checkResult?.gasUsed ?? 0n } };
+    };
+    return { txs, ...(await this.run(state, [proof, ...txs, ...(check ? [check] : [])], read, proposal)) };
+  }
+
+  private prepareBundled(
+    calls: CallAfterProof[],
+    txs: RelayTransaction[],
+    executions: RelayResult<Execution>[],
+    signal: AbortSignal | undefined,
+  ): Promise<RelayResult<PreparedBundledCall>[]> {
+    signal?.throwIfAborted();
+    return Promise.all(
+      calls.map(({ projected, fees, assertWorthIt }, i) =>
+        toRelayResult(async () => {
+          const execution = unwrapRelayResult(executions[i]);
+          const { price, screenedUntilMs } = await this.priceAndScreen(projected.call, txs[i], fees, execution, {
+            assertWorthIt,
+            signal,
+          });
+          return new PreparedBundledCall(projected, txs[i], price, screenedUntilMs);
+        }),
+      ),
+    );
   }
 
   private async trySimulate(
