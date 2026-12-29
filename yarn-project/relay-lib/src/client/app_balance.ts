@@ -101,17 +101,27 @@ export async function readAppBalance(
     throw new UnknownStatusError('node-behind');
   }
   const l2Block = { hash: block.blockHash };
-  const slot = await deriveStorageSlotInMap(RELAY_LEDGER_BALANCES_SLOT, app);
-  const spendable = await ask('node-failed', () => node.getPublicStorageAt(l2Block, deployment.ledger, slot));
+  const spendable = await readSpendableBalance(app, deployment, node, l2Block);
 
   const credits = await tryReadCredits(app, deployment, { l1, node }, l2Block, fromBlock, view.block.number);
   return {
     l1Block: view.block,
-    spendable: spendable.toBigInt(),
+    spendable,
     pendingInVault,
     inTransit: credits?.filter(({ status }) => status !== 'delivered'),
     reserved: requests && (await readReserved(app, requests, { l1, node }, view.block.hash)),
   };
+}
+
+/** Reads what an app can spend on requests or withdraw, in AZTEC base units. */
+export async function readSpendableBalance(
+  app: AztecAddress,
+  { ledger }: Pick<RelayDeployment, 'ledger'>,
+  node: Pick<AztecNode, 'getPublicStorageAt'>,
+  l2Block: BlockParameter,
+): Promise<bigint> {
+  const slot = await deriveStorageSlotInMap(RELAY_LEDGER_BALANCES_SLOT, app);
+  return (await ask('node-failed', () => node.getPublicStorageAt(l2Block, ledger, slot))).toBigInt();
 }
 
 /**

@@ -39,13 +39,16 @@ export type RelayRequestRecord = {
   fromBlock?: bigint;
 };
 
+/** What is known of a request before its transaction is proven. Save it as a record, which then has no hash. */
+export type RelayRequestDraft = Omit<RelayRequestRecord, 'txHash'>;
+
 const RECORD_VERSION = 1;
 
-const recordSchema: ZodFor<RelayRequestRecord & { version: number }> = z.object({
+const recordSchema: ZodFor<RelayRequestDraft & { txHash?: TxHash; version: number }> = z.object({
   version: z.literal(RECORD_VERSION),
   deployment: relayDeploymentSchema,
   core: z.array(schemas.Fr).transform(relayCoreFromFields),
-  txHash: TxHash.schema,
+  txHash: optional(TxHash.schema),
   payloadFields: optional(z.array(schemas.Fr)),
   fromBlock: optional(schemas.BigInt),
 });
@@ -64,14 +67,14 @@ export function createRelayRequestRecord(
   return record;
 }
 
-/** Serializes a record as JSON. */
+/** Serializes a record as JSON. The one of a draft has no hash. */
 export function serializeRelayRequestRecord({
   deployment: { l1ChainId, rollupVersion, ledger, vault },
   core,
   txHash,
   payloadFields,
   fromBlock,
-}: RelayRequestRecord): string {
+}: RelayRequestDraft & { txHash?: TxHash }): string {
   return jsonStringify({
     version: RECORD_VERSION,
     deployment: { l1ChainId, rollupVersion, ledger, vault },
@@ -82,15 +85,24 @@ export function serializeRelayRequestRecord({
   });
 }
 
-/** Reads a record from JSON, rejecting one that is damaged or that this version does not know. */
+/** Reads a record from JSON, rejecting one that is damaged, that this version does not know, or that has no hash. */
 export function parseRelayRequestRecord(json: string): RelayRequestRecord {
+  const { txHash, ...draft } = parseRelayRequestDraft(json);
+  if (!txHash) {
+    throw new RelayCodecError('invalid_record', 'The record of a request does not have the hash of its transaction');
+  }
+  return { ...draft, txHash };
+}
+
+/** Reads from JSON a record whose transaction may not have been sent. */
+export function parseRelayRequestDraft(json: string): RelayRequestDraft & { txHash?: TxHash } {
   const { version: _version, ...record } = parseRecordJson(json, recordSchema, 'a request', RECORD_VERSION);
   assertRecord(record);
   return record;
 }
 
 /** Returns the ID of the request of a record. */
-export function getRecordId({ core, deployment }: RelayRequestRecord): Fr {
+export function getRecordId({ core, deployment }: RelayRequestDraft): Fr {
   return computeRelayRequestId(core, deployment);
 }
 
@@ -112,14 +124,14 @@ export function buildSettlementItem(record: RelayRequestRecord, witness: OutboxW
 }
 
 /** Reads the payload of a record. Returns undefined for a request that only rewards a fast proof. */
-export function getRecordPayload({ core, payloadFields }: RelayRequestRecord): ExecutionPayload | undefined {
+export function getRecordPayload({ core, payloadFields }: RelayRequestDraft): ExecutionPayload | undefined {
   if (payloadFields === undefined) {
     throw new RelayCodecError('missing_payload', 'The record does not have the payload of the request');
   }
   return decodeRequestPayload(core, payloadFields);
 }
 
-function assertRecord(record: RelayRequestRecord): void {
+function assertRecord(record: RelayRequestDraft): void {
   computeRelayDomain(record.deployment);
   if (record.payloadFields !== undefined) {
     getRecordPayload(record);

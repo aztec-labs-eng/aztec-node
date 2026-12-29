@@ -127,6 +127,20 @@ export async function assertNode(
   }
 }
 
+/**
+ * Checks that an L1 client and a node are of a relay deployment: the chain, the rollup, and what the vault is for. It does
+ * not compare the code of the contracts.
+ * @returns The rollup of the vault, and the L1 block that it was read on.
+ */
+export async function checkRelayClients(
+  deployment: RelayDeployment,
+  { l1, node }: { l1: RelayL1Client; node: Pick<AztecNode, 'getNodeInfo'> },
+): Promise<{ l1Block: StatusL1Block; rollup: EthAddress }> {
+  const { block, rollup } = await readL1View(l1, deployment);
+  await ask('node-failed', () => assertNode(node, deployment, rollup));
+  return { l1Block: block, rollup: EthAddress.fromString(rollup) };
+}
+
 /** Fails if the node may not know of a transaction because it has not read the last L1 blocks. */
 export async function assertNodeIsSynced(
   node: Pick<AztecNode, 'getSyncedL1Timestamp'>,

@@ -14,6 +14,7 @@ import {
   createRelayRequestRecord,
   getRecordPayload,
   getSettlementMessage,
+  parseRelayRequestDraft,
   parseRelayRequestRecord,
   serializeRelayRequestRecord,
 } from './record.js';
@@ -161,5 +162,13 @@ describe('records', () => {
     it('are rejected with terms that the ledger does not accept', () => {
       expectReason(() => buildRetryRequest(record, retryContext, terms), 'deadline_out_of_range');
     });
+  });
+
+  it('keeps a draft without the hash, which is not a record yet', () => {
+    const { core, payloadFields } = exit;
+    const draft = { deployment, core, payloadFields, fromBlock: 7n };
+    const json = serializeRelayRequestRecord(draft);
+    expect(parseRelayRequestDraft(json)).toEqual(draft);
+    expectReason(() => parseRelayRequestRecord(json), 'invalid_record');
   });
 });

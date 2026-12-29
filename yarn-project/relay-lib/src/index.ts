@@ -6,6 +6,7 @@ export * from './credits.js';
 export * from './debit_call.js';
 export * from './deployment.js';
 export * from './deployments.js';
+export * from './deposit_record.js';
 export * from './errors.js';
 export * from './executor.js';
 export * from './flags.js';
