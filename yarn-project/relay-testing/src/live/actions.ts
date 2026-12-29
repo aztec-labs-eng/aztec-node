@@ -5,13 +5,11 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayTestPortalAbi } from '@aztec-labs/l1-contracts.js';
 import {
   CREDIT_SECRET,
-  type OutboxWitness,
   RELAY_VAULT_ABI,
   type RelayWithdrawal,
   computeWithdrawalId,
   createRelayWithdrawalRecord,
   encodeDeposit,
-  toOutboxWitness,
 } from '@aztec-labs/relay-lib';
 import { describeWithdrawalStatus, getWithdrawalStatus, readSpendableBalance } from '@aztec-labs/relay-lib/client';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -165,14 +163,4 @@ async function consumeMessage(
     return;
   }
   await consume();
-}
-
-/** Returns the proof that a transaction sent a message to L1, or undefined until L1 has the proof of its epoch. */
-export async function getMessageWitness(
-  { node }: Pick<LiveSession, 'node'>,
-  txHash: TxHash,
-  message: Fr,
-): Promise<OutboxWitness | undefined> {
-  const witness = await node.getL2ToL1MembershipWitness(txHash, message);
-  return witness && toOutboxWitness(witness);
 }

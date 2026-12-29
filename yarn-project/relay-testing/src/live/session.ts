@@ -79,7 +79,7 @@ export type LiveSession = {
   l2: Pick<L2Sender, 'send' | 'recover'>;
   fixtures: LiveFixtures;
   /** What apps use. What it sends is in the journal. */
-  relay: Pick<RelayClient, 'recoverCredits' | 'resumeFunding'>;
+  relay: Pick<RelayClient, 'recoverCredits' | 'resumeFunding' | 'settle'>;
   /** For what is not a transaction of ours. */
   polling: PollOptions;
   log: Logger;

@@ -1,16 +1,9 @@
+import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { Timer } from '@aztec-labs/foundation/timer';
-import { RelayDeploymentError } from '@aztec-labs/relay-deployment';
-import {
-  buildSettlementItem,
-  createRelayRequestRecord,
-  encodeSettle,
-  getRelayRequestState,
-  getSettlementMessage,
-  unpackRelayTerms,
-} from '@aztec-labs/relay-lib';
+import { createRelayRequestRecord, getRelayRequestState, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
-import { getMessageWitness, recoverCredits } from './actions.js';
+import { recoverCredits } from './actions.js';
 import { LiveTestError } from './errors.js';
 import { type RunFacts, readRunFacts } from './facts.js';
 import { poll } from './poll.js';
@@ -108,24 +101,13 @@ export async function settleUnexecuted(session: LiveSession, run: LiveRun, facts
   if (!isUnexecuted || latency === 'earned' || !facts.request) {
     return;
   }
-  const { l1, deployment, journal, log } = session;
+  const { deployment, relay, log } = session;
   const record = createRelayRequestRecord(deployment, run, facts.request.txHash);
-  const { txHash, messageHash } = getSettlementMessage(record);
-  const witness = await getMessageWitness(session, txHash, messageHash);
-  if (!witness) {
-    return;
+  const [result] = await relay.settle([record]);
+  if (result.status === 'failed' && result.cause instanceof LiveTestError && result.cause.reason !== 'reverted') {
+    throw result.cause;
   }
-  const name = `settle:${run.id}`;
-  // The witness of a later proof is other, and works as well as the one that was sent.
-  const data = journal.getL1Operation(name)?.data ?? encodeSettle([buildSettlementItem(record, witness)]);
-  try {
-    await l1.send(name, { to: deployment.vault, data });
-  } catch (err) {
-    // A relayer can settle it first, also while this is on its way, and the vault can need the proof of a later epoch.
-    const isRefused = err instanceof RelayDeploymentError && err.reason === 'simulation_failed';
-    if (!isRefused && !(err instanceof LiveTestError && err.reason === 'reverted')) {
-      throw err;
-    }
-    log.verbose(`The vault does not settle run ${run.id} yet: ${err.message}`);
-  }
+  // A relayer can settle it first, and the vault can need the proof of a later epoch.
+  const error = 'cause' in result && result.cause ? describeErrorWithoutUrls(result.cause) : undefined;
+  log.verbose(`The settlement of run ${run.id} is ${result.status}`, { status: result.status, error });
 }

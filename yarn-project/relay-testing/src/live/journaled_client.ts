@@ -21,7 +21,12 @@ export function createJournaledClient(
         // Each time has a name of its own, so that the next one is not taken for it. One that is not included goes on.
         const others = journal.operations.filter(([other]) => other.startsWith(`${name}:`));
         const open = others.find(([, { included }]) => !included);
-        return l1.send(open?.[0] ?? `${name}:${others.length}`, { to: EthAddress.fromString(to), data });
+        // The witness of a later proof is other, and works as well as the one that was sent.
+        const saved = open && journal.getL1Operation(open[0]);
+        return l1.send(open?.[0] ?? `${name}:${others.length}`, {
+          to: EthAddress.fromString(to),
+          data: saved?.data ?? data,
+        });
       },
       sendL2: (name, interaction) => sendL2({ l2, journal }, name, interaction),
     },
