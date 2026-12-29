@@ -23,11 +23,17 @@ A bundle can also have the blob transaction with the checkpoint proposal that it
 ## Rules
 
 - **An exit never goes to a public RPC**, whatever the endpoints answer. The transports only know the private endpoints, do not follow redirects, and do not retry. The proof can go to a public RPC.
-- **The proof is required, and an exit can only be left out.** The exits go in `droppingTxHashes`: the builder may leave them out but not let them revert, so the account of one that fails pays nothing ([what builders promise](#what-builders-promise)). An exit alone is required too. No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
+- **The proof is required, and an exit can only be left out.** So is the check of a [proof that needs its exits](#proofs-that-need-their-exits). The exits go in `droppingTxHashes`: the builder may leave them out but not let them revert, so the account of one that fails pays nothing ([what builders promise](#what-builders-promise)). An exit alone is required too. No transaction goes in `revertingTxHashes`, where one that fails would be mined and paid for.
 - **A bundle always has a target block.** Builders can take one without it, or with 0, as valid for any block, so the transports do not send it.
 - **Only what a journal has can be sent, and once.** The journal has the target block, its parent and the IDs of all the endpoints before the first request. After a restart nothing is sent again, even if the settings have other endpoints. The one exception is below the transports: if an endpoint answers with HTTP 421, the HTTP client can repeat the same request to the same endpoint.
 - **All the endpoints get the same bytes**: the same transactions, target block and `droppingTxHashes`. One that cannot have the bundle does not get another one.
 - **Nothing is signed that no endpoint can have.** `getEndpointsFor` says before that which ones can, by their uses, what they support, and the size.
+
+## Proofs that need their exits
+
+A proof can also depend on its exits, if nothing else pays for it. Then a transaction with the role `check` goes last, from the account of the proof and with its next nonce, and it fails unless enough of the exits paid. Such a bundle only goes to the builders with the use `guarded`, whatever their other uses are.
+
+**L1 does not take the proof back if the check fails or is missing.** The builder has to include the bundle only if the proof and the check work, and that is the trust that `guarded` stands for. No default builder has it. The journal keeps the proof, the exits and the check together, so that the prover can find out if L1 had only a part of them. Then it [offers no other one](../../../relayer/README.md#exits-that-pay-for-a-proof).
 
 ## Sending a bundle
 
@@ -88,8 +94,8 @@ The operator lists the builders that the node can use, and what each can get. Th
 | `L1_BUILDER_IDS` | Without it, only the [default builders](#default-builders) can get something. Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | A private key that no account of the node has. It only signs the requests to the builder, and needs no ETH. If it is not set, the node creates one and [keeps it](#keys) |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` is for the [route of the executions](../../../relayer/README.md#routes). `proposal` only has an effect with `PROVER_NODE_SAME_BLOCK_PUBLISH` |
-| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs, `guarded` for [proofs that need their exits](#proofs-that-need-their-exits). `exit` is for the [route of the executions](../../../relayer/README.md#routes). `proposal` only has an effect with `PROVER_NODE_SAME_BLOCK_PUBLISH` |
+| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint`, `proposal` and `guarded` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 
 The node does not start if:

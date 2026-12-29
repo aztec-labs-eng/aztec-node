@@ -615,6 +615,19 @@ to use its nonce.** Until something uses it:
 The record of the attempt is deleted once the window of its epoch closes and its bundle is settled, which means that all of
 its nonces were used in final blocks.
 
+### Proofs that need their exits
+
+A discretionary proof can also be one that only pays [with its exits](../relayer/README.md#exits-that-pay-for-a-proof).
+Its bundle has a check after them, with the next nonce of the same account. It differs from the others in this:
+
+- It only goes to builders with the `guarded` use, and never to the public pool. If there is no plan for it, nothing is
+  signed, and it is asked for again at the next L1 block.
+- The account cannot be the last one that the other proofs can use, and needs ETH for both transactions.
+- The plan is confirmed again right before each signature and before the bundle goes out.
+- While L1 can still take one of its transactions, no other proof of this kind is offered.
+- If L1 has the proof, an exit or the check without the rest, the store has a record of that *split*. No other proof of
+  this kind is offered until the node starts once with another value of `RELAYER_PARTIAL_PROOFS_EXITS`.
+
 ### What can go wrong
 
 - **An old offer is mined late**, at the same time as a new one or the ordinary transaction. Only one of them can be. If

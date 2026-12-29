@@ -169,7 +169,7 @@ It prints the address, and adds it to the manifest. The address comes from the b
 
 ## Deploying the submission guard
 
-Some proofs are only worth their gas if the prover also earns the executions that they make possible. `SubmissionGuard` is for a prover that sends such a proof and those executions in one private bundle. **No node uses it yet.** The bundle has three parts, in this order:
+Some proofs are only worth their gas if the prover also earns the executions that they make possible. `SubmissionGuard` is for a prover that sends such a proof and those executions in one private bundle. The relayer uses it with [`RELAYER_PARTIAL_PROOFS_EXITS=guarded`](../yarn-project/relayer/README.md#exits-that-pay-for-a-proof). The bundle has three parts, in this order:
 
 1. `submitProof` sends the proof through the proof forwarder. It fails, before it verifies the proof, if anything is not as in the plan of the prover: the block and the one before it, the proven tip, the deadline of the latency tips, the price of AZTEC, or an execution that is there already. After the proof it checks that the prover is the first one for all the new checkpoints and, if the plan counts on latency tips, that the vault recorded them now.
 2. The executions, from other accounts.
