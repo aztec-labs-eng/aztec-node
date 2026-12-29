@@ -149,7 +149,7 @@ describe('ExitMeasurement', () => {
       points
         .filter(({ value }) => value !== 0)
         .map(({ attributes, value }) => [
-          [attributes['aztec.status'], attributes['aztec.reason']].filter(Boolean).join(' '),
+          [attributes['aztec.status'], attributes['aztec.reason']].filter(Boolean).join(' ').replaceAll('_', ' '),
           value,
         ]),
     );
@@ -169,14 +169,14 @@ describe('ExitMeasurement', () => {
       await measure();
       await expect(getCounts('proof_count')).resolves.toEqual(isCounted ? { all: 1 } : {});
       // Each exit is there whether or not they are enough.
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: values.length });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': values.length });
     });
 
     it('without any latency tip, with the cost that the prover says', async () => {
       submission = undefined;
       addExit(3, 7);
       await measure();
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
       await expect(getCounts('proof_count')).resolves.toEqual({});
       submission = SUBMISSION;
       await measure();
@@ -201,7 +201,7 @@ describe('ExitMeasurement', () => {
       submission = { ...SUBMISSION, gasLimit: 5_600_000n };
       times(9, () => addExit(1, 1));
       await measure();
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 9 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 9 });
       await expect(getCounts('proof_count')).resolves.toEqual({});
     });
 
@@ -216,7 +216,7 @@ describe('ExitMeasurement', () => {
       addExit(5, 1);
       await measure();
       await expect(getCounts('proof_count')).resolves.toEqual({ all: 2 });
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 4 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 4 });
     });
 
     it('again if a reorg takes the first one away', async () => {
@@ -238,7 +238,7 @@ describe('ExitMeasurement', () => {
       tips = [];
       addTip(4, 1);
       await measure();
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
       await expect(getCounts('proof_count')).resolves.toEqual({ all: 1 });
     });
 
@@ -250,14 +250,14 @@ describe('ExitMeasurement', () => {
       await expect(getCounts('found_count')).resolves.toEqual({});
       coming = [{ ...proof, toCheckpoint: CheckpointNumber(2) }];
       await measure();
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
     });
 
     it('for an exit that loses money, however much the others earn', async () => {
       addExit(1, 7);
       addExit(1, 0, { relayTip: 0n });
       await measure();
-      await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1 });
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
       await expect(getCounts('proof_count')).resolves.toEqual({ all: 1 });
     });
 
@@ -282,12 +282,12 @@ describe('ExitMeasurement', () => {
     addExit(1, 7);
     addExit(2, 6, { deadline: LATE - 1n });
     await measure();
-    await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1, would_expire: 1 });
+    await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1, 'would expire': 1 });
     await expect(getCounts('proof_count')).resolves.toEqual({ all: 1 });
     addExit(2, 1, { deadline: LATE - 1n });
     await measure();
-    await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1, would_expire: 2 });
-    await expect(getCounts('proof_count')).resolves.toEqual({ all: 1, would_expire: 1 });
+    await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1, 'would expire': 2 });
+    await expect(getCounts('proof_count')).resolves.toEqual({ all: 1, 'would expire': 1 });
   });
 
   describe('follows each exit until L1 shows what became of it', () => {
@@ -304,7 +304,7 @@ describe('ExitMeasurement', () => {
       execute(same, ours);
       execute(taken, other);
       await measure();
-      await expect(getCounts('ended_count')).resolves.toEqual({ 'earned would_expire': 1, 'others would_expire': 1 });
+      await expect(getCounts('ended_count')).resolves.toEqual({ 'earned would expire': 1, 'others would expire': 1 });
 
       gasPrice = 3n * GWEI;
       execute(less, ours);
@@ -313,19 +313,19 @@ describe('ExitMeasurement', () => {
       await measure();
       expect([late, gone].every(id => !receipts.has(id))).toBe(true);
       const ended = {
-        'earned would_expire': 1,
-        'others would_expire': 1,
-        'earned_less would_expire': 1,
-        'expired would_expire': 1,
+        'earned would expire': 1,
+        'others would expire': 1,
+        'earned less would expire': 1,
+        'expired would expire': 1,
       };
       await expect(getCounts('ended_count')).resolves.toEqual(ended);
       now = LATE + 1n;
       await measure();
       await measure();
-      await expect(getCounts('ended_count')).resolves.toEqual({ ...ended, 'dropped can_wait': 1 });
+      await expect(getCounts('ended_count')).resolves.toEqual({ ...ended, 'dropped can wait': 1 });
       const values = await getCounts('ended_value');
-      expect(values['others would_expire']).toBeCloseTo(0.003);
-      expect(values['dropped can_wait']).toBeCloseTo(0.005);
+      expect(values['others would expire']).toBeCloseTo(0.003);
+      expect(values['dropped can wait']).toBeCloseTo(0.005);
     });
   });
 
@@ -341,6 +341,6 @@ describe('ExitMeasurement', () => {
     resolve();
     waitForFees = Promise.resolve();
     await measure();
-    await expect(getCounts('found_count')).resolves.toEqual({ can_wait: 1 });
+    await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
   });
 });

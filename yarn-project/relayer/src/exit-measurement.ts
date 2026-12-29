@@ -201,7 +201,7 @@ export class ExitMeasurement implements RelayerComponent {
 
   /** Returns the proofs that need exits to pay, and those that land without them. */
   private async findProofs(
-    { state, prices, coming, landsAt, findPrefixes }: ProofOutlook,
+    { prices, coming, landsAt, findPrefixes }: ProofOutlook,
     market: TipMarket,
     exits: PricedExit[],
   ): Promise<{ proofs: UnlockingProof[]; coming: PlannedProof[] }> {

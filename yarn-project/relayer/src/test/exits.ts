@@ -47,6 +47,7 @@ export class TestExits implements Pick<ExitMeasurementDeps, 'tracker' | 'worker'
           ...{ id: request.id, inclusionKey: getInclusionKey(request), attempted: false, isTipSelected: false },
           ...{ relayTip: 0n, endsAt: 0n, tries: 0, misses: 0, errors: 0, turn: 0 },
           ...{ wasUnlucky: false, hasNewArgs: false, waitedForProof: true },
+          ...{ waitsForCheckpoint: true, warnedOfLimit: false },
         })),
   };
 
