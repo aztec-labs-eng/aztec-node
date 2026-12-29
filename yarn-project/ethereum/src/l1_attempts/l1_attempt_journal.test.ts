@@ -1,4 +1,4 @@
-import { times } from '@aztec-labs/foundation/collection';
+import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -367,6 +367,43 @@ describe('L1AttemptJournal', () => {
       const { changed } = await mineAndReconcile();
       expect(changed.map(({ hash }) => hash)).toEqual([attempt.hash]);
       expect(getState(attempt)).toEqual({ type: 'missed', targetBlockHash: l1.head.hash });
+    });
+
+    it('does not read the target block of a miss again once it is final, also after a restart', async () => {
+      const getBlock = jest.spyOn(l1.client, 'getBlock');
+      const attempts = await timesAsync(5, async () => {
+        const attempt = await record({}, 'r1');
+        await mineAndReconcile();
+        return attempt;
+      });
+      const targets = attempts.map(({ target }) => target.blockNumber);
+      const countReads = async (reconcile: () => Promise<unknown>) => {
+        getBlock.mockClear();
+        await reconcile();
+        return getBlock.mock.calls.filter(([args]) => targets.includes(args!.blockNumber!)).length;
+      };
+      await expect(countReads(mineAndReconcile)).resolves.toBe(5);
+      l1.finalize();
+      await expect(countReads(mineAndReconcile)).resolves.toBe(5);
+      await expect(countReads(mineAndReconcile)).resolves.toBe(0);
+      await expect(countReads(restart)).resolves.toBe(0);
+
+      expect(journal.getAttempts()).toHaveLength(5);
+      expect(journal.getWorkHold(DEPLOYMENT, 'r1')).toMatchObject({ sender: x, nonce: 5 });
+      await mineAndReconcile(attempts[1]);
+      expect(getState(attempts[1])).toMatchObject({ type: 'mined' });
+      expect(getState(attempts[4])).toMatchObject({ type: 'displaced', winner: attempts[1].hash });
+    });
+
+    it('reviews a miss whose target block was replaced before it was final', async () => {
+      const attempt = await record({}, 'r1');
+      await mineAndReconcile();
+      l1.reorgTo(l1.head.number - 1n);
+      l1.mine();
+      const { hash } = l1.head;
+      l1.finalize();
+      await mineAndReconcile();
+      expect(getState(attempt)).toMatchObject({ type: 'missed', targetBlockHash: hash });
     });
 
     it('offers again the lower of two nonces that a reorg left open', async () => {

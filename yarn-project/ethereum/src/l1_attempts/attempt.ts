@@ -45,7 +45,12 @@ export type L1AttemptWork = {
  */
 export type L1AttemptState =
   | { type: 'live' }
-  | { type: 'missed'; targetBlockHash: Hex }
+  | {
+      type: 'missed';
+      targetBlockHash: Hex;
+      /** Set once the target block is final, so that its hash is not read again. The attempt can still land. */
+      isTargetFinal?: boolean;
+    }
   | ({ type: 'mined'; irreversible: boolean } & L1AttemptOutcome)
   | { type: 'displaced'; irreversible: boolean; winner: Hex };
 
@@ -135,7 +140,7 @@ export const L1AttemptSchema: ZodFor<L1Attempt> = z.object({
   maxSpend: schemas.BigInt,
   state: z.discriminatedUnion('type', [
     z.object({ type: z.literal('live') }),
-    z.object({ type: z.literal('missed'), targetBlockHash: L1HashSchema }),
+    z.object({ type: z.literal('missed'), targetBlockHash: L1HashSchema, isTargetFinal: z.boolean().optional() }),
     z.object({ type: z.literal('mined'), irreversible: z.boolean(), ...l1AttemptOutcomeFields }),
     z.object({ type: z.literal('displaced'), irreversible: z.boolean(), winner: L1HashSchema }),
   ]),

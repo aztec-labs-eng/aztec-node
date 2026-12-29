@@ -358,9 +358,9 @@ export class L1AttemptJournal {
     this.lastBlock = block;
     this.behind = false;
 
-    changed.forEach(attempt =>
-      this.log.info(`L1 attempt ${attempt.hash} is ${attempt.state.type}`, toLogContext(attempt)),
-    );
+    changed
+      .filter(({ state }) => !(state.type === 'missed' && state.isTargetFinal))
+      .forEach(attempt => this.log.info(`L1 attempt ${attempt.hash} is ${attempt.state.type}`, toLogContext(attempt)));
     senders.forEach((sender, i) => this.logAnomaly(sender, previousStatuses[i]));
     return { applied: true, changed, reorgedSenders };
   }
@@ -392,13 +392,16 @@ export class L1AttemptJournal {
 
     return await Promise.all(
       group.map(async attempt => {
-        const { blockNumber } = attempt.target;
-        return withState(
-          attempt,
-          blockNumber <= view.block.number
-            ? { type: 'missed', targetBlockHash: await view.getBlockHash(blockNumber) }
-            : { type: 'live' },
-        );
+        const { target, state } = attempt;
+        if (target.blockNumber > view.block.number) {
+          return withState(attempt, { type: 'live' });
+        }
+        if (state.type === 'missed' && state.isTargetFinal) {
+          return attempt;
+        }
+        const targetBlockHash = await view.getBlockHash(target.blockNumber);
+        const isTargetFinal = isIrreversible(target.blockNumber, finalizedBlockNumber);
+        return withState(attempt, { type: 'missed', targetBlockHash, ...(isTargetFinal && { isTargetFinal }) });
       }),
     );
   }
