@@ -547,6 +547,22 @@ describe('ProofPublishingService', () => {
     expect(publishers[0].submitEpochProof).not.toHaveBeenCalled();
   });
 
+  it('analyzes a proof once with publishing disabled, also if an attempt from before a restart is left', async () => {
+    const privateAttempts = mock<PrivateAttemptsLike>();
+    privateAttempts.getPending.mockReturnValue([makeAttempt()]);
+    privateAttempts.findOffered.mockReturnValue('attempt');
+    // Only once, since a proof that is always taken back would be analyzed without an end.
+    privateAttempts.wasProofLost.mockResolvedValueOnce(true).mockResolvedValue(false);
+    startService({ skipSubmitProof: true }, { privateAttempts });
+
+    await expect(service.submit(makeCandidate())).resolves.toEqual('published');
+    const [notifyChange] = privateAttempts.onChange.mock.calls[0];
+    notifyChange();
+    await sleep(100);
+
+    expect(publishers).toHaveLength(1);
+  });
+
   // ---------------- serialisation ----------------
 
   it('drains one publish at a time — no concurrent publishes', async () => {

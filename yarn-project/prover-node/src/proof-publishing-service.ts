@@ -598,10 +598,11 @@ export class ProofPublishingService {
 
   /**
    * Remembers a mandatory candidate that L1 has, whoever sent it, if there was a private attempt that it can depend on.
-   * After a reorg, its account replaces the private transaction again, and so drops an ordinary one with that nonce.
+   * After a reorg, its account replaces the private transaction again, and so drops an ordinary one with that nonce. Not
+   * with publishing disabled, since the candidate is only analyzed then, and L1 never has it.
    */
   private rememberLanded(candidate: PublishCandidate): void {
-    const attemptId = this.findAttemptId(candidate);
+    const attemptId = this.deps.config.skipSubmitProof ? undefined : this.findAttemptId(candidate);
     if (attemptId) {
       this.landed.set(candidate.id, { candidate, attemptId, isLost: false });
     }
