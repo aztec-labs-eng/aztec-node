@@ -175,22 +175,4 @@ contract RelayExecutorProofTest is ExecutorFixture {
       )
     );
   }
-
-  /// @dev Returns the root of a tree with these leaves, and writes the path of one of them
-  function computeTree(bytes32[] memory _leaves, uint256 _index, bytes32[] memory _path)
-    private
-    pure
-    returns (bytes32)
-  {
-    bytes32[] memory nodes = _leaves;
-    for (uint256 level = 0; level < _path.length; level++) {
-      _path[level] = nodes[(_index >> level) ^ 1];
-      bytes32[] memory parents = new bytes32[](nodes.length / 2);
-      for (uint256 i = 0; i < parents.length; i++) {
-        parents[i] = hashPair(nodes[2 * i], nodes[2 * i + 1]);
-      }
-      nodes = parents;
-    }
-    return nodes[0];
-  }
 }

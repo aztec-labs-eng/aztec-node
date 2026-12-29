@@ -12,12 +12,12 @@ import {DataStructures} from "@aztec/core/libraries/DataStructures.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {Hash} from "@aztec/core/libraries/crypto/Hash.sol";
 import {Vm} from "forge-std/Vm.sol";
+import {RelayCallFixture} from "./RelayCallFixture.sol";
 import {RollupFixture} from "./RollupFixture.sol";
 
 /// @notice Deploys the executor on a rollup, and builds requests for it
-abstract contract ExecutorFixture is RollupFixture {
+abstract contract ExecutorFixture is RollupFixture, RelayCallFixture {
   bytes32 internal constant LEDGER = bytes32(uint256(0x1ed6e4));
-  bytes32 internal constant APP = bytes32(uint256(0xa99));
   uint32 internal constant TARGET_GAS = 400_000;
 
   address internal vault = makeAddr("vault");
@@ -37,14 +37,6 @@ abstract contract ExecutorFixture is RollupFixture {
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getVersion, ()), abi.encode(ROLLUP_VERSION));
     vm.mockCall(address(rollup), abi.encodeCall(IAztecRollup.getOutbox, ()), abi.encode(outbox));
     executor = new RelayExecutor(rollup, LEDGER, vault, 0);
-  }
-
-  function defaultTerms() internal view returns (RelayTerms memory terms) {
-    terms.maxTotalGasLimit = 5_000_000;
-    terms.maxArgsLen = 4096;
-    terms.maxAztecPerGas = type(uint64).max;
-    terms.maxPriorityAztecPerGas = type(uint64).max;
-    terms.deadline = uint40(block.timestamp + 1 hours);
   }
 
   /// @dev Builds a request that gives `TARGET_GAS` to its target. Each one has another salt.
@@ -71,26 +63,6 @@ abstract contract ExecutorFixture is RollupFixture {
   /// @dev A request that calls the target with one word
   function buildSimpleCall(address _target) internal returns (RelayCall memory) {
     return buildCall(_target, 0x11223344, 0, 0, abi.encode(7));
-  }
-
-  function setTerms(RelayCall memory _relayCall, RelayTerms memory _terms) internal pure {
-    _relayCall.request.a = uint256(_terms.maxTotalGasLimit) | uint256(_terms.maxArgsLen) << 32
-      | uint256(_terms.maxAztecPerGas) << 64 | uint256(_terms.maxPriorityAztecPerGas) << 128
-      | uint256(_terms.executionAuthorityId) << 192;
-    _relayCall.request.b = uint256(_terms.relayTip) | uint256(_terms.deadline) << 80 | uint256(_terms.latencyTip) << 120
-      | uint256(_terms.latencyDeadline) << 200;
-  }
-
-  /// @dev Commits the request to the payload, after changing it
-  function seal(RelayCall memory _relayCall) internal pure {
-    _relayCall.request.payloadHash = Hash.sha256ToField(
-      bytes.concat(
-        _relayCall.descriptor,
-        Hash.sha256ToField(_relayCall.fixedArgs),
-        _relayCall.messageDigest,
-        _relayCall.handlerDataHash
-      )
-    );
   }
 
   /// @dev Puts the message of the request in the Outbox, in an epoch of its own, and its witness in the call
@@ -129,18 +101,6 @@ abstract contract ExecutorFixture is RollupFixture {
 
   function requestMessageHash(RelayCall memory _relayCall) internal view returns (bytes32) {
     return Hash.sha256ToField(requestMessage(_relayCall));
-  }
-
-  function computeRoot(bytes32 _leaf, OutboxWitness memory _witness) internal pure returns (bytes32 root) {
-    root = _leaf;
-    for (uint256 i = 0; i < _witness.path.length; i++) {
-      bool isRight = (_witness.leafIndex >> i) & 1 == 1;
-      root = isRight ? hashPair(_witness.path[i], root) : hashPair(root, _witness.path[i]);
-    }
-  }
-
-  function hashPair(bytes32 _left, bytes32 _right) internal pure returns (bytes32) {
-    return Hash.sha256ToField(bytes.concat(_left, _right));
   }
 
   /// @dev Executes a request, and returns what the mock target got
@@ -187,49 +147,6 @@ abstract contract ExecutorFixture is RollupFixture {
   }
 
   function requestId(RelayCall memory _relayCall) internal view returns (bytes32) {
-    RelayRequest memory request = _relayCall.request;
-    bytes32 domain = RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault);
-    return Hash.sha256ToField(
-      bytes.concat(domain, request.app, request.salt, request.payloadHash, bytes32(request.a), bytes32(request.b))
-    );
-  }
-
-  function packDescriptor(uint32 _type, address _target, bytes4 _selector, uint8 _flags, uint8 _messageCount)
-    internal
-    pure
-    returns (bytes32)
-  {
-    return bytes32(uint256(bytes32(abi.encodePacked(_type, _target, _selector, _flags, _messageCount))) >> 16);
-  }
-
-  function packWitness(OutboxWitness memory _witness) internal pure returns (bytes memory) {
-    // forge-lint: disable-next-item(unsafe-typecast)
-    return abi.encodePacked(
-      uint32(_witness.epoch),
-      uint8(_witness.numCheckpointsInEpoch),
-      uint64(_witness.leafIndex),
-      uint8(_witness.path.length),
-      _witness.path
-    );
-  }
-
-  function packWitnesses(OutboxWitness[] memory _witnesses) internal pure returns (bytes memory packed) {
-    for (uint256 i = 0; i < _witnesses.length; i++) {
-      packed = bytes.concat(packed, packWitness(_witnesses[i]));
-    }
-  }
-
-  function makeWitness(uint256 _pathLength) internal pure returns (OutboxWitness memory witness) {
-    witness = OutboxWitness({epoch: 17, numCheckpointsInEpoch: 8, leafIndex: 3, path: new bytes32[](_pathLength)});
-    for (uint256 i = 0; i < _pathLength; i++) {
-      witness.path[i] = keccak256(abi.encode("sibling", i));
-    }
-  }
-
-  function slice(bytes memory _data, uint256 _start, uint256 _end) internal pure returns (bytes memory result) {
-    result = new bytes(_end - _start);
-    for (uint256 i = 0; i < result.length; i++) {
-      result[i] = _data[_start + i];
-    }
+    return requestId(RelayRequestLib.computeDomain(block.chainid, ROLLUP_VERSION, LEDGER, vault), _relayCall.request);
   }
 }
