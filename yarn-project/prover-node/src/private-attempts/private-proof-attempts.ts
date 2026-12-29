@@ -601,7 +601,7 @@ export class PrivateProofAttempts {
 
   private async tryOffer(request: PrivateProofRequest, context: object): Promise<PrivateProofOfferResult> {
     const { rollup, l1ChainId, dateProvider, offers } = this.deps;
-    const { submission, endBlock, publisher, signal } = request;
+    const { submission, endBlock, publisher } = request;
     const {
       epochNumber: epoch,
       kind,
