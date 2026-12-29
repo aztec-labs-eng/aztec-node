@@ -151,7 +151,8 @@ def check_prover:
   need($env.PROVER_NODE_DISABLE_PROOF_PUBLISH.value == "false"; "PROVER_NODE_DISABLE_PROOF_PUBLISH must be false"),
   (["PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS", "PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS"][] | select($env[.]) |
     "\(.) is set, and the proofs must go through the forwarder of the vault"),
-  need($env.PROVER_NODE_PROOF_ROUTE.value == "ordinary"; "PROVER_NODE_PROOF_ROUTE must be ordinary, since no profile offers proofs alone to private endpoints"),
+  (["PROVER_NODE_PROOF_ROUTE", "PROVER_NODE_FAST_PROOF_ROUTE"][] |
+    need($env[.].value == "public"; "\(.) must be public, since no profile offers proofs alone to private endpoints")),
   (["PROVER_NODE_DISCRETIONARY_FALLBACK", "RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE"][] | select($env[.]) |
     "\(.) is set, and the node does not start with it, since it does not exist any more"),
   need($env.MNEMONIC.secret == "operator-b-keys"; "the keys of the prover do not come from operator-b-keys"),

@@ -33,7 +33,7 @@ Private executions go through Flashbots Protect in its Fast mode, which shows ea
 
 In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. `L1_BUILDER_IDS` has to say so, since without it the node sends bundles to all of its default builders. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
 
-**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE=ordinary`. In `bundled`, that is only for a proof without an exit. One with an exit goes in a bundle, and in another one for the next L1 block after each miss, for as long as it pays. It does not go through the L1 RPC while it has an exit, so if the builder does not work, neither the proof nor its exit lands. `PROVER_NODE_SAME_BLOCK_PUBLISH` stays at its default, `off`, in all the profiles.
+**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE` and `PROVER_NODE_FAST_PROOF_ROUTE` set to `public`. The default of the second one is Flashbots Protect. In `bundled`, that is only for a proof without an exit. One with an exit goes in a bundle, and in another one for the next L1 block after each miss, for as long as it pays. It does not go through the L1 RPC while it has an exit, so if the builder does not work, neither the proof nor its exit lands. `PROVER_NODE_SAME_BLOCK_PUBLISH` stays at its default, `off`, in all the profiles.
 
 `modules/relayers/profiles.json` lists the values files of each profile, where the last one wins. The ones in `environment/` are those of `environments/<name>/values`.
 

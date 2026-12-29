@@ -300,8 +300,8 @@ expect_failure "URL of an L1 builder in the settings of the relayer" "L1_BUILDER
   scheduler <<< 'node: { node: { relayer: { env: { L1_BUILDER_SOME_1_URL: "http://builder.invalid" } } } }'
 expect_failure "private RPC of the prover in the values, without a relayer" "PROVER_NODE_PRIVATE_RPC_URL can hold a secret" \
   <<< 'node: { node: { env: { PROVER_NODE_PRIVATE_RPC_URL: "http://private.invalid" } } }'
-expect_node "the route of the proofs in the values" '.env.PROVER_NODE_PROOF_ROUTE == "protect"' \
-  scheduler <<< 'node: { node: { env: { PROVER_NODE_PROOF_ROUTE: "protect" } } }'
+expect_node "the routes of the proofs in the values" '.env.PROVER_NODE_PROOF_ROUTE == "protect" and .env.PROVER_NODE_FAST_PROOF_ROUTE == "public"' \
+  scheduler <<< 'node: { node: { env: { PROVER_NODE_PROOF_ROUTE: "protect", PROVER_NODE_FAST_PROOF_ROUTE: "public" } } }'
 expect_node "the other settings of an L1 builder in the values" '.env.L1_BUILDER_SOME_1_USES == "joint"' \
   scheduler <<< 'node: { node: { env: { L1_BUILDER_SOME_1_USES: "joint" } } }'
 expect_failure "secret in the values, with the relayer off" "relayer.env.RELAYER_PRIVATE_RPC_URL can hold a secret" \

@@ -192,7 +192,8 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "other target of the proofs" "PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS" "$b" "$b_env.PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS = \"$(address 98)\""
   reject "other proof forwarder" "must go through the forwarder of the vault" "$b" "$b_relayer.proofForwarderAddress = \"$(address 98)\""
   for value in '"protect"' '""'; do
-    reject "route of the proofs is $value" "PROVER_NODE_PROOF_ROUTE must be ordinary" "$b" "$b_env.PROVER_NODE_PROOF_ROUTE = $value"
+    reject "route of the proofs is $value" "PROVER_NODE_PROOF_ROUTE must be public" "$b" "$b_env.PROVER_NODE_PROOF_ROUTE = $value"
+    reject "route of the proofs for tips is $value" "PROVER_NODE_FAST_PROOF_ROUTE must be public" "$b" "$b_env.PROVER_NODE_FAST_PROOF_ROUTE = $value"
   done
   for value in '"1"' '""'; do
     reject "agents inside of the prover node are $value" "PROVER_AGENT_COUNT must be 0" "$b" "$b_env.PROVER_AGENT_COUNT = $value"

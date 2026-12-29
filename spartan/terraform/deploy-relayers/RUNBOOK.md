@@ -41,6 +41,7 @@ Nothing here is live, other than creating the secrets.
    in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
    in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
    in_image 'grep -q PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS prover-node/dest/config.js' 'another bundle after one that misses, for bundled'
+   in_image 'grep -q PROVER_NODE_FAST_PROOF_ROUTE prover-node/dest/config.js' 'route of the proofs that tips pay for'
    in_image 'grep -q RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS relayer/dest/config.js' 'refunds of Flashbots for the payee'
    in_image 'grep -q RELAYER_PRIVATE_RPC_MAX_BLOCKS relayer/dest/config.js' 'private executions for several blocks'
    in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
@@ -225,7 +226,8 @@ All of these, or the publishers get no funds:
 - [ ] The log of each node says the mode of its relayer, as `RELAYER_MODE is '<mode>'`, and it is the one of the [profile](./README.md#profiles).
 - [ ] `aztec relay-contracts verify --l1-rpc-urls <urls> --node-url http://localhost:8080 --registry-address <address> --manifest relay.json` passes, with `kubectl -n $NS port-forward svc/operator-a 8080`.
 - [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost. That also happens with a forwarder of an earlier build. Then run `deploy-forwarder` again with this image, which is **LIVE** and gives another address, and update `relay-manifest.json`.
-- [ ] On mainnet, the log of the operator that executes has `The relayer sends executions only to a private endpoint, in the fast mode`, and `Flashbots pays the gas refunds of <address> to the payee`, with the declared one. If it has `It is not confirmed that Flashbots pays`, it tries again by itself, and only the refunds depend on that. Write down the address, which is the identity of that relayer for Flashbots. Its key is in the file `relayer-private-rpc-key` of its volume.
+- [ ] On mainnet, the log of the operator that executes has `The relayer sends executions only to a private endpoint, relay.flashbots.net, in the fast mode`, or the server of your endpoint, and `Flashbots pays the gas refunds of <address> to the payee`, with the declared one. If it has `It is not confirmed that Flashbots pays`, it tries again by itself, and only the refunds depend on that. Write down the address, which is the identity of that relayer for Flashbots. Its key is in the file `relayer-private-rpc-key` of its volume.
+- [ ] The log of `operator-b-node` has `The proofs that latency tips pay for go to the L1 RPC of the node`. In `bundled`, it also has `Any proof that has exits goes with them to the L1 builders BUILDERNET`, and nobody else.
 - [ ] `relayer_getPendingCollection` answers in both, with nothing pending. `relayer_collectPending` answers too, and has nothing to collect. The publishers have no ETH yet, so it cannot spend anything.
 - [ ] The init container `check-payee` of both nodes says `The payee is of the mnemonic of this operator`.
 - [ ] Both nodes are at the tip of the chain. A node that was not synced when a request was sent may never see its payload.
