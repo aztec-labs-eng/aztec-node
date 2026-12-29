@@ -181,6 +181,89 @@ describe('createAztecNodeService with the default L1 builders of mainnet', () =>
   });
 });
 
+describe('settings of createAztecNodeService for each combination of roles', () => {
+  const baseConfig: AztecNodeConfig = {
+    ...getConfigEnvVars(),
+    l1RpcUrls: ['http://127.0.0.1:1'],
+    // The node does not know a chain without an ID. It checks that right after the settings, and before it reads L1.
+    l1ChainId: 0,
+    dataDirectory: '/data',
+    disableValidator: true,
+  };
+  const validatorConfig: Partial<AztecNodeConfig> = {
+    disableValidator: false,
+    validatorPrivateKeys: new SecretValue([randomKey()]),
+  };
+  const proverConfig: Partial<AztecNodeConfig> = {
+    enableProverNode: true,
+    proverPublisherPrivateKeys: [new SecretValue(randomKey())],
+  };
+  const relayerConfig: Partial<AztecNodeConfig> = {
+    relayerEnabled: true,
+    relayerVaultAddress: EthAddress.random(),
+    relayerPayeeAddress: EthAddress.random(),
+    relayerExecutionRoute: 'ordinary',
+    relayerMinProfitWei: 0n,
+    relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+  };
+  const sameBlock: Partial<AztecNodeConfig> = {
+    proverNodeSameBlockPublish: 'on',
+    proverNodeEarlyBlockProving: true,
+    proverNodeProofRoute: 'builders',
+    l1Builders: [
+      {
+        id: 'A',
+        url: new SecretValue('https://builder.example'),
+        authKey: new SecretValue(randomKey()),
+        uses: ['proof', 'joint', 'proposal'],
+        droppingTxHashes: true,
+        blobs: true,
+      },
+    ],
+  };
+  const accepted = /chain id/;
+  const needsEarlyProving = /PROVER_NODE_EARLY_BLOCK_PROVING/;
+  const needsProver = /RELAYER_PROOF_BUNDLES_ENABLED/;
+
+  it.each<{ roles: string; config: Partial<AztecNodeConfig>; withoutEarly: RegExp; bundles: RegExp }>([
+    { roles: 'no role', config: {}, withoutEarly: accepted, bundles: accepted },
+    { roles: 'a validator', config: validatorConfig, withoutEarly: accepted, bundles: accepted },
+    { roles: 'a prover', config: proverConfig, withoutEarly: needsEarlyProving, bundles: accepted },
+    { roles: 'a relayer', config: relayerConfig, withoutEarly: accepted, bundles: needsProver },
+    {
+      roles: 'a validator and a prover',
+      config: { ...validatorConfig, ...proverConfig },
+      withoutEarly: needsEarlyProving,
+      bundles: accepted,
+    },
+    {
+      roles: 'a validator and a relayer',
+      config: { ...validatorConfig, ...relayerConfig },
+      withoutEarly: accepted,
+      bundles: needsProver,
+    },
+    {
+      roles: 'a prover and a relayer',
+      config: { ...proverConfig, ...relayerConfig },
+      withoutEarly: needsEarlyProving,
+      bundles: accepted,
+    },
+    {
+      roles: 'all of them',
+      config: { ...validatorConfig, ...proverConfig, ...relayerConfig },
+      withoutEarly: needsEarlyProving,
+      bundles: accepted,
+    },
+  ])('are checked for $roles', async ({ config, withoutEarly, bundles }) => {
+    const start = (overrides: Partial<AztecNodeConfig>) =>
+      createAztecNodeService({ ...baseConfig, ...config, ...overrides });
+    await expect(start({})).rejects.toThrow(accepted);
+    await expect(start(sameBlock)).rejects.toThrow(accepted);
+    await expect(start({ ...sameBlock, proverNodeEarlyBlockProving: false })).rejects.toThrow(withoutEarly);
+    await expect(start({ ...sameBlock, relayerProofBundlesEnabled: true })).rejects.toThrow(bundles);
+  });
+});
+
 describeWithAnvil('createAztecNodeService on a node without validator', () => {
   let anvil: Anvil;
   let config: AztecNodeConfig;

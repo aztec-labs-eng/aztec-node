@@ -292,7 +292,8 @@ export class PrivateProofAttempts {
   /**
    * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
    * them, and so has to wait. It can replace the shorter discretionary ones that are held, once their target blocks have
-   * passed, and also one of the same length that needed a pending proposal. All have to share the account and the nonce that it uses, so that L1 mines one of them at most.
+   * passed, and also one of the same length that needed a pending proposal. All have to share the account and the nonce
+   * that it uses, so that L1 mines one of them at most.
    */
   public findReplaceable({
     epochNumber,

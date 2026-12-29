@@ -205,10 +205,7 @@ export async function createProverNode(
     log.getBindings(),
   );
 
-  const watchProposal =
-    config.proverNodeSameBlockPublish === 'on' && deps.proofOffers?.alone
-      ? await createWatchProposal(config, archiver, deps.epochCache)
-      : undefined;
+  const watchProposal = await createWatchProposal(config, deps);
 
   return new ProverNode(
     prover,
@@ -230,12 +227,27 @@ export async function createProverNode(
   );
 }
 
-/** Uses its own L1 client, whose limits keep a slow or dishonest L1 node from costing more than the chance. */
-async function createWatchProposal(
-  config: { l1RpcUrls: string[]; l1ChainId: number; rollupAddress: EthAddress },
-  archiver: Pick<Archiver, 'getL1Constants'>,
-  epochCache: EpochCacheInterface,
-): Promise<WatchProposal> {
+/**
+ * Returns what looks for the pending proposals of checkpoints, or undefined unless the operator wants proofs in the same
+ * block as them. It has its own L1 client, whose limits keep a slow or dishonest L1 node from costing more than the chance.
+ */
+export async function createWatchProposal(
+  config: Pick<SpecificProverNodeConfig, 'proverNodeSameBlockPublish'> & {
+    l1RpcUrls: string[];
+    l1ChainId: number;
+    rollupAddress: EthAddress;
+  },
+  {
+    archiver,
+    epochCache,
+    proofOffers,
+  }: Pick<ProverNodeDeps, 'epochCache' | 'proofOffers'> & {
+    archiver: Pick<Archiver, 'getL1Constants'>;
+  },
+): Promise<WatchProposal | undefined> {
+  if (config.proverNodeSameBlockPublish !== 'on' || !proofOffers?.alone) {
+    return undefined;
+  }
   const { epochDuration } = await archiver.getL1Constants();
   const context = {
     client: createPendingProposalClient(config),
