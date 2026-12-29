@@ -130,20 +130,24 @@ export class RelayClient {
   }
 
   /** Sends the transaction of the app that makes a request, if a simulation makes that request. */
-  sendRequest(
+  async sendRequest(
     request: RelayRequestDraft & { anchorTimestamp?: bigint },
     interaction: ContractFunctionInteraction,
     options: SendRequestOptions,
   ): Promise<RelayRequestRecord> {
-    return sendRequest(this.context, request, interaction, options);
+    assertDeployment(this.context, request.deployment);
+    return await sendRequest(this.context, request, interaction, options);
   }
 
   /**
    * Finds the record of a request that may have been sent, from its ID or from the draft that was saved before. It is
    * `not-found` if no L2 block has it, and `history-unavailable` if one does and the node lost what it did.
    */
-  findRequestById(request: Fr | RelayRequestDraft): Promise<SearchResult<{ record: RelayRequestRecord }>> {
-    return findRequestById(this.context, request);
+  async findRequestById(request: Fr | RelayRequestDraft): Promise<SearchResult<{ record: RelayRequestRecord }>> {
+    if ('deployment' in request) {
+      assertDeployment(this.context, request.deployment);
+    }
+    return await findRequestById(this.context, request);
   }
 
   /** Finds the records of all the requests of an L2 transaction. They do not have the payloads. */
@@ -152,14 +156,16 @@ export class RelayClient {
   }
 
   /** Reads how a request is. */
-  getRequestStatus(record: RelayRequestRecord, options?: RequestStatusOptions): Promise<RelayRequestStatus> {
+  async getRequestStatus(record: RelayRequestRecord, options?: RequestStatusOptions): Promise<RelayRequestStatus> {
+    assertDeployment(this.context, record.deployment);
     const { fromBlock = this.getDefaultRange().fromBlock } = record;
-    return getRequestStatus(record, this.context, { fromBlock, ...options });
+    return await getRequestStatus(record, this.context, { fromBlock, ...options });
   }
 
   /** Waits until somebody executes a request, or until nobody can. If the time is over, the outcome says so. */
-  waitForExecution(record: RelayRequestRecord, options: WaitForExecutionOptions): Promise<ExecutionResult> {
-    return waitForExecution(this.context, record, options);
+  async waitForExecution(record: RelayRequestRecord, options: WaitForExecutionOptions): Promise<ExecutionResult> {
+    assertDeployment(this.context, record.deployment);
+    return await waitForExecution(this.context, record, options);
   }
 
   /**
