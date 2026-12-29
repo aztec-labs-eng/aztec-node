@@ -143,6 +143,10 @@ function test_cmds {
         # Deploys about ten contracts on L2, one after the other, and then waits for proofs.
         test_prefix="$prefix:TIMEOUT=25m"
         ;;
+      single-node/relayer/realtime_exits)
+        # Four cases on L2 slots of 24 seconds, each with its own proof.
+        test_prefix="$prefix:TIMEOUT=25m"
+        ;;
       single-node/proving/long_proving_time)
         # The long-proving-time scenario waits out a multi-epoch prover delay.
         test_prefix="$prefix:TIMEOUT=15m"

@@ -210,11 +210,11 @@ export class RelayerTest extends SingleNodeTestContext {
     return RelayAppTestContract.at(app.address, wallet);
   }
 
-  /** Returns someone else who can run a relayer, with other accounts. */
-  public addOperator(): RelayerOperator {
-    const firstIndex = FIRST_RELAYER_ACCOUNT_INDEX + this.operators.length * ACCOUNTS_PER_RELAYER;
+  /** Returns someone else who can run a relayer, with other accounts. Anvil only gives ETH to the first 20 by default. */
+  public addOperator(accounts = ACCOUNTS_PER_RELAYER): RelayerOperator {
+    const firstIndex = FIRST_RELAYER_ACCOUNT_INDEX + sum(this.operators.map(({ keys }) => keys.length));
     const operator: RelayerOperator = {
-      keys: times(ACCOUNTS_PER_RELAYER, i => bufferToHex(getPrivateKeyFromIndex(firstIndex + i)!)),
+      keys: times(accounts, i => bufferToHex(getPrivateKeyFromIndex(firstIndex + i)!)),
       payee: EthAddress.random(),
       proverId: EthAddress.random(),
       dataDirectory: join(this.context.config.dataDirectory!, `relayer-${randomBytes(8).toString('hex')}`),
