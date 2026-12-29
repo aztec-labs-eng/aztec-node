@@ -138,10 +138,10 @@ You do not lose anything else: what you executed is paid whoever proves it, and 
 To not lose those tips, finish with the old vault first:
 
 1. Set `RELAYER_VAULT_ADDRESS` to the old vault, before the update if that brings another default. Set `RELAYER_MODE` to `collect` and restart, so that the relayer executes nothing more. The prover goes on.
-2. Wait until `aztec.relayer.settlement.is_done` has been 1 for an hour. The proofs that the prover was making are then final, and their tips collected.
+2. Wait until `aztec.relayer.settlement.is_done` has been 1 for an hour. What the node proved until then is final, and its tips are collected.
 3. Change to the new vault, and set `RELAYER_MODE` to what it was.
 
-Apps can still make requests with tips in the old vault after that. You do not get those that you prove with the new one.
+Apps can go on making requests with tips in the old vault. You do not get the tips of those that the node proves after the change.
 
 ### Collecting from an old vault
 
@@ -1359,7 +1359,7 @@ If the RPC does not answer, or what it says is not all of the same chain, the re
 
 **The sums are of the vault that the relayer works with**: what that one paid, and what the transactions for it cost. The accounting goes on where it was if the relayer goes back to a vault, and the windows can be complete, since the node knows which transactions it signed for another one. It leaves those out, with what they earned, so that the margin of a vault does not have the costs of another. A mandatory proof is for no vault, so it always counts.
 
-For the margin of the operator over both, add the margins that the metrics showed with each vault. The first time with a vault, its windows start empty.
+No metric has the margin over all the vaults. The first time with a vault, its windows start empty.
 
 ### With more than one node
 
