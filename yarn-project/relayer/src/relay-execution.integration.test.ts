@@ -101,7 +101,7 @@ import { FakeAppServer, createTestConnector } from './test/fake_app_server.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
 import { TestOxideChain, TestOxideDeployment, deployOxideAdapter } from './test/oxide_deployment.js';
-import { makeExecutionPolicy } from './test/policy.js';
+import { type TestRules, makeExecutionPolicy } from './test/policy.js';
 import { type RelayL1, getTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
 import { VaultSender } from './vault-sender.js';
@@ -208,6 +208,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       maxGwei?: number;
       signTimeoutMs?: number;
       screening?: RelayScreeningConfig;
+      /** What the relayer executes. Everything unless a test sets it. */
+      rules?: TestRules;
+      /** The same for the sender alone. */
+      senderRules?: TestRules;
       /** In how many blocks in a row the private endpoint can include each transaction. */
       maxBlocks: number;
     };
@@ -421,7 +425,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         pool,
         claims,
         tracker,
-        policy: makeExecutionPolicy(),
+        policy: makeExecutionPolicy(options.senderRules ?? options.rules),
         checkpoints: blockSource,
         transport: hookSigner(transport),
         privateWindow: route !== 'ordinary' ? { maxBlocks: options.maxBlocks, slotDurationS: SLOT_S } : undefined,
@@ -453,13 +457,14 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       const simulator = new RelayCallSimulator(
         options.screening && createScreening(options.screening, { dateProvider, log }).calls,
       );
+      const policy = makeExecutionPolicy(options.rules);
       const worker: RelayWorker = new RelayWorker({
         tracker,
         reservations,
-        policy: makeExecutionPolicy(),
+        policy,
         sender,
         assembler: new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup }),
-        lookups: new ArgsLookups(handlers, makeExecutionPolicy(), dateProvider),
+        lookups: new ArgsLookups(handlers, policy, dateProvider),
         simulator: {
           check: (...args) => simulator.check(...args),
           simulate: async (call, sender, fees, { assertWorthIt, ...opts }: SimulateOptions = {}) => {
@@ -1492,6 +1497,37 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           await expectFinished(good);
           await expect(getExecutions(wrong)).resolves.toEqual([]);
           await expect(getWithdrawals(deployments[0])).resolves.toEqual([]);
+        });
+
+        it('only executes those from a portal in the list, and asks nothing for the others', async () => {
+          options.rules = { oxidePortals: [deployments[0].domain.l1Portal] };
+          await restart();
+          const others = [await addWithdrawal(deployments[1], hosts[1]), await addWithdrawal(deployments[1], hosts[0])];
+          const listed = await addWithdrawal(deployments[0], hosts[0]);
+          await oxideChain.prove(l1);
+          await mineOnly();
+          await actUntilSent(1);
+          await expectFinished(listed);
+          for (const other of others) {
+            await expect(getExecutions(other)).resolves.toEqual([]);
+          }
+          expect(signCount).toBe(1);
+          expect(hosts.map(host => servers[host].connectionCount > 0)).toEqual([true, false]);
+        });
+
+        it('signs nothing for those from another portal, whoever asks', async () => {
+          options.senderRules = { oxidePortals: [deployments[0].domain.l1Portal] };
+          await restart();
+          const other = await addWithdrawal(deployments[1], hosts[1]);
+          await oxideChain.prove(l1);
+          await mineOnly();
+          await retryFastUntil(async () => {
+            await act();
+            return servers[hosts[1]].requests.length === 2;
+          }, 'the signature of the enclave');
+          await mine(3);
+          expect([signCount, recorded.size]).toEqual([0, 0]);
+          await expect(getExecutions(other)).resolves.toEqual([]);
         });
 
         it('asks for another signature if the archive changes before it is used', async () => {

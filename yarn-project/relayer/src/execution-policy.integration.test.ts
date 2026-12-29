@@ -4,6 +4,7 @@ import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type ExecutionPayload, RelayFlag, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
+import { Buffer } from 'buffer';
 
 import { FakeAppServer } from './test/fake_app_server.js';
 import type { TestOperator } from './test/operator.js';
@@ -47,11 +48,13 @@ describeWithAnvil('operators that only execute some kinds of requests', () => {
         maxInFlightWei: 10n ** 18n,
         rules: noVanilla,
       });
+      const { length } = alice.getSimulations();
       const ignored = await network.addPendingRequest('execution');
       await network.act();
       await network.includeTx(ignored.txHash);
       await network.mine(3);
       expect([network.simulatedTxs, await alice.getSent()]).toEqual([[], []]);
+      expect(alice.getSimulations()).toHaveLength(length);
 
       alice.setRules({});
       await alice.restart();
@@ -159,14 +162,18 @@ describeWithAnvil('operators that only execute some kinds of requests', () => {
       expect([await alice.getSent(), await network.isExecuted(forged)]).toEqual([[], false]);
     });
 
-    it('do not take a call to the adapter that is not a withdrawal by its kind', async () => {
+    it('neither simulate nor execute a vanilla call to the adapter, also from a listed portal', async () => {
       const alice = await network.addOperator('alice', { rules: onlyFirst });
-      const direct = await addWithdrawal(0, {
-        overrides: { payloadType: RelayPayloadType.PLAIN_HTTP },
-      });
+      const { length } = alice.getSimulations();
+      const vanilla = {
+        payloadType: RelayPayloadType.VANILLA,
+        flags: RelayFlag.WITNESSES,
+        handlerData: Buffer.alloc(0),
+      };
+      const direct = await addWithdrawal(0, { overrides: vanilla });
       await network.prove(network.addParty('prover'));
       await network.mine(3);
-      expect(countConnections()).toEqual([0, 0]);
+      expect(alice.getSimulations()).toHaveLength(length);
       expect([await alice.getSent(), await network.isExecuted(direct)]).toEqual([[], false]);
     });
 
