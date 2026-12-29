@@ -470,7 +470,7 @@ export class PartialProofs implements RelayerComponent {
     }
     const income = await exits.getExits(state, true);
     const isReady = this.getJob(wanted)?.status === 'publishing-proof';
-    const landsAt = state.nextBlock.timestamp + (isReady ? 0n : this.getProvingTime(wanted.startedAtMs));
+    const landsAt = this.getLandingTime(state) + (isReady ? 0n : this.getProvingTime(wanted.startedAtMs));
     const proof = { ...wanted, landsAt, cost: 0n };
     const contribution = exits.getContribution(income, proof, terms, submission.maxFeePerGas);
     return new Map([[wanted.key, maxBigint(contribution, 0n)]]);
