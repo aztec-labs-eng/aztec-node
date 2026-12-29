@@ -3,16 +3,27 @@ import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RelayClient, type RelayClientOptions, type RelayL1Wallet } from '@aztec-labs/relay-client';
+import { type QuotedRequest, RelayClient, type RelayClientOptions, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import {
   RELAY_VAULT_ABI,
   type RelayDepositRecord,
+  type RelayRequestDraft,
+  buildProofRequest,
+  buildRelayCall,
+  buildVanillaRequest,
+  createRelayRequestRecord,
   encodeDeposit,
+  encodeExecuteCalldata,
   parseRelayDepositRecord,
+  parseRelayRequestDraft,
+  parseRelayRequestRecord,
   serializeRelayDepositRecord,
+  serializeRelayRequestRecord,
 } from '@aztec-labs/relay-lib';
+import type { RelayRequestStatus } from '@aztec-labs/relay-lib/client';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { TxHash } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 import {
@@ -28,7 +39,7 @@ import {
 import { foundry } from 'viem/chains';
 
 import { TestAppL2 } from './test/app_l2.js';
-import { type RelayL1, getTokens, setTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
+import { type RelayL1, deployRelayTarget, getTokens, setTokens, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 
 const AZTEC = 10n ** 18n;
 const PAYEE = EthAddress.fromNumber(0xfee);
@@ -42,6 +53,7 @@ describeWithAnvil('client of apps', () => {
   let l1: RelayL1;
   let depositor: EthAddress;
   let token: EthAddress;
+  let target: EthAddress;
   let snapshot: Hex;
   let l2: TestAppL2;
   let client: RelayClient;
@@ -53,6 +65,7 @@ describeWithAnvil('client of apps', () => {
     token = EthAddress.fromString(await l1.publicClient.readContract({ ...vault, functionName: 'AZTEC' }));
     await setVaultFunds(l1, 1_000_000n * AZTEC);
     await setTokens(l1, depositor, 100n * AZTEC);
+    target = await deployRelayTarget(l1.client);
     snapshot = await takeSnapshot();
   });
 
@@ -537,6 +550,221 @@ describeWithAnvil('client of apps', () => {
       expect(recovered.delivered).toHaveLength(2);
       expect(await client.recoverCredits(app, { from })).toMatchObject({ delivered: [], waiting: [] });
       expect(await l2.getBalance(app)).toBe(3n * AZTEC);
+    });
+  });
+
+  describe('requests', () => {
+    const TARGET_GAS = 100_000;
+    const options = { targetGas: TARGET_GAS, validForS: 3600, maxCost: 1000n * AZTEC };
+
+    beforeEach(() => l2.addBalance(app, 1000n * AZTEC));
+
+    const build = (others: Partial<Parameters<RelayClient['buildVanillaRequest']>[2]> = {}) =>
+      client.buildVanillaRequest(app, { target, calldata: '0x12345678' }, { ...options, ...others });
+
+    /** A function of the app that makes a request when its transaction is in a block. */
+    const makeInteraction = ({ id, core }: QuotedRequest, onSend: () => void = () => {}) => {
+      const interaction = mock<ContractFunctionInteraction>();
+      interaction.simulate.mockResolvedValue({ result: id.toBigInt() } as never);
+      interaction.send.mockImplementation((async () => {
+        const txHash = await l2.issue([core]);
+        onSend();
+        return { txHash };
+      }) as never);
+      return interaction;
+    };
+
+    const execute = async ({ core, payload }: QuotedRequest) => {
+      const calldata = encodeExecuteCalldata(buildRelayCall(core, payload!, { witnesses: [] }), PAYEE);
+      const hash = await send(EthAddress.fromString(l1.executor), calldata);
+      return await l1.publicClient.getTransactionReceipt({ hash });
+    };
+
+    const warp = async (seconds: number) => {
+      const { timestamp } = await l1.publicClient.getBlock();
+      await l1.cheatCodes.warp(Number(timestamp) + seconds);
+    };
+
+    it('makes a request that pays a relayer at least what it spends', async () => {
+      const request = await build();
+      const record = await client.sendRequest(request, makeInteraction(request), { from });
+      const { gasUsed, effectiveGasPrice } = await execute(request);
+      const { outcome, status } = await client.waitForExecution(record, { timeoutS: 0 });
+      expect(outcome).toBe('executed');
+      const { gasPayment } = status.execution as { gasPayment: bigint };
+      const { expected, reserved } = request.costs;
+      expect(gasPayment).toBeLessThanOrEqual(expected.gasPayment);
+      expect(gasPayment + request.terms.relayTip).toBeLessThanOrEqual(reserved.total);
+      const spent = (gasUsed * effectiveGasPrice * 10n ** 12n) / request.market.ethPerFeeAsset;
+      expect(gasPayment + request.terms.relayTip).toBeGreaterThan(spent);
+    });
+
+    it('expects the cost that the executor charges', async () => {
+      // The target uses almost no gas.
+      const request = await client.buildRequest(
+        app,
+        options,
+        (requestContext, terms) =>
+          buildVanillaRequest(requestContext, { target, calldata: '0x12345678' }, { ...terms, targetGas: TARGET_GAS }),
+        1000,
+      );
+      const record = await client.sendRequest(request, makeInteraction(request), { from });
+      await execute(request);
+      const { execution } = await client.getRequestStatus(record);
+      const { gasPayment } = execution as { gasPayment: bigint };
+      const { expected } = request.costs;
+      expect(gasPayment).toBeLessThanOrEqual(expected.gasPayment);
+      expect(gasPayment).toBeGreaterThan((expected.gasPayment * 80n) / 100n);
+    });
+
+    it('builds nothing that can cost more than the limit', async () => {
+      const { costs } = await build();
+      await expect(build({ maxCost: costs.reserved.total / 2n })).rejects.toMatchObject({
+        reason: 'over_budget',
+        message: expect.stringMatching(/up to .* AZTEC, and the limit is /),
+      });
+    });
+
+    it('sends nothing if the function makes another request, or the app cannot pay for it', async () => {
+      const request = await build();
+      const other = makeInteraction(await build());
+      await expect(client.sendRequest(request, other, { from })).rejects.toMatchObject({ reason: 'request_mismatch' });
+      expect(other.send).not.toHaveBeenCalled();
+
+      const interaction = makeInteraction(request);
+      await l2.addBalance(app, 1n - (await l2.getBalance(app)));
+      await expect(client.sendRequest(request, interaction, { from })).rejects.toMatchObject({
+        reason: 'insufficient_balance',
+      });
+      expect(interaction.send).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing with old prices, or after the deadline', async () => {
+      const request = await build();
+      await warp(1200);
+      await expect(client.sendRequest(request, makeInteraction(request), { from })).rejects.toMatchObject({
+        reason: 'stale_request',
+      });
+      const interaction = makeInteraction(request);
+      await warp(3600);
+      const { anchorTimestamp: _, ...draft } = request;
+      await expect(client.sendRequest(draft, interaction, { from })).rejects.toMatchObject({
+        reason: 'stale_request',
+      });
+      expect(interaction.send).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the prices are old', 1200],
+      ['the deadline passed', 3601],
+    ])('sends nothing if %s once the draft is saved', async (_name, seconds) => {
+      const request = await build();
+      const { anchorTimestamp } = request;
+      const interaction = makeInteraction(request);
+      const save = () => warp(seconds);
+      const sent = client.sendRequest(
+        { ...request, anchorTimestamp: seconds < 3600 ? anchorTimestamp : undefined },
+        interaction,
+        { from, save },
+      );
+      await expect(sent).rejects.toMatchObject({ reason: 'stale_request' });
+      expect(interaction.send).not.toHaveBeenCalled();
+      expect(await client.findRequestById(request)).toEqual({ status: 'not-found' });
+    });
+
+    it('quotes a call before there is a request, with the same costs', async () => {
+      const reader = await createClient({ wallet: undefined, l1Client: l1.publicClient });
+      const quote = await reader.quoteExecution({ targetGas: TARGET_GAS, fixedArgsLength: 0, validForS: 3600 });
+      const request = await build();
+      expect(quote.costs).toEqual(request.costs);
+      expect(quote.market).toEqual(request.market);
+      expect(quote.maxTotalGasLimit).toBe(request.terms.maxTotalGasLimit);
+    });
+
+    it('has nothing to wait for once a request that only rewards a proof is in a block', async () => {
+      const request = await client.buildRequest(
+        app,
+        { validForS: 3600, maxCost: 10n * AZTEC, latency: { tip: AZTEC, validForS: 600 } },
+        (requestContext, { latencyTip = 0n, latencyDeadline = 0n }) =>
+          buildProofRequest(requestContext, { latencyTip, latencyDeadline }),
+      );
+      const record = await client.sendRequest(request, makeInteraction(request), { from });
+      expect(await client.waitForExecution(record, { timeoutS: 0 })).toMatchObject({
+        outcome: 'no-execution',
+        status: { inclusion: { status: 'included' }, latency: { status: 'pending' } },
+      });
+    });
+
+    it('does not send a request that L2 has, if the node lost its transaction', async () => {
+      const request = await build();
+      const interaction = makeInteraction(request);
+      await l2.issue([request.core]);
+      l2.node.getBlock.mockResolvedValue(undefined);
+      expect(await client.findRequestById(request.id)).toEqual({ status: 'history-unavailable' });
+      await expect(client.sendRequest(request, interaction, { from })).rejects.toMatchObject({
+        reason: 'history_unavailable',
+      });
+      expect(interaction.send).not.toHaveBeenCalled();
+    });
+
+    it('takes the ID of the request from where the function returns it', async () => {
+      const request = await build();
+      const interaction = makeInteraction(request);
+      interaction.simulate.mockResolvedValue({ result: [7n, request.id.toBigInt()] } as never);
+      const getRequestId = ([, id]: bigint[]) => id;
+      const record = await client.sendRequest(request, interaction, { from, getRequestId });
+      expect(await client.getRequestStatus(record)).toMatchObject({ inclusion: { status: 'included' } });
+    });
+
+    it('finds a request whose transaction was sent right before a failure, and does not send it again', async () => {
+      const files: string[] = [];
+      const save = (record: RelayRequestDraft & { txHash?: TxHash }) =>
+        Promise.resolve(void files.push(serializeRelayRequestRecord(record)));
+      const request = await build();
+      const interaction = makeInteraction(request, () => {
+        throw new Error('The page was closed');
+      });
+      await expect(client.sendRequest(request, interaction, { from, save })).rejects.toThrow('The page was closed');
+      expect(files).toHaveLength(1);
+      const draft = parseRelayRequestDraft(files[0]);
+      expect(draft.txHash).toBeUndefined();
+
+      const balance = await l2.getBalance(app);
+      const record = await client.sendRequest(draft, interaction, { from, save });
+      expect(await l2.getBalance(app)).toBe(balance);
+      expect(parseRelayRequestRecord(files[1])).toEqual(record);
+      expect(await client.findRequestById(draft)).toEqual({ status: 'found', record });
+      const { core, txHash } = record;
+      const found = await client.findRequestById(request.id);
+      expect(found).toMatchObject({ status: 'found', record: { core, txHash } });
+      expect(await client.findRequestsByTxHash(txHash)).toMatchObject({ status: 'found', records: [{ core, txHash }] });
+      expect(await client.findRequestsByTxHash(TxHash.random())).toEqual({ status: 'not-found' });
+      // The execution is an event, which the record of a search has to be enough to find.
+      await execute(request);
+      const { record: other } = found as { record: typeof record };
+      expect((await client.waitForExecution(other, { timeoutS: 0 })).outcome).toBe('executed');
+    });
+
+    it('stops waiting when nobody can execute a request any more, or the time is over', async () => {
+      const request = await build();
+      const record = await client.sendRequest(request, makeInteraction(request), { from });
+      const outcomes: string[] = [];
+      const onProgress = ({ execution }: RelayRequestStatus) => void outcomes.push(execution.status);
+      expect((await client.waitForExecution(record, { timeoutS: 0, onProgress })).outcome).toBe('timed-out');
+      await warp(3601);
+      expect((await client.waitForExecution(record, { timeoutS: 0, onProgress })).outcome).toBe('expired');
+      expect(outcomes).toEqual(['pending', 'expired']);
+    });
+
+    it('follows a request whose transaction was replaced with another one', async () => {
+      const request = await build();
+      const { txHash } = await client.sendRequest(request, makeInteraction(request), { from });
+      const { deployment, core, payloadFields } = request;
+      const old = createRelayRequestRecord(deployment, { core, payloadFields }, TxHash.random());
+      await execute(request);
+      const { outcome } = await client.waitForExecution(old, { timeoutS: 0 });
+      expect(outcome).toBe('executed');
+      expect(await client.findRequestById(old)).toMatchObject({ status: 'found', record: { txHash } });
     });
   });
 

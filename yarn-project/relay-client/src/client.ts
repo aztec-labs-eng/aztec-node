@@ -1,14 +1,49 @@
 import type { AztecAddress } from '@aztec-labs/aztec.js/addresses';
-import type { RelayDeployment, RelayDepositRecord, RelayManifest } from '@aztec-labs/relay-lib';
-import { type AppBalance, type AppBalanceOptions, readAppBalance } from '@aztec-labs/relay-lib/client';
+import type { ContractFunctionInteraction } from '@aztec-labs/aztec.js/contracts';
+import type { Fr } from '@aztec-labs/aztec.js/fields';
+import type { TxHash } from '@aztec-labs/aztec.js/tx';
+import type {
+  RelayDeployment,
+  RelayDepositRecord,
+  RelayManifest,
+  RelayQuote,
+  RelayRequestDraft,
+  RelayRequestRecord,
+  TargetCall,
+} from '@aztec-labs/relay-lib';
+import {
+  type AppBalance,
+  type AppBalanceOptions,
+  type RelayRequestStatus,
+  type RequestStatusOptions,
+  type SearchResult,
+  getRequestStatus,
+  readAppBalance,
+} from '@aztec-labs/relay-lib/client';
 import type { Hex } from 'viem';
 
 import { type RelayClientContext, type RelayClientOptions, createContext } from './context.js';
 import { type CreditRecovery, type RecoverCreditsOptions, recoverCredits } from './credits.js';
 import { type FundingOptions, type FundingResult, fundApp, resumeFunding } from './funding.js';
+import {
+  type ExecutionQuoteOptions,
+  type ExecutionResult,
+  type QuotedRequest,
+  type RequestOptions,
+  type SendRequestOptions,
+  type VanillaRequestOptions,
+  type WaitForExecutionOptions,
+  buildRequest,
+  buildVanillaRequest,
+  findRequestById,
+  findRequestsByTxHash,
+  quoteExecution,
+  sendRequest,
+  waitForExecution,
+} from './requests.js';
 
 /**
- * What an app needs of a relay deployment. It saves nothing: the methods that send
+ * What an app needs of a relay deployment: funds, requests, and how they are. It saves nothing: the methods that send
  * something give a record to save, which is what it takes to go on after a failure.
  */
 export class RelayClient {
@@ -60,5 +95,57 @@ export class RelayClient {
    */
   recoverCredits(app: AztecAddress, options?: RecoverCreditsOptions): Promise<CreditRecovery> {
     return recoverCredits(this.context, app, options);
+  }
+
+  /** Tells what a request for a call would offer and cost with the current prices, before there is one. */
+  quoteExecution(options: ExecutionQuoteOptions): Promise<RelayQuote> {
+    return quoteExecution(this.context, options);
+  }
+
+  /** Builds a request for an L1 call whose arguments are all known, with the current prices, and tells its costs. */
+  buildVanillaRequest(app: AztecAddress, call: TargetCall, options: VanillaRequestOptions): Promise<QuotedRequest> {
+    return buildVanillaRequest(this.context, app, call, options);
+  }
+
+  /** Builds a request with one of the builders of `relay-lib`, with the current prices, and tells its costs. */
+  buildRequest(
+    app: AztecAddress,
+    options: RequestOptions,
+    build: Parameters<typeof buildRequest>[3],
+    targetGas?: number,
+  ): Promise<QuotedRequest> {
+    return buildRequest(this.context, app, options, build, targetGas);
+  }
+
+  /** Sends the transaction of the app that makes a request, if a simulation makes that request. */
+  sendRequest(
+    request: RelayRequestDraft & { anchorTimestamp?: bigint },
+    interaction: ContractFunctionInteraction,
+    options: SendRequestOptions,
+  ): Promise<RelayRequestRecord> {
+    return sendRequest(this.context, request, interaction, options);
+  }
+
+  /**
+   * Finds the record of a request that may have been sent, from its ID or from the draft that was saved before. It is
+   * `not-found` if no L2 block has it, and `history-unavailable` if one does and the node lost what it did.
+   */
+  findRequestById(request: Fr | RelayRequestDraft): Promise<SearchResult<{ record: RelayRequestRecord }>> {
+    return findRequestById(this.context, request);
+  }
+
+  /** Finds the records of all the requests of an L2 transaction. They do not have the payloads. */
+  findRequestsByTxHash(txHash: TxHash): Promise<SearchResult<{ records: RelayRequestRecord[] }>> {
+    return findRequestsByTxHash(this.context, txHash);
+  }
+
+  /** Reads how a request is. */
+  getRequestStatus(record: RelayRequestRecord, options?: RequestStatusOptions): Promise<RelayRequestStatus> {
+    return getRequestStatus(record, this.context, options);
+  }
+
+  /** Waits until somebody executes a request, or until nobody can. If the time is over, the outcome says so. */
+  waitForExecution(record: RelayRequestRecord, options: WaitForExecutionOptions): Promise<ExecutionResult> {
+    return waitForExecution(this.context, record, options);
   }
 }
