@@ -105,7 +105,7 @@ function resolveRoute(
   senderAccounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps,
 ): RelayRoute {
-  const { payee, accounts } = senderAccounts;
+  const { payee } = senderAccounts;
   const {
     relayerExecutionRoute: type = 'protect',
     relayerPrivateRpcUrl: url,
