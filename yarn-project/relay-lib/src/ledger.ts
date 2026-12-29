@@ -1,3 +1,4 @@
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EventSelector, FunctionSelector } from '@aztec-labs/stdlib/abi';
 
 import type { RelayTerms } from './core.js';
@@ -16,6 +17,9 @@ export const RELAY_WITHDRAW_SELECTOR_V1 = FunctionSelector.fromString('0x962a919
 
 /** Selector of the event that a withdrawal emits: `WithdrawalRequested((Field),Field,u128,(Field))`. */
 export const RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1 = EventSelector.fromString('0x769ba89c');
+
+/** Slot in the storage of the ledger of the map with the balance of each app. */
+export const RELAY_LEDGER_BALANCES_SLOT = new Fr(1);
 
 /** Converts terms to the `RelayTerms` struct of the Noir library, as the functions of a contract take it. */
 export function relayTermsToNoir(terms: RelayTerms) {

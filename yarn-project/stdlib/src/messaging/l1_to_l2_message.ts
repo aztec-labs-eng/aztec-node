@@ -109,7 +109,7 @@ export type L1ToL2MessageWitnessLookup =
  * Looks up the membership witness of an L1 to L2 message in the L1 to L2 message tree at `referenceBlock`.
  */
 export async function lookUpL1ToL2MessageWitness(
-  node: AztecNode,
+  node: Pick<AztecNode, 'getL1ToL2MessageMembershipWitness' | 'findLeavesIndexes'>,
   messageHash: Fr,
   unsiloedNullifier: UnsiloedMessageNullifier | undefined,
   referenceBlock: BlockParameter,

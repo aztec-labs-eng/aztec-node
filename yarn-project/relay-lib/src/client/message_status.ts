@@ -22,24 +22,27 @@ export type MessageNode = Pick<
 /** The receipt of a transaction in a block, with its effects. */
 export type ReceiptWithEffects = MinedTxReceipt<{ includeTxEffect: true }>;
 
-/** How a message from L2 to the vault is, on an L1 block. */
-export type MessageStatus =
+/** Whether the L2 chain has a message to the vault. */
+export type MessageInclusion =
   /** Its transaction is in the mempool. */
   | { status: 'not-included' }
   /** Its transaction is in a block, and did not send it. */
   | { status: 'not-sent'; receipt: ReceiptWithEffects }
-  /** Its transaction is in a block that has no proof on L1 yet. */
-  | { status: 'not-proven'; receipt: ReceiptWithEffects }
-  /** The Outbox has a root with it, to which the witness leads. */
-  | { status: 'proven'; receipt: ReceiptWithEffects; witness: L2ToL1MembershipWitness; isConsumed: boolean };
+  | { status: 'sent'; receipt: ReceiptWithEffects };
 
-/** Tells how a message is, or throws an `UnknownStatusError` if the clients do not know or do not agree. */
-export async function readMessageStatus(
+/** Whether the Outbox has a message to the vault, on an L1 block. */
+export type MessageProof =
+  | { status: 'not-proven' }
+  /** The Outbox has a root with it, to which the witness leads. Only the vault can consume it, and only once. */
+  | { status: 'proven'; witness: L2ToL1MembershipWitness; isConsumed: boolean };
+
+/** Looks for a message in the L2 chain. Throws an `UnknownStatusError` if the node does not know. */
+export async function readMessageInclusion(
   node: MessageNode,
   view: L1View,
   txHash: TxHash,
   message: Fr,
-): Promise<MessageStatus> {
+): Promise<MessageInclusion> {
   const receipt = await ask('node-failed', () => node.getTxReceipt(txHash, { includeTxEffect: true }));
   if (!receipt.isMined()) {
     await assertNodeIsSynced(node, view.timestamp);
@@ -51,14 +54,24 @@ export async function readMessageStatus(
   if (!receipt.txEffect) {
     throw new UnknownStatusError('node-failed', new Error('The receipt does not have the effects of the transaction'));
   }
-  if (!receipt.txEffect.l2ToL1Msgs.some(hash => hash.equals(message))) {
-    return { status: 'not-sent', receipt };
-  }
+  const isSent = receipt.txEffect.l2ToL1Msgs.some(hash => hash.equals(message));
+  return { status: isSent ? 'sent' : 'not-sent', receipt };
+}
 
-  const witness = await ask('node-failed', () => node.getL2ToL1MembershipWitness(txHash, message));
+/**
+ * Looks for a message of an L2 transaction in the Outbox. Throws an `UnknownStatusError` if the node and L1 do not know or
+ * do not agree.
+ */
+export async function readMessageProof(
+  node: MessageNode,
+  view: L1View,
+  receipt: ReceiptWithEffects,
+  message: Fr,
+): Promise<MessageProof> {
+  const witness = await ask('node-failed', () => node.getL2ToL1MembershipWitness(receipt.txHash, message));
   if (!witness) {
     await assertNotProven(node, view, receipt);
-    return { status: 'not-proven', receipt };
+    return { status: 'not-proven' };
   }
   await assertWitnessOfRoot(witness, message);
   const root = await ask('l1-failed', () =>
@@ -82,7 +95,7 @@ export async function readMessageStatus(
       blockHash: view.block.hash,
     }),
   );
-  return { status: 'proven', receipt, witness, isConsumed };
+  return { status: 'proven', witness, isConsumed };
 }
 
 /** Whether the node says that L1 has the proof of the block of a transaction. */

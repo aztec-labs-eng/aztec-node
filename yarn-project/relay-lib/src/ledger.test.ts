@@ -4,6 +4,7 @@ import { EventSelector, FunctionSelector, decodeFunctionSignature } from '@aztec
 
 import {
   RELAY_DEBIT_SELECTOR_V1,
+  RELAY_LEDGER_BALANCES_SLOT,
   RELAY_REQUESTED_EVENT_SELECTOR_V1,
   RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
   RELAY_WITHDRAW_SELECTOR_V1,
@@ -35,5 +36,11 @@ describe('ledger selectors', () => {
     expect(RelayLedgerContract.events[name].eventSelector.toString()).toEqual(selector);
     expect((await EventSelector.fromSignature(signature)).toString()).toEqual(selector);
     expect(constant.toString()).toEqual(selector);
+  });
+});
+
+describe('ledger storage', () => {
+  it('has the balances where the compiled contract has them', () => {
+    expect(RELAY_LEDGER_BALANCES_SLOT).toEqual(RelayLedgerContract.storage.balances.slot);
   });
 });

@@ -74,6 +74,7 @@ describe('records', () => {
     ['a call', exit],
     ['a proof', proof],
     ['a request whose payload is not known', { core: exit.core }],
+    ['a request with an L1 block to look from', { core: exit.core, fromBlock: 2n ** 60n }],
   ])('survive being saved as text, for %s', (_name, request) => {
     const saved = createRelayRequestRecord(deployment, request, txHash);
     expect(parseRelayRequestRecord(serializeRelayRequestRecord(saved))).toEqual(saved);

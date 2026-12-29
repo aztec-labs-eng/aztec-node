@@ -35,6 +35,8 @@ export type RelayRequestRecord = {
    * is not known. It is only needed to make the call with another request.
    */
   payloadFields?: Fr[];
+  /** An L1 block from before the transaction, from which to look for the events of the request. */
+  fromBlock?: bigint;
 };
 
 const RECORD_VERSION = 1;
@@ -45,6 +47,7 @@ const recordSchema: ZodFor<RelayRequestRecord & { version: number }> = z.object(
   core: z.array(schemas.Fr).transform(relayCoreFromFields),
   txHash: TxHash.schema,
   payloadFields: optional(z.array(schemas.Fr)),
+  fromBlock: optional(schemas.BigInt),
 });
 
 /**
@@ -53,10 +56,10 @@ const recordSchema: ZodFor<RelayRequestRecord & { version: number }> = z.object(
  */
 export function createRelayRequestRecord(
   deployment: RelayDeployment,
-  { core, payloadFields }: Pick<RelayRequestRecord, 'core' | 'payloadFields'>,
+  { core, payloadFields, fromBlock }: Pick<RelayRequestRecord, 'core' | 'payloadFields' | 'fromBlock'>,
   txHash: TxHash,
 ): RelayRequestRecord {
-  const record = { deployment, core, txHash, payloadFields };
+  const record = { deployment, core, txHash, payloadFields, fromBlock };
   assertRecord(record);
   return record;
 }
@@ -67,6 +70,7 @@ export function serializeRelayRequestRecord({
   core,
   txHash,
   payloadFields,
+  fromBlock,
 }: RelayRequestRecord): string {
   return jsonStringify({
     version: RECORD_VERSION,
@@ -74,6 +78,7 @@ export function serializeRelayRequestRecord({
     core: relayCoreToFields(core),
     txHash,
     payloadFields,
+    fromBlock,
   });
 }
 

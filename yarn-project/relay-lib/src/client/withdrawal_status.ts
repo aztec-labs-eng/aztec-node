@@ -22,7 +22,7 @@ import {
   findDeploymentBlock,
   readL1View,
 } from './l1_view.js';
-import { type MessageNode, isProven, readMessageStatus } from './message_status.js';
+import { type MessageNode, isProven, readMessageInclusion, readMessageProof } from './message_status.js';
 
 /** What reads L1. A public client of viem has it. */
 export type WithdrawalL1Client = RelayL1Client;
@@ -208,21 +208,27 @@ async function readStatus(
   view: L1View,
 ): Promise<WithdrawalStatus> {
   const l1Block = view.block;
-  const found = await readMessageStatus(node, view, txHash, message);
-  switch (found.status) {
-    case 'not-included':
-    case 'not-proven':
-      return { status: 'waiting', l1Block, reason: found.status };
-    case 'not-sent': {
-      const reason = found.receipt.hasExecutionReverted() ? 'reverted' : 'wrong-data';
-      return { status: 'mismatch', l1Block, reason, isProven: isProven(found.receipt) };
-    }
-    case 'proven': {
-      // Only the vault can consume its messages, and it only consumes the one of a withdrawal to pay it.
-      const call = buildFinalizationCall({ deployment, withdrawal }, toOutboxWitness(found.witness));
-      return found.isConsumed ? { status: 'finalized', l1Block } : { status: 'ready', l1Block, call };
-    }
+  const inclusion = await readMessageInclusion(node, view, txHash, message);
+  if (inclusion.status === 'not-included') {
+    return { status: 'waiting', l1Block, reason: 'not-included' };
   }
+  const { receipt } = inclusion;
+  if (inclusion.status === 'not-sent') {
+    const reason = receipt.hasExecutionReverted() ? 'reverted' : 'wrong-data';
+    return { status: 'mismatch', l1Block, reason, isProven: isProven(receipt) };
+  }
+  const proof = await readMessageProof(node, view, receipt, message);
+  if (proof.status === 'not-proven') {
+    return { status: 'waiting', l1Block, reason: 'not-proven' };
+  }
+  // The vault only consumes the message of a withdrawal to pay it.
+  return proof.isConsumed
+    ? { status: 'finalized', l1Block }
+    : {
+        status: 'ready',
+        l1Block,
+        call: buildFinalizationCall({ deployment, withdrawal }, toOutboxWitness(proof.witness)),
+      };
 }
 
 /** Looks for the event with which the vault paid a withdrawal, and returns the same status if there is none. */
