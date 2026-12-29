@@ -506,12 +506,16 @@ of the block has not come. If not, nobody got anything, so the node forgets the 
 new block, with other fees and exits.
 
 - **No planner, no wait.** A proof is signed and sent as soon as it can be.
-- **A mandatory proof never waits for exits.** It only takes those that are ready by the time the proof is signed. So it
-  seldom carries any: the planner starts once the proof is ready, and has little more than the time of a signature and a read
-  of L1 to choose, simulate and sign them.
-- **A discretionary proof waits for its exits** for `PROVER_NODE_MAX_EXIT_PLANNING_MS`, or until
-  `PROVER_NODE_DISPATCH_LEAD_MS` before the block, whichever comes first. The time left is computed again after each step.
-  After the wait, its cost has to be approved again before anything is signed.
+- **All proofs wait the same for exits**, whether or not they are mandatory: for `PROVER_NODE_MAX_EXIT_PLANNING_MS`, or
+  until `PROVER_NODE_DISPATCH_LEAD_MS` before the block, whichever comes first. If the planner is done before that, or has
+  nothing to do, the wait ends. So does it for a mandatory proof if one of another epoch can go too.
+- **The proof goes with the exits that are signed when the wait ends.** One that is late, or whose arguments got too old,
+  does not hold up the others nor the proof.
+- **The wait takes no time from the public pool.** The proof of a full epoch does not wait in the last 2 minutes of its
+  window. But if it gets no exit and has no private route of its own, it goes to the public pool after the wait, so up to 4
+  seconds later than without a planner. The time that is left for the block is a margin, and does not promise that the block
+  has the proof.
+- A mandatory proof is signed during the wait. A discretionary one is signed after it, once its cost is approved again.
 
 ### Rules
 
@@ -685,8 +689,8 @@ before their checkpoint lands.
 | `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
 | `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` | 6 | L1 blocks after which the proof of a full epoch that was only offered in private [goes to the public pool](#after-a-miss). From 1. It cannot be turned off, and no other proof goes there |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a discretionary proof [in the block of the proposal](#in-the-block-of-a-proposal) of its last checkpoint |
-| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a discretionary proof stops waiting for exits. More than 0. A proof that is ready does not wait for it |
-| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a discretionary proof waits for exits. From 0 to 4000 |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a proof stops waiting for exits. More than 0. A proof that is ready does not wait for it |
+| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a proof waits for exits. From 0 to 4000. With 0, it takes those that are signed by the time it is |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |
 
