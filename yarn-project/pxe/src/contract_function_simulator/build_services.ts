@@ -7,8 +7,9 @@ import { FactService } from '../storage/fact_store/index.js';
 import type { ContractFunctionSimulatorArgs, ContractSimulatorRunOpts } from './contract_function_simulator.js';
 
 /**
- * Builds the services that an oracle accesses the stores through during a single run. They are limited to `scopes`,
- * anchored at `anchorBlockHeader`, and stage their writes in `changeSetId`, so each run needs its own.
+ * Builds the services that both private and utility oracles access the stores through during a single run. They are
+ * limited to `scopes`, anchored at `anchorBlockHeader`, and stage their writes in `changeSetId`, so each run needs its
+ * own.
  */
 export function buildServices({
   noteStore,

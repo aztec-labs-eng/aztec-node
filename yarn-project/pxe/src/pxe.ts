@@ -96,9 +96,10 @@ import {
 import { RecipientTaggingStore } from './storage/tagging_store/recipient_tagging_store.js';
 import { SenderTaggingStore } from './storage/tagging_store/sender_tagging_store.js';
 import {
+  ExecutionTaggingIndexCache,
+  SenderTaggingIndexService,
   type TaggingIndexReservation,
   persistSenderTaggingIndexRangesForTx,
-  reserveTaggingIndex,
 } from './tagging/index.js';
 
 export type { TaggingIndexReservation } from './tagging/index.js';
@@ -1104,16 +1105,20 @@ export class PXE {
     contractAddress: AztecAddress;
   }): Promise<TaggingIndexReservation> {
     return this.operationQueue.runSynced(async ({ changeSetId, anchorBlockHeader }) => {
-      const { index, expirationTimestamp } = await reserveTaggingIndex(
-        { recipient, contractAddress },
-        this.keyStore,
+      const senderTaggingIndexService = new SenderTaggingIndexService(
         this.node,
-        this.senderTaggingStore,
-        this.caches.siloedTags,
-        this.l2TipsStore,
         anchorBlockHeader,
+        this.l2TipsStore,
+        this.keyStore,
+        this.senderTaggingStore,
+        new ExecutionTaggingIndexCache(),
+        this.caches.siloedTags,
         changeSetId,
       );
+      const { index, expirationTimestamp } = await senderTaggingIndexService.reserveTaggingIndex({
+        recipient,
+        contractAddress,
+      });
 
       this.log.debug(`Reserved tagging index ${index}`, { recipient, contractAddress, index, expirationTimestamp });
       return { index, expirationTimestamp };

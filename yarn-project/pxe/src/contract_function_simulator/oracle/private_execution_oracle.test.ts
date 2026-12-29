@@ -8,7 +8,7 @@ import { WASMSimulator } from '@aztec-labs/simulator/client';
 import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { BlockHash, type L2TipsProvider } from '@aztec-labs/stdlib/block';
+import { BlockHash } from '@aztec-labs/stdlib/block';
 import { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
@@ -43,15 +43,13 @@ import { KeyService } from '../../keys/key_service.js';
 import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService } from '../../notes/note_service.js';
-import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { FactService } from '../../storage/fact_store/index.js';
-import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
+import type { SenderTaggingIndexService } from '../../tagging/index.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { ExecutionNoteCache } from '../execution_note_cache.js';
-import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import { HashedValuesCache } from '../hashed_values_cache.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { ExistingHandshake } from '../noir-structs/existing_handshake.js';
@@ -817,12 +815,10 @@ describe('PrivateExecutionOracle', () => {
       capsules: [] as Capsule[],
       executionCache: HashedValuesCache.create([]),
       noteCache: new ExecutionNoteCache(Fr.ZERO),
-      taggingIndexCache: new ExecutionTaggingIndexCache(),
+      senderTaggingIndexService: mock<SenderTaggingIndexService>(),
       anchoredContractData: makeAnchoredContractData(Fr.random()),
       keyService: new KeyService(keyStore, addressStore, scopes),
       aztecNode: mock<AztecNode>(),
-      senderTaggingStore: mock<SenderTaggingStore>(),
-      caches: createPxeCaches(),
       noteService: mock<NoteService>(),
       capsuleService: mock<CapsuleService>(),
       factService: mock<FactService>(),
@@ -830,7 +826,6 @@ describe('PrivateExecutionOracle', () => {
       eventService: mock<EventService>(),
       txResolver: mock<TxResolverService>(),
       contractSyncService: mock<ContractSyncService>(),
-      l2TipsStore: mock<L2TipsProvider>(),
       changeSetId: 'test',
       scopes,
       simulator: new WASMSimulator(),

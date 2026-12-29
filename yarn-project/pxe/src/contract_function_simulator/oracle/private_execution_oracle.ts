@@ -11,7 +11,6 @@ import {
   countArgumentsSize,
 } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import {
@@ -41,13 +40,10 @@ import {
   defaultMessagingSecretStrategy,
   isMessagingSecretStrategyAvailable,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
-import type { PxeCaches } from '../../pxe_caches.js';
 import { isAllowedScope } from '../../storage/allowed_scopes.js';
-import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { getNextTaggingIndex } from '../../tagging/index.js';
+import type { SenderTaggingIndexService } from '../../tagging/index.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
-import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
 import { Option } from '../noir-structs/option.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
@@ -63,10 +59,7 @@ export type PrivateExecutionOracleArgs = UtilityExecutionOracleArgs & {
   protocolNullifier: Fr;
   executionCache: HashedValuesCache;
   noteCache: ExecutionNoteCache;
-  taggingIndexCache: ExecutionTaggingIndexCache;
-  senderTaggingStore: SenderTaggingStore;
-  caches: PxeCaches;
-  l2TipsStore: L2TipsProvider;
+  senderTaggingIndexService: SenderTaggingIndexService;
   totalPublicCalldataCount?: number;
   sideEffectCounter?: number;
   senderForTags?: AztecAddress;
@@ -96,10 +89,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   private readonly protocolNullifier: Fr;
   private readonly executionCache: HashedValuesCache;
   declare protected readonly noteCache: ExecutionNoteCache;
-  private readonly taggingIndexCache: ExecutionTaggingIndexCache;
-  private readonly senderTaggingStore: SenderTaggingStore;
-  private readonly caches: PxeCaches;
-  private readonly l2TipsStore: L2TipsProvider;
+  private readonly senderTaggingIndexService: SenderTaggingIndexService;
   private totalPublicCalldataCount: number;
   private readonly initialSideEffectCounter: number;
   /** Sender for tags passed in at oracle construction time. Returned by `getSenderForTags`. */
@@ -114,10 +104,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     this.txContext = args.txContext;
     this.protocolNullifier = args.protocolNullifier;
     this.executionCache = args.executionCache;
-    this.taggingIndexCache = args.taggingIndexCache;
-    this.senderTaggingStore = args.senderTaggingStore;
-    this.caches = args.caches;
-    this.l2TipsStore = args.l2TipsStore;
+    this.senderTaggingIndexService = args.senderTaggingIndexService;
     this.totalPublicCalldataCount = args.totalPublicCalldataCount ?? 0;
     this.initialSideEffectCounter = args.sideEffectCounter ?? 0;
     this.defaultSenderForTags = args.senderForTags;
@@ -180,7 +167,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    * Returns the tagging index ranges that were used in this execution (and that need to be stored in the db).
    */
   public getUsedTaggingIndexRanges(): TaggingIndexRange[] {
-    return this.taggingIndexCache.getUsedTaggingIndexRanges();
+    return this.senderTaggingIndexService.getUsedTaggingIndexRanges();
   }
 
   /**
@@ -420,26 +407,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    */
   public async getNextTaggingIndex(secret: Fr, deliveryMode: OnchainDeliveryMode): Promise<number> {
     const messagingSecret = new MessagingSecret(secret, this.contractAddress, deliveryMode);
-    const index = await this.#reserveNextIndexForSecret(messagingSecret);
+    const index = await this.senderTaggingIndexService.getNextTaggingIndex(messagingSecret);
     this.logger.debug(
       `Incrementing ${deliveryMode} tagging index for secret in contract ${this.contractAddress} to ${index}`,
     );
-    return index;
-  }
-
-  /** Resolves the next index for a given messaging secret, syncing from chain if it is missing from the in-tx cache. */
-  async #reserveNextIndexForSecret(secret: MessagingSecret): Promise<number> {
-    const index = await getNextTaggingIndex(
-      secret,
-      this.aztecNode,
-      this.senderTaggingStore,
-      this.caches.siloedTags,
-      this.l2TipsStore,
-      this.anchorBlockHeader,
-      this.changeSetId,
-      this.taggingIndexCache,
-    );
-    this.taggingIndexCache.setLastUsedIndex(secret, index);
     return index;
   }
 
@@ -651,12 +622,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       capsules: this.capsules,
       executionCache: this.executionCache,
       noteCache: this.noteCache,
-      taggingIndexCache: this.taggingIndexCache,
+      senderTaggingIndexService: this.senderTaggingIndexService,
       anchoredContractData: this.anchoredContractData,
       keyService: this.keyService,
       aztecNode: this.aztecNode,
-      senderTaggingStore: this.senderTaggingStore,
-      caches: this.caches,
       noteService: this.noteService,
       capsuleService: this.capsuleService,
       factService: this.factService,
@@ -672,7 +641,6 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       senderForTags: this.defaultSenderForTags,
       simulator: this.simulator,
       hooks: this.hooks,
-      l2TipsStore: this.l2TipsStore,
       transientArrayService: this.transientArrayService,
       ephemeralArrayService: new EphemeralArrayService(),
     });
