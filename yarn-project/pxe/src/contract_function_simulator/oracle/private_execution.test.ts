@@ -737,7 +737,7 @@ describe('Private Execution test suite', () => {
       );
     });
 
-    it("child should read its own notes, and not the parent's", async () => {
+    it('child should read its own notes', async () => {
       const parentAddress = await mockContractInstance(ParentContractArtifact);
       const childAddress = await mockContractInstance(ChildContractArtifact);
       const { name, parameters } = getFunctionArtifactByName(ChildContractArtifact, 'private_get_value');
