@@ -447,6 +447,35 @@ describe('Discretionary proofs', () => {
       }, 30_000);
     });
 
+    it('tells who asked for one that it was approved but not sent, so that a shorter one can be approved', async () => {
+      const attempts = mock<PrivateAttemptsLike>({ offersAlone: true });
+      attempts.getPending.mockReturnValue([]);
+      attempts.findReplaceable.mockReturnValue([]);
+      attempts.getFallback.mockReturnValue(undefined);
+      attempts.canAttempt.mockResolvedValue(true);
+      attempts.attempt.mockImplementation(async ({ submission }) => {
+        const approval = await submission.discretionary!.approveCost(node.l1.cost);
+        return approval && submission.toCheckpoint === 2
+          ? { type: 'published' }
+          : { type: 'not-sent', reason: 'there is no exit for it' };
+      });
+      await node.start({ accounts: 2, privateAttempts: attempts });
+      await node.addCheckpoints(1, 4);
+      let approvals = 0;
+      let isLongerApproved = false;
+      const approveLonger = () => {
+        approvals++;
+        isLongerApproved = true;
+        return Promise.resolve({ minimumNew: 1 });
+      };
+      const onNotSent = () => (isLongerApproved = false);
+      await node.sessions.requestDiscretionaryProof({ ...node.makeRequest(EPOCH, 3, approveLonger), onNotSent });
+      await retryFastUntil(() => approvals > 0, 'the longer proof to be approved');
+      const approveShorter = () => Promise.resolve(isLongerApproved ? undefined : { minimumNew: 1 });
+      const shorter = await node.request(EPOCH, 2, approveShorter);
+      await node.waitForState(shorter.jobId, 'completed');
+    });
+
     it('stops one without the others', async () => {
       await node.start({ accounts: 2 });
       node.holdProofs = true;

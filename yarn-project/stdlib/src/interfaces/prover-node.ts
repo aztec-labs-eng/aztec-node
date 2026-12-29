@@ -123,6 +123,11 @@ export type DiscretionaryProofRequest = {
    * not, it is called again later, until the proof is sent or released.
    */
   readonly approveCost: (cost: ProofSubmissionCost) => Promise<ProofCostApproval | undefined>;
+  /**
+   * Called when the prover stops trying for now, although it may have had an approval. It asks again before it signs
+   * another transaction. If the proof had its only attempt, its job says that it is held instead.
+   */
+  readonly onNotSent?: () => void;
 };
 
 /** Why a prover node does not start a discretionary proof. */

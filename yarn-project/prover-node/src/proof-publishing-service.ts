@@ -65,7 +65,7 @@ export type PublishCandidate = {
    * Set only for a candidate that is not mandatory. It is sent only at a cost that this approves, from an account that
    * mandatory candidates can do without. A mandatory candidate never waits for it, nor is superseded by it.
    */
-  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'> & {
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'> & {
     /** Called when the candidate is not going to be sent any more, and when an L1 reorg changes that. */
     onHeldChange?: (isHeld: boolean) => void;
   };
@@ -791,6 +791,9 @@ export class ProofPublishingService {
     if (final || this.stopped) {
       this.scheduleDrain();
       return;
+    }
+    if (!this.isHeld(candidate)) {
+      candidate.discretionary?.onNotSent?.();
     }
     if (run.lacksAccount) {
       this.discretionaryRetryTimer = setTimeout(() => {

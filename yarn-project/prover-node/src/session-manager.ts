@@ -1,5 +1,5 @@
 import { CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { unique } from '@aztec-labs/foundation/collection';
+import { pick, unique } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
@@ -518,7 +518,7 @@ export class SessionManager {
   private openDiscretionarySession(
     request: DiscretionaryProofRequest,
   ): { session: EpochSession } | { refusal: DiscretionaryProofRefusal } {
-    const { epochNumber, toCheckpoint, endArchiveRoot, approveCost } = request;
+    const { epochNumber, toCheckpoint, endArchiveRoot } = request;
     this.replaceInvalidSessions();
 
     const deadline = this.computeDeadline(epochNumber);
@@ -558,7 +558,7 @@ export class SessionManager {
     }
 
     const spec: SessionSpec = { kind: 'partial', epochNumber, fromSlot, toSlot: last.slotNumber };
-    const session = this.constructSession(spec, checkpoints, { approveCost });
+    const session = this.constructSession(spec, checkpoints, pick(request, 'approveCost', 'onNotSent'));
     this.discretionarySessions.set(key, session);
     this.announceSession(session);
     void this.runSession(session);

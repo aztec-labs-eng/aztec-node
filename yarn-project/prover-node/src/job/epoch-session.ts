@@ -83,7 +83,7 @@ export type EpochSessionDeps = {
   bindings?: LoggerBindings;
   hooks?: EpochSessionHooks;
   /** Set only for a session that is not mandatory. Its proof is sent only at a cost that this approves. */
-  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost'>;
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'>;
 };
 
 /**
