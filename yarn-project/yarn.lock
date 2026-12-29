@@ -1288,6 +1288,7 @@ __metadata:
     "@aztec-labs/p2p": "workspace:^"
     "@aztec-labs/protocol-contracts": "workspace:^"
     "@aztec-labs/pxe": "workspace:^"
+    "@aztec-labs/relay-client": "workspace:^"
     "@aztec-labs/relay-deployment": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
     "@aztec-labs/relay-testing": "workspace:^"
@@ -2050,6 +2051,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec-labs/relay-client@workspace:relay-client"
   dependencies:
+    "@aztec-foundation/l1-artifacts": "npm:0.1.0-dummy"
     "@aztec-labs/aztec.js": "workspace:^"
     "@aztec-labs/ethereum": "workspace:^"
     "@aztec-labs/foundation": "workspace:^"

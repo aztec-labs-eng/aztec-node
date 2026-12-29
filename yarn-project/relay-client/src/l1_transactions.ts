@@ -1,3 +1,5 @@
+import { OutboxAbi } from '@aztec-foundation/l1-artifacts/OutboxAbi';
+
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import type { UnsignedL1Call } from '@aztec-labs/relay-lib';
 import type { MarketL1Client } from '@aztec-labs/relay-lib/client';
@@ -10,8 +12,11 @@ import {
   TransactionNotFoundError,
   type TransactionReceipt,
   type TransactionSerialized,
+  decodeErrorResult,
   formatEther,
+  isHex,
   keccak256,
+  parseAbi,
 } from 'viem';
 
 import { RelayClientError } from './errors.js';
@@ -20,7 +25,18 @@ import { RelayClientError } from './errors.js';
 const GAS_MARGIN_PERCENT = 20n;
 
 /** How long to wait for the inclusion of a transaction that anyone can send again. */
-const INCLUSION_TIMEOUT_MS = 10 * 60 * 1000;
+export const INCLUSION_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Characters to show of an error that is not known. */
+const MAX_REVERT_DATA_LENGTH = 202;
+
+/** Errors of the relay contracts that callers can get, besides the ones of the Outbox and the token. */
+const RELAY_ERRORS_ABI = parseAbi([
+  'error ProofObservation__Unresolved(uint256 epoch, uint256 index)',
+  'error RelayVault__InvalidReceipt(bytes32 requestId, address payee, uint96 gasPayment)',
+  'error RelayVault__NoPendingCredits(bytes32 app)',
+  'error RelayVault__OutcomePending(bytes32 requestId, uint40 deadline)',
+]);
 
 /** A transaction for an account to sign, with all its values. */
 export type PreparedTransaction = UnsignedL1Call & {
@@ -85,7 +101,9 @@ export async function prepareTransaction(
   } catch (err) {
     throw new RelayClientError(
       'simulation_failed',
-      `The transaction to ${to} does not work in a simulation, so it was not sent: ${describeErrorWithoutUrls(err)}`,
+      findRevertData(err)
+        ? `The call fails in a simulation, so nothing was sent. The contracts reject it with ${describeRevert(err)}.`
+        : `The call could not be simulated, so nothing was sent: ${describeErrorWithoutUrls(err)}`,
     );
   }
   const gas = (estimatedGas * (100n + GAS_MARGIN_PERCENT)) / 100n;
@@ -101,6 +119,27 @@ export async function prepareTransaction(
   }
   const nonce = await l1.getTransactionCount({ address, blockTag: 'pending' });
   return { ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas };
+}
+
+/** Finds what a call returned when it reverted. Clients can wrap the errors of the RPC, so viem does not always find it. */
+export function findRevertData(error: unknown): Hex | undefined {
+  if (!(error instanceof Error)) {
+    return undefined;
+  }
+  return 'data' in error && isHex(error.data) ? error.data : findRevertData(error.cause);
+}
+
+/** Names the error with which the contracts rejected a call, or says what failed if they did not. */
+export function describeRevert(error: unknown): string {
+  const data = findRevertData(error);
+  if (!data) {
+    return describeErrorWithoutUrls(error);
+  }
+  try {
+    return decodeErrorResult({ abi: [...OutboxAbi, ...RELAY_ERRORS_ABI], data }).errorName;
+  } catch {
+    return data === '0x' ? 'no reason' : `error ${data.slice(0, MAX_REVERT_DATA_LENGTH)}`;
+  }
 }
 
 /** Signs a transaction with a key that the caller has. */

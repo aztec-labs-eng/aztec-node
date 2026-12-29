@@ -90,6 +90,7 @@
     "@aztec-labs/p2p": "workspace:^",
     "@aztec-labs/protocol-contracts": "workspace:^",
     "@aztec-labs/pxe": "workspace:^",
+    "@aztec-labs/relay-client": "workspace:^",
     "@aztec-labs/relay-deployment": "workspace:^",
     "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/relay-testing": "workspace:^",

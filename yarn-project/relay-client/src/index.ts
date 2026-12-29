@@ -14,3 +14,4 @@ export {
   type VanillaRequestOptions,
   type WaitForExecutionOptions,
 } from './requests.js';
+export { type FinalizeWithdrawalOptions, finalizeWithdrawal } from './withdrawals.js';

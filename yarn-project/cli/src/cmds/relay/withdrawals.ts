@@ -1,14 +1,11 @@
-import { OutboxAbi } from '@aztec-foundation/l1-artifacts/OutboxAbi';
-
-import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { compact } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { LogFn } from '@aztec-labs/foundation/log';
+import { finalizeWithdrawal as sendFinalization } from '@aztec-labs/relay-client';
 import { findKnownDeployment } from '@aztec-labs/relay-deployment';
 import {
-  RELAY_VAULT_ABI,
   type RelayManifest,
   type RelayWithdrawalRecord,
   type UnsignedL1Call,
@@ -18,25 +15,14 @@ import {
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
 import {
-  type StatusL1Block,
   type WithdrawalClients,
   type WithdrawalStatus,
-  type WithdrawalStatusOptions,
   describeWithdrawalStatus,
   getWithdrawalStatus,
 } from '@aztec-labs/relay-lib/client';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { readFile } from 'fs/promises';
-import {
-  type Hex,
-  type TransactionReceipt,
-  decodeErrorResult,
-  formatEther,
-  isHex,
-  keccak256,
-  parseEventLogs,
-} from 'viem';
 
 import {
   type SignerOptions,
@@ -56,14 +42,6 @@ const EXIT_CODES: Record<WithdrawalStatus['status'], number> = {
   unknown: 4,
 };
 
-const INCLUSION_TIMEOUT_MS = 10 * 60 * 1000;
-
-/** Share of the estimated gas that the limit has on top, in percent. */
-const GAS_MARGIN_PERCENT = 20n;
-
-/** Characters of an error that is not known to print. */
-const MAX_REVERT_DATA_LENGTH = 202;
-
 type WithdrawalOptions = {
   l1RpcUrls: string[];
   nodeUrl: string;
@@ -80,17 +58,19 @@ type WithdrawalOptions = {
   log: LogFn;
 };
 
-/** A withdrawal, and how to read its status. */
+/** A withdrawal, and where to read its status from. */
 type OpenWithdrawal = {
   record: RelayWithdrawalRecord;
-  readStatus: (options?: Pick<WithdrawalStatusOptions, 'blockHash'>) => Promise<WithdrawalStatus>;
+  clients: WithdrawalClients;
+  fromBlock?: bigint;
 };
 
 /** Prints how a withdrawal is. */
 export function printWithdrawalStatus(options: WithdrawalOptions): Promise<void> {
   return withSafeErrors(async () => {
-    const { record, readStatus } = await openWithdrawal(options);
-    const status = await readStatus();
+    const withdrawal = await openWithdrawal(options);
+    const { record } = withdrawal;
+    const status = await readStatus(withdrawal);
     report(record, status, options);
     // To wait is an answer here, while the other commands could not do what they were asked to.
     if (status.status !== 'waiting') {
@@ -102,8 +82,9 @@ export function printWithdrawalStatus(options: WithdrawalOptions): Promise<void>
 /** Prints the call that finalizes a withdrawal, or how the withdrawal is if there is nothing to send. */
 export function prepareWithdrawal(options: WithdrawalOptions): Promise<void> {
   return withSafeErrors(async () => {
-    const { record, readStatus } = await openWithdrawal(options);
-    const status = await readStatus();
+    const withdrawal = await openWithdrawal(options);
+    const { record } = withdrawal;
+    const status = await readStatus(withdrawal);
     if (status.status === 'ready') {
       options.log(JSON.stringify(toJsonCall(status.call), null, 2));
     } else {
@@ -117,62 +98,13 @@ export function prepareWithdrawal(options: WithdrawalOptions): Promise<void> {
 export function finalizeWithdrawal(options: WithdrawalOptions & SignerOptions): Promise<void> {
   return withSafeErrors(async () => {
     const { l1RpcUrls, privateKey, mnemonic, mnemonicIndex, log } = options;
-    const { record, readStatus } = await openWithdrawal(options);
+    const { record, clients, fromBlock } = await openWithdrawal(options);
     // Before anything else, so that a wrong key fails also when there is nothing to send.
     const signer = { privateKey, mnemonic, mnemonicIndex };
-    const client = getSigningClient(l1RpcUrls, record.deployment.l1ChainId, signer);
-
-    const status = await readStatus();
-    if (status.status !== 'ready') {
-      report(record, status, options);
-      setExitCode(status);
-      return;
-    }
-    const { call } = status;
-    const { address } = client.account;
-    log(describeWithdrawalStatus(record, status));
-    log(`The account that pays the gas is ${address}. The call is:\n${JSON.stringify(toJsonCall(call), null, 2)}`);
-
-    let transaction;
-    try {
-      transaction = await prepareTransaction(client, call);
-    } catch (err) {
-      // Somebody else can finalize it at any time, and then the call fails.
-      const statusAfter = await readStatus();
-      if (statusAfter.status === 'finalized') {
-        report(record, statusAfter, options);
-        return;
-      }
-      throw err;
-    }
-    const { gas, maxFeePerGas } = transaction;
-    log(`It works in a simulation. It takes at most ${gas} gas and ${formatEther(gas * maxFeePerGas)} ETH.`);
-
-    const lastStatus = await readStatus();
-    if (lastStatus.status !== 'ready') {
-      report(record, lastStatus, options);
-      setExitCode(lastStatus);
-      return;
-    }
-    if (lastStatus.call.data !== call.data) {
-      throw new Error('The proof of the withdrawal changed meanwhile, so nothing was sent. Run this again.');
-    }
-
-    const nonce = await getNonce(client, lastStatus.l1Block);
-    const receipt = await sendOnce(client, { ...transaction, nonce }, log);
-    if (hasPaid(receipt, record)) {
-      const { transactionHash, blockNumber: number, blockHash: hash } = receipt;
-      report(record, { status: 'finalized', l1Block: { number, hash }, transactionHash }, options);
-      return;
-    }
-    const finalStatus = await readStatus({ blockHash: receipt.blockHash });
-    if (finalStatus.status !== 'finalized') {
-      throw new Error(
-        `Transaction ${receipt.transactionHash} did not finalize the withdrawal: it was ${receipt.status}.`,
-      );
-    }
-    log(`Transaction ${receipt.transactionHash} failed, since another one finalized the withdrawal before.`);
-    report(record, finalStatus, options);
+    const l1 = getSigningClient(l1RpcUrls, record.deployment.l1ChainId, signer);
+    const status = await sendFinalization(record, { ...clients, l1 }, { fromBlock, log });
+    report(record, status, options);
+    setExitCode(status);
   });
 }
 
@@ -191,11 +123,11 @@ async function openWithdrawal(options: WithdrawalOptions): Promise<OpenWithdrawa
   const l1 = await getReadingClient(l1RpcUrls, record.deployment.l1ChainId);
   const clients: WithdrawalClients = { l1, node: createNodeClient(nodeUrl) };
   const firstBlock = fromBlock ?? (manifest && BigInt(manifest.transaction?.blockNumber ?? manifest.preparedAtBlock));
-  return {
-    record,
-    readStatus: statusOptions =>
-      getWithdrawalStatus(record, clients, compact({ ...statusOptions, fromBlock: firstBlock })),
-  };
+  return { record, clients, fromBlock: firstBlock };
+}
+
+function readStatus({ record, clients, fromBlock }: OpenWithdrawal): Promise<WithdrawalStatus> {
+  return getWithdrawalStatus(record, clients, compact({ fromBlock }));
 }
 
 /** Returns the manifest of the deployment that the options name, if they do and it is known. */
@@ -244,137 +176,6 @@ function assertSameDeployment({ deployment }: RelayWithdrawalRecord, manifest: R
         `another deployment, with vault ${vault} on ${l1ChainId}.`,
     );
   }
-}
-
-type PreparedTransaction = UnsignedL1Call & {
-  gas: bigint;
-  maxFeePerGas: bigint;
-  maxPriorityFeePerGas: bigint;
-};
-
-/** Simulates the call from the account of the client, and decides its gas and fees. */
-async function prepareTransaction(
-  client: ExtendedViemWalletClient,
-  call: UnsignedL1Call,
-): Promise<PreparedTransaction> {
-  const { address } = client.account;
-  const includedCount = await client.getTransactionCount({ address, blockTag: 'latest' });
-  if ((await client.getTransactionCount({ address, blockTag: 'pending' })) > includedCount) {
-    throw new Error(
-      `Account ${address} has transactions that are not included yet, and one of them can be the one that finalizes ` +
-        `this withdrawal. Run this again once they are included.`,
-    );
-  }
-  const { to, data, value } = call;
-  let estimatedGas: bigint;
-  try {
-    await client.call({ account: client.account, to, data, value });
-    // Without `prepare`, which can take the gas from an RPC method that does not run the call.
-    estimatedGas = await client.estimateGas({ account: client.account, to, data, value, prepare: false });
-  } catch (err) {
-    const revertData = findRevertData(err);
-    throw new Error(
-      revertData
-        ? `The call fails in a simulation, so nothing was sent. The contracts reject it with ${describeRevert(revertData)}.`
-        : `The call could not be simulated, so nothing was sent: ${describeErrorWithoutUrls(err)}`,
-    );
-  }
-  const gas = (estimatedGas * (100n + GAS_MARGIN_PERCENT)) / 100n;
-  const { baseFeePerGas } = await client.getBlock({ includeTransactions: false });
-  const { maxPriorityFeePerGas } = await client.estimateFeesPerGas();
-  // Nothing replaces the transaction with a higher fee later, so leave room for the base fee to rise.
-  const maxFeePerGas = 2n * (baseFeePerGas ?? 0n) + maxPriorityFeePerGas;
-  const balance = await client.getBalance({ address });
-  if (balance < gas * maxFeePerGas) {
-    throw new Error(
-      `Account ${address} has ${formatEther(balance)} ETH, and the transaction can take ${formatEther(gas * maxFeePerGas)}.`,
-    );
-  }
-  return { ...call, gas, maxFeePerGas, maxPriorityFeePerGas };
-}
-
-/**
- * Returns the nonce of the account on the L1 block on which the withdrawal is ready. If an earlier run sent a transaction
- * that finalized it later, the next one then has the same nonce, so L1 cannot include both.
- */
-async function getNonce(client: ExtendedViemWalletClient, l1Block: StatusL1Block): Promise<number> {
-  const { address } = client.account;
-  const nonce = await client.getTransactionCount({ address, blockHash: l1Block.hash });
-  const latestNonce = await client.getTransactionCount({ address, blockTag: 'latest' });
-  if (latestNonce > nonce) {
-    throw new Error(
-      `The L1 RPC answers from different blocks: account ${address} has sent ${nonce} transactions on block ` +
-        `${l1Block.number}, and ${latestNonce} on the last one. One of them can be the one that finalizes this ` +
-        `withdrawal, so nothing was sent. Run this again later.`,
-    );
-  }
-  return nonce;
-}
-
-/** Finds what the call returned when it reverted. The client wraps the errors of the RPC, so viem does not find it. */
-function findRevertData(error: unknown): Hex | undefined {
-  if (!(error instanceof Error)) {
-    return undefined;
-  }
-  return 'data' in error && isHex(error.data) ? error.data : findRevertData(error.cause);
-}
-
-function describeRevert(data: Hex): string {
-  try {
-    return decodeErrorResult({ abi: OutboxAbi, data }).errorName;
-  } catch {
-    return data === '0x' ? 'no reason' : `error ${data.slice(0, MAX_REVERT_DATA_LENGTH)}`;
-  }
-}
-
-/** Signs a transaction, sends it, and waits for it. Never signs another one. */
-async function sendOnce(
-  client: ExtendedViemWalletClient,
-  { chainId: _chainId, ...transaction }: PreparedTransaction & { nonce: number },
-  log: LogFn,
-): Promise<TransactionReceipt> {
-  const serializedTransaction = await client.signTransaction({ ...transaction, type: 'eip1559' });
-  const hash = keccak256(serializedTransaction);
-  const howToContinue =
-    'Look for it before anything else. Then run this again with the same account: it sends nothing if the withdrawal ' +
-    'is finalized, and L1 cannot include both transactions, since they have the same nonce.';
-  log(`Sending transaction ${hash}.`);
-  try {
-    await client.sendRawTransaction({ serializedTransaction });
-  } catch (err) {
-    // The RPC may have accepted it anyway. If it does not say so, that is not known either.
-    if (!(await isTransactionKnown(client, hash))) {
-      throw new Error(
-        `Transaction ${hash} may have been sent, but the RPC failed: ${describeErrorWithoutUrls(err)}. ${howToContinue}`,
-      );
-    }
-  }
-  try {
-    return await client.waitForTransactionReceipt({ hash, timeout: INCLUSION_TIMEOUT_MS });
-  } catch (err) {
-    throw new Error(
-      `Transaction ${hash} was sent, but it is not known if it was included: ${describeErrorWithoutUrls(err)}. ${howToContinue}`,
-    );
-  }
-}
-
-async function isTransactionKnown(client: ExtendedViemWalletClient, hash: Hex): Promise<boolean> {
-  try {
-    return !!(await client.getTransaction({ hash }));
-  } catch {
-    return false;
-  }
-}
-
-function hasPaid({ logs }: TransactionReceipt, { deployment, withdrawal }: RelayWithdrawalRecord): boolean {
-  const withdrawalId = computeWithdrawalId(withdrawal, deployment).toString();
-  const vault = deployment.vault.toString().toLowerCase();
-  return parseEventLogs({
-    abi: RELAY_VAULT_ABI,
-    eventName: 'WithdrawalFinalized',
-    args: { withdrawalId },
-    logs: logs.filter(({ address }) => address.toLowerCase() === vault),
-  }).some(event => event.args.withdrawalId === withdrawalId);
 }
 
 function report(

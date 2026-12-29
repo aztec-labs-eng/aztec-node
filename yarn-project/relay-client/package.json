@@ -23,6 +23,7 @@
     "../package.common.json"
   ],
   "dependencies": {
+    "@aztec-foundation/l1-artifacts": "0.1.0-dummy",
     "@aztec-labs/aztec.js": "workspace:^",
     "@aztec-labs/ethereum": "workspace:^",
     "@aztec-labs/foundation": "workspace:^",
