@@ -203,7 +203,9 @@ The proof comes first, so nothing about recording can stop it:
   the proof again nor a transaction to record it. The tips of that proof may be lost.
 - With the relayer role in the same node, the node saves which checkpoints a proof has before it sends the proof, so that
   the relayer keeps their tips. If that fails or takes more than 5 seconds, it logs an error and sends the proof anyway,
-  unless it is a [discretionary](#discretionary-proofs) one.
+  unless it is a [discretionary](#discretionary-proofs) one. It saves them again each time that it prepares the transaction.
+  So if the store hangs, a proof that has a [private attempt](#private-attempts) and misses is about 10 seconds late, and
+  more if the node has to prepare it again.
 
 A proof is only published if the receipt has the `L2ProofVerified` event of the rollup for it, wherever it was sent. A
 transaction can succeed without that, for example if an L1 reorg takes back the forwarder right after the check, or if
