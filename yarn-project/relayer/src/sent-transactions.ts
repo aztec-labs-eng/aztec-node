@@ -106,16 +106,17 @@ export class SentTransactions implements IL1TxObserver {
   /**
    * Makes the journal of the relayer tell it of what the relayer signs. It gets what the journal has from before too, so
    * nothing is missing if the node ended before it could save something.
+   * @param vault - The one that the relayer works with. The journal can have transactions for others, which get no type.
    */
-  public observe(store: IL1AttemptStore): IL1AttemptStore {
+  public observe(store: IL1AttemptStore, vault: EthAddress): IL1AttemptStore {
     return {
       saveAttempts: async attempts => {
         await store.saveAttempts(attempts);
-        this.save(attempts.map(toSentTransaction));
+        this.save(attempts.map(attempt => toSentTransaction(attempt, vault)));
       },
       loadAttempts: async () => {
         const attempts = await store.loadAttempts();
-        this.save(attempts.map(toSentTransaction));
+        this.save(attempts.map(attempt => toSentTransaction(attempt, vault)));
         return attempts;
       },
       deleteAttempts: hashes => store.deleteAttempts(hashes),
@@ -163,8 +164,12 @@ async function resolveReplacement(
   return replaced && { ...replacement, type: replaced.type, route: 'ordinary' };
 }
 
-function toSentTransaction({ sender, nonce, hash, route, bundleIds, work }: L1Attempt): SentTransaction {
-  const [type = 'execution'] = compactArray(work.map(({ key }) => getVaultAction(key)));
+function toSentTransaction(
+  { sender, nonce, hash, route, bundleIds, work, deployment }: L1Attempt,
+  vault: EthAddress,
+): SentTransaction {
+  const [action = 'execution'] = compactArray(work.map(({ key }) => getVaultAction(key)));
+  const type = deployment.vault.equals(vault) ? action : undefined;
   const privateRoute = bundleIds?.length ? 'bundle' : 'private';
   return { sender, nonce, hash, type, route: route.type === 'private' ? privateRoute : 'ordinary' };
 }

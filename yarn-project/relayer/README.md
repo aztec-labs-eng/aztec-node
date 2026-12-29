@@ -123,11 +123,25 @@ A rollup can have several vaults, as each release of the relay contracts has its
 
 **An update of the node can bring another default.** The relayer then works with the new vault, and leaves what the old one owes it:
 
-- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire, but [some tips can be lost](#what-you-miss-meanwhile).
+- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire, but [the tips of later proofs can be lost](#before-you-change-the-vault).
 - Each time that it starts, the relayer logs a warning with both addresses if it had something to settle or collect in the old vault. It says what it knew when it last worked with that one, without asking L1.
 - To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. Apps can go on using the old vault, so this can be worth more than moving. To go back only for what is left, [collect from the old vault](#collecting-from-an-old-vault).
 
 The same happens if the operator changes the setting.
+
+### Before you change the vault
+
+**If your node also proves, you can lose latency tips.** A proof is only recorded in the vault that the node works with when it sends it. If you change the vault while requests of the old one still wait for their proof, the node proves them as always, but the old vault does not know that you did. It then pays you the tip only if someone settles the request before the next epoch is proven. After that, the tip is lost, and going back does not get it.
+
+You do not lose anything else: what you executed is paid whoever proves it, and the proofs that the node recorded before the change still count.
+
+To not lose those tips, finish with the old vault first:
+
+1. Set `RELAYER_VAULT_ADDRESS` to the old vault, before the update if that brings another default. Set `RELAYER_MODE` to `collect` and restart, so that the relayer executes nothing more. The prover goes on.
+2. Wait until `aztec.relayer.settlement.is_done` has been 1 for an hour. The proofs that the prover was making are then final, and their tips collected.
+3. Change to the new vault, and set `RELAYER_MODE` to what it was.
+
+Apps can still make requests with tips in the old vault after that. You do not get those that you prove with the new one.
 
 ### Collecting from an old vault
 
@@ -145,8 +159,8 @@ After an update to a release with another default, or after a change of `RELAYER
 A relayer works with one vault at a time, and so does the prover in its node:
 
 - **While it works with the old vault, it executes nothing in the new one**, nor settles or collects there. The requests of the new vault stay in the same directory. When it goes back, it also finds those of the L2 blocks that it missed, but it can only execute the ones whose deadline has not passed and whose transaction the node still has.
-- **A proof is only recorded in the vault that the node works with.** The other one pays the prover a latency tip only if someone settles the request before the next epoch is proven, so the rest of its tips are lost. This is also so for the old vault, while the node works with the new one.
-- The [accounting](#what-it-earns-and-pays) does not know what the transactions for the other vault were for. It logs a warning for each one that it finds, and its windows of 7 and 30 days are not complete until they have none of them.
+- **A proof is only recorded in the vault that the node works with.** So you can [lose the latency tips](#before-you-change-the-vault) of what you prove meanwhile for the new one.
+- The metrics of [what it earns and pays](#with-more-than-one-vault) are those of the old vault.
 - The [name of the relayer in the metrics](#its-name-in-the-metrics) changes with the vault, unless `RELAYER_ID` is set.
 
 ## Failures
@@ -1340,6 +1354,12 @@ If the relayer cannot find something out, it leaves it out, logs a warning that 
 - The L1 RPC says for 10 minutes that it does not have a receipt or a price. For the price and the nonces, the RPC needs the state of the last final blocks, up to about 100 blocks ago. Full nodes keep it. If the relayer was stopped for longer, it needs an archive node to get what it missed.
 
 If the RPC does not answer, or what it says is not all of the same chain, the relayer tries again for as long as it takes. The windows are not complete in the meantime.
+
+### With more than one vault
+
+**The sums are of the vault that the relayer works with**: what that one paid, and what the transactions for it cost. The accounting goes on where it was if the relayer goes back to a vault, and the windows can be complete, since the node knows which transactions it signed for another one. It leaves those out, with what they earned, so that the margin of a vault does not have the costs of another. A mandatory proof is for no vault, so it always counts.
+
+For the margin of the operator over both, add the margins that the metrics showed with each vault. The first time with a vault, its windows start empty.
 
 ### With more than one node
 

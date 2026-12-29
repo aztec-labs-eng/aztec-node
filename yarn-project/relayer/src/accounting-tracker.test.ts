@@ -49,6 +49,8 @@ describe('AccountingTracker', () => {
   let isDiskFull: boolean;
   let sent: SentTransactions;
   let options: Partial<AccountingTrackerDeps>;
+  /** The deployment that the node works with from its next start. */
+  let current: RelayDeployment;
   let tracker: AccountingTracker;
 
   beforeEach(async () => {
@@ -56,6 +58,7 @@ describe('AccountingTracker', () => {
     l1 = new FakeAccountingL1(deployment.vault, 1_800_000_000);
     dateProvider = new ManualDateProvider();
     options = {};
+    current = deployment;
     isDiskFull = false;
     await start();
   });
@@ -71,7 +74,7 @@ describe('AccountingTracker', () => {
     sent = new SentTransactions(accounts, log);
     tracker = new AccountingTracker({
       client: l1.client,
-      vault: deployment.vault,
+      vault: current.vault,
       rollup: EthAddress.fromNumber(10),
       accounts,
       payee,
@@ -89,7 +92,7 @@ describe('AccountingTracker', () => {
       pollIntervalMs: 3_600_000,
       ...options,
     });
-    await tracker.start(deployment);
+    await tracker.start(current);
     await tracker.sync();
   };
 
@@ -565,6 +568,83 @@ describe('AccountingTracker', () => {
       await mine({ transactions: [send(1, 20n, { sender: newAccount })] });
       expect(getFees('mandatory_proof')).toBe(20n);
       expect(getWindow()).toMatchObject({ isComplete: true });
+    });
+  });
+
+  describe('after the node worked with another vault', () => {
+    const other: RelayDeployment = { ...deployment, vault: EthAddress.fromNumber(33) };
+    const execution = { purpose: 'execution' };
+
+    const workWith = async (next: RelayDeployment) => {
+      await stop();
+      current = next;
+      await start();
+    };
+
+    beforeEach(() => mine({}, 30 * DAY_S));
+
+    it('leaves out what it sent for the other one, but not the proofs that it had to send anyway', async () => {
+      await mine({ transactions: [send(0, 10n, execution)] });
+      await workWith(other);
+      await mine({
+        transactions: [
+          send(1, 20n, execution),
+          send(2, 40n, { purpose: 'settle' }),
+          send(3, 80n, { purpose: 'discretionary_proof' }),
+          send(4, 160n),
+        ],
+      });
+      await workWith(deployment);
+      await mine({ transactions: [send(5, 320n, execution)] });
+
+      expect(FEE_TYPES.map(type => [type, getFees(type)]).filter(([, cost]) => cost !== 0n)).toEqual([
+        ['execution', 330n],
+        ['mandatory_proof', 160n],
+      ]);
+      expect(getWindow('30d')).toMatchObject({ isComplete: true });
+    });
+
+    it('leaves out one that has the nonce of another that it signed for this one', async () => {
+      const [unused, used] = [send(0, 10n, execution), numberToHex(77, { size: 32 })];
+      await workWith(other);
+      sent.onSigned({ sender: account, nonce: 0, hash: used, channel: 'public', purpose: 'execution' });
+      await mine({ transactions: [{ ...unused, hash: used }] });
+      await workWith(deployment);
+      await mine();
+      expect(getFees('execution')).toBe(0n);
+      expect(getWindow('30d')).toMatchObject({ isComplete: true });
+    });
+
+    it('knows what it sent for this one before, if that is mined while it works with the other one', async () => {
+      const pending = send(0, 10n, execution);
+      await workWith(other);
+      await mine({ transactions: [pending] });
+      expect(getFees('execution')).toBe(0n);
+      await mine({}, 7 * DAY_S - 12);
+      expect(getWindow()).toMatchObject({ isComplete: true });
+      await workWith(deployment);
+      await mine();
+      expect(getFees('execution', '30d')).toBe(10n);
+    });
+
+    it('does not need what the other one forgot, since no window has it', async () => {
+      await workWith(other);
+      await mine({ transactions: [send(0, 20n, execution)] });
+      await mine({}, 20 * DAY_S);
+      await mine({ transactions: [send(1, 20n, execution)] });
+      await mine({}, 20 * DAY_S);
+      await workWith(deployment);
+      await mine();
+      expect(getFees('execution', '30d')).toBe(0n);
+      expect(getWindow('30d')).toMatchObject({ isComplete: true });
+    });
+
+    it('is not complete if something else used an account meanwhile', async () => {
+      await workWith(other);
+      await mine({ transactions: [{ sender: account, nonce: 0, hash: numberToHex(77, { size: 32 }), cost: 5n }] });
+      await workWith(deployment);
+      await mine();
+      expect(getWindow()).toMatchObject({ isComplete: false });
     });
   });
 

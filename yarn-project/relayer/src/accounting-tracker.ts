@@ -430,6 +430,9 @@ class AccountingPass {
   /** Adds a transaction to its block. Returns false if nobody knows what it was for or what it cost. */
   private async readTransaction(key: AccountNonce): Promise<boolean> {
     const { client } = this.deps;
+    if (await this.ledger.isForgotten(key)) {
+      return true;
+    }
     const sent = await this.ledger.getSent(key);
     if (sent.length === 0) {
       return false;

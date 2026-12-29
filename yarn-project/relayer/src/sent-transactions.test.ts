@@ -13,6 +13,7 @@ describe('SentTransactions', () => {
   const account = EthAddress.fromNumber(1);
   const formerAccount = EthAddress.fromNumber(2);
   const stranger = EthAddress.fromNumber(3);
+  const vault = EthAddress.fromNumber(4);
   const makeHash = (n: number) => numberToHex(n, { size: 32 });
 
   let saved: SentTransaction[];
@@ -50,17 +51,22 @@ describe('SentTransactions', () => {
 
   const makeAttempt = (hash: Hex, { sender = account, ...rest }: Partial<L1Attempt> = {}) => {
     const work = [{ key: getExecutionWorkKey(Fr.ONE), retired: false }];
-    return { sender, nonce: 7, hash, work, route: { type: 'ordinary' }, ...rest } as Partial<L1Attempt> as L1Attempt;
+    const deployment = { vault, rollupVersion: 6, ledger: '0x01' };
+    const route = { type: 'ordinary' };
+    return { sender, nonce: 7, hash, work, route, deployment, ...rest } as Partial<L1Attempt> as L1Attempt;
   };
 
   /** Returns a journal that has some attempts, seen by the accounting. */
   const observeJournal = (attempts: L1Attempt[] = []) =>
-    sent.observe({
-      saveAttempts: () => Promise.resolve(),
-      loadAttempts: () => Promise.resolve(attempts),
-      deleteAttempts: () => Promise.resolve(),
-      close: () => Promise.resolve(),
-    } satisfies IL1AttemptStore);
+    sent.observe(
+      {
+        saveAttempts: () => Promise.resolve(),
+        loadAttempts: () => Promise.resolve(attempts),
+        deleteAttempts: () => Promise.resolve(),
+        close: () => Promise.resolve(),
+      } satisfies IL1AttemptStore,
+      vault,
+    );
 
   it('saves what each transaction of the prover is for, also of those from before there is a ledger', async () => {
     sign(0, makeHash(1), { purpose: 'mandatory_proof' });
@@ -118,6 +124,14 @@ describe('SentTransactions', () => {
     await observeJournal([makeAttempt(makeHash(1), { sender: formerAccount })]).loadAttempts();
     await sent.flush();
     expect(saved).toMatchObject([{ sender: formerAccount, nonce: 7, hash: makeHash(1) }]);
+  });
+
+  it('does not say what the journal has for another vault, since what that one pays is not counted', async () => {
+    attach();
+    const deployment = { vault: stranger, rollupVersion: 6, ledger: '0x01' };
+    await observeJournal([makeAttempt(makeHash(1), { deployment })]).loadAttempts();
+    await sent.flush();
+    expect(saved).toEqual([{ sender: account, nonce: 7, hash: makeHash(1), type: undefined, route: 'ordinary' }]);
   });
 
   it('does not make the relayer wait for a ledger that does not answer', async () => {

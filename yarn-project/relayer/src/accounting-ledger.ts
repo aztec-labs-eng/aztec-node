@@ -1,5 +1,5 @@
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
-import { getKeys, partition } from '@aztec-labs/foundation/collection';
+import { getKeys, partition, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { jsonParseWithSchema, jsonStringify } from '@aztec-labs/foundation/json-rpc';
@@ -166,6 +166,10 @@ export class AccountingLedger {
   /** Executions that nobody can pay for any more. The value says if it was looked at already. */
   private readonly unpaid: AztecAsyncMap<string, boolean>; // key: account and nonce
   private readonly savedState: AztecAsyncSingleton<string>;
+  /** All the deployments that the database has something for. */
+  private readonly domains: AztecAsyncMap<string, boolean>;
+  /** The first nonce of each account that no deployment has forgotten. The ones before it are out of all the windows. */
+  private readonly firstNonces: AztecAsyncMap<string, number>; // key: account
 
   private state: AccountingState | undefined;
   private totals = makeTotals();
@@ -175,17 +179,20 @@ export class AccountingLedger {
   /** @param domain - Tells apart the relay deployments in the same database. */
   constructor(
     private readonly store: AztecAsyncKVStore,
-    domain: string,
+    private readonly domain: string,
   ) {
     this.blocks = store.openMap(`${domain}_accounting_blocks`);
-    this.sent = store.openMap(`${domain}_accounting_sent`);
+    this.sent = this.openSent(domain);
     this.nonces = store.openMap(`${domain}_accounting_nonces`);
     this.unpaid = store.openMap(`${domain}_accounting_unpaid`);
     this.savedState = store.openSingleton(`${domain}_accounting_state`);
+    this.domains = store.openMap('accounting_domains');
+    this.firstNonces = store.openMap('accounting_first_nonces');
   }
 
   /** Reads what is saved. Has to be called before anything else but `saveSent` and `addUnpaid`. */
   public async load(): Promise<void> {
+    await this.domains.set(this.domain, true);
     const saved = await this.savedState.getAsync();
     this.state = saved === undefined ? undefined : jsonParseWithSchema(saved, AccountingStateSchema);
     await this.sumBlocks();
@@ -216,10 +223,26 @@ export class AccountingLedger {
     await this.sent.set(`${getNonceKey(transaction)}:${transaction.hash}`, jsonStringify(transaction));
   }
 
-  /** Returns the transactions that the node signed with a nonce, in no particular order. */
+  /**
+   * Returns the transactions that the node signed with a nonce, in no particular order. Those from when it worked with
+   * another deployment have no type, since what they earn is not here either. A mandatory proof is for none of them.
+   */
   public async getSent(key: AccountNonce): Promise<SentTransaction[]> {
-    const saved = await toArray(this.sent.valuesAsync(getSentRange(key)));
-    return saved.map(value => jsonParseWithSchema(value, SentTransactionSchema));
+    const read = async (sent: AztecAsyncMap<string, string>) =>
+      (await toArray(sent.valuesAsync(getSentRange(key)))).map(value =>
+        jsonParseWithSchema(value, SentTransactionSchema),
+      );
+    const result = await read(this.sent);
+    for (const domain of await toArray(this.domains.keysAsync())) {
+      const others = domain === this.domain ? [] : await read(this.openSent(domain));
+      result.push(...others.map(tx => (tx.type === 'mandatory_proof' ? tx : { ...tx, type: undefined })));
+    }
+    return uniqueBy(result, ({ hash }) => hash);
+  }
+
+  /** Whether a final block that is out of all the windows has a nonce, so that it does not matter what it was for. */
+  public async isForgotten({ sender, nonce }: AccountNonce): Promise<boolean> {
+    return nonce < ((await this.firstNonces.getAsync(sender.toString())) ?? 0);
   }
 
   /** Returns the last nonce that each account signed with, of those with transactions that it still remembers. */
@@ -348,6 +371,10 @@ export class AccountingLedger {
     await this.store.close();
   }
 
+  private openSent(domain: string): AztecAsyncMap<string, string> {
+    return this.store.openMap(`${domain}_accounting_sent`);
+  }
+
   private async replaceNonces(nonces: AccountNonce[]): Promise<void> {
     for (const account of await toArray(this.nonces.keysAsync())) {
       await this.nonces.delete(account);
@@ -395,6 +422,9 @@ export class AccountingLedger {
   private async deleteBlock({ number, transactions, unpaid }: AccountedBlock): Promise<void> {
     await this.blocks.delete(number);
     for (const { sender, nonce } of transactions) {
+      if (!(await this.isForgotten({ sender, nonce }))) {
+        await this.firstNonces.set(sender.toString(), nonce + 1);
+      }
       // Also those with earlier nonces, such as the ones from before the accounting started.
       const { start } = getSentRange({ sender, nonce: 0 });
       const { end } = getSentRange({ sender, nonce });

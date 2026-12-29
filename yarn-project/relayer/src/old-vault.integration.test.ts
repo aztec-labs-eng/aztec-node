@@ -144,6 +144,10 @@ describeWithAnvil('a relayer that goes back to an old vault', () => {
     }
     await expect(network.isExecuted(refused)).resolves.toBe(false);
     expect(new Set((await operator.getActions()).slice(sentBefore))).toEqual(new Set(['settle', 'collect']));
+    // Nothing is missing, although other transactions of its accounts were for the new vault.
+    const { windows } = await operator.getAccounting();
+    expect(windows.map(({ isComplete }) => isComplete)).toEqual([true, true]);
+    expect(windows[0].totals.getFees('execution', 'ordinary', 'success')).toBe(0n);
     await expect(network.getClaimable(prover)).resolves.toEqual(0n);
     const { payment, fee, credit } = await network.getShares(execution);
     const { net, fee: tipFee } = splitTip(latencyTip);

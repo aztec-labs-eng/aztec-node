@@ -434,7 +434,7 @@ export class TestOperator {
       signers,
       payee,
       config: { ethereumSlotDuration: SLOT_S },
-      attemptStore: sentTransactions.observe(attemptStore),
+      attemptStore: sentTransactions.observe(attemptStore, vault),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       balanceMetrics: senderMetrics,
       dateProvider,
