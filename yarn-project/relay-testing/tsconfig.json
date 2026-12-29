@@ -28,6 +28,9 @@
       "path": "../noir-test-contracts.js"
     },
     {
+      "path": "../relay-client"
+    },
+    {
       "path": "../relay-deployment"
     },
     {

@@ -3,8 +3,8 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { RelayTestAnswersAbi, RelayTestPortalAbi, RelayTestSweepAbi } from '@aztec-labs/l1-contracts.js';
-import { readInRanges } from '@aztec-labs/relay-deployment';
 import { RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI, computeWithdrawalId } from '@aztec-labs/relay-lib';
+import { readInRanges } from '@aztec-labs/relay-lib/client';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import type { Address, Hex } from 'viem';
 

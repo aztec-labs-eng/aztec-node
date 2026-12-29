@@ -1,5 +1,3 @@
-import { RollupAbi } from '@aztec-foundation/l1-artifacts';
-
 import type { ContractFunctionInteraction } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
@@ -9,11 +7,12 @@ import {
   type RelayRequestContext,
   buildProofRequest,
   computeReservation,
-  findIssuedRequests,
+  convertToAztec,
+  getRecordId,
   relayTermsToNoir,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
-import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
+import { findRequestsByTxHash, readRelayMarket } from '@aztec-labs/relay-lib/client';
 import type { MinedTxReceipt } from '@aztec-labs/stdlib/tx';
 import { encodeFunctionData, formatEther } from 'viem';
 
@@ -26,9 +25,10 @@ import {
   buildWithdrawalRequest,
 } from '../requests.js';
 import { type ServerScenario, encodeServerScenario } from '../scenarios.js';
-import { approve, getAppBalance, sendL2 } from './actions.js';
+import { approve, getAppBalance } from './actions.js';
 import { readBalances } from './balances.js';
 import { LiveTestError } from './errors.js';
+import { sendL2 } from './journaled_client.js';
 import {
   LIVE_APPS,
   LIVE_SCENARIOS,
@@ -170,9 +170,8 @@ export async function sendRequest(session: LiveSession, run: LiveRun): Promise<M
   }
 
   const receipt = await sendL2(session, name, makeInteraction(session, run));
-  const effect = await node.getTxEffect(receipt.txHash);
-  const { requests } = effect ? await findIssuedRequests(effect.data, deployment) : { requests: [] };
-  if (!requests.some(({ id }) => id.equals(run.requestId))) {
+  const issued = await findRequestsByTxHash(receipt.txHash, deployment, node);
+  if (issued.status !== 'found' || !issued.records.some(record => getRecordId(record).equals(run.requestId))) {
     throw new Error(`L2 transaction ${receipt.txHash} does not have request ${run.requestId}`);
   }
   return receipt;
@@ -230,7 +229,7 @@ function chooseAction(options: LiveRunOptions, app: LiveAppName): LiveAction {
 }
 
 async function chooseTerms(
-  { client, manifest }: LiveSession,
+  { client, deployment }: LiveSession,
   { scenario, windowS, latencyTip = 0n, ...options }: LiveRunOptions,
   anchorTimestamp: bigint,
   gasPrice: bigint,
@@ -238,14 +237,9 @@ async function chooseTerms(
   if (scenario === 'proof' && latencyTip === 0n) {
     throw new LiveTestError('refused', 'A request for only a proof needs a tip for it.');
   }
-  const ethPerFeeAsset = await client.readContract({
-    address: manifest.rollup.toString(),
-    abi: RollupAbi,
-    functionName: 'getEthPerFeeAsset',
-  });
-  const price = (gasPrice * ETH_PER_FEE_ASSET_PRECISION) / ethPerFeeAsset;
-  const maxAztecPerGas = options.maxAztecPerGas ?? GAS_PRICE_MARGIN * price;
   const deadline = anchorTimestamp + BigInt(windowS);
+  const market = await readRelayMarket(deployment, client, deadline);
+  const maxAztecPerGas = options.maxAztecPerGas ?? GAS_PRICE_MARGIN * convertToAztec(gasPrice, market);
   return {
     maxAztecPerGas,
     maxPriorityAztecPerGas: maxAztecPerGas,

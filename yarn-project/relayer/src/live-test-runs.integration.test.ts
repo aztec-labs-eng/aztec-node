@@ -3,6 +3,7 @@ import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { DEPLOYER_ADDRESS } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { mapValues } from '@aztec-labs/foundation/collection';
@@ -11,8 +12,11 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { RelayTestSweepAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
+import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import {
+  CREDIT_SECRET,
   type OutboxWitness,
+  RELAY_LEDGER_BALANCES_SLOT,
   RelayFlag,
   buildRelayCall,
   buildSettlementItem,
@@ -39,6 +43,7 @@ import {
   approve,
   buildRunReport,
   computeLiveFixtures,
+  createJournaledClient,
   createRun,
   findLastRun,
   followRun,
@@ -53,6 +58,8 @@ import {
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash } from '@aztec-labs/stdlib/block';
 import { L1PublishedData } from '@aztec-labs/stdlib/checkpoint';
+import { deriveStorageSlotInMap, siloNullifier } from '@aztec-labs/stdlib/hash';
+import { computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 import {
   BlockHeader,
   DroppedTxReceipt,
@@ -101,7 +108,7 @@ describeWithAnvil('runs of the live tests', () => {
   let consumed: Set<string>;
 
   beforeAll(async () => {
-    l1 = await startRelayL1();
+    l1 = await startRelayL1({ release: await getRelayRelease() });
     relayer = createExtendedL1Client([l1.rpcUrl], MNEMONIC, foundry, undefined, 5);
     await setVaultFunds(l1, 1_000_000n * AZTEC);
     snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
@@ -182,38 +189,44 @@ describeWithAnvil('runs of the live tests', () => {
     });
     node.getL2ToL1MembershipWitness.mockImplementation((...args) => chain.getL2ToL1MembershipWitness(...args));
     node.getL1ToL2MessageMembershipWitness.mockResolvedValue([0n, undefined as never]);
-    node.findLeavesIndexes.mockResolvedValue([undefined]);
+    node.findLeavesIndexes.mockImplementation(async (_tip, _tree, leaves) => {
+      const nullifiers = await asyncMap([...consumed], async name => {
+        const nullifier = await computeFeeJuiceMessageNullifier(Fr.fromHexString(name.split(':')[1]), CREDIT_SECRET);
+        return await siloNullifier(deployment.ledger, nullifier);
+      });
+      return leaves.map(leaf => (nullifiers.some(value => value.equals(leaf)) ? ({} as never) : undefined));
+    });
+    node.getPublicStorageAt.mockImplementation(async (_tip, _contract, slot) => {
+      for (const [app, balance] of balances) {
+        const address = AztecAddress.fromStringUnsafe(app);
+        if ((await deriveStorageSlotInMap(RELAY_LEDGER_BALANCES_SLOT, address)).equals(slot)) {
+          return new Fr(balance);
+        }
+      }
+      return Fr.ZERO;
+    });
 
-    return {
+    const { l1ChainId, rollupVersion } = deployment;
+    const wallet = mock<LiveSession['wallet']>();
+    wallet.getChainInfo.mockResolvedValue({ chainId: new Fr(l1ChainId), version: new Fr(rollupVersion) });
+    const session = {
       client,
       node,
-      wallet: mock<LiveSession['wallet']>(),
+      wallet,
       manifest,
       deployment,
       journal,
       l1: new L1Sender(client, journal, polling, log),
-      l2: { recover: () => Promise.resolve(), send: (name, content) => sendL2(journal, name, content) },
-      fixtures,
-      ledger: {
-        methods: Object.fromEntries([
-          [
-            'balance_of',
-            (app: AztecAddress) => ({
-              simulate: () => Promise.resolve({ result: balances.get(app.toString()) ?? 0n }),
-            }),
-          ],
-          [
-            'credit_public',
-            (...args: unknown[]) => ({
-              getFunctionCall: () => Promise.resolve({ to: deployment.ledger, name: 'credit_public', args }),
-            }),
-          ],
-        ]) as never,
+      l2: {
+        recover: () => Promise.resolve(),
+        send: (name: string, content: string) => sendL2(journal, name, content),
       },
+      fixtures,
       polling,
       log,
       close: () => Promise.resolve(),
     };
+    return { ...session, relay: await createJournaledClient(session, l1.manifest) };
   };
 
   const makeReceipt = (hash: TxHash, blockNumber: BlockNumber, blockHash = BlockHash.ZERO, effect?: TxEffect) => {

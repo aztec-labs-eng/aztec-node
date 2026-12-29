@@ -5,7 +5,7 @@ import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { mapValues } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
-import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
+import type { RelayClient } from '@aztec-labs/relay-client';
 import { type RelayRelease, type RollupProtocol, verifyRelayDeployment } from '@aztec-labs/relay-deployment';
 import { assertNodeOfRollup, getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import {
@@ -13,7 +13,6 @@ import {
   type RelayDeployment,
   type RelayManifest,
   assertWithdrawal,
-  getLedgerInstance,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -23,6 +22,7 @@ import type { L2Fixture } from '../l2_fixtures.js';
 import { LiveTestError } from './errors.js';
 import { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
 import { type LiveConfig, LiveJournal } from './journal.js';
+import { createJournaledClient } from './journaled_client.js';
 import { L1Sender, type SpendLimits } from './l1_sender.js';
 import { L2Sender } from './l2_sender.js';
 import type { PollOptions } from './poll.js';
@@ -78,7 +78,8 @@ export type LiveSession = {
   l1: Pick<L1Sender, 'send' | 'getSpent' | 'findWaiting'>;
   l2: Pick<L2Sender, 'send' | 'recover'>;
   fixtures: LiveFixtures;
-  ledger: Pick<RelayLedgerContract, 'methods'>;
+  /** What apps use. What it sends is in the journal. */
+  relay: Pick<RelayClient, 'recoverCredits' | 'resumeFunding'>;
   /** For what is not a transaction of ours. */
   polling: PollOptions;
   log: Logger;
@@ -99,12 +100,12 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     timeoutS: options.timeoutS ?? DEFAULT_POLLING.timeoutS,
     pollingIntervalS: options.pollingIntervalS ?? DEFAULT_POLLING.pollingIntervalS,
   };
-  const { l1ChainId, rollup, rollupVersion, ledger: ledgerAddress, vault } = manifest;
+  const { l1ChainId, rollup, rollupVersion, ledger, vault } = manifest;
   const identity = {
     l1ChainId,
     rollup,
     rollupVersion,
-    ledger: ledgerAddress,
+    ledger,
     vault,
     l1Account: EthAddress.fromString(client.account.address),
     l2Account: account,
@@ -136,13 +137,8 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       // Not before the account is right, so that it can be corrected.
       await journal.save(mapValues(fixtures.apps, ({ instance }) => instance.address));
     }
-    await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContractArtifact);
     await registerFixtures(wallet, fixtures);
-    if (!isReadOnly) {
-      await l1.recover();
-      await l2.recover();
-    }
-    return {
+    const session = {
       client,
       node,
       wallet,
@@ -152,11 +148,16 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
       l1,
       l2,
       fixtures,
-      ledger: RelayLedgerContract.at(ledgerAddress, wallet),
       polling,
       log,
       close: () => resources.disposeAsync(),
     };
+    const relay = await createJournaledClient(session, manifest);
+    if (!isReadOnly) {
+      await l1.recover();
+      await l2.recover();
+    }
+    return { ...session, relay };
   } catch (err) {
     await resources.disposeAsync();
     throw err;

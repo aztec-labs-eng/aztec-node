@@ -5,6 +5,7 @@ export { type RunFacts, readRunFacts } from './facts.js';
 export { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
 export { describeRun, followRun } from './follow.js';
 export { type LiveConfig, LiveJournal, type LiveWithdrawal } from './journal.js';
+export { createJournaledClient } from './journaled_client.js';
 export { L1Sender, type SpendLimits, type WaitingTransaction } from './l1_sender.js';
 export { type OperatorEvent, parseOperatorLogs } from './operator_logs.js';
 export { type RunReport, type RunReportInputs, buildRunReport, runReportSchema } from './report.js';

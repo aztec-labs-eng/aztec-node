@@ -5,10 +5,11 @@ import type { RelayWithdrawal } from '@aztec-labs/relay-lib';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { formatEther } from 'viem';
 
-import { finalizeWithdrawal, getAppBalance, recoverCredits, sendL2 } from './actions.js';
+import { finalizeWithdrawal, getAppBalance, recoverCredits } from './actions.js';
 import { readRunFacts } from './facts.js';
 import { settleUnexecuted } from './follow.js';
 import type { LiveWithdrawal } from './journal.js';
+import { sendL2 } from './journaled_client.js';
 import { poll } from './poll.js';
 import { getRequestOperation } from './requests.js';
 import { LIVE_APP_NAMES, type LiveRun } from './run.js';

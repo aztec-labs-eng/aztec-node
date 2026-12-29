@@ -1,12 +1,14 @@
 import { ContractInitializationStatus, type Wallet } from '@aztec-labs/aztec.js/wallet';
 import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { type RelayManifest, getLedgerInstance } from '@aztec-labs/relay-lib';
+import { CREDIT_SECRET, type RelayManifest, computeCreditContent, getLedgerInstance } from '@aztec-labs/relay-lib';
 import type { FunctionCall } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { BlockData } from '@aztec-labs/stdlib/block';
 import type { ContractInstanceWithAddress, NodeInfo } from '@aztec-labs/stdlib/contract';
+import { computeSecretHash, siloNullifier } from '@aztec-labs/stdlib/hash';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
+import { L1Actor, L1ToL2Message, L2Actor, computeFeeJuiceMessageNullifier } from '@aztec-labs/stdlib/messaging';
 import { mockTx } from '@aztec-labs/stdlib/testing';
 import {
   BlockHeader,
@@ -46,6 +48,8 @@ export class FakeL2 {
   private readonly registered = new Map<string, ContractInstanceWithAddress>();
   /** What can only happen once. */
   private readonly nullifiers = new Set<string>();
+  /** Nullifiers of the credits that were delivered. */
+  private readonly credits: Promise<Fr>[] = [];
   private readonly included = new Set<string>();
   private readonly minters = new Set<string>();
   private readonly anchor = BlockHeader.random();
@@ -85,14 +89,19 @@ export class FakeL2 {
     node.sendTx.mockImplementation(tx => Promise.resolve().then(() => this.include(tx)));
     node.isValidTx.mockResolvedValue({ result: 'valid' });
     node.getL1ToL2MessageMembershipWitness.mockResolvedValue([0n, undefined as never]);
-    node.findLeavesIndexes.mockImplementation(() =>
-      Promise.resolve([this.areMessagesConsumed ? ({} as never) : undefined]),
-    );
+    node.findLeavesIndexes.mockImplementation(async (_tip, _tree, leaves) => {
+      const consumed = await Promise.all(this.credits);
+      return leaves.map(leaf =>
+        this.areMessagesConsumed || consumed.some(nullifier => nullifier.equals(leaf)) ? ({} as never) : undefined,
+      );
+    });
   }
 
   /** Opens a wallet that sends its transactions through a node. */
   public openWallet(node: AztecNode): Promise<LiveWallet> {
     const wallet = mock<Wallet>();
+    const { l1ChainId, rollupVersion } = this.manifest;
+    wallet.getChainInfo.mockResolvedValue({ chainId: new Fr(l1ChainId), version: new Fr(rollupVersion) });
     wallet.registerContract.mockImplementation(instance => {
       const full = instance as ContractInstanceWithAddress;
       this.registered.set(full.address.toString(), full);
@@ -174,6 +183,7 @@ export class FakeL2 {
         break;
       case 'credit_public':
         consume(`credit ${args[2]}`);
+        this.credits.push(this.computeCreditNullifier(args));
         credit(args[0].toString(), args[1]);
         break;
       case 'claim':
@@ -184,6 +194,18 @@ export class FakeL2 {
         return;
     }
     this.effects.push(name);
+  }
+
+  private async computeCreditNullifier([app, amount, index]: Fr[]): Promise<Fr> {
+    const { l1ChainId, rollupVersion, vault, ledger } = this.manifest;
+    const message = new L1ToL2Message(
+      new L1Actor(vault, l1ChainId),
+      new L2Actor(ledger, rollupVersion),
+      computeCreditContent(AztecAddress.fromFieldUnsafe(app), amount.toBigInt()),
+      await computeSecretHash(CREDIT_SECRET),
+      index,
+    );
+    return await siloNullifier(ledger, await computeFeeJuiceMessageNullifier(message.hash(), CREDIT_SECRET));
   }
 
   private view({ name, args }: FunctionCall): Fr {

@@ -1,10 +1,8 @@
 import { TestERC20Abi } from '@aztec-foundation/l1-artifacts';
 
-import { type ContractFunctionInteraction, NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayTestPortalAbi } from '@aztec-labs/l1-contracts.js';
-import { readInRanges } from '@aztec-labs/relay-deployment';
 import {
   CREDIT_SECRET,
   type OutboxWitness,
@@ -12,16 +10,17 @@ import {
   type RelayWithdrawal,
   computeWithdrawalId,
   createRelayWithdrawalRecord,
-  encodePushCredits,
-  findSentCredits,
+  encodeDeposit,
   toOutboxWitness,
 } from '@aztec-labs/relay-lib';
-import { describeWithdrawalStatus, getWithdrawalStatus } from '@aztec-labs/relay-lib/client';
+import { describeWithdrawalStatus, getWithdrawalStatus, readSpendableBalance } from '@aztec-labs/relay-lib/client';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeFeeJuiceMessageNullifier, lookUpL1ToL2MessageWitness } from '@aztec-labs/stdlib/messaging';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
-import { type Log, encodeFunctionData, isAddressEqual, parseEventLogs } from 'viem';
+import { encodeFunctionData, isAddressEqual, parseEventLogs } from 'viem';
 
+import { LiveTestError } from './errors.js';
+import { sendL2 } from './journaled_client.js';
 import { poll } from './poll.js';
 import { type LiveSession, getL2Contract } from './session.js';
 
@@ -40,17 +39,8 @@ export function getL1Balance({ client }: Pick<LiveSession, 'client'>, token: Eth
 }
 
 /** Returns what an app can spend, according to the ledger. */
-export async function getAppBalance({ ledger, journal }: LiveSession, app: AztecAddress): Promise<bigint> {
-  const { result } = await ledger.methods.balance_of(app).simulate({ from: journal.config.l2Account });
-  return result;
-}
-
-/** Sends the transaction of an interaction with the account of the tests, and waits until a checkpoint has it. */
-export async function sendL2(session: LiveSession, name: string, interaction: ContractFunctionInteraction) {
-  const { l2, journal } = session;
-  const { to, name: functionName, args } = await interaction.getFunctionCall();
-  const content = [to, functionName, ...args].join(' ');
-  return await l2.send(name, content, () => interaction.send({ from: journal.config.l2Account, wait: NO_WAIT }));
+export function getAppBalance({ node, deployment }: LiveSession, app: AztecAddress): Promise<bigint> {
+  return readSpendableBalance(app, deployment, node, 'checkpointed');
 }
 
 /** Mints test tokens to the account of the tests on L1. */
@@ -97,11 +87,18 @@ export async function bridgeTestTokens(session: LiveSession, name: string, amoun
 
 /** Deposits AZTEC in the vault for an app, and delivers it to its balance on L2. */
 export async function depositForApp(session: LiveSession, name: string, app: AztecAddress, amount: bigint) {
-  const { l1, deployment } = session;
+  const { l1, deployment, relay, journal, polling } = session;
   await approve(session, name, await getAztecToken(session), deployment.vault, amount);
-  const data = encodeFunctionData({ abi: RELAY_VAULT_ABI, functionName: 'deposit', args: [app.toString(), amount] });
-  const { logs } = await l1.send(name, { to: deployment.vault, data, aztec: amount });
-  await deliverCredits(session, app, logs);
+  const data = encodeDeposit(app, amount);
+  const { transactionHash: txHash } = await l1.send(name, { to: deployment.vault, data, aztec: amount });
+  const { l2Account: from } = journal.config;
+  const { status } = await relay.resumeFunding({ txHash }, { from, timeoutS: polling.timeoutS });
+  if (status !== 'delivered') {
+    throw new LiveTestError(
+      'not_included',
+      `Deposit ${txHash} is not in the balance of ${app}. Run this again to go on.`,
+    );
+  }
 }
 
 /**
@@ -109,29 +106,13 @@ export async function depositForApp(session: LiveSession, name: string, app: Azt
  * no matter who asked for it.
  */
 export async function recoverCredits(session: LiveSession, app: AztecAddress, fromBlock: bigint): Promise<void> {
-  const { l1, journal, client, deployment } = session;
-  const vault = { address: deployment.vault.toString(), abi: RELAY_VAULT_ABI } as const;
-  const args = [app.toString()] as const;
-  if ((await client.readContract({ ...vault, functionName: 'pendingCredits', args })) > 0n) {
-    // Each push has a name of its own, so that the next one is not taken for it. One that is not included goes on.
-    const prefix = `push-credits:${app}:`;
-    const pushes = journal.operations.filter(([name]) => name.startsWith(prefix));
-    const open = pushes.find(([, { included }]) => !included);
-    await l1.send(open?.[0] ?? `${prefix}${pushes.length}`, { to: deployment.vault, data: encodePushCredits(app) });
-  }
-  const filter = { ...vault, eventName: 'CreditSent', args: { app: app.toString() } } as const;
-  const logs = await readInRanges(fromBlock, await client.getBlockNumber({ cacheTime: 0 }), range =>
-    client.getContractEvents({ ...filter, ...range }),
-  );
-  await deliverCredits(session, app, logs);
-}
-
-async function deliverCredits(session: LiveSession, app: AztecAddress, logs: Log[]): Promise<void> {
-  const { ledger, deployment } = session;
-  for (const { amount, leafIndex, messageHash } of findSentCredits(logs, app, deployment)) {
-    // Anyone can deliver it.
-    await consumeMessage(session, deployment.ledger, messageHash, () =>
-      sendL2(session, `credit:${messageHash}`, ledger.methods.credit_public(app, amount, leafIndex)),
+  const { relay, journal, polling } = session;
+  const { l2Account: from } = journal.config;
+  const { waiting } = await relay.recoverCredits(app, { from, fromBlock, timeoutS: polling.timeoutS });
+  if (waiting.length > 0) {
+    throw new LiveTestError(
+      'not_included',
+      `${waiting.length} credits are not in the balance of ${app}. Run this again to go on.`,
     );
   }
 }

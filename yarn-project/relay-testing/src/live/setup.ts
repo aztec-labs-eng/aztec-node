@@ -8,8 +8,9 @@ import { concatHex, encodeFunctionData } from 'viem';
 
 import { findL1FixtureProblems } from '../l1_fixtures.js';
 import type { L2Fixture } from '../l2_fixtures.js';
-import { bridgeTestTokens, depositForApp, mintTestTokens, sendL2 } from './actions.js';
+import { bridgeTestTokens, depositForApp, mintTestTokens } from './actions.js';
 import { LiveTestError } from './errors.js';
+import { sendL2 } from './journaled_client.js';
 import { LIVE_APP_NAMES, type LiveAppName } from './run.js';
 import { type LiveSession, assertSameVersion, getL2Contract } from './session.js';
 
