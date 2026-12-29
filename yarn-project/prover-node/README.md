@@ -567,6 +567,9 @@ its nonces were used in final blocks.
 - **A store cannot be read when the node starts.** The node does not start, also if attempts are off now. The error says
   which store it is and what to do, and nothing in the store changes. If L1 cannot be read, the node does start, and tries
   again.
+- **The stores come from a backup.** Restore `private-proof-attempts` and `l1-bundle-journal` from the same backup, with
+  those of the relayer if the node has one. A backup from before the last transaction that the node signed makes it
+  forget what came later, so it can pay for the same proof twice.
 
 ## Proving blocks before their checkpoint lands
 

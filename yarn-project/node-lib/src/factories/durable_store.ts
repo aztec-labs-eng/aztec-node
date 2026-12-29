@@ -1,8 +1,9 @@
 import type { LoggerBindings } from '@aztec-labs/foundation/log';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
+import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
-import { lstatSync } from 'fs';
+import { existsSync, lstatSync, statSync } from 'fs';
 import { join } from 'path';
 
 /**
@@ -25,9 +26,15 @@ export async function createDurableStore<T>(
     throw new Error(`${description} needs a data directory, since it has to survive restarts`);
   }
 
+  const path = join(dataDirectory, name);
   const storeConfig = { dataDirectory, dataStoreMapSizeKb, dataStoreMaxReaders };
   let store: AztecAsyncKVStore | undefined;
   try {
+    // The version is written after the database. If the database was lost, LMDB would create an empty one in its place.
+    const wasOpened = existsSync(join(path, DATABASE_VERSION_FILE_NAME));
+    if (wasOpened && !statSync(join(path, 'data.mdb'), { throwIfNoEntry: false })?.size) {
+      throw new Error('Its data.mdb is missing or empty');
+    }
     store = await createStore(name, schemaVersion, storeConfig, bindings, {
       schemaVersionMismatchPolicy: 'throw',
       versionFileReadFailurePolicy: 'throw',
@@ -43,9 +50,10 @@ export async function createDurableStore<T>(
   } catch (err) {
     await store?.close();
     throw new Error(
-      `${description} in ${join(dataDirectory, name)} cannot be read. Its data is as it was. Fix its permissions or its ` +
-        `disk, use the version of the node that wrote it, or restore a backup. Do not delete it, since the node would ` +
-        `forget what it signed. The error is: ${err instanceof Error ? err.message : err}`,
+      `${description} in ${path} cannot be read. Its data is as it was. Fix its permissions or its disk, use the version ` +
+        `of the node that wrote it, or restore all the stores of what the node signed from one backup, made after the ` +
+        `last transaction that it signed. Do not delete it, since the node would forget what it signed. The error is: ` +
+        `${err instanceof Error ? err.message : err}`,
       { cause: err },
     );
   }

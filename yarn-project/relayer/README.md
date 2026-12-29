@@ -95,6 +95,8 @@ The relayer has to know what it signed before, so `createRelayer` opens its stor
 
 The error says which directory it is and what to do, and nothing in it changes. The stores stay open until the node stops, so one that breaks while the node runs needs a restart. With `RELAYER_ENABLED=false`, nothing looks at them.
 
+**Restore all these directories from the same backup**, with [those of the prover](../prover-node/README.md) if the node has one. A backup from before the last transaction that the node signed makes it forget what came later, so it can pay twice.
+
 ## L1 accounts
 
 The relayer sends ordinary L1 transactions, and others through private endpoints that do not show them until they are mined. A signed transaction cannot be revoked, so no answer, error or timeout proves that it will not land. The `RelayPublisherPool` therefore records each transaction in a journal before it is sent, and decides from the L1 chain alone when an account can be used again. The journal is the `L1AttemptJournal` of `@aztec-labs/ethereum`. It has the hashes of the transactions, and never the signed bytes.

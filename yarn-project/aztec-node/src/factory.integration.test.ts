@@ -1,4 +1,5 @@
 import { GENESIS_ARCHIVE_ROOT } from '@aztec-labs/constants';
+import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
 import { type Anvil, describeWithAnvil, startAnvil } from '@aztec-labs/ethereum/test';
@@ -313,6 +314,11 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
           await rename(`${file}-real`, file);
         };
       },
+      'has lost its database': async path => {
+        const file = join(path, 'data.mdb');
+        await rename(file, `${file}-real`);
+        return () => rename(`${file}-real`, file);
+      },
       'has the schema of a later version': async path => {
         const version = await getVersion(path);
         const file = join(path, 'db_version');
@@ -359,6 +365,30 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
         await start({});
         await expect(node!.isReady()).resolves.toBe(true);
       });
+    });
+
+    it('sends nothing to L1 before it reads what its prover signed', async () => {
+      const publisher = randomKey();
+      const keyStoreDirectory = join(dataDirectory, 'keystore');
+      await mkdir(keyStoreDirectory);
+      const keyStore = {
+        schemaVersion: 1,
+        fundingAccount: ANVIL_FUNDED_KEY,
+        prover: { id: EthAddress.random().toString(), publisher: [publisher] },
+      };
+      await writeFile(join(keyStoreDirectory, 'keystore.json'), JSON.stringify(keyStore));
+      const roles = { ...proverRole, keyStoreDirectory, publisherFundingThreshold: 1n, publisherFundingAmount: 7n };
+      const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
+      const getBalance = () => client.getBalance({ address: privateKeyToAddress(publisher) });
+
+      const store = stores.find(({ name }) => name === 'private-proof-attempts')!;
+      const repair = await failures['cannot be reached'](join(dataDirectory, store.name), store);
+      await expect(start(roles)).rejects.toThrow(/cannot be read/);
+      await expect(getBalance()).resolves.toEqual(0n);
+
+      await repair();
+      await start(roles);
+      await retryFastUntil(async () => (await getBalance()) === 7n, 'funding');
     });
   });
 });

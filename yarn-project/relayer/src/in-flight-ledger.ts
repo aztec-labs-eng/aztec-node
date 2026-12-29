@@ -179,7 +179,14 @@ export class InFlightLedger {
     store: AztecAsyncKVStore,
     { limit, l1ChainId, now }: { limit?: bigint; l1ChainId: number; now: number },
   ): Promise<InFlightLedger> {
-    await bindToChain(store, l1ChainId);
+    const chain = store.openSingleton<number>('l1ChainId');
+    const recorded = await chain.getAsync();
+    if (recorded !== undefined && recorded !== l1ChainId) {
+      throw new Error(
+        `The record of what the relayer has in flight is of L1 chain ${recorded}, and the node uses L1 chain ` +
+          `${l1ChainId}. Use another DATA_DIRECTORY for each L1 chain. Do not delete the record, since it has what was spent.`,
+      );
+    }
     const ledger = new InFlightLedger(store, store.openMap<string, string>('reservations'), limit);
     const migrated: InFlightReservation[] = [];
     for (const [key, value] of await toArray(ledger.map.entriesAsync())) {
@@ -189,7 +196,11 @@ export class InFlightLedger {
         migrated.push({ ...LegacyReservationSchema.parse(JSON.parse(value)), reservedAt: now });
       }
     }
-    await ledger.change(migrated, []);
+    // Only now that everything could be read, since a record that cannot be opened must not change.
+    await store.transactionAsync(async () => {
+      await chain.set(l1ChainId);
+      await ledger.change(migrated, []);
+    });
     return ledger;
   }
 
@@ -297,24 +308,6 @@ export class InFlightLedger {
     });
     saved.forEach(reservation => this.reservations.set(getKey(reservation), reservation));
     deleted.forEach(key => this.reservations.delete(key));
-  }
-}
-
-/** Ties a new record to an L1 chain, and checks the one of an existing record. */
-async function bindToChain(store: AztecAsyncKVStore, l1ChainId: number): Promise<void> {
-  const chain = store.openSingleton<number>('l1ChainId');
-  const recorded = await store.transactionAsync(async () => {
-    const current = await chain.getAsync();
-    if (current === undefined) {
-      await chain.set(l1ChainId);
-    }
-    return current ?? l1ChainId;
-  });
-  if (recorded !== l1ChainId) {
-    throw new Error(
-      `The record of what the relayer has in flight is of L1 chain ${recorded}, and the node uses L1 chain ` +
-        `${l1ChainId}. Use another DATA_DIRECTORY for each L1 chain. Do not delete the record, since it has what was spent.`,
-    );
   }
 }
 

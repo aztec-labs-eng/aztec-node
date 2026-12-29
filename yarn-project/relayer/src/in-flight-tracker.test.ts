@@ -774,6 +774,24 @@ describe('InFlightTracker', () => {
     expect(getCommitted()).toEqual(RESERVED);
   });
 
+  it('does not tie a record that it cannot read to an L1 chain', async () => {
+    await stop();
+    const edit = async (change: (database: AztecAsyncKVStore) => Promise<unknown>) => {
+      const database = await openDatabase();
+      await change(database);
+      await database.close();
+    };
+    await edit(async database => {
+      await database.openSingleton<number>('l1ChainId').delete();
+      await database.openMap<string, string>('reservations').set('bad', '{"nonce":7}');
+    });
+    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5, now: 0 });
+    await expect(opening).rejects.toThrow(/cannot be read/);
+    await edit(database => database.openMap<string, string>('reservations').delete('bad'));
+    await start();
+    expect(getCommitted()).toEqual(0n);
+  });
+
   it('does not reserve what it could not save, and does not forget what it could not record', async () => {
     let isFull = false;
     openDatabase = failWhen(openDatabase, () => isFull);

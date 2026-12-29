@@ -338,9 +338,10 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
   async start() {
     await this.checkpointStore.start();
 
-    await this.publisherFactory.start();
-    // Before anything is published, so that the accounts replace the proofs that can still be mined.
+    // Before the accounts send anything, also to fund them, so that they replace the proofs that can still be mined and
+    // nothing is sent if the node cannot start.
     await this.privateAttempts?.start();
+    await this.publisherFactory.start();
     this.publishingService = new ProofPublishingService({
       publisherFactory: this.publisherFactory,
       l2BlockSource: this.l2BlockSource,

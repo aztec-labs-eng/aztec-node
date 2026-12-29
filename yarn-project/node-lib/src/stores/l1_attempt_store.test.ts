@@ -5,7 +5,7 @@ import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/
 import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { type Hex, numberToHex } from 'viem';
 
 import { createL1AttemptStore } from '../factories/l1_attempt_store.js';
@@ -122,6 +122,23 @@ describe('L1AttemptStore', () => {
 
   it('needs a data directory', async () => {
     await expect(createL1AttemptStore({ dataStoreMapSizeKb: 1024 })).rejects.toThrow(/data directory/);
+  });
+
+  it.each([
+    ['lost', (file: string) => rm(file)],
+    ['empty', (file: string) => writeFile(file, '')],
+  ])('does not take a store whose database is %s for a new one', async (_name, breakDatabase) => {
+    const attempt = makeAttempt(1);
+    await (await open()).saveAttempts([attempt]);
+    await store!.close();
+    store = undefined;
+    const database = join(dirname(await getVersionFile()), 'data.mdb');
+    const data = await readFile(database);
+    await breakDatabase(database);
+    await expect(open()).rejects.toThrow(/data\.mdb/);
+
+    await writeFile(database, data);
+    await expect((await open()).loadAttempts()).resolves.toEqual([attempt]);
   });
 
   it.each([
