@@ -25,7 +25,6 @@ struct GuardedExit {
  * checkpoints as its minimum
  * @param provenBefore - The proven tip of the rollup before the proof
  * @param tipDeadline - The earliest deadline of the latency tips that the plan counts on, or zero if there are none
- * @param minEthPerFeeAsset - The price of AZTEC with which the plan was made, as the rollup gives it
  * @param needed - What the weights of the executions that count have to add up to, in wei
  * @param exits - All the executions of the plan, in ascending order of their request IDs
  */
@@ -37,7 +36,6 @@ struct SubmissionPlan {
   bytes32 proofCallHash;
   uint256 provenBefore;
   uint40 tipDeadline;
-  uint256 minEthPerFeeAsset;
   uint256 needed;
   GuardedExit[] exits;
 }

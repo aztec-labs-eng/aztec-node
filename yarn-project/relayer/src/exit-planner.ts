@@ -830,7 +830,7 @@ function makeSubmission(
   args: ProofArgs,
   exits: readonly WeighedExit<PayingExit>[],
   needed: bigint,
-  { offer, ethPerFeeAsset, provenBefore }: GuardedTerms,
+  { offer, provenBefore }: GuardedTerms,
   { proof, bundle: { target } }: Plan,
 ): SubmissionPlan {
   const deadlines = offer.tips.map(({ deadline }) => deadline);
@@ -842,7 +842,6 @@ function makeSubmission(
     proofCallHash: keccak256(proof.data),
     provenBefore: BigInt(provenBefore),
     tipDeadline: deadlines.length > 0 ? Number(minBigint(...deadlines)) : 0,
-    minEthPerFeeAsset: ethPerFeeAsset,
     needed,
     exits: exits
       .map(({ exit: { reserved, minGasPayment }, weight }) => ({

@@ -42,8 +42,6 @@ abstract contract DeployedRollupFixture is RollupArtifacts {
   uint256 internal genesisTime;
   /// @dev The root of the messages of the next checkpoints. If it is zero, each one has another root without messages.
   bytes32 internal messageRoot;
-  /// @dev By how many basis points the next proposals change the price of the token
-  int256 internal priceModifierBps;
 
   mapping(uint256 checkpoint => ProposedHeader header) private headers;
 
@@ -151,7 +149,6 @@ abstract contract DeployedRollupFixture is RollupArtifacts {
     ProposeArgs memory args;
     args.archive = bytes32(uint256(keccak256(abi.encode("archive", checkpoint))) >> 8);
     args.header = header;
-    args.oracleInput.feeAssetPriceModifier = priceModifierBps;
     rollup.propose(args, CommitteeAttestations("", ""), new address[](0), Signature(0, 0, 0), blobs);
     vm.blobhashes(new bytes32[](0));
   }

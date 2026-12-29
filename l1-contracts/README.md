@@ -171,7 +171,7 @@ It prints the address, and adds it to the manifest. The address comes from the b
 
 Some proofs are only worth their gas if the prover also earns the executions that they make possible. `SubmissionGuard` is for a prover that sends such a proof and those executions in one private bundle. The relayer uses it with [`RELAYER_PARTIAL_PROOFS_EXITS=guarded`](../yarn-project/relayer/README.md#exits-that-pay-for-a-proof). The bundle has three parts, in this order:
 
-1. `submitProof` sends the proof through the proof forwarder. It fails, before it verifies the proof, if anything is not as in the plan of the prover: the block and the one before it, the proven tip, the deadline of the latency tips, the price of AZTEC, or an execution that is there already. After the proof it checks that the prover is the first one for all the new checkpoints and, if the plan counts on latency tips, that the vault recorded them now.
+1. `submitProof` sends the proof through the proof forwarder. It fails, before it verifies the proof, if anything is not as in the plan of the prover: the block and the one before it, the proven tip, the deadline of the latency tips, or an execution that is there already. After the proof it checks that the prover is the first one for all the new checkpoints and, if the plan counts on latency tips, that the vault recorded them now.
 2. The executions, from other accounts.
 3. `assertTips` fails unless `submitProof` had the same plan in the same block, and enough of the executions paid the account of the prover. One that is missing, or that pays somebody else, adds nothing. One that pays less than its minimum makes it fail, so that the others cannot hide a loss.
 
@@ -188,7 +188,7 @@ It prints the address, and adds it to the manifest. The address comes from the b
 - **The account that sends both transactions has to be the one of the plan, and cannot have code.** So an account with an EIP-7702 delegation cannot use it.
 - **Each account can have one plan in each block**, with up to 8 executions. All that the prover signs for the bundle has to be in it, with a weight of zero if the proof does not depend on it.
 - **It does not check the protocol fee.** The vault only takes changes for deadlines more than 7 days ahead, so a plan should have no tip with a later deadline.
-- **The plan has the lowest price of AZTEC that it accepts.** A proposal in the same block can lower the price by 1%.
+- **It does not check the price of AZTEC.** The weights are in wei, at the price that the prover expects. A proposal in the same block can change that price, by 1% at most.
 - **Gas.** Both transactions together add about 127,000 gas to the proof with one execution, and 206,000 with eight. With the rules of Amsterdam it is about 130,000 and 212,000. The first plan of an account adds 17,000 more, or 98,000 with Amsterdam.
 
 ## Deploying the adapter for Oxide

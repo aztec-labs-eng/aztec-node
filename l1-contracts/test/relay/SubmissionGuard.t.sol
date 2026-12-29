@@ -30,7 +30,6 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
   uint256 private constant LAST = 39;
   uint256 private constant EXITS = 9;
   uint32 private constant TARGET_GAS = 100_000;
-  uint256 private constant PRICE = 1e7;
 
   address private publisher = makeAddr("publisher");
   address private prover = makeAddr("prover");
@@ -264,38 +263,6 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
     submit(plan, args);
   }
 
-  /// @dev A plan with the lowest price that one proposal can lead to is good with that proposal anywhere in its block
-  function test_AProposalInTheBlockCanChangeThePrice() external {
-    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
-    SubmissionPlan memory plan = makePlan(args, 1);
-    plan.minEthPerFeeAsset = PRICE * 9900 / 10_000;
-    SubmissionPlan memory withoutMargin = makePlan(args, 1);
-    withoutMargin.minEthPerFeeAsset = plan.minEthPerFeeAsset + 1;
-    bytes memory reason = abi.encodeWithSelector(
-      SubmissionGuard.SubmissionGuard__PriceTooLow.selector, plan.minEthPerFeeAsset, plan.minEthPerFeeAsset + 1
-    );
-    priceModifierBps = -100;
-    uint256 snapshot = vm.snapshotState();
-
-    propose(2, 0, 1);
-    submitRejects(withoutMargin, args, reason);
-    submit(plan, args);
-    this.execute(0, payee);
-    check(plan);
-    vm.revertToState(snapshot);
-
-    submit(plan, args);
-    this.execute(0, payee);
-    propose(2, 0, 1);
-    check(plan);
-    vm.revertToState(snapshot);
-
-    submit(withoutMargin, args);
-    this.execute(0, payee);
-    propose(2, 0, 1);
-    checkRejects(withoutMargin, reason);
-  }
-
   function test_RevertWhen_TheVaultCouldNotPay() external {
     address[2] memory accounts = [address(0), address(vault)];
     for (uint256 i = 0; i < accounts.length; i++) {
@@ -503,9 +470,6 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
 
     submit(plan, args);
     this.execute(0, payee);
-    vm.mockCallRevert(address(rollup), abi.encodeCall(IAztecRollup.getEthPerFeeAsset, ()), "no");
-    checkRejects(plan, "no");
-    vm.clearMockedCalls();
     vm.mockCallRevert(address(executor), abi.encodeWithSelector(IRelayExecutor.getReceipt.selector), "no");
     checkRejects(plan, "no");
   }
@@ -616,7 +580,6 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
     plan.proofCallHash = keccak256(abi.encodeCall(IRelayProofForwarder.submitEpochRootProofGuarded, (_args, added)));
     plan.provenBefore = proven;
     plan.tipDeadline = uint40(block.timestamp);
-    plan.minEthPerFeeAsset = PRICE;
     plan.needed = _count;
     plan.exits = new GuardedExit[](_count);
     for (uint256 i = 0; i < _count; i++) {
@@ -653,13 +616,12 @@ contract SubmissionGuardTest is DeployedRollupFixture, RelayCallFixture {
 
   /// @dev All that `submitProof` reads from other contracts
   function readsOfTheProof() private view returns (address[] memory accounts, bytes4[] memory selectors) {
-    accounts = new address[](6);
-    selectors = new bytes4[](6);
-    (accounts[0], selectors[0]) = (address(rollup), IAztecRollup.getEthPerFeeAsset.selector);
-    (accounts[1], selectors[1]) = (address(rollup), IAztecRollup.getProvenCheckpointNumber.selector);
-    (accounts[2], selectors[2]) = (address(rollup), IAztecRollup.getFirstProvenBy.selector);
-    (accounts[3], selectors[3]) = (address(rollup), IAztecRollup.getEpochForCheckpoint.selector);
-    (accounts[4], selectors[4]) = (address(vault), IRelayVault.getProofObservation.selector);
-    (accounts[5], selectors[5]) = (address(executor), IRelayExecutor.getReceipt.selector);
+    accounts = new address[](5);
+    selectors = new bytes4[](5);
+    (accounts[0], selectors[0]) = (address(rollup), IAztecRollup.getProvenCheckpointNumber.selector);
+    (accounts[1], selectors[1]) = (address(rollup), IAztecRollup.getFirstProvenBy.selector);
+    (accounts[2], selectors[2]) = (address(rollup), IAztecRollup.getEpochForCheckpoint.selector);
+    (accounts[3], selectors[3]) = (address(vault), IRelayVault.getProofObservation.selector);
+    (accounts[4], selectors[4]) = (address(executor), IRelayExecutor.getReceipt.selector);
   }
 }

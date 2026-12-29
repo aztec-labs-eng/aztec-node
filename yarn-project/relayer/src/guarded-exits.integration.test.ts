@@ -237,7 +237,7 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
     using bundle = await plan();
     expect(bundle!.exits).toHaveLength(3);
     await expect(bundle!.confirm()).resolves.toBe(true);
-    const { needed, exits, minEthPerFeeAsset } = readPlan(bundle!);
+    const { needed, exits } = readPlan(bundle!);
     expect(sumBigint(exits.map(({ weight }) => weight))).toBeGreaterThanOrEqual(needed);
 
     const transactions = await signAll(bundle!);
@@ -248,7 +248,7 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
     );
     const spent = sumBigint(receipts.map(({ gasUsed, effectiveGasPrice }) => gasUsed * effectiveGasPrice));
     const { payment } = await network.getTotalShares(requests);
-    const income = (payment * minEthPerFeeAsset) / 10n ** 12n;
+    const income = (payment * ethPerFeeAsset) / 10n ** 12n;
     expect(income - spent).toBeGreaterThan(MIN_PROFIT);
   });
 

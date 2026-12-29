@@ -36,7 +36,6 @@ contract SubmissionGuard is ISubmissionGuard {
   error SubmissionGuard__WrongBlock(uint256 targetBlock);
   error SubmissionGuard__WrongParent(bytes32 parentHash);
   error SubmissionGuard__TipsExpired(uint40 tipDeadline);
-  error SubmissionGuard__PriceTooLow(uint256 ethPerFeeAsset, uint256 minimum);
   error SubmissionGuard__InvalidPayee(address payee);
   error SubmissionGuard__InvalidProver(address prover);
   error SubmissionGuard__InvalidExits();
@@ -71,7 +70,6 @@ contract SubmissionGuard is ISubmissionGuard {
     require(
       _plan.tipDeadline == 0 || block.timestamp <= _plan.tipDeadline, SubmissionGuard__TipsExpired(_plan.tipDeadline)
     );
-    assertPrice(_plan);
     require(canBePaid(_plan.payee), SubmissionGuard__InvalidPayee(_plan.payee));
     // The vault returns to the app the latency tips of a prover that it cannot pay.
     address prover = _args.args.proverId;
@@ -93,7 +91,6 @@ contract SubmissionGuard is ISubmissionGuard {
   function assertTips(SubmissionPlan calldata _plan) external view override(ISubmissionGuard) {
     assertPublisherAndBlock(_plan);
     require(lastPlans[msg.sender] == pack(_plan), SubmissionGuard__NoProof());
-    assertPrice(_plan);
 
     uint256 income = 0;
     for (uint256 i = 0; i < _plan.exits.length; i++) {
@@ -129,12 +126,6 @@ contract SubmissionGuard is ISubmissionGuard {
     // An account that delegates to a contract has code too.
     require(msg.sender.code.length == 0, SubmissionGuard__PublisherHasCode(msg.sender));
     require(block.number == _plan.targetBlock, SubmissionGuard__WrongBlock(_plan.targetBlock));
-  }
-
-  /// @dev A proposal in the same block can change the price, before or after the proof
-  function assertPrice(SubmissionPlan calldata _plan) private view {
-    uint256 price = IAztecRollup(ROLLUP).getEthPerFeeAsset();
-    require(price >= _plan.minEthPerFeeAsset, SubmissionGuard__PriceTooLow(price, _plan.minEthPerFeeAsset));
   }
 
   function assertProven(uint256 _expected) private view {

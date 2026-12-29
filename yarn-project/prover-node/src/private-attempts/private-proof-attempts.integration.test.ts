@@ -127,7 +127,6 @@ class TestPlanner implements ExitPlanner {
       proofCallHash: keccak256(proof.data),
       provenBefore: args.end - minimumNew,
       tipDeadline: 0,
-      minEthPerFeeAsset: 1n,
       needed: 1n,
       exits: [{ requestId: pad('0x01'), minGasPayment: 1n, weight: 1n }],
     };

@@ -131,7 +131,6 @@ describeWithAnvil('blocks with the submission guard', () => {
       proofCallHash: keccak256(encodeProof()),
       provenBefore: 0n,
       tipDeadline: Number(timestamp) + 3600,
-      minEthPerFeeAsset: 1n,
       needed,
       exits: weights.map((weight, i) => {
         const { requestId, gasPayment } = exits[i];

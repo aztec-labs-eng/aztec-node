@@ -32,7 +32,6 @@ const SUBMISSION_PLAN = {
     { name: 'proofCallHash', type: 'bytes32', internalType: 'bytes32' },
     { name: 'provenBefore', type: 'uint256', internalType: 'uint256' },
     { name: 'tipDeadline', type: 'uint40', internalType: 'uint40' },
-    { name: 'minEthPerFeeAsset', type: 'uint256', internalType: 'uint256' },
     { name: 'needed', type: 'uint256', internalType: 'uint256' },
     {
       name: 'exits',
