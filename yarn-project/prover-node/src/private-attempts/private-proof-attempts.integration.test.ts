@@ -232,7 +232,10 @@ describe('private attempts of proofs', () => {
     );
   const waitForNoPending = () => retryFastUntil(() => node!.attempts.getPending().length === 0, 'the nonce to be used');
 
-  /** Waits until a full proof waits for the next L1 block, and mines it. */
+  /**
+   * Waits until a full proof waits for the next L1 block, and mines it. Not for a proof that goes the ordinary way at
+   * once: this block can have its transaction already.
+   */
   const passBlock = async (epoch = 0) => {
     const progress: Map<string, unknown> = Reflect.get(node!.attempts, 'progress');
     await retryFastUntil(() => progress.has(`epoch:${epoch}:full`), 'the proof to wait for a block', 20);
@@ -3162,7 +3165,6 @@ describe('private attempts of proofs', () => {
         // Leaves something new for the discretionary one.
         prover = EthAddress.random();
         const mandatory = await submit(1, { id: 'mandatory', epoch: EpochNumber(2) });
-        await passBlock(2);
         await expectReplacement();
         await mine();
         await expect(mandatory.outcome).resolves.toEqual('published');
