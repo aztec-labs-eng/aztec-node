@@ -185,7 +185,7 @@ spartan/scripts/check_relayers.sh --environment $ENV --profile <profile> --image
 spartan/scripts/check_relayers.sh --environment $ENV --profile retiring --image $IMAGE --stop-time <time>
 ```
 
-Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`. In `bundled`, also see that `operator-b-node` has `L1_BUILDER_IDS` with `BUILDERNET` and nothing else, since without a list the node uses its default builders. In all the profiles, see that nothing sets `PROVER_NODE_SAME_BLOCK_PUBLISH`, which is off by default. **The checks do not look at that one.**
+Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`. In `bundled`, also see that `operator-b-node` has `L1_BUILDER_IDS` with `BUILDERNET` and nothing else, since without a list the node uses its default builders.
 
 ## 4. Deploy the nodes
 

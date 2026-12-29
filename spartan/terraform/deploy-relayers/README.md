@@ -31,7 +31,7 @@ Private executions go through Flashbots Protect in its Fast mode, which shows ea
 
 In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. `L1_BUILDER_IDS` has to say so, since without it the node sends bundles to all of its default builders. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
 
-**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE=ordinary`. In `bundled`, that is also what happens to a proof whose bundle misses its block, if it still pays, with `PROVER_NODE_DISCRETIONARY_FALLBACK=ordinary`. The default of the node is `hold`, which never sends it again. `PROVER_NODE_SAME_BLOCK_PUBLISH` stays at its default, `off`, in all the profiles, and the checks below do not look at it.
+**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE=ordinary`. In `bundled`, that is also what happens to a proof whose bundle misses its block, if it still pays, with `PROVER_NODE_DISCRETIONARY_FALLBACK=ordinary`. The default of the node is `hold`, which never sends it again. `PROVER_NODE_SAME_BLOCK_PUBLISH` stays at its default, `off`, in all the profiles.
 
 `modules/relayers/profiles.json` lists the values files of each profile, where the last one wins. The ones in `environment/` are those of `environments/<name>/values`.
 
@@ -62,7 +62,7 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 - Executions wait for the L1 checkpoint, and have a limit of what is in flight. Whoever does not execute has neither.
 - On mainnet, executions are private, with every setting of that route in the values, and only one operator executes.
 - Only the prover node of `bundled` has a builder, which is `BUILDERNET`, only for bundles with a proof and an exit.
-- Proofs go through the L1 RPC, also after a bundle that misses.
+- Proofs go through the L1 RPC, also after a bundle that misses, and never in the block of a proposal, which is experimental.
 - B makes real proofs of parts of epochs, with three publishers or more: one for a proof, one that stays free, and one in case that a bundle that missed keeps another.
 - All the accounts and payees are declared, and different.
 - Settlements happen soon enough for the run to finish.

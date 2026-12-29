@@ -121,6 +121,7 @@ def check_nodes:
   need($env.ROLLUP_VERSION.value | is_positive; "\($name): ROLLUP_VERSION must be the number of the rollup, and not canonical"),
   need($manifest == null or $env.ROLLUP_VERSION.value == ($manifest.rollupVersion | tostring); "\($name): ROLLUP_VERSION is not that of the relay manifest"),
   need($env.PROVER_REAL_PROOFS.value == "true"; "\($name): PROVER_REAL_PROOFS is not true"),
+  need($env.PROVER_NODE_SAME_BLOCK_PUBLISH | . == null or .value == "off"; "\($name): PROVER_NODE_SAME_BLOCK_PUBLISH must be off, since it is experimental"),
   need($container.command | join("\n") | contains("\"start\" \({ "operator-a": "--node", "operator-b-node": "--prover-node", "operator-b-broker": "--prover-broker", "operator-b-agent": "--prover-agent" }[$name]))\n");
     "\($name): runs something other than its role, or has options that win over its settings"),
   ($env | keys[] | select(startswith("L1_BUILDER_") and ($name != "operator-b-node" or $profile.bundles != true)) |

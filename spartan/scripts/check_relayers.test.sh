@@ -259,6 +259,19 @@ for pair in sepolia:rehearsal mainnet:independent; do
   reject "no stop time" "--stop-time is required" -- --stop-time ""
 done
 
+# In every profile of every environment.
+for pair in sepolia:rehearsal sepolia:retiring mainnet:independent mainnet:combined mainnet:bundled mainnet:retiring; do
+  environment=${pair%:*} profile=${pair#*:}
+  agents=4
+  [ "$profile" != retiring ] || agents=0
+  reject_same_block() {
+    expect_failure "$pair: proofs in the block of a proposal, $1" "$environment" "$profile" "$2: PROVER_NODE_SAME_BLOCK_PUBLISH must be off" "${@:3}" -- --agents "$agents"
+  }
+  reject_same_block "in A" operator-a "$a" "$a_env.PROVER_NODE_SAME_BLOCK_PUBLISH = \"on\""
+  reject_same_block "in B" operator-b-node "$b" "$b_env.PROVER_NODE_SAME_BLOCK_PUBLISH = \"on\""
+  reject_same_block "in all" operator-b-broker "$network" '.global.aztecEnv.PROVER_NODE_SAME_BLOCK_PUBLISH = "on"'
+done
+
 # Only mainnet.
 expect_failure "mainnet: ordinary route" mainnet independent "is not private, as the profile says" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"ordinary\""
 expect_failure "mainnet: ordinary route in the prover" mainnet combined "ordinary is not available on mainnet" "$b" "$b_relayer.executionRoute = \"ordinary\""
