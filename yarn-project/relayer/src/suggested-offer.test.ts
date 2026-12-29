@@ -3,11 +3,15 @@ import { parseGwei } from 'viem';
 
 import { subtractTipFee } from './call-assembler.js';
 import { computeProfit, estimateRelayPrice } from './call-price.js';
-import { DEFAULT_RELAY_SETTLEMENT_CONFIG } from './settlement-config.js';
+import { DEFAULT_RELAY_SETTLEMENT_CONFIG, resolveRelaySettlementConfig } from './settlement-config.js';
 import { estimateSettlementCost } from './vault-costs.js';
 
 const GWEI = parseGwei('1');
-const DEFAULT_MAX_GAS_PRICE = parseGwei(String(DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei));
+const { maxGasPrice: DEFAULT_MAX_GAS_PRICE } = resolveRelaySettlementConfig({
+  relayerSettlementMaxGasPriceGwei: DEFAULT_RELAY_SETTLEMENT_CONFIG.maxGasPriceGwei,
+  relayerSettlementMaxAgeS: DEFAULT_RELAY_SETTLEMENT_CONFIG.maxAgeS,
+  relayerSettlementAmountWei: 0n,
+});
 
 /** What an app offers by default has to be worth it for a relayer that sees the same prices. */
 describe('the offer that the SDK suggests', () => {
