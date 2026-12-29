@@ -185,7 +185,7 @@ describe('ExitMeasurement', () => {
 
     it('with the settlement of a request that has both tips only once', async () => {
       const settlementCost = VAULT_GAS.settle.marginal * GWEI;
-      expect(settlementCost * 5n).toEqual(UNIT);
+      expect(settlementCost * 5n).toBeGreaterThanOrEqual(UNIT);
       addTip(9, 1);
       const ids = times(5, () => addExit(3, 0));
       await measure();

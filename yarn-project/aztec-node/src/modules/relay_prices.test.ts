@@ -1,6 +1,7 @@
 import { createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import { mock } from 'jest-mock-extended';
 
 import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_prices.js';
 
@@ -25,15 +26,14 @@ describe('RelayPricesProvider', () => {
     blockReads = 0;
     getLowBaseFee = () => Promise.resolve(2n * GWEI);
     onRead = () => Promise.resolve();
-    const client = {
-      getBlock: async () => {
-        blockReads++;
-        const found = block;
-        await onRead();
-        return found;
-      },
-      estimateMaxPriorityFeePerGas: () => Promise.resolve(GWEI),
-    } as unknown as RelayPricesProviderDeps['client'];
+    const client = mock<RelayPricesProviderDeps['client']>();
+    client.estimateMaxPriorityFeePerGas.mockResolvedValue(GWEI);
+    client.getBlock.mockImplementation((async () => {
+      blockReads++;
+      const found = block;
+      await onRead();
+      return found;
+    }) as never);
     provider = new RelayPricesProvider({
       client,
       rollup: { getEthPerFeeAsset: options => Promise.resolve(rates[options!.blockHash!]) },
