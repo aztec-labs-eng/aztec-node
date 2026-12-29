@@ -517,7 +517,8 @@ route for proofs alone, or if not enough of the window is left for another attem
 
 `PROVER_NODE_SAME_BLOCK_PUBLISH=on` lets a discretionary proof end at a checkpoint that L1 does not have yet. It is
 experimental, and `off` by default. Then nothing here runs, and such a proof is refused. It needs early block proving, the
-`builders` route, and a builder with the `proof` and `proposal` uses.
+`builders` route, and a builder with the `proof` and `proposal` uses. A node without a prover ignores it, since
+nodes with different roles often share their environment.
 
 1. Once the proof is ready, its session starts a `PendingProposalWatcher`. It asks the L1 RPC for its pending block, and for
    the signed transaction that proposes the last checkpoint. That has to match the checkpoint and its committee.
