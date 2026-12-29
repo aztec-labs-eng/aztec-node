@@ -12,7 +12,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 
 import { DEFAULT_DISPATCH_LEAD_MS, DEFAULT_MAX_EXIT_PLANNING_MS, type SpecificProverNodeConfig } from '../config.js';
-import type { ProofOffers } from './private-proof-attempts.js';
+import { PROOF_WITH_PROPOSAL, type ProofOffers } from './private-proof-attempts.js';
 
 /** The settings that say how to offer the proofs of a node that go without exits. */
 export type ProofRouteConfig = Pick<
@@ -23,6 +23,8 @@ export type ProofRouteConfig = Pick<
   | 'proverNodeDispatchLeadMs'
   | 'proverNodeMaxExitPlanningMs'
   | 'proverNodeDisableProofPublish'
+  | 'proverNodeEarlyBlockProving'
+  | 'proverNodeSameBlockPublish'
 > &
   L1BuildersConfig & {
     l1ChainId: number;
@@ -59,6 +61,7 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
   const { joint } = deps;
   const alone = resolveAloneTransport(config, deps);
   const timing = resolveTiming(config, joint !== undefined);
+  checkSameBlockPublish(config, alone);
   if (!alone && !joint) {
     return undefined;
   }
@@ -67,6 +70,27 @@ export function resolveProofOffers(config: ProofRouteConfig, deps: ProofOffersDe
     throw new ProofRouteConfigError('RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE has to be from 0 to 1.');
   }
   return { alone, joint, minWindowShare, ...timing };
+}
+
+function checkSameBlockPublish(
+  { proverNodeSameBlockPublish: mode = 'off', proverNodeEarlyBlockProving, proverNodeProofRoute }: ProofRouteConfig,
+  alone: PrivateTransport | undefined,
+): void {
+  if (mode === 'off') {
+    return;
+  }
+  if (!proverNodeEarlyBlockProving) {
+    throw new ProofRouteConfigError(
+      "PROVER_NODE_SAME_BLOCK_PUBLISH is 'on', so set PROVER_NODE_EARLY_BLOCK_PROVING. Without it, no proof is ready " +
+        'before L1 has its last checkpoint.',
+    );
+  }
+  if (proverNodeProofRoute !== 'builders' || !alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length) {
+    throw new ProofRouteConfigError(
+      "PROVER_NODE_SAME_BLOCK_PUBLISH is 'on', so set PROVER_NODE_PROOF_ROUTE to 'builders', and an L1 builder in " +
+        'L1_BUILDER_IDS that has proof and proposal in its L1_BUILDER_<ID>_USES, and that takes blobs.',
+    );
+  }
 }
 
 function resolveTiming(

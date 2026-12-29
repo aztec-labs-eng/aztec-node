@@ -14,7 +14,7 @@ A bundle has the L1 transaction with the proof of an epoch and the exits that ne
 | `delegateGasRefunds` | Asks the relay of Flashbots to pay the gas refunds of the key that signs the requests to another address. Only the relayer uses it, for [its own key](../../../relayer/README.md#identity-and-refunds) |
 | `getL1BuildersFromEnv`, `createPrivateBundleTransport` | Read the settings of the builders, check them, and return their transport |
 
-A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. **Nothing makes such bundles yet.** Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
+A bundle can also have the blob transaction with the checkpoint proposal that its proof needs. Only a prover with `PROVER_NODE_SAME_BLOCK_PUBLISH` makes such bundles, without exits. Someone else signed that transaction, so the node has no account, nonce or money in it, and the journal only keeps its hash, sender, nonce and blob hashes. It goes first, with its blobs, and a builder can leave it out if the block already has it.
 
 ## Rules
 
@@ -82,7 +82,7 @@ The operator lists the builders that the node can use, and what each can get. Th
 | `L1_BUILDER_IDS` | Without it, only the [default builders](#default-builders) can get something. Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` is for the [route of the executions](../../../relayer/README.md#routes). **`proposal` has no effect for now** |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` is for the [route of the executions](../../../relayer/README.md#routes). `proposal` only has an effect with `PROVER_NODE_SAME_BLOCK_PUBLISH` |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 

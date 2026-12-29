@@ -111,6 +111,18 @@ The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.re
 3. Keep the data directory. What is still open there goes on counting, and what was lost stops counting once its request is proven or can no longer be included.
 4. Replace the metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` in dashboards and alerts with `aztec.relayer.in_flight.*`. Nothing replaces the status `lost`. `aztec.relayer.execution.outcome_count` and `aztec.relayer.execution.cost` have the reverts and what they cost.
 
+### `PROVER_NODE_SAME_BLOCK_PUBLISH` offers a proof in the block of its last checkpoint (experimental)
+
+A prover node can now offer a proof before L1 has the last checkpoint that it proves. It looks for the signed proposal of that checkpoint in the pending block of its L1 RPC, and offers the proposal and the proof to L1 builders as one private bundle, in that order. It is off by default. **It was never tried with a real builder.**
+
+| Environment variable | CLI flag | Value |
+|---|---|---|
+| `PROVER_NODE_SAME_BLOCK_PUBLISH` | `--proverNode.proverNodeSameBlockPublish` | `on` or `off`. Defaults to `off`. With `on`, the node does not start without `PROVER_NODE_EARLY_BLOCK_PROVING`, `DATA_DIRECTORY`, `PROVER_NODE_PROOF_ROUTE=builders`, and an L1 builder with the `proof` and `proposal` uses |
+
+This is only for proofs that latency tips pay for. The proofs that the node has to send are sent as before. The L1 RPC has to give its pending block and `eth_getRawTransactionByHash` with the blobs, which many do not. Without them nothing is offered early. Each proof is offered once this way. If it does not land, it goes on as usual once L1 has the checkpoint.
+
+**Migration**: none. Nothing changes unless you set it to `on`.
+
 ### `PROVER_NODE_PROOF_ROUTE` offers proofs to a private RPC or to L1 builders first (experimental)
 
 A prover node can now offer each proof once to private endpoints before it sends it through its L1 RPC, so that others do not see it in the public pool. This does not need a relayer. It does not change the contract that proofs go to. It is off by default. **It was never tried with a real endpoint.**
@@ -156,7 +168,7 @@ The [README](./yarn-project/ethereum/src/private_bundles/README.md#default-build
 | `L1_BUILDER_IDS` | Comma-separated IDs that you choose for the builders, such as `BUILDERNET`. In capital letters, digits and underscores. They are the only thing about a builder in the logs |
 | `L1_BUILDER_<ID>_URL` | Required. URL of its endpoint, which has to support `eth_sendBundle` as BuilderNet documents it. Cannot be on the same server as one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. Can hold credentials |
 | `L1_BUILDER_<ID>_AUTH_KEY` | Required. A new private key, which no account of the node has. It only signs the requests to the builder, and needs no ETH |
-| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` needs [`RELAYER_EXECUTION_ROUTE=builders`](#relayer_execution_routebuilders-sends-executions-to-l1-builders-experimental). **`proposal` has no effect for now**. `proof` needs [`PROVER_NODE_PROOF_ROUTE`](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-first-experimental) |
+| `L1_BUILDER_<ID>_USES` | Required. What the builder can get, separated by commas: `joint` for proofs with exits, `proof` for a proof alone, `exit` for an exit alone, `proposal` for the checkpoint proposal that a proof needs. `exit` needs [`RELAYER_EXECUTION_ROUTE=builders`](#relayer_execution_routebuilders-sends-executions-to-l1-builders-experimental). `proposal` only has an effect with [`PROVER_NODE_SAME_BLOCK_PUBLISH`](#prover_node_same_block_publish-offers-a-proof-in-the-block-of-its-last-checkpoint-experimental). `proof` needs [`PROVER_NODE_PROOF_ROUTE`](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-first-experimental) |
 | `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | Whether the builder supports `droppingTxHashes`, to leave out an exit that fails. `false` by default. `joint` and `proposal` need it. The relay of Flashbots does not support it |
 | `L1_BUILDER_<ID>_BLOBS` | Whether the builder takes blob transactions with their blobs. `false` by default. `proposal` needs it |
 

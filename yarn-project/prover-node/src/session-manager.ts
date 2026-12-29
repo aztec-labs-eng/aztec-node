@@ -97,6 +97,8 @@ export type SessionManagerDeps = {
   onSessionFailed?: (session: EpochSession) => Promise<void>;
   /** Called with everything that happens to the sessions. Must neither throw nor take long. */
   onJobEvent?: (event: EpochProvingJobEvent) => void;
+  /** If set, a discretionary proof can end at a checkpoint that is not on L1 yet. See {@link EpochSessionDeps}. */
+  watchProposal?: EpochSessionDeps['watchProposal'];
   bindings?: LoggerBindings;
 };
 
@@ -545,7 +547,8 @@ export class SessionManager {
       !last ||
       last.checkpoint.number !== toCheckpoint ||
       !last.checkpoint.archive.root.equals(endArchiveRoot) ||
-      !checkpoints.every((p, i) => p.isConfirmed() && p.checkpoint.number === checkpoints[0].checkpoint.number + i) ||
+      !checkpoints.every((p, i) => p.checkpoint.number === checkpoints[0].checkpoint.number + i) ||
+      !checkpoints.every(p => p.isConfirmed() || (p === last && this.deps.watchProposal)) ||
       !this.canBuildOver(checkpoints)
     ) {
       return { refusal: 'checkpoints-not-ready' };
@@ -617,6 +620,7 @@ export class SessionManager {
       deadline: this.computeDeadline(epochNumber),
       config,
       bindings: this.deps.bindings,
+      watchProposal: this.deps.watchProposal,
     };
   }
 

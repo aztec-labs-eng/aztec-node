@@ -5,6 +5,7 @@ import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type IL1TxObserver, L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { pick } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -20,6 +21,7 @@ import {
   getPublisherConfigFromProverConfig,
 } from '@aztec-labs/sequencer-client';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
+import { getSlotRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import type {
   ITxProvider,
   ProverConfig,
@@ -31,6 +33,8 @@ import { L1Metrics, type TelemetryClient, getTelemetryClient } from '@aztec-labs
 
 import type { SpecificProverNodeConfig } from './config.js';
 import { SUBMIT_EPOCH_PROOF_REFERENCE_SEND } from './gas_constants.js';
+import type { WatchProposal } from './job/epoch-session.js';
+import { PendingProposalWatcher, createPendingProposalClient } from './pending-proposals/index.js';
 import { type ProofOffers, createPrivateProofAttempts } from './private-attempts/index.js';
 import { ProverNode } from './prover-node.js';
 import { ProverPublisherFactory } from './prover-publisher-factory.js';
@@ -166,6 +170,7 @@ export async function createProverNode(
     proverNodeDiscretionaryFallback: config.proverNodeDiscretionaryFallback,
     proverNodeDispatchLeadMs: config.proverNodeDispatchLeadMs,
     proverNodeMaxExitPlanningMs: config.proverNodeMaxExitPlanningMs,
+    proverNodeSameBlockPublish: config.proverNodeSameBlockPublish,
   } satisfies Record<keyof SpecificProverNodeConfig, unknown> & SpecificProverNodeConfig;
 
   const proverNodeConfig = {
@@ -200,6 +205,11 @@ export async function createProverNode(
     log.getBindings(),
   );
 
+  const watchProposal =
+    config.proverNodeSameBlockPublish === 'on' && deps.proofOffers?.alone
+      ? await createWatchProposal(config, archiver, deps.epochCache)
+      : undefined;
+
   return new ProverNode(
     prover,
     publisherFactory,
@@ -216,5 +226,26 @@ export async function createProverNode(
     delayer,
     dateProvider,
     privateAttempts,
+    watchProposal,
   );
+}
+
+/** Uses its own L1 client, whose limits keep a slow or dishonest L1 node from costing more than the chance. */
+async function createWatchProposal(
+  config: { l1RpcUrls: string[]; l1ChainId: number; rollupAddress: EthAddress },
+  archiver: Pick<Archiver, 'getL1Constants'>,
+  epochCache: EpochCacheInterface,
+): Promise<WatchProposal> {
+  const { epochDuration } = await archiver.getL1Constants();
+  const context = {
+    client: createPendingProposalClient(config),
+    rollup: config.rollupAddress,
+    l1ChainId: config.l1ChainId,
+    epochDuration,
+    epochCache: {
+      getCommitteeForEpoch: (epoch: EpochNumber) =>
+        epochCache.getCommittee(getSlotRangeForEpoch(epoch, { epochDuration })[0]),
+    },
+  };
+  return (checkpoint, onChange) => new PendingProposalWatcher(checkpoint, { ...context, onChange });
 }

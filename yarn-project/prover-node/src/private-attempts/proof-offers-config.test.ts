@@ -102,6 +102,34 @@ describe('settings of the private offers of proofs', () => {
     expect(() => resolve(config)).toThrow(/^(?!.*secret-path)/s);
   });
 
+  describe('to publish a proof in the block of a proposal', () => {
+    const withProposal = makeBuilder({ uses: ['proof', 'proposal'], blobs: true });
+    const sameBlock: Partial<ProofRouteConfig> = {
+      proverNodeProofRoute: 'builders',
+      proverNodeSameBlockPublish: 'on',
+      proverNodeEarlyBlockProving: true,
+      l1Builders: [withProposal],
+    };
+
+    it('are taken with a builder for both, and with early proving', () => {
+      expect(getAlone(resolve(sameBlock))).toEqual(['A']);
+    });
+
+    it.each<[string, Partial<ProofRouteConfig>, RegExp]>([
+      ['proofs that wait for the checkpoint', { proverNodeEarlyBlockProving: false }, /EARLY_BLOCK_PROVING/],
+      ['no builder for proposals', { l1Builders: [makeBuilder({ blobs: true })] }, /_USES/],
+      ['the usual route', { proverNodeProofRoute: 'ordinary' }, /PROOF_ROUTE/],
+      ['the private RPC', { ...protect, l1Builders: undefined }, /PROOF_ROUTE/],
+      ['no data directory', { dataDirectory: undefined }, /DATA_DIRECTORY/],
+    ])('are refused with %s', (_, config, message) => {
+      expect(() => resolve({ ...sameBlock, ...config })).toThrow(ProofRouteConfigError);
+      expect(() => resolve({ ...sameBlock, ...config })).toThrow(message);
+      expect(() => resolve({ ...sameBlock, ...config, proverNodeSameBlockPublish: 'off' })).not.toThrow(
+        /SAME_BLOCK_PUBLISH/,
+      );
+    });
+  });
+
   it('reject a builder with the key of an account of the node', () => {
     const accounts = [EthAddress.fromString(privateKeyToAddress(authKey))];
     expect(() => resolve(builders, accounts)).toThrow(PrivateBundleConfigError);

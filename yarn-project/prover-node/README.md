@@ -512,6 +512,25 @@ route for proofs alone, or if not enough of the window is left for another attem
 - **The exits do not pay for the proof.** The transaction with the proof is the one of the ordinary way: same target, data
   and gas limit. A discretionary proof has to be approved without counting the exits.
 
+### In the block of a proposal
+
+`PROVER_NODE_SAME_BLOCK_PUBLISH=on` lets a discretionary proof end at a checkpoint that L1 does not have yet. It is
+experimental, and `off` by default. Then nothing here runs, and such a proof is refused. It needs early block proving, the
+`builders` route, and a builder with the `proof` and `proposal` uses.
+
+1. Once the proof is ready, its session starts a `PendingProposalWatcher`. It asks the L1 RPC for its pending block, and for
+   the signed transaction that proposes the last checkpoint. That has to match the checkpoint and its committee.
+2. The publisher prepares the proof over the state that the proposal leaves, by simulating both in the target block, in that
+   order. The gas that the proof uses is not enough as its limit, since the forwarder wants a reserve, so the estimate raises
+   the limit until the simulation works.
+3. The attempt asks for the proposal again right before it signs. If it is not pending any more, nothing is signed.
+4. The bundle has the proposal as its proposer signed it, and then the proof. The proposal is only kept in memory.
+
+This attempt does not count as the only one of the proof, but there is one for each proof too, also after a restart. Once L1
+has the checkpoint, the proof goes on as any other, and replaces the earlier transaction with the same account and nonce.
+Until then it never goes to the public pool, whatever the fallback is, since it would revert. A mandatory proof never waits
+for a proposal.
+
 ### States of an attempt
 
 The attempt has a record in the store of the prover node, and its bundle has another one in `L1BundleJournal`. The state is
@@ -637,6 +656,7 @@ before their checkpoint lands.
 | `PROVER_NODE_PRIVATE_RPC_URL` | unset | Endpoint of the `protect` route, which needs it. Can hold credentials |
 | `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
 | `PROVER_NODE_DISCRETIONARY_FALLBACK` | `hold` | What to do with a discretionary proof [after a private miss](#after-a-miss): `hold` or `ordinary` |
+| `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a discretionary proof [in the block of the proposal](#in-the-block-of-a-proposal) of its last checkpoint |
 | `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a discretionary proof stops waiting for exits. At least 750 |
 | `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a discretionary proof waits for exits. From 0 to 4000 |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |

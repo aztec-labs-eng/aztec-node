@@ -51,6 +51,11 @@ export const DISCRETIONARY_FALLBACKS = ['hold', 'ordinary'] as const;
 /** What to do with a discretionary proof that had its private attempt and is not on L1. */
 export type DiscretionaryFallback = (typeof DISCRETIONARY_FALLBACKS)[number];
 
+const SAME_BLOCK_PUBLISH_MODES = ['off', 'on'] as const;
+
+/** Whether proofs can be offered in the same L1 block as the proposal of their last checkpoint. */
+export type SameBlockPublishMode = (typeof SAME_BLOCK_PUBLISH_MODES)[number];
+
 export const DEFAULT_DISPATCH_LEAD_MS = 2_000;
 export const DEFAULT_MAX_EXIT_PLANNING_MS = 4_000;
 
@@ -76,6 +81,7 @@ export type SpecificProverNodeConfig = {
   proverNodeDiscretionaryFallback?: DiscretionaryFallback;
   proverNodeDispatchLeadMs?: number;
   proverNodeMaxExitPlanningMs?: number;
+  proverNodeSameBlockPublish?: SameBlockPublishMode;
 };
 
 export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
@@ -209,6 +215,14 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       `${DEFAULT_MAX_EXIT_PLANNING_MS}, which is also the most that it can be. Only valid with ` +
       'RELAYER_PROOF_BUNDLES_ENABLED.',
     parseEnv: numberConfigHelper(DEFAULT_MAX_EXIT_PLANNING_MS).parseEnv,
+  },
+  proverNodeSameBlockPublish: {
+    env: 'PROVER_NODE_SAME_BLOCK_PUBLISH',
+    description:
+      'Experimental. Whether to offer a proof that the prover does not have to send before L1 has its last checkpoint, in ' +
+      "a private bundle with the pending proposal of that checkpoint: 'on' or 'off'. Needs an L1 builder with the " +
+      'proposal use, PROVER_NODE_EARLY_BLOCK_PROVING, and an L1 RPC that gives the signed blob transactions of its pool.',
+    ...enumConfigHelper<SameBlockPublishMode>([...SAME_BLOCK_PUBLISH_MODES], 'off'),
   },
 };
 

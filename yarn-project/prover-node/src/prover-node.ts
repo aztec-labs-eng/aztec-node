@@ -47,7 +47,7 @@ import { EpochProofStatus } from './epoch-proof-status.js';
 import { FailureUploader } from './failure-uploader.js';
 import { JobListeners } from './job-listeners.js';
 import type { CheckpointProver, CheckpointProverTestHooks } from './job/checkpoint-prover.js';
-import type { EpochSessionHooks } from './job/epoch-session.js';
+import type { EpochSessionHooks, WatchProposal } from './job/epoch-session.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
 import type { PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import { ProofPublishingService } from './proof-publishing-service.js';
@@ -119,6 +119,8 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     private readonly dateProvider: DateProvider = new DateProvider(),
     /** Set only when private attempts of proofs are enabled. */
     private readonly privateAttempts?: PrivateProofAttempts,
+    /** Set only when proofs can be offered in the same block as the proposal of their last checkpoint. */
+    private readonly watchProposal?: WatchProposal,
   ) {
     this.config = {
       proverNodePollingIntervalMs: 1_000,
@@ -426,6 +428,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
         await this.tryUploadEpochFailure(session.getId(), session.getCheckpoints());
       },
       onJobEvent: event => this.jobListeners.notify(event),
+      watchProposal: this.watchProposal,
       bindings: this.log.getBindings(),
     });
   }

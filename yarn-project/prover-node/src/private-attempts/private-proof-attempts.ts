@@ -6,6 +6,7 @@ import {
   type IL1BundleStore,
   L1BundleJournal,
   MIN_DISPATCH_LEAD_MS,
+  type OfferShape,
   type PlannedBundle,
   type PlannedProof,
   type PrivateTransport,
@@ -60,6 +61,9 @@ const RECEIPT_RETRY_BACKOFF_S = [0.5, 1];
 
 /** Fee margin over the replacement of a private transaction, in hundredths, for the balance of its account. */
 const REPLACEMENT_FEE_MARGIN = 125n;
+
+/** Any proof that goes after a pending proposal, whatever its length. */
+export const PROOF_WITH_PROPOSAL: OfferShape = { type: 'proof', dataBytes: 0, hasProposal: true };
 
 /** What an attempt did. Anything but `published` leaves the proof to be sent the ordinary way. */
 export type PrivateProofResult =
@@ -327,7 +331,7 @@ export class PrivateProofAttempts {
     const { epochNumber: epoch, deadline, discretionary, pendingProposal } = submission;
     const { offers } = this.deps;
     const hasTransport = pendingProposal
-      ? offers?.alone?.getEndpointsFor({ type: 'proof', dataBytes: 0, hasProposal: true }).length
+      ? offers?.alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
       : offers?.alone !== undefined || this.getJointTransport() !== undefined;
     if (!offers || !hasTransport || !this.head || !deadline || this.isAttempting) {
       return false;

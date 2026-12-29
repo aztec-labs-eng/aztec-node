@@ -26,9 +26,10 @@ import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
 
-import { CheckpointStore } from './checkpoint-store.js';
+import { CheckpointStore, type RegisterCheckpointData } from './checkpoint-store.js';
 import type { EpochProofStatus } from './epoch-proof-status.js';
 import type { CheckpointProverDeps } from './job/checkpoint-prover.js';
+import type { WatchProposal } from './job/epoch-session.js';
 import { ProverNodeJobMetrics } from './metrics.js';
 import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import { type PrivateAttemptsLike, ProofPublishingService, type PublisherLike } from './proof-publishing-service.js';
@@ -394,6 +395,36 @@ describe('Discretionary proofs', () => {
     expect(await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2))).toEqual({ refusal: 'busy' });
   });
 
+  describe('up to a checkpoint that L1 does not have', () => {
+    const watchProposal: WatchProposal = () => ({
+      start: () => {},
+      stop: () => Promise.resolve(),
+      refresh: () => Promise.resolve(undefined),
+    });
+    const refusal = { refusal: 'checkpoints-not-ready' };
+
+    it('are refused without the option to go with its proposal', async () => {
+      await node.start({ accounts: 2 });
+      await node.addCheckpoints(1, 2);
+      await node.addCheckpoints(3, 3, false);
+      expect(await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 3))).toEqual(refusal);
+    });
+
+    it('wait for it with the option, only if it is the last one', async () => {
+      await node.start({ accounts: 2, watchProposal });
+      await node.addCheckpoints(1, 2);
+      await node.addCheckpoints(3, 4, false);
+      expect(await node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 4))).toEqual(refusal);
+      const { jobId } = await node.request(EPOCH, 3);
+      await retryFastUntil(() => node.trees.length === 1, 'the proof');
+      await node.settle();
+      expect(node.l1.sent).toEqual([]);
+      await node.landCheckpoint(3);
+      await node.waitForState(jobId, 'completed');
+      expect(node.l1.sent).toMatchObject([{ from: 1, to: 3, isDiscretionary: true }]);
+    });
+  });
+
   describe('when an epoch has several', () => {
     it('proves them at once, the shorter one before for the broker, and sends each one', async () => {
       await node.start({ accounts: 2 });
@@ -712,10 +743,12 @@ class TestNode {
     accounts,
     maxPendingJobs = 0,
     privateAttempts,
+    watchProposal,
   }: {
     accounts: number;
     maxPendingJobs?: number;
     privateAttempts?: PrivateAttemptsLike;
+    watchProposal?: WatchProposal;
   }): Promise<void> {
     const constants = {
       ...EmptyL1RollupConstants,
@@ -768,6 +801,7 @@ class TestNode {
       dateProvider,
       config: { maxPendingJobs, tickIntervalMs: 60_000, finalizationDelayMs: undefined },
       onJobEvent: ({ job }) => this.states.set(job.uuid, job.status),
+      watchProposal,
     });
     return Promise.resolve();
   }
@@ -778,15 +812,20 @@ class TestNode {
   }
 
   /** Lands the checkpoints on L1, one per slot from the first slot of epoch 1. */
-  public async addCheckpoints(from: number, to: number): Promise<void> {
+  public async addCheckpoints(from: number, to: number, isOnL1 = true): Promise<void> {
     for (let number = from; number <= to; number++) {
       const checkpoint = await Checkpoint.random(CheckpointNumber(number), {
         startBlockNumber: number,
         slotNumber: SlotNumber(SLOTS_PER_EPOCH + number - 1),
       });
       this.checkpoints.set(number, checkpoint);
-      await this.store.addOrUpdate(checkpoint, mock());
+      await this.store.addOrUpdate(checkpoint, mock<RegisterCheckpointData>({ confirmedOnL1: isOnL1 }));
     }
+  }
+
+  public async landCheckpoint(number: number): Promise<void> {
+    const prover = await this.store.addOrUpdate(this.checkpoints.get(number)!, mock());
+    prover.markConfirmed(NO_ATTESTATIONS);
   }
 
   public async replaceCheckpoints(from: number, to: number): Promise<void> {
