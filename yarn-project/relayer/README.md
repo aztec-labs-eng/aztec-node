@@ -131,17 +131,21 @@ The same happens if the operator changes the setting.
 
 ### Before you change the vault
 
-**If your node also proves, you can lose latency tips.** A proof is only recorded in the vault that the node works with when it sends it. If you change the vault while requests of the old one still wait for their proof, the node proves them as always, but the old vault does not know that you did. It then pays you the tip only if someone settles the request before the next epoch is proven. After that, the tip is lost, and going back does not get it.
+**If your node also proves, you can lose latency tips.** A proof is only recorded in the vault that the node works with when it sends the proof. After a change, the old vault does not know what the node proves, and pays you a tip only if someone settles a request of that epoch, or records the proof, before a later epoch is proven. After that, the tip is lost, and going back does not get it.
 
-You do not lose anything else: what you executed is paid whoever proves it, and the proofs that the node recorded before the change still count.
+| What you have in the old vault | After the change |
+|---|---|
+| Executions, proven or not | Safe. They are paid whoever proves them |
+| Tips of proofs that the node sent and the vault recorded | Safe. They wait there until you [collect them](#collecting-from-an-old-vault) |
+| **Tips of requests that the node has not proven yet** | **At risk** |
 
-To not lose those tips, finish with the old vault first:
+**The relayer does not show the tips at risk.** `relayer_getPendingCollection` only has a tip once the node is about to send its proof, with the reason `tip-undecided`. Nor can you settle them first: the vault pays nothing for a request before its proof, so `relayer_collectPending` leaves them out. What you can do is let the node prove them:
 
-1. Set `RELAYER_VAULT_ADDRESS` to the old vault, before the update if that brings another default. Set `RELAYER_MODE` to `collect` and restart, so that the relayer executes nothing more. The prover goes on.
-2. Wait until `aztec.relayer.settlement.is_done` has been 1 for an hour. What the node proved until then is final, and its tips are collected.
-3. Change to the new vault, and set `RELAYER_MODE` to what it was.
+1. Keep the old vault, with `RELAYER_VAULT_ADDRESS`, before an update that brings another default. Set `RELAYER_MODE` to `collect` and restart, so that the relayer starts nothing new. The prover goes on, and records its proofs there.
+2. Wait until the epochs with the requests that you care about are proven, and `aztec.relayer.proof_recording_count` has grown with `forwarded` for each proof. Those tips are now safe.
+3. Change the vault, and set `RELAYER_MODE` to what it was. To also have everything collected before that, wait until `aztec.relayer.settlement.is_done` has been 1 for an hour.
 
-Apps can go on making requests with tips in the old vault. You do not get the tips of those that the node proves after the change.
+**While apps go on using the old vault, no moment is without risk**: there can always be requests in the epoch that is not proven yet. Nothing in the node saves those tips. After the change you can only record each proof in the old vault by hand, with a call to its `recordProvenCheckpoint()` from any account, before a later epoch is proven, which can be minutes later. If they are worth more than what you would get from the new vault, stay with the old one.
 
 ### Collecting from an old vault
 
