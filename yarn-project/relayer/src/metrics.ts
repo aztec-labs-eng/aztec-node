@@ -411,6 +411,7 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
     const balance = meter.createObservableGauge(Metrics.L1_PUBLISHER_BALANCE);
     const sendsAffordable = meter.createObservableGauge(Metrics.L1_PUBLISHER_SENDS_AFFORDABLE);
     const requiredBalance = meter.createObservableGauge(Metrics.L1_PUBLISHER_REQUIRED_BALANCE);
+    const funderBalance = meter.createObservableGauge(Metrics.L1_FUNDER_BALANCE);
     meter.addBatchObservableCallback(
       observer => {
         const accounts = getAccounts();
@@ -420,6 +421,12 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
         }
         if (this.balances?.required !== undefined) {
           observer.observe(requiredBalance, toEth(this.balances.required), { [Attributes.L1_TX_SCOPE]: 'relayer' });
+        }
+        if (this.balances?.funder) {
+          observer.observe(funderBalance, toEth(this.balances.funder.balance), {
+            [Attributes.SENDER_ADDRESS]: this.balances.funder.address,
+            [Attributes.L1_TX_SCOPE]: 'relayer',
+          });
         }
         for (const publisher of this.balances?.publishers ?? []) {
           const attributes = {
@@ -432,7 +439,7 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
           }
         }
       },
-      [freeAccounts, unresolvedAge, balance, sendsAffordable, requiredBalance],
+      [freeAccounts, unresolvedAge, balance, sendsAffordable, requiredBalance, funderBalance],
     );
   }
 

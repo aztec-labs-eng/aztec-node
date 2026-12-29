@@ -858,6 +858,7 @@ export async function createAztecNodeService(
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),
           sentTransactions,
+          funder,
           telemetry,
           dateProvider,
           log: log.createChild('relayer'),

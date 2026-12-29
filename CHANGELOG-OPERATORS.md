@@ -32,6 +32,23 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `fundingAccount` works with several keystore files, and also tops up the accounts of a relayer
+
+**A `fundingAccount` in a `KEY_STORE_DIRECTORY` with several files was ignored, and now works.** So if `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, such a node starts to spend from that account. If two files have different funding accounts, the node does not start, and the error names both files.
+
+With both amounts set, the node now also tops up the L1 accounts of its [relayer](#relayer_mode-adds-an-optional-relayer-role-to-the-node-which-executes-l1-calls-that-l2-contracts-pay-for), with any `RELAYER_MODE` other than `off`. An account that something other than the relayer used gets nothing, since its key may be stolen. Nothing limits what the funding account pays over time.
+
+For all roles:
+
+- One sender pays for all of them. Before, a node with a validator and a prover could use the same nonce twice, and any node could repeat a top-up that was not mined yet when it restarted. Now it waits for that one, or replaces it.
+- The node only sends top-ups that leave enough for their gas in the funding account. If it cannot pay for all, the lowest balances go first.
+- Top-ups are off, and the node logs an error, if only one of the amounts is set, if one is not more than 0, if there is no `fundingAccount`, or if that account is also a publisher of any role. **With a relayer, the node does not start** in those cases.
+- A validator node whose keystore only has a relayer and a `fundingAccount` does not start any more, as without the `fundingAccount`.
+- In the metrics of L1 transactions, those of the funding account have `funder` in `aztec.l1_tx.scope`, and not `sequencer` or `prover`.
+- `aztec.l1_publisher.funding_count` is new, with `success`, `failed` or `unaffordable` in `aztec.status`. A node with a relayer also reports `aztec.l1_publisher.funder_balance` with the scope `relayer`.
+
+**Migration**: look for `fundingAccount` in all the files of `KEY_STORE_DIRECTORY`. Leave only one, which no role uses to publish, or remove both amounts to have no top-ups. Update the dashboards that look for the transactions of the funding account by scope. Use each funding account in one node only.
+
 ### A prover node logs a warning if it ignores keys in `PROVER_PUBLISHER_PRIVATE_KEYS`
 
 Without `PROVER_ID`, a prover node only uses the first key in `PROVER_PUBLISHER_PRIVATE_KEYS`: its address gets the rewards and sends all the proofs. That does not change, but the node said nothing about the other keys. It now logs a warning with how many it ignores.

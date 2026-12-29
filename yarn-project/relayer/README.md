@@ -87,7 +87,7 @@ If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keysto
 
 The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions and the requests there. See [L1 accounts](#l1-accounts) and [Requests](#requests).
 
-**Configure and fund at least two dedicated relayer publisher accounts for continuous operation.** This lets one account execute requests while another settles or collects payments. With a single account, those transactions [compete for the same nonce](#which-work-gets-an-account).
+**Configure and fund at least two dedicated relayer publisher accounts for continuous operation.** This lets one account execute requests while another settles or collects payments. With a single account, those transactions [compete for the same nonce](#which-work-gets-an-account). The node can [top them up](#top-ups).
 
 The relayer never borrows an account from another role. The node does not start if a validator, the prover, the slasher or the funding account of its keystore uses a relayer publisher. This includes the attesters of validators that have their own publishers.
 
@@ -229,6 +229,28 @@ Whoever decides what to send has two duties:
 
 - **Remember what work is done.** The pool only prevents repeating work until its outcome is final. After that, it accepts the same work again.
 - **Call `pool.attempts.forget`** for attempts with an irreversible outcome that are no longer needed. The pool keeps them until then, since it cannot tell when that is.
+
+### Top-ups
+
+The node can send ETH to the accounts of the relayer when they have little left, from a funding account that it also uses for its prover and its validators. It is off by default, and works with every [mode](#modes) but `off`. It needs these three settings:
+
+| Setting | What it is |
+|---|---|
+| `fundingAccount` in a keystore of `KEY_STORE_DIRECTORY` | The account that pays, next to `relayer` or in the file of another role. If several files have it, it has to be the same one. No variable can set it |
+| `PUBLISHER_FUNDING_THRESHOLD` | An account with less than this, in ETH such as `0.1`, gets a top-up |
+| `PUBLISHER_FUNDING_AMOUNT` | What it gets each time, in ETH |
+
+A node with a relayer does not start if one of the amounts is missing or is not more than 0, if there are amounts and no funding account, or if the funding account is also a publisher of any role. A node without a relayer logs an error in those cases, and does not top up anything.
+
+The node checks the balances when it starts and every minute. It sends one transaction for all the accounts that need it, and no other one until that one is mined or dropped. After a restart, it replaces the one that was on its way instead of adding another. If it cannot read L1, it sends nothing. The relayer never waits for a top-up.
+
+- **Nothing limits what the funding account pays over time.** An account that keeps losing ETH gets more until the funding account is empty. Keep in it only what you can afford to lose.
+- **An account that something else used is never refilled.** If L1 has a transaction with a nonce that the relayer had signed for, and the relayer did not send it, someone else may have the key. The relayer stops using the account, and logs once that it gets no top-ups. Check who sent that transaction, and give the relayer another account.
+- **Use a funding account in one node only**, and send nothing else from it. Two nodes would compete for its nonces.
+- If the funding account cannot pay for all the top-ups and their gas, it pays for the accounts with the lowest balances, and the node logs an error. Add ETH to it by hand, or to the accounts if they are needed sooner.
+- [What the relayer earns and pays](#what-it-earns-and-pays) has neither the top-ups nor their gas.
+
+Watch `aztec.l1_publisher.funder_balance`, and alert if `aztec.l1_publisher.funding_count` goes up with `failed` or `unaffordable` in `aztec.status`.
 
 ## Requests
 
@@ -988,6 +1010,8 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
 | `aztec.l1_publisher.required_balance` | ETH that an account needs for a transaction of 1,000,000 gas now, with the same scope |
+| `aztec.l1_publisher.funder_balance` | ETH of the account that [tops up](#top-ups) the others, if there is one, with the same scope |
+| `aztec.l1_publisher.funding_count` | Top-ups of the whole node, in `aztec.status`: `success`, `failed` if it could not check the balances or its transaction did not work, or `unaffordable` if the funding account could not pay for all of them |
 
 The first three only have values in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
 
@@ -1343,6 +1367,8 @@ and on (aztec_relayer_id) (aztec_relayer_window_complete{aztec_window="7d"} == 1
 With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs and 0.3 for mandatory ones, that is 0.015 ETH. With the mode `execute`, a node only has the first two components and no fees of proofs, with `prove` only `latency_tip` and no fees of executions, and with `both` all of them. What a node does not do is 0, and not missing.
 
 **If Flashbots pays [refunds](#identity-and-refunds), of MEV or gas, or [BuilderNet](../ethereum/src/private_bundles/README.md#refunds) does, the real margin is higher than this one.** They go to the payee as ETH and not through the vault, so `earned` does not have them, and `fees` is what L1 charged, without taking them away. To count them, look at the ETH that the payee receives.
+
+**The gas of the [top-ups](#top-ups) is not in `fees`**, since the funding account pays it and can be for other roles too. The ETH of the top-ups is neither earned nor paid.
 
 ### When it is complete
 

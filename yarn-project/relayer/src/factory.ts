@@ -4,6 +4,7 @@ import {
   defaultL1TxUtilsConfig,
   l1TxUtilsConfigMappings,
 } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { compactArray, getKeys, pick } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -124,6 +125,8 @@ export type RelayerDeps = {
    * accounting off.
    */
   sentTransactions?: SentTransactions;
+  /** Tops up the L1 accounts. Whoever gives it starts it before the relayer and stops it after. */
+  funder?: PublisherFunder;
 };
 
 /**
@@ -188,6 +191,7 @@ export async function createRelayer(
     openTxStore,
     metrics: new L1TxMetrics(nodeTelemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),
     balanceMetrics: senderMetrics,
+    funder: deps.funder,
     dateProvider,
     log: log.createChild('publisher-pool'),
   });

@@ -1,4 +1,4 @@
-import { getPublicClient } from '@aztec-labs/ethereum/client';
+import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/client';
 import type { IL1AttemptStore, L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import {
   DisplacedTransactionError,
@@ -33,7 +33,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { setImmediate } from 'timers/promises';
 import { type Hex, bytesToHex, keccak256 } from 'viem';
-import { mnemonicToAccount } from 'viem/accounts';
+import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry, mainnet } from 'viem/chains';
 
 import type { PrivateTransaction, RelayPublisherLease, UnsentTransaction } from './publisher-lease.js';
@@ -60,6 +60,7 @@ describeWithAnvil('RelayPublisherPool', () => {
   const request = { to: EthAddress.fromNumber(0x1234).toString(), value: 1n };
 
   let anvil: Anvil;
+  let anvilUrl: string;
   /** Public endpoint, which the pool uses. */
   let rpc: RecordingRpcServer;
   let isRpcDown: boolean;
@@ -79,6 +80,7 @@ describeWithAnvil('RelayPublisherPool', () => {
   beforeEach(async () => {
     const started = await startAnvil({ port: 0 });
     anvil = started.anvil;
+    anvilUrl = started.rpcUrl;
     isRpcDown = false;
     answerGate = undefined;
     beforeSave = undefined;
@@ -563,6 +565,42 @@ describeWithAnvil('RelayPublisherPool', () => {
 
     beforeSave = undefined;
     await signPrivate(await waitForLease(), 'r1');
+  });
+
+  describe('with a funding account', () => {
+    const restartWithFunder = async () => {
+      await pool.stop();
+      const requested = promiseWithResolvers<EthAddress[]>();
+      const funder = {
+        threshold: 10n ** 30n,
+        sendCount: 0,
+        getSenderAddress: () => EthAddress.ZERO,
+        getSenderBalance: () => Promise.resolve(0n),
+        request: requested.resolve,
+      };
+      pool = makePool({ funder }, 2);
+      await pool.start(deployment);
+      return await requested.promise;
+    };
+
+    it('asks for a top-up of its accounts with a low balance, also of one with a transaction on its way', async () => {
+      const { attempt } = await signPrivate(await waitForLease(), 'r1');
+      const requested = await restartWithFunder();
+      expect(requested).toHaveLength(2);
+      expect(requested).toContainEqual(attempt.sender);
+    });
+
+    it('does not ask for one of an account that something else used', async () => {
+      const { attempt } = await signPrivate(await waitForLease(), 'r1');
+      const { address } = mnemonicToAccount(MNEMONIC, { addressIndex: 0 });
+      const other = createExtendedL1Client([anvilUrl], privateKeyToAccount(keys[0]), foundry);
+      expect(attempt.sender).toEqual(EthAddress.fromString(address));
+      await other.sendTransaction({ ...request, to: EthAddress.random().toString(), nonce: attempt.nonce });
+      await cheatCodes.mine();
+      const requested = await restartWithFunder();
+      expect(requested).toHaveLength(1);
+      expect(requested).not.toContainEqual(attempt.sender);
+    });
   });
 
   it('does not attempt work with another account while it can still land', async () => {

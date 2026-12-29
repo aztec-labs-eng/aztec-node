@@ -11,6 +11,7 @@ import {
 import {
   type IPublisherManagerMetrics,
   PublisherManager,
+  type PublisherManagerFunder,
   type SharedPublisherReads,
 } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
@@ -44,6 +45,8 @@ export type RelayPublisherPoolDeps = {
   openTxStore: () => Promise<IL1TxStore>;
   metrics?: IL1TxMetrics;
   balanceMetrics?: IPublisherManagerMetrics;
+  /** Tops up the accounts. Whoever creates it starts it before the pool and stops it after. */
+  funder?: PublisherManagerFunder;
   dateProvider: DateProvider;
   log: Logger;
 };
@@ -84,6 +87,8 @@ export class RelayPublisherPool implements RelayerComponent {
   private resources = new AsyncDisposableStack();
   private starting: Promise<void> | undefined;
   private isStopping = false;
+  /** Accounts with a low balance that will not get top-ups, to log each of them only once. */
+  private readonly lostAccounts = new Set<string>();
   /** Whether the last head could not be applied, to log it only once. */
   private isFailing = false;
 
@@ -195,7 +200,8 @@ export class RelayPublisherPool implements RelayerComponent {
   }
 
   private async open(deployment: RelayDeployment): Promise<void> {
-    const { client, signers, payee, config, attemptStore, metrics, balanceMetrics, dateProvider, log } = this.deps;
+    const { client, signers, payee, config, attemptStore, metrics, balanceMetrics, funder, dateProvider, log } =
+      this.deps;
     const { resources } = this;
 
     const journal = await L1AttemptJournal.open({
@@ -237,7 +243,14 @@ export class RelayPublisherPool implements RelayerComponent {
     const manager = new PublisherManager(
       publishers.map(publisher => publisher.l1TxUtils),
       {},
-      { bindings: log.getBindings(), dateProvider, metrics: balanceMetrics, referenceSend: REFERENCE_SEND },
+      {
+        bindings: log.getBindings(),
+        dateProvider,
+        metrics: balanceMetrics,
+        referenceSend: REFERENCE_SEND,
+        funder,
+        canFund: address => this.canFund(publishers.find(publisher => publisher.address.equals(address))!),
+      },
     );
     // Runs once the manager has interrupted the transactions, and before their store closes.
     resources.defer(() => this.waitForSends(publishers));
@@ -271,6 +284,18 @@ export class RelayPublisherPool implements RelayerComponent {
       const accounts = getSending().map(({ address }) => address.toString());
       this.deps.log.warn('Stopping the L1 accounts of the relayer in the middle of a send', { err, accounts });
     }
+  }
+
+  /**
+   * Whether an account can get a top-up. Not if someone else used it, since whoever has its key could take the ETH, nor
+   * while the journal cannot tell.
+   */
+  private canFund({ address, state }: RelayPublisher): boolean {
+    if (state === 'lost' && !this.lostAccounts.has(address.toString())) {
+      this.lostAccounts.add(address.toString());
+      this.deps.log.warn(`The account ${address} gets no top-ups, since something else used it`, { account: address });
+    }
+    return state === 'usable';
   }
 
   /** Moves the journal to the L1 head, and frees the accounts that are done. */

@@ -1,6 +1,7 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
+import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -137,6 +138,8 @@ export type TestOperatorOptions = {
   hasProofBundles?: boolean;
   /** Decides which calls are safe to send, in place of `screening`. */
   screener?: RelayCallScreener;
+  /** Tops up its accounts when it starts. The test starts and stops it. */
+  funder?: PublisherFunder;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
   isExecuting?: boolean;
   /** Gets its metrics. */
@@ -437,6 +440,7 @@ export class TestOperator {
       attemptStore: sentTransactions.observe(attemptStore, vault),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       balanceMetrics: senderMetrics,
+      funder: this.options.funder,
       dateProvider,
       log,
     });

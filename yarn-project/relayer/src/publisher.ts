@@ -70,6 +70,18 @@ export class RelayPublisher implements IL1TxGuard {
     return this.journal.getSenderStatus(this.address).type === 'available';
   }
 
+  /**
+   * Whether the account is `usable`, now or once its own transactions are done, or `lost`, because something else used a
+   * nonce that it had signed for. It is `unknown` while the journal cannot tell, such as after an L1 reorg.
+   */
+  public get state(): 'usable' | 'lost' | 'unknown' {
+    const status = this.journal.getSenderStatus(this.address);
+    if (status.type === 'available' || status.reason === 'live-attempt') {
+      return 'usable';
+    }
+    return status.reason === 'unknown-winner' ? 'lost' : 'unknown';
+  }
+
   /** Whether the holder of a lease is still sending ordinary transactions. */
   public get isSending(): boolean {
     return this.use?.sending ?? false;

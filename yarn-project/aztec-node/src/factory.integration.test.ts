@@ -574,6 +574,47 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     });
   });
 
+  it('tops up its prover and its relayer from the same account, once each', async () => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-funding-test-'));
+    const keyStoreDirectory = join(dataDirectory, 'keystore');
+    await mkdir(keyStoreDirectory);
+    const publishers = [randomKey(), randomKey()];
+    const payee = EthAddress.random().toString();
+    const files = {
+      'prover.json': { fundingAccount: ANVIL_FUNDED_KEY, prover: { id: payee, publisher: [publishers[0]] } },
+      'relayer.json': { relayer: { payee, publisher: [publishers[1]] } },
+    };
+    for (const [name, keyStore] of Object.entries(files)) {
+      await writeFile(join(keyStoreDirectory, name), JSON.stringify({ schemaVersion: 1, ...keyStore }));
+    }
+    node = await createAztecNodeService(
+      {
+        ...config,
+        dataDirectory,
+        keyStoreDirectory,
+        enableProverNode: true,
+        proverAgentCount: 0,
+        relayerMode: 'execute',
+        relayerExecutionRoute: 'public',
+        relayerMinProfitWei: 0n,
+        relayerVaultAddress: EthAddress.random(),
+        publisherFundingThreshold: 1n,
+        publisherFundingAmount: 7n,
+      },
+      {},
+      { genesis: DEFAULT_GENESIS_DATA },
+    );
+
+    const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
+    const getBalances = () =>
+      Promise.all(publishers.map(key => client.getBalance({ address: privateKeyToAddress(key) })));
+    await retryFastUntil(async () => (await getBalances()).every(balance => balance > 0n), 'the top-ups', 60);
+    await node.stop();
+    node = undefined;
+    await expect(getBalances()).resolves.toEqual([7n, 7n]);
+    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
   describe('with a default vault for its rollup', () => {
     let dataDirectory: string;
     let defaultRelayDeployments: RelayManifest[];

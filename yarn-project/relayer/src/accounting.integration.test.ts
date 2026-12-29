@@ -1,10 +1,17 @@
+import { createExtendedL1Client } from '@aztec-labs/ethereum/client';
+import { createL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { RelayFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
+import { parseEther } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { foundry } from 'viem/chains';
 
 import { type AccountingTotals, FEE_ROUTES, FEE_STATUSES, FEE_TYPES } from './accounting-ledger.js';
 import type { TestOperator } from './test/operator.js';
@@ -164,6 +171,48 @@ describeWithAnvil('the accounting of an operator', () => {
     expect(totals.getFees('execution', 'bundle', 'success')).toBe(cost);
     expect(totals.getFees('settle', 'ordinary', 'success')).toBeGreaterThan(0n);
     expect(getAllFees(totals)).toBe(await getSpent(alice));
+  });
+
+  it('does not count what it gets from a funding account, also if it only collects', async () => {
+    const { rpcUrl, publicClient, cheatCodes } = network.l1;
+    const account = privateKeyToAccount(generatePrivateKey());
+    await cheatCodes.setBalance(EthAddress.fromString(account.address), parseEther('100'));
+    const topUp = parseEther('1');
+    const funder = new PublisherFunder(
+      createL1TxUtils(createExtendedL1Client([rpcUrl], account, foundry), undefined, { checkIntervalMs: 50 }),
+      // More than any account has.
+      { threshold: 2n ** 200n, amount: topUp },
+    );
+    await funder.start();
+    try {
+      const waitForTopUps = (count: number) =>
+        retryFastUntil(
+          async () => {
+            await network.mineOnly();
+            return (await publicClient.getTransactionCount({ address: account.address })) === count;
+          },
+          `${count} top-ups`,
+          60,
+        );
+      const alice = await addOperator('alice', { funder });
+      await waitForTopUps(1);
+      const request = await network.addRequest('execution');
+      await network.act();
+      await network.mine(6);
+      await expect(network.isExecuted(request)).resolves.toBe(true);
+      alice.onlyCollect();
+      await alice.restart();
+      await waitForTopUps(2);
+
+      const totals = await getTotals(alice);
+      expect(getAllFees(totals)).toBe((await getSpent(alice)) + 2n * BigInt(alice.accounts.length) * topUp);
+      expect(getEarned(totals)).toBe(await getTotalBalance('alice'));
+      await network.passTime(8 * DAY_S);
+      await network.mine(3);
+      expect((await alice.getAccounting()).windows.every(({ isComplete }) => isComplete)).toBe(true);
+    } finally {
+      await funder.stop();
+    }
   });
 
   it('counts an execution that nothing pays for once no L2 block can have its request', async () => {
