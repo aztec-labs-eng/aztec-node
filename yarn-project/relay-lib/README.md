@@ -30,7 +30,7 @@ The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how
 | `client/app_balance` | Where the AZTEC of an app is, and which credits nobody delivered |
 | `client/market` | The prices on L1 that decide what relaying costs |
 
-The modules in `client` are only in `@aztec-labs/relay-lib/client`. They only read.
+The modules in `client` are only in `@aztec-labs/relay-lib/client`. They only read. [`@aztec-labs/relay-client`](../relay-client/README.md) uses them, and sends the transactions of an app too.
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 

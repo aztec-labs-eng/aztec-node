@@ -63,7 +63,7 @@ Suppose your Ethereum contract holds a token balance for each payment run. Anyon
 
 The recipient and payout rules live on Ethereum, so the call can safely run before an Aztec proof. The tokens in the run are separate from the AZTEC your app pays for relaying.
 
-This example adapts the SDK's `RelayScenarioApp` and `buildSweepRequest`. The Noir contract restricts spending to its owner. The TypeScript functions below form one module. Supply your wallet, node, verified manifest, deployed app address and storage callbacks.
+This example adapts the SDK's `RelayScenarioApp` and `buildSweepRequest`. The Noir contract restricts spending to its owner. The TypeScript functions below form one module. Supply your wallet, node, L1 client, deployed app address and storage callbacks.
 
 ### 1. Authorize the sweep in Noir
 
@@ -138,136 +138,143 @@ Deploy with the owner's Aztec account, the ledger address, the L1 sweep contract
 
 The owner chooses the terms. For a public app, enforce your sponsorship limits **in Noir** before calling `request_relay`. A budget check in the UI only protects the person using that UI.
 
-### 2. Connect the wallet
+### 2. Connect
 
-Use `@aztec-labs/aztec.js`, `@aztec-labs/noir-contracts.js` and `@aztec-labs/relay-lib` from a matching release, plus `viem`. The wallet should already know your app instance.
+Use `@aztec-labs/aztec.js`, `@aztec-labs/relay-client` and `@aztec-labs/relay-lib` from a matching release, plus `viem`. The wallet should already know your app instance.
 
-For a listed deployment, pass `l1ChainId`, `rollup: l1ContractAddresses.rollupAddress` and `rollupVersion` from `await node.getNodeInfo()`, plus your pinned `release`, to `getRelayDeployment`. For a custom deployment, use `await parseRelayManifest(json)` and verify the contracts on both chains. Parsing only checks the manifest.
+`RelayClient.create` finds the deployment that your pinned `release` has on the rollup of the node. It checks that the L1 client, the node, the wallet, the vault and the compiled ledger all belong to it, and registers the ledger in the wallet. For a custom deployment, pass `manifest: await parseRelayManifest(json)` instead of `release`, and verify its contracts first with `aztec relay-contracts verify`. The client doesn't compare the code of the L1 contracts.
 
 ```ts
 import type { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
-import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/aztec.js/fields';
-import { waitForL1ToL2MessageReady } from '@aztec-labs/aztec.js/messaging';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
-import { RelayLedgerContract } from '@aztec-labs/noir-contracts.js/RelayLedger';
-import {
-  buildVanillaRequest, computeMaxCost, createRelayRequestRecord, findSentCredits,
-  getLedgerInstance, relayTermsToNoir, serializeRelayRequestRecord, toRelayDeployment,
-  type RelayManifest,
-} from '@aztec-labs/relay-lib';
-import { encodeFunctionData, parseAbi, type Log } from 'viem';
+import { RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
+import { serializeRelayDepositRecord, serializeRelayRequestRecord } from '@aztec-labs/relay-lib';
+import { encodeFunctionData, parseAbi } from 'viem';
 import { SweepAppContract } from './generated/SweepApp.js';
 
-export async function connect(wallet: Wallet, manifest: RelayManifest, appAddress: AztecAddress) {
-  const deployment = toRelayDeployment(manifest);
-  await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContract.artifact);
-  const ledger = RelayLedgerContract.at(deployment.ledger, wallet);
+export async function connect(
+  node: AztecNode, l1Client: RelayL1Wallet, wallet: Wallet, release: string, appAddress: AztecAddress,
+) {
+  const relay = await RelayClient.create({ node, l1Client, wallet, release });
   const app = SweepAppContract.at(appAddress, wallet);
-  return { deployment, ledger, app };
+  return { relay, app };
 }
 
 type App = Awaited<ReturnType<typeof connect>>;
 ```
 
+`l1Client` is a viem client with public actions, and an account if it has to send transactions. That can be a private key or a browser wallet. Without a `wallet` or an account, the client only reads.
+
 ### 3. Fund the ledger balance
 
-Approve the vault for the deposit amount on the AZTEC token contract. Once the approval succeeds, send the call returned by `prepareDeposit` with your Ethereum wallet. Pass the successful receipt's logs to `deliverCredits`. Use the same chain tip as your Aztec wallet.
+`fundApp` approves the AZTEC, deposits it, waits for the message on L2 and delivers the credit. The first argument is the **L2 address of your app**. A deposit for a wrong address can't be taken back.
 
 ```ts
-import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-
-export function prepareDeposit({ deployment, app }: App, amount: bigint) {
-  if (amount <= 0n || amount >= 1n << 128n) throw new Error('Invalid deposit');
-  return {
-    to: deployment.vault.toString(),
-    data: encodeFunctionData({
-      abi: RELAY_VAULT_ABI, functionName: 'deposit', args: [app.address.toString(), amount],
-    }),
-  };
-}
-
-export async function deliverCredits(
-  { deployment, ledger, app }: App, node: AztecNode, from: AztecAddress, logs: Log[],
-) {
-  for (const credit of findSentCredits(logs, app.address, deployment)) {
-    await waitForL1ToL2MessageReady(node, credit.messageHash, {
-      timeoutSeconds: 600, chainTip: 'checkpointed',
-    });
-    await ledger.methods.credit_public(app.address, credit.amount, credit.leafIndex).send({ from });
-  }
-  return (await ledger.methods.balance_of(app.address).simulate({ from })).result;
+export async function fund({ relay, app }: App, from: AztecAddress, amount: bigint, save: (json: string) => Promise<void>) {
+  const result = await relay.fundApp(app.address, amount, {
+    from,
+    save: record => save(serializeRelayDepositRecord(record)),
+  });
+  if (result.status !== 'delivered') throw new Error(`The deposit is ${result.status}. Resume it from its record.`);
+  return result.balance;
 }
 ```
 
-If the wait times out, resume from the same logs. Check whether someone already delivered the credit before trying again. **Don't deposit a second time to fix a slow message.**
+`fundApp` waits for `save` before it sends anything. **If you don't pass `save`, a failure in the middle can leave a deposit that you can't resume**, and another call can deposit twice.
+
+**Each call to `fundApp` makes another deposit.** After a failure or a timeout, load the saved record with `parseRelayDepositRecord` and pass it to `relay.resumeFunding(record, { from })`. That never starts another deposit. If you only have the hash of the L1 transaction, pass `{ txHash }`.
+
+| Status | What it means | What to do |
+|---|---|---|
+| `delivered` | The app can spend it, whoever delivered it | Keep the record until `isFinal` is true. Until then, an Ethereum reorg can undo the deposit. |
+| `deposited` | The vault has it. L2 doesn't have its message yet, or you gave no L2 account | Resume |
+| `pending` | No L1 block has the transaction, or a reorg took it out | Resume. With a key, that sends the same signed transaction again. With a browser wallet, check that the wallet still has it. |
+| `not-deposited` | It reverted, or another transaction used its nonce. `transactionHash` tells which one. | Deposit again only if `isFinal` is true. A reorg can still bring the first one back. |
+| `unknown` | Nobody can tell. `reason` is `nonce-not-confirmed` if the RPC never showed the wallet's transaction, `history-unavailable` if the RPC doesn't have the blocks that would tell, and `contradictory` if the transaction isn't the deposit of the record. | Don't deposit again yet. Try another RPC, and look in the wallet's history. `candidates` has the transactions that can be the deposit. |
+
+If the vault's allowance is lower than the amount, `fundApp` sets it to exactly the amount. It's never unlimited. An allowance that is enough stays as it is.
+
+With a private key, the record has the signed transaction. **Whoever has the record can send that deposit, and nothing else.**
 
 ### 4. Quote, simulate and send
 
-Use the same `runId` as the deposit at the sweep contract. Pass `minimum` in that token's base units, in the range of a Noir `u128`. The gas prices, tip and budget below are in AZTEC base units. The one-hour window and target gas are examples for this call.
+Use the same `runId` as the deposit at the sweep contract. Pass `minimum` in that token's base units, in the range of a Noir `u128`. The budget is in AZTEC base units. The one-hour window and target gas are examples for this call.
 
 ```ts
-type Offer = {
-  maxAztecPerGas: bigint;
-  maxPriorityAztecPerGas: bigint;
-  relayTip: bigint;
-  budget: bigint;
-};
-
 export async function requestSweep(
-  { deployment, ledger, app }: App, node: AztecNode, owner: AztecAddress,
-  sweep: EthAddress, runId: Fr, minimum: bigint, offer: Offer,
-  saveDraft: (request: ReturnType<typeof buildVanillaRequest>) => Promise<void>,
+  { relay, app }: App, owner: AztecAddress, sweep: EthAddress, runId: Fr, minimum: bigint, budget: bigint,
   save: (id: string, json: string) => Promise<void>,
 ) {
-  const block = await node.getBlockData('checkpointed');
-  if (!block) throw new Error('No checkpoint yet');
-  const anchorTimestamp = block.header.globalVariables.timestamp;
-  const salt = Fr.random();
   const calldata = encodeFunctionData({
     abi: parseAbi(['function sweep(bytes32 runId, uint256 minimum)']),
     functionName: 'sweep',
     args: [runId.toString(), minimum],
   });
-  const request = buildVanillaRequest(
-    { deployment, app: app.address, salt, anchorTimestamp },
+  const request = await relay.buildVanillaRequest(
+    app.address,
     { target: sweep, calldata },
-    {
-      targetGas: 350_000,
-      maxAztecPerGas: offer.maxAztecPerGas,
-      maxPriorityAztecPerGas: offer.maxPriorityAztecPerGas,
-      relayTip: offer.relayTip,
-      deadline: anchorTimestamp + 3_600n,
-    },
+    { targetGas: 350_000, validForS: 3_600, maxCost: budget },
   );
-  const { total } = computeMaxCost(request.terms);
-  const { result: balance } = await ledger.methods.balance_of(app.address).simulate({ from: owner });
-  if (total > offer.budget || total > balance) throw new Error('Over budget');
-
-  const call = app.methods.request_sweep(relayTermsToNoir(request.terms), salt, runId, minimum);
-  const { result } = await call.simulate({ from: owner });
-  if (result !== request.id.toBigInt()) throw new Error('Noir and SDK request IDs differ');
-
-  await saveDraft(request);
-  const { txHash } = await call.send({ from: owner, wait: NO_WAIT });
-  const record = createRelayRequestRecord(deployment, request, txHash);
-  await save(request.id.toString(), serializeRelayRequestRecord(record));
-  return { txHash, requestId: request.id, reserved: total };
+  const { id, salt, noirTerms, costs } = request;
+  const call = app.methods.request_sweep(noirTerms, salt, runId, minimum);
+  const record = await relay.sendRequest(request, call, {
+    from: owner,
+    save: draftOrRecord => save(id.toString(), serializeRelayRequestRecord(draftOrRecord)),
+  });
+  return { record, costs };
 }
 ```
 
-The builder predicts the ID and maximum cost locally. The simulation checks that Noir authorized the same request. Only `send` broadcasts the L2 transaction. The simulation doesn't run the Ethereum target.
+To show a price before there is a request, call `relay.quoteExecution({ targetGas, fixedArgsLength, validForS })`. The length is in bytes, without the selector: 64 for this call. It returns the offer, the costs, the gas limit and the prices that they assume, and needs no wallet.
 
-For example, with a cap of `10^12` AZTEC base units per gas, this SDK calculates a total limit of 546,240 gas. Add a 1 AZTEC tip and the ledger reserves **1.54624 AZTEC**. If the execution earns 0.3 AZTEC for gas plus the tip, settlement returns 0.24624 AZTEC. Use current prices when you make an offer.
+`buildVanillaRequest` reads the prices on L1 and offers enough for them to double. [You can set any of the terms yourself](#price-the-request-and-set-deadlines). `costs.reserved` is what the ledger takes, and `costs.expected` is what the request is likely to cost. If the reservation is over `maxCost`, it fails and says both numbers. For the other kinds of requests, use `relay.buildRequest` with any [builder](#pick-a-builder).
+
+`sendRequest` sends nothing if:
+
+- the quote is over 10 minutes old, or a deadline passed. It checks this again right before sending, and never quotes again by itself;
+- the balance of the app doesn't cover the reservation;
+- a simulation of your function doesn't return the ID of the request. If your function returns something else, give `getRequestId` to find the ID in it.
+
+The simulation doesn't run the Ethereum target.
+
+For example, with a cap of `10^12` AZTEC base units per gas, this SDK calculates a total limit of 546,240 gas. Add a 1 AZTEC tip and the ledger reserves **1.54624 AZTEC**. If the execution earns 0.3 AZTEC for gas plus the tip, settlement returns 0.24624 AZTEC.
 
 ### 5. Confirm what happened
 
-`NO_WAIT` returns a transaction hash before inclusion. Use `saveDraft` to persist the request, including the salt, terms and payload, under the request ID before sending. Use `save` to attach the full relay record as soon as the wallet returns the hash. If your wallet exposes the hash before broadcast, save the record then. Update it if a replacement transaction gets included.
+`sendRequest` returns before the inclusion of the L2 transaction. It calls `save` twice: with a draft before it proves the transaction, and with the full record once it has the hash. Keep the last one under the request ID.
 
-After inclusion, load `node.getTxEffect(txHash)`. Pass `effect.data` and the deployment to `findIssuedRequests` and look for the predicted ID. On Ethereum, check the sweep contract's `Swept` event or `getRun(runId)`. Someone can sweep directly, so the recipient may already have the tokens even if the relay request expires.
+If the process stops in between, load the draft with `parseRelayRequestDraft`. `relay.findRequestById(draft)` finds the record if L2 has the request, whatever transaction made it:
+
+- `found`: save the `record` and go on.
+- `not-found`: no block has it, but the transaction can still be on its way. Send **the same draft** again. The ledger never issues the same request twice, so you never pay twice for the call. If both transactions get to a block, you pay the L2 fee of both. A new quote is another request, and both can be charged.
+- `history-unavailable`: L2 has the request, and this node lost its transaction. Ask another node, and don't send it again.
+
+```ts
+import type { RelayRequestRecord } from '@aztec-labs/relay-lib';
+
+export async function follow({ relay }: App, record: RelayRequestRecord) {
+  const { outcome, status } = await relay.waitForExecution(record, { timeoutS: 1_800 });
+  return { outcome, execution: status.execution, settlement: status.settlement };
+}
+```
+
+| Outcome | What it means |
+|---|---|
+| `executed` | A relayer made the call. `status.execution` has the gas payment. |
+| `expired` | Nobody made the call in time. [Recover the funds](#settle-and-recover-unused-funds). |
+| `not-issued` | The L2 transaction reverted, so the ledger took nothing. |
+| `no-execution` | The request only rewards a proof, and a block has it. There's no call to wait for. `status.latency` tells whether the reward was earned. |
+| `timed-out` | None of these yet. Call it again. |
+
+`relay.getRequestStatus(record)` reads the same status once. It tells inclusion, proof, execution, latency tip and settlement apart. A part that nobody can tell from the RPCs is `unknown`, with a reason, and says nothing about the others. If you lost the records, `relay.findRequestsByTxHash(txHash)` finds those of an L2 transaction, without their payloads.
+
+On Ethereum, also check the sweep contract's `Swept` event or `getRun(runId)`. Someone can sweep directly, so the recipient may already have the tokens even if the relay request expires.
 
 Keep the request record through settlement and credit delivery. [Recover unused funds](#settle-and-recover-unused-funds) even if the sweep never happens.
+
+`relay.getAppBalance(app.address, { requests })` shows where the AZTEC of your app is: what it can spend, what waits in the vault, what is on its way to L2, and what the given requests still hold.
 
 ## Request types and target interfaces
 
@@ -322,6 +329,13 @@ In Noir the corresponding flags are `WITNESSES_FLAG` (1), `RESOLVED_ARGS_FLAG` (
 
 Quote fees and tips in AZTEC base units (`1 AZTEC = 10^18` base units). Gas prices are AZTEC base units per unit of Ethereum gas. The relayer spends ETH. The executor uses the rollup's ETH price for AZTEC to calculate reimbursement.
 
+`relay.buildVanillaRequest` and `relay.buildRequest` read the current prices and suggest the caps and the tip:
+
+- `maxAztecPerGas` and `maxPriorityAztecPerGas` are twice the current prices. The Ethereum base fee can double in about six full blocks. The priority fee has no such limit. A higher cap lets a request wait through a busier market, but holds more of your balance until settlement. You only pay the actual price.
+- `relayTip` is what leaves enough, after the protocol fee at the execution deadline, for the gas of settling just this request at the current price. If the fee takes the whole tip, no tip is enough, and the quote fails until you choose one.
+
+These are suggestions. No relayer has to accept them, and you can give any of the terms yourself.
+
 **Maximum reservation = `maxTotalGasLimit × maxAztecPerGas + relayTip + latencyTip`.** A proof-only request reserves just the latency tip.
 
 | Term | How to choose it |
@@ -335,7 +349,7 @@ Quote fees and tips in AZTEC base units (`1 AZTEC = 10^18` base units). Gas pric
 | `latencyTip` and `latencyDeadline` | Set both to zero to skip the reward. Otherwise give a positive tip and a deadline after the anchor, at most 24 hours later. |
 | `maxArgsLen` | Maximum ABI argument bytes including offsets, padding, witnesses and resolved data. Exclude the four-byte selector. Limit it to 65,536. |
 
-Use whole Unix seconds. The anchor is the L2 block the wallet builds on. The ledger compares deadlines with that block's timestamp. An old transaction could otherwise be included too late to be useful. Set `set_expiration_timestamp` in Noir to bound inclusion. Rebuild a stale quote if the wallet has moved to a different anchor.
+Use whole Unix seconds. The anchor is the L2 block the wallet builds on. The ledger compares deadlines with that block's timestamp. An old transaction could otherwise be included too late to be useful. Set `set_expiration_timestamp` in Noir to bound inclusion.
 
 Both deadlines are inclusive and independent. The proof reward depends on when the vault first observes coverage of the request's checkpoint. A proof can land without a timely observation. A regular proof can qualify if it arrives and is observed in time.
 
@@ -362,7 +376,7 @@ Suppose a user withdraws 10 tokens to the same recipient twice. You need two dis
 Here's the SDK side for a portal that already knows the payout details by `content`. A portal that needs the recipient, amount and nonce to reconstruct the content should take those as fixed arguments instead.
 
 ```ts
-import { type RelayRequestContext, type ExecutionTerms } from '@aztec-labs/relay-lib';
+import { buildVanillaRequest, type ExecutionTerms, type RelayRequestContext } from '@aztec-labs/relay-lib';
 
 export function buildExit(
   context: RelayRequestContext, portal: EthAddress, content: Fr, messageHash: Fr, terms: ExecutionTerms,
@@ -400,7 +414,14 @@ The encoded payload must fit a ledger bucket of up to 2,048 fields. This limit a
 Use a saved **exit** record here. The first example's sweep has no message. Replace the illustrative target gas with the gas your portal needs.
 
 ```ts
-import { buildRetryRequest } from '@aztec-labs/relay-lib';
+import { buildRetryRequest, computeMaxCost, parseRelayRequestRecord } from '@aztec-labs/relay-lib';
+
+type Offer = {
+  maxAztecPerGas: bigint;
+  maxPriorityAztecPerGas: bigint;
+  relayTip: bigint;
+  budget: bigint;
+};
 
 export function retryExit(originalExitJson: string, anchorTimestamp: bigint, offer: Offer) {
   const record = parseRelayRequestRecord(originalExitJson);
@@ -471,8 +492,9 @@ Simulate the prepared call on the record's L1 chain, then send it to the vault. 
 
 1. Read `findSettledRequest(logs, requestId, deployment)`. Its `credit` is this request's unused AZTEC. `LatencyTipAccrued` means the proof earned its reward.
 2. Read `vault.pendingCredits(app)`. If positive, send `encodePushCredits(app)` to the vault. A push sends up to `2^128 − 1` base units. Check again if necessary.
-3. Find `CreditSent` events for the app at the pinned vault. Include pushes sent by other accounts. A zero pending balance can mean the message is already on its way.
-4. Run `deliverCredits` for outstanding messages. Track the message hash and leaf index so you can resume after a timeout. Recheck the ledger balance after delivery.
+3. Deliver the credits on L2.
+
+`relay.recoverCredits(app.address, { from })` does the second and the third step, for all the credits of the app and whoever sent them. Repeating it never pays anything twice, but it can cost gas again if an earlier transaction was still on its way. `waiting` has the credits whose messages L2 doesn't have yet. With `dryRun: true` it only reads.
 
 Use `getRelayRequestState(terms, facts)` in your UI to show execution, proof reward and settlement separately. Supply facts from a consistent L1 block. A successful user payout, a settled relay bill and a spendable refund can happen at three different times.
 
@@ -485,12 +507,13 @@ Only the app can initiate a ledger withdrawal. It can withdraw any available amo
 For the sample app, use the recovery address from its constructor and a fresh `Fr.random()` salt. Save the withdrawal details before sending and persist the returned JSON as `withdrawal.json` as soon as you have the hash. Track the hash that actually gets included.
 
 ```ts
+import { NO_WAIT } from '@aztec-labs/aztec.js/contracts';
 import {
   assertWithdrawal, createRelayWithdrawalRecord, serializeRelayWithdrawalRecord,
 } from '@aztec-labs/relay-lib';
 
 export async function withdraw(
-  { deployment, app }: App, owner: AztecAddress, recovery: EthAddress, amount: bigint, salt: Fr,
+  { relay: { deployment }, app }: App, owner: AztecAddress, recovery: EthAddress, amount: bigint, salt: Fr,
 ) {
   const withdrawal = { app: app.address, salt, amount, recipient: recovery };
   assertWithdrawal(withdrawal, deployment);
