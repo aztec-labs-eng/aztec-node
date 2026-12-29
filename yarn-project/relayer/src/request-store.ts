@@ -162,6 +162,7 @@ export function openRelayRequestDatabase(
     REQUEST_STORE_NAME,
     REQUEST_STORE_SCHEMA_VERSION,
     'The store of relay requests',
+    'the relayer would forget the requests of the blocks that are already final',
     config,
     store => store,
     bindings,

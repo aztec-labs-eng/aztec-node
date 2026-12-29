@@ -15,7 +15,8 @@ import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
-import { mkdtemp, readFile, rm } from 'fs/promises';
+import { existsSync } from 'fs';
+import { mkdtemp, readFile, rm, symlink } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, createPublicClient, padHex } from 'viem';
@@ -163,6 +164,20 @@ describe('relayer deployment', () => {
   it('runs without executing requests', async () => {
     l1.setContract(vault, bindings);
     await waitForState(await startRelayer({ sender: undefined }), 'running');
+  });
+
+  it('works without its accounting if it cannot read it', async () => {
+    l1.setContract(vault, bindings);
+    const accounting = { accounts: [publisher], hasOtherProvers: false };
+    const path = join(dataDirectory, 'relayer-accounting');
+    await startRelayer({ accounting });
+    await retryFastUntil(() => existsSync(path), 'the accounting to start');
+    await relayer!.stop();
+
+    await rm(path, { recursive: true });
+    await symlink(path, path);
+    await waitForState(await startRelayer({ accounting }), 'running');
+    await expect(waitForState(relayer!, 'retrying', 2)).rejects.toThrow();
   });
 
   it('has a lasting identity for its private endpoint, whose gas refunds go to the payee', async () => {

@@ -19,6 +19,7 @@ export function createL1AttemptStore(
     L1_ATTEMPT_STORE_NAME,
     L1AttemptStore.SCHEMA_VERSION,
     'The L1 attempt journal',
+    'the node would forget the transactions that it signed, and could pay twice',
     config,
     async kvStore => {
       const store = new L1AttemptStore(kvStore);

@@ -367,6 +367,14 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
       });
     });
 
+    it('starts with its relayer if the accounting of the relayer cannot be read', async () => {
+      const path = join(dataDirectory, 'relayer-accounting');
+      await symlink(path, path);
+      await start(relayerRole);
+      await expect(node!.isReady()).resolves.toBe(true);
+      expect(node!.getRelayer()).toBeDefined();
+    });
+
     it('sends nothing to L1 before it reads what its prover signed', async () => {
       const publisher = randomKey();
       const keyStoreDirectory = join(dataDirectory, 'keystore');

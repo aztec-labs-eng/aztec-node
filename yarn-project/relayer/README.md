@@ -95,6 +95,8 @@ The relayer has to know what it signed before, so `createRelayer` opens its stor
 
 The error says which directory it is and what to do, and nothing in it changes. The stores stay open until the node stops, so one that breaks while the node runs needs a restart. With `RELAYER_ENABLED=false`, nothing looks at them.
 
+**`relayer-accounting` is not one of them**, since it only has [the sums for the metrics](#what-it-earns-and-pays). If it cannot be read, the node and the relayer run without those metrics, and the relayer logs a warning and keeps trying. You can delete it, and then the sums start again.
+
 **Restore all these directories from the same backup**, with [those of the prover](../prover-node/README.md) if the node has one. A backup from before the last transaction that the node signed makes it forget what came later, so it can pay twice.
 
 ## L1 accounts

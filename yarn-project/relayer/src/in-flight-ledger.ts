@@ -143,6 +143,7 @@ export function openInFlightLedger(
     IN_FLIGHT_STORE_NAME,
     IN_FLIGHT_STORE_SCHEMA_VERSION,
     'The record of what the relayer has in flight',
+    'the relayer would forget what its transactions can still cost',
     config,
     store => InFlightLedger.open(store, opts),
     bindings,

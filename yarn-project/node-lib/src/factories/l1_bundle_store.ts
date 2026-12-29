@@ -18,6 +18,7 @@ export function createL1BundleStore(
     L1_BUNDLE_STORE_NAME,
     L1BundleStore.SCHEMA_VERSION,
     'The L1 bundle journal',
+    'the node would forget the bundles that can still be mined',
     config,
     async kvStore => {
       const store = new L1BundleStore(kvStore);

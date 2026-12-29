@@ -50,6 +50,7 @@ export function createPrivateProofAttemptStore(
     STORE_NAME,
     PrivateProofAttemptStore.SCHEMA_VERSION,
     'The journal of private proof attempts',
+    'the prover would forget the proofs that it signed, and could pay twice',
     config,
     async kvStore => {
       const store = new PrivateProofAttemptStore(kvStore);

@@ -41,7 +41,7 @@ A signed L1 transaction can be mined much later, so a relayer or a prover that f
 | Relayer, with `RELAYER_ENABLED` | `l1-attempt-journal`, `relayer-exposure`, `relayer-requests` |
 | Prover node | `private-proof-attempts` and `l1-bundle-journal`, also after you turn off the private routes and the bundles |
 
-The cause can be the permissions, the disk, a bad record, or a directory that another version wrote. The node changes nothing in it. Fix the cause and start the node again. **Do not delete the directory to make the node start**, since that is what makes it forget. A directory that does not exist is a first start. Problems with the L1 RPC, the private endpoints or the screening still do not stop the node, and neither does the `relayer-l1-tx-utils` directory. Without that one, only the relayer does not run.
+The cause can be the permissions, the disk, a bad record, or a directory that another version wrote. The node changes nothing in it. Fix the cause and start the node again. **Do not delete the directory to make the node start**, since that is what makes it forget. A directory that does not exist is a first start. Problems with the L1 RPC, the private endpoints or the screening still do not stop the node, and neither does the `relayer-l1-tx-utils` directory. Without that one, only the relayer does not run. The `relayer-accounting` directory does not stop the relayer either. It only has the sums for the `aztec.relayer.window.*` metrics, which start again if you delete it.
 
 **Restore a backup only if there is no other way, and restore all these directories from the same one.** A backup from before the last transaction that the node signed makes it forget what came later, so it can pay twice.
 

@@ -11,12 +11,14 @@ import { join } from 'path';
  * loaded, or has another schema version, it throws, closes the store and leaves the data as it is. It is not bound to the
  * rollup address, since a store that is would be erased when that address changes.
  * @param description - What the store is, for errors.
+ * @param loss - What happens if the operator deletes it, for errors.
  * @param load - Returns what to use the store with. Has to read whatever the node cannot start without.
  */
 export async function createDurableStore<T>(
   name: string,
   schemaVersion: number,
   description: string,
+  loss: string,
   config: Omit<DataStoreConfig, 'rollupAddress'>,
   load: (store: AztecAsyncKVStore) => T | Promise<T>,
   bindings?: LoggerBindings,
@@ -52,7 +54,7 @@ export async function createDurableStore<T>(
     throw new Error(
       `${description} in ${path} cannot be read. Its data is as it was. Fix its permissions or its disk, use the version ` +
         `of the node that wrote it, or restore all the stores of what the node signed from one backup, made after the ` +
-        `last transaction that it signed. Do not delete it, since the node would forget what it signed. The error is: ` +
+        `last transaction that it signed. Do not delete it, since ${loss}. The error is: ` +
         `${err instanceof Error ? err.message : err}`,
       { cause: err },
     );
