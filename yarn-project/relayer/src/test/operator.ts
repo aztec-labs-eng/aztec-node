@@ -1,6 +1,6 @@
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
-import { type RecordingRpcServer, RpcErrorAnswer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -158,8 +158,8 @@ type RunningRelayer = {
 export class TestOperator {
   /** Whether what it sends gets lost on the way to L1. */
   public dropsTransactions = false;
-  /** Whether its L1 RPC refuses to simulate. */
-  public refusesSimulations = false;
+  /** Called before its L1 RPC simulates. If it throws, that is the answer. */
+  public beforeSimulation: (() => void) | undefined;
   private relayer: RunningRelayer | undefined;
 
   private constructor(
@@ -175,8 +175,8 @@ export class TestOperator {
     const rpc: RecordingRpcServer = await startRecordingRpcServer({
       forwardTo: network.l1.rpcUrl,
       answer: (method, forward) => {
-        if (method === 'eth_simulateV1' && operator.refusesSimulations) {
-          throw new RpcErrorAnswer(-38026, 'client request exceeds the gas limit');
+        if (method === 'eth_simulateV1') {
+          operator.beforeSimulation?.();
         }
         return method === 'eth_sendRawTransaction' && operator.dropsTransactions
           ? keccak256(rpc.requests.at(-1)!.params[0] as Hex)
@@ -255,6 +255,11 @@ export class TestOperator {
   /** The L1 accounts that send its transactions. */
   public get accounts(): EthAddress[] {
     return this.options.accounts.map(key => EthAddress.fromString(privateKeyToAddress(key)));
+  }
+
+  /** The accounts that can sign a transaction now. */
+  public getFreeAccounts(): EthAddress[] {
+    return this.getRelayer().pool.getFreeAccounts();
   }
 
   /** Prepares the exits that go right after a proof. */

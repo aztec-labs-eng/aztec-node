@@ -1,9 +1,15 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
-import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import {
+  MAX_BUNDLE_EXITS,
+  type PlannedBundle,
+  type PlannedProof,
+  type SignedBundleTransaction,
+} from '@aztec-labs/ethereum/private-bundles';
+import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
@@ -386,12 +392,44 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       await useOperator(2);
       await addExits({}, {});
       const before = operator.getSimulations().length;
-      operator.refusesSimulations = true;
+      operator.beforeSimulation = () => {
+        throw new RpcErrorAnswer(-38026, 'client request exceeds the gas limit');
+      };
       await expect(plan()).resolves.toEqual([]);
       expect(operator.getSimulations()).toHaveLength(before + 1);
       expect(operator.getAttempts()).toEqual([]);
-      operator.refusesSimulations = false;
+      operator.beforeSimulation = undefined;
       await expect(plan()).resolves.toHaveLength(2);
+    });
+
+    it('signs nothing if nobody wants the exits any more after the simulation, and can still use the accounts', async () => {
+      await useOperator(2);
+      await addExits({}, {});
+      const controller = new AbortController();
+      operator.beforeSimulation = () => controller.abort();
+      await expect(plan(makeProof(), undefined, controller.signal)).resolves.toEqual([]);
+      operator.beforeSimulation = undefined;
+      await retryFastUntil(() => operator.getFreeAccounts().length === 2, 'the accounts');
+      expect(operator.getAttempts()).toEqual([]);
+      await expect(plan()).resolves.toHaveLength(2);
+    });
+
+    it.each([
+      [1, 1],
+      [9, MAX_BUNDLE_EXITS],
+    ])('with %d accounts, has the best %d of ten, all in the block of the proof', async (accountCount, planned) => {
+      await useOperator(accountCount);
+      const requests: TestRequest[] = [];
+      for (const terms of chunk(
+        times(10, i => ({ relayTip: BigInt(3000 - i) * AZTEC })),
+        5,
+      )) {
+        requests.push(...(await addExits(...terms)));
+      }
+      const exits = await plan();
+      expect(getPlanned(exits, requests)).toEqual(times(planned, i => i));
+      const receipts = await mineWithProof(exits);
+      expect(receipts.map(({ status }) => status)).toEqual(times(planned, () => 'success'));
     });
   });
 
