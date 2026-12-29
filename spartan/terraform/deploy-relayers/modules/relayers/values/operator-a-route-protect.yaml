@@ -1,8 +1,9 @@
-# Every setting of the private route is here, and none is left to the default of the node, so that what the profile does
+# Every setting of the protect route is here, and none is left to the default of the node, so that what the profile does
 # only changes with this file.
 node:
   env:
-    RELAYER_EXECUTION_ROUTE: private
+    RELAYER_MODE: execute
+    RELAYER_EXECUTION_ROUTE: protect
     RELAYER_PRIVATE_RPC_FAST: "true"
     # Each execution can be in any of the next three L1 blocks
     RELAYER_PRIVATE_RPC_MAX_BLOCKS: "3"

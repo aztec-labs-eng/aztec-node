@@ -1,4 +1,4 @@
-# Only used in the profiles where operator B executes. The node rejects a limit with the route `none`.
+# Only used in the profiles where operator B executes.
 node:
   node:
     relayer:

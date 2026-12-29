@@ -168,16 +168,18 @@ for pair in sepolia:rehearsal mainnet:independent; do
     reject "limit is $value" "operator-a: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = $value"
   done
   reject "limit of an old version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more" "$executing_a" "$a_env.RELAYER_MAX_EXPOSURE_WEI = \"1000\""
-  reject "other route" "RELAYER_EXECUTION_ROUTE is not" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"none\""
+  reject "switch of an old version" "operator-a: RELAYER_ENABLED does not exist any more" "$a" "$a_env.RELAYER_ENABLED = \"true\""
+  reject "other route" "RELAYER_EXECUTION_ROUTE is not" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"builders\""
   reject "no minimum profit" "RELAYER_MIN_PROFIT_WEI must be set" "$a" "$a_env.RELAYER_MIN_PROFIT_WEI = \"\""
-  reject "relayer off" "operator-a: the relayer is not enabled" "$a" "$a_env.RELAYER_ENABLED = \"false\""
+  reject "relayer off" "operator-a: RELAYER_MODE is not execute, as the profile says" "$a" "$a_env.RELAYER_MODE = \"off\""
+  reject "no mode" "operator-a: RELAYER_MODE is not execute, as the profile says" "$a" "$a_env.RELAYER_MODE = \"\""
   reject "slow settlement" "RELAYER_SETTLEMENT_MAX_AGE_S must be a day or less" "$b" "$b_relayer.env.RELAYER_SETTLEMENT_MAX_AGE_S = \"604800\""
   reject "settlement of large amounts" "RELAYER_SETTLEMENT_AMOUNT_WEI must be 0.01 ETH" "$a" "$a_env.RELAYER_SETTLEMENT_AMOUNT_WEI = \"100000000000000000\""
   reject "settlement at any price" "RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI must be set" "$a" "del($a_env.RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI) | $a_env.RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI = \"\""
 
   # Prover
   reject "whole epochs" "it would prove whole epochs" "$b" "$b_env.PROVER_NODE_DISABLE_FULL_EPOCH_PROVING = \"false\""
-  reject "no partial proofs" "RELAYER_PARTIAL_PROOFS_ENABLED is not true, as the profile says" "$b" "$b_relayer.partialProofs.enabled = false"
+  reject "no partial proofs" "operator-b: RELAYER_MODE is not" "$b" "$b_relayer.mode = \"collect\""
   for part in node broker agent; do
     reject "false proofs in the $part" "operator-b-$part: PROVER_REAL_PROOFS is not true" "$b" ".$part.node.proverRealProofs = false"
   done
@@ -194,8 +196,9 @@ for pair in sepolia:rehearsal mainnet:independent; do
   done
   reject "autoscaler" "which would undo the stop" "$b" '.agent.autoscaling.keda = { "enabled": true, "maxReplicaCount": 4, "scalingBands": [{ "queueSize": 1, "replicas": 4 }], "prometheus": { "serverAddress": "http://prometheus.invalid" } }'
   reject "prover in A" "operator-a: must not have a prover" "$a" '.node.startCmd = ["--node", "--prover-node"]'
-  reject "option that wins over the settings" "operator-a: runs something other than" "$a" '.node.startCmd = ["--node", "--relayer.relayerExecutionRoute", "ordinary"]'
-  reject "partial proofs in A" "partial proofs and bundles need a prover" "$a" "$a_env.RELAYER_PARTIAL_PROOFS_ENABLED = \"true\""
+  reject "option that wins over the settings" "operator-a: runs something other than" "$a" '.node.startCmd = ["--node", "--relayer.executionRoute", "public"]'
+  reject "proofs for tips in A" "operator-a: RELAYER_MODE is not" "$a" "$a_env.RELAYER_MODE = \"both\""
+  reject "bundles in A" "operator-a: RELAYER_PROOF_BUNDLES_ENABLED is not false" "$a" "$a_env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
   reject "sequencer in A" "runs something other than" "$a" '.node.startCmd = ["--node", "--sequencer"]'
 
   # Accounts
@@ -274,11 +277,9 @@ for pair in sepolia:rehearsal sepolia:retiring mainnet:independent mainnet:combi
 done
 
 # Only mainnet.
-expect_failure "mainnet: ordinary route" mainnet independent "is not private, as the profile says" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"ordinary\""
-expect_failure "mainnet: ordinary route in the prover" mainnet combined "ordinary is not available on mainnet" "$b" "$b_relayer.executionRoute = \"ordinary\""
-expect_failure "mainnet: both execute" mainnet independent "RELAYER_EXECUTION_ROUTE is not none" "$b" "$b_relayer.executionRoute = \"private\" | $b_relayer.minProfitWei = \"0\""
-expect_failure "mainnet: limit for A, which does not execute" mainnet combined "operator-a: RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\""
-expect_failure "mainnet: limit for B, which does not execute" mainnet independent "operator-b: RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$b" "$b_relayer.env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\""
+expect_failure "mainnet: public route" mainnet independent "is not protect, as the profile says" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"public\""
+expect_failure "mainnet: public route in the prover" mainnet combined "public is not available on mainnet" "$b" "$b_relayer.executionRoute = \"public\""
+expect_failure "mainnet: both execute" mainnet independent "operator-b: RELAYER_MODE is not prove" "$b" "$b_relayer.mode = \"both\" | $b_relayer.minProfitWei = \"0\""
 expect_failure "mainnet: no limit for B" mainnet combined "operator-b: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_b" "$b_relayer.env = {}"
 expect_failure "mainnet: Fast is not set" mainnet independent "RELAYER_PRIVATE_RPC_FAST must be set" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"\""
 for pair in independent:operator-a combined:operator-b; do
@@ -289,8 +290,7 @@ done
 for value in '""' '"0"' '"26"'; do
   expect_failure "mainnet: number of blocks is $value" mainnet independent "RELAYER_PRIVATE_RPC_MAX_BLOCKS must be set, from 1 to 25" "$a" "$a_env.RELAYER_PRIVATE_RPC_MAX_BLOCKS = $value"
 done
-expect_failure "mainnet: number of blocks for B, which does not execute" mainnet independent "operator-b: RELAYER_PRIVATE_RPC_MAX_BLOCKS is set, but" "$b" "$b_relayer.env.RELAYER_PRIVATE_RPC_MAX_BLOCKS = \"3\""
-expect_failure "mainnet: no route for A, which would be private" mainnet independent "operator-a: RELAYER_EXECUTION_ROUTE is not private" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"\""
+expect_failure "mainnet: no route for A" mainnet independent "operator-a: RELAYER_EXECUTION_ROUTE is not protect" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"\""
 expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVATE_RPC_URL does not come from its Secret" "$testing" '.secrets.privateRpcUrl = ""'
 expect_failure "mainnet: no endpoint for bundles" mainnet bundled "L1_BUILDER_BUILDERNET_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
 expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_PROOF_BUNDLES_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
@@ -304,12 +304,11 @@ expect_failure "mainnet: endpoint of a builder in the values" mainnet bundled "o
 expect_failure "mainnet: no declared signer of bundles" mainnet bundled "the account of the bundleSigner must be declared" "$testing" 'del(.accounts.others.bundleSigner)'
 expect_failure "mainnet profile with the values of Sepolia" sepolia independent "this profile is not for testnet"
 expect_failure "agents while retiring" mainnet retiring "there must be no agents while the relayers retire"
-expect_failure "limit while retiring" mainnet retiring "RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\"" -- --agents 0
-expect_failure "partial proofs while retiring" mainnet retiring "RELAYER_PARTIAL_PROOFS_ENABLED is not false" "$b" "$b_relayer.partialProofs.enabled = true" -- --agents 0
+expect_failure "executions while retiring" mainnet retiring "operator-a: RELAYER_MODE is not collect" "$a" "$a_env.RELAYER_MODE = \"execute\"" -- --agents 0
+expect_failure "proofs for tips while retiring" mainnet retiring "operator-b: RELAYER_MODE is not collect" "$b" "$b_relayer.mode = \"prove\"" -- --agents 0
 expect_failure "mainnet: key in a file that the profile does not use" mainnet independent "operator-b-execution.yaml has what could be a private key" "$executing_b" ".unused = \"$(app 77)\""
-expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "ordinary is not available on mainnet"
-expect_failure "refunds while retiring" mainnet retiring "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS is set, but this operator" "$a" "$a_env.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS = \"true\"" -- --agents 0
-expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not private" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
+expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "public is not available on mainnet"
+expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not protect" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
 
 # Terraform gives the same values in another way, so both have to lead to the same result.
 query=$(jq -n --arg dir "$work/mainnet" '{

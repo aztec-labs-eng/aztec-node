@@ -47,14 +47,13 @@ node:
       L1_PRIORITY_FEE_BUMP_PERCENTAGE: "30"
       L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE: "80"
     relayer:
-      enabled: true
       publisherKeyIndexStart: 10
       publisherCount: 2
       partialProofs:
-        enabled: true
         minProfitWei: "0"
       env:
         RELAYER_APP_SERVERS_ENABLED: "true"
+        RELAYER_PROOF_BUNDLES_ENABLED: "false"
         # So that a run ends with its claims settled, and not a week later
         RELAYER_SETTLEMENT_MAX_AGE_S: "3600"
         RELAYER_SETTLEMENT_AMOUNT_WEI: "1000000000000000"

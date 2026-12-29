@@ -1,10 +1,8 @@
+# Starts no executions or proofs. The relayer still settles and collects what is left.
 node:
   node:
     relayer:
-      executionRoute: ordinary
-      minProfitWei: "0"
-      env:
-        RELAYER_EXECUTION_TIMING: l1-checkpoint
+      mode: collect
     envFrom:
       secrets:
         - name: l1

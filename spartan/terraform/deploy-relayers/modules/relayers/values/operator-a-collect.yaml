@@ -1,6 +1,6 @@
 node:
   env:
-    RELAYER_EXECUTION_ROUTE: none
+    RELAYER_MODE: collect
   envFrom:
     secrets:
       - name: l1

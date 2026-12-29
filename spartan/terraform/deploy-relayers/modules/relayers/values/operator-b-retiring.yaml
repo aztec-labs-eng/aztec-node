@@ -1,6 +1,0 @@
-# Starts no proofs. The relayer still settles and collects what is left.
-node:
-  node:
-    relayer:
-      partialProofs:
-        enabled: false

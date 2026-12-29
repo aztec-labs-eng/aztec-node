@@ -1,12 +1,13 @@
 {
   "rehearsal": {
     "environments": ["sepolia"],
-    "routes": { "operator-a": "ordinary", "operator-b": "ordinary" },
+    "modes": { "operator-a": "execute", "operator-b": "both" },
+    "route": "public",
     "bundles": false,
     "operator-a": [
       "terraform/deploy-aztec-infra/values/rpc-resources-mainnet.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-a.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-ordinary.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-public.yaml",
       "environment/network.yaml",
       "environment/operator-a.yaml",
       "environment/operator-a-execution.yaml"
@@ -14,7 +15,7 @@
     "operator-b": [
       "terraform/deploy-aztec-infra/values/prover-resources-prod.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-ordinary.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-public.yaml",
       "environment/network.yaml",
       "environment/operator-b.yaml",
       "environment/operator-b-execution.yaml"
@@ -22,12 +23,13 @@
   },
   "independent": {
     "environments": ["mainnet"],
-    "routes": { "operator-a": "private", "operator-b": "none" },
+    "modes": { "operator-a": "execute", "operator-b": "prove" },
+    "route": "protect",
     "bundles": false,
     "operator-a": [
       "terraform/deploy-aztec-infra/values/rpc-resources-mainnet.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-a.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-private.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-protect.yaml",
       "environment/network.yaml",
       "environment/operator-a.yaml",
       "environment/operator-a-execution.yaml"
@@ -35,26 +37,27 @@
     "operator-b": [
       "terraform/deploy-aztec-infra/values/prover-resources-prod.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-none.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-b-prove.yaml",
       "environment/network.yaml",
       "environment/operator-b.yaml"
     ]
   },
   "combined": {
     "environments": ["mainnet"],
-    "routes": { "operator-a": "none", "operator-b": "private" },
+    "modes": { "operator-a": "collect", "operator-b": "both" },
+    "route": "protect",
     "bundles": false,
     "operator-a": [
       "terraform/deploy-aztec-infra/values/rpc-resources-mainnet.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-a.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-none.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-a-collect.yaml",
       "environment/network.yaml",
       "environment/operator-a.yaml"
     ],
     "operator-b": [
       "terraform/deploy-aztec-infra/values/prover-resources-prod.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-private.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-protect.yaml",
       "environment/network.yaml",
       "environment/operator-b.yaml",
       "environment/operator-b-execution.yaml"
@@ -62,19 +65,20 @@
   },
   "bundled": {
     "environments": ["mainnet"],
-    "routes": { "operator-a": "none", "operator-b": "private" },
+    "modes": { "operator-a": "collect", "operator-b": "both" },
+    "route": "protect",
     "bundles": true,
     "operator-a": [
       "terraform/deploy-aztec-infra/values/rpc-resources-mainnet.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-a.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-none.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-a-collect.yaml",
       "environment/network.yaml",
       "environment/operator-a.yaml"
     ],
     "operator-b": [
       "terraform/deploy-aztec-infra/values/prover-resources-prod.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-private.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-protect.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b-bundles.yaml",
       "environment/network.yaml",
       "environment/operator-b.yaml",
@@ -83,21 +87,19 @@
   },
   "retiring": {
     "environments": ["sepolia", "mainnet"],
-    "routes": { "operator-a": "none", "operator-b": "none" },
+    "modes": { "operator-a": "collect", "operator-b": "collect" },
     "bundles": false,
-    "retiring": true,
     "operator-a": [
       "terraform/deploy-aztec-infra/values/rpc-resources-mainnet.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-a.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-a-route-none.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-a-collect.yaml",
       "environment/network.yaml",
       "environment/operator-a.yaml"
     ],
     "operator-b": [
       "terraform/deploy-aztec-infra/values/prover-resources-prod.yaml",
       "terraform/deploy-relayers/modules/relayers/values/operator-b.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-route-none.yaml",
-      "terraform/deploy-relayers/modules/relayers/values/operator-b-retiring.yaml",
+      "terraform/deploy-relayers/modules/relayers/values/operator-b-collect.yaml",
       "environment/network.yaml",
       "environment/operator-b.yaml"
     ]

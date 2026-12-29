@@ -12,6 +12,7 @@ def is_integer: type == "string" and test("^(0|[1-9][0-9]*)$");
 def is_positive: is_integer and . != "0";
 def is_dns_name: test("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$");
 def has_duplicates: (map(ascii_downcase) | unique | length) != length;
+def executes: . == "execute" or . == "both";
 def split_list: split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""));
 
 ($testing[0] + $a[0] + $b[0]) as $objects |
@@ -56,10 +57,10 @@ find("CronJob"; "relay-testing-stop-agents") as $stop |
 # What both operators need.
 def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   ($workload | main | full_env) as $env |
-  $profile.routes[$name] as $route |
+  $profile.modes[$name] as $mode |
   ($workload | pod.initContainers // [] | map(select(.name == "setup-relayer-keystore"))[0] // {} | full_env) as $setup |
 
-  need($env.RELAYER_ENABLED.value == "true"; "the relayer is not enabled"),
+  need($env.RELAYER_MODE.value == $mode; "RELAYER_MODE is not \($mode), as the profile says"),
   need($manifest == null or (($env.RELAYER_VAULT_ADDRESS.value // "" | ascii_downcase) == ($manifest.vault // "none" | ascii_downcase));
     "RELAYER_VAULT_ADDRESS is not the vault in the relay manifest"),
   need(($setup.RELAYER_PAYEE_ADDRESS.value // "" | ascii_downcase) == ($declaredAccounts.payee // "none" | ascii_downcase);
@@ -75,7 +76,6 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   (["RELAYER_PUBLISHER_PRIVATE_KEYS", "RELAYER_PUBLISHER_ADDRESSES", "PROVER_PUBLISHER_PRIVATE_KEY", "PROVER_PUBLISHER_PRIVATE_KEYS"][] |
     select($env[.]) | "\(.) is set, and the accounts can only come from the keystore, which is checked"),
 
-  need($env.RELAYER_EXECUTION_ROUTE.value == $route; "RELAYER_EXECUTION_ROUTE is not \($route), as the profile says"),
   need(($env.RELAYER_ALLOWED_APPS.value // "" | split_list) | length > 0 and all(is_app) and (has_duplicates | not);
     "RELAYER_ALLOWED_APPS must be a list of L2 addresses, and not empty"),
   need(($env.RELAYER_ALLOWED_HTTP_HOSTS.value // "" | split_list) | length > 0 and all(is_dns_name);
@@ -84,24 +84,24 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
     "RELAYER_ALLOWED_HTTP_HOSTS does not have the host of the HTTPS service"),
   need($env.RELAYER_VANILLA_ENABLED | . == null or .value == "true"; "RELAYER_VANILLA_ENABLED is not true, so most requests of the test never run"),
   need($env.RELAYER_APP_SERVERS_ENABLED.value == "true"; "RELAYER_APP_SERVERS_ENABLED is not true, so requests that need a server never run"),
-  (["RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID"][] | select($env[.]) | "\(.) does not exist any more. Use RELAYER_MAX_IN_FLIGHT_WEI"),
+  need($env.RELAYER_PROOF_BUNDLES_ENABLED.value == ($name == "operator-b" and $profile.bundles | tostring);
+    "RELAYER_PROOF_BUNDLES_ENABLED is not \($name == "operator-b" and $profile.bundles), as the profile says"),
+  (["RELAYER_ENABLED", "RELAYER_PARTIAL_PROOFS_ENABLED", "RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID", "RELAYER_RETRY_INITIAL_DELAY_MS",
+    "RELAYER_RETRY_MAX_DELAY_MS"][] | select($env[.]) | "\(.) does not exist any more, and the node does not start with it"),
 
-  (if $route == "none" then
-    ["RELAYER_MAX_IN_FLIGHT_WEI", "RELAYER_EXECUTION_TIMING", "RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST",
-      "RELAYER_PRIVATE_RPC_MAX_BLOCKS", "RELAYER_PRIVATE_RPC_AUTH_KEY", "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS"][] |
-      select($env[.]) | "\(.) is set, but this operator does not execute"
-  else
+  (if $mode | executes | not then empty else
+    need($env.RELAYER_EXECUTION_ROUTE.value == $profile.route; "RELAYER_EXECUTION_ROUTE is not \($profile.route), as the profile says"),
     need($env.RELAYER_EXECUTION_TIMING.value == "l1-checkpoint"; "RELAYER_EXECUTION_TIMING must be l1-checkpoint"),
     need($env.RELAYER_MAX_IN_FLIGHT_WEI.value | is_positive; "RELAYER_MAX_IN_FLIGHT_WEI must be more than 0 for whoever executes"),
     need($env.RELAYER_MIN_PROFIT_WEI.value | is_integer; "RELAYER_MIN_PROFIT_WEI must be set"),
-    if $route == "private" then
+    if $profile.route == "protect" then
       need($env.RELAYER_PRIVATE_RPC_URL.secret == "private-rpc"; "RELAYER_PRIVATE_RPC_URL does not come from its Secret"),
       need($env.RELAYER_PRIVATE_RPC_FAST.value | . == "true" or . == "false"; "RELAYER_PRIVATE_RPC_FAST must be set to true or false"),
       need($env.RELAYER_PRIVATE_RPC_MAX_BLOCKS.value | is_positive and tonumber <= 25; "RELAYER_PRIVATE_RPC_MAX_BLOCKS must be set, from 1 to 25"),
       need($env.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS.value == "true"; "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS must be true, so that the refunds of Flashbots go to the payee")
     else
       ["RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST", "RELAYER_PRIVATE_RPC_MAX_BLOCKS", "RELAYER_PRIVATE_RPC_AUTH_KEY",
-        "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS"][] | select($env[.]) | "\(.) is set, but the route is not private"
+        "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS"][] | select($env[.]) | "\(.) is set, but the route is not protect"
     end
   end),
 
@@ -139,9 +139,7 @@ def check_nodes:
 def check_prover:
   ($nodeB | main | full_env) as $env |
   need($env.PROVER_NODE_DISABLE_FULL_EPOCH_PROVING.value == "true"; "PROVER_NODE_DISABLE_FULL_EPOCH_PROVING is not true, so it would prove whole epochs"),
-  need($env.RELAYER_PARTIAL_PROOFS_ENABLED.value == ($profile.retiring != true | tostring);
-    "RELAYER_PARTIAL_PROOFS_ENABLED is not \($profile.retiring != true), as the profile says"),
-  need($profile.retiring != true or $agent.spec.replicas == 0; "there must be no agents while the relayers retire"),
+  need($profile.modes["operator-b"] != "collect" or $agent.spec.replicas == 0; "there must be no agents while the relayers retire"),
   need($env.RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI.value | is_integer; "RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI must be set"),
   need(($env.PROVER_LATENCY_TIPS_ALLOWED_APPS.value // "" | split_list) | length > 0 and all(is_app) and (has_duplicates | not);
     "PROVER_LATENCY_TIPS_ALLOWED_APPS must be a list of L2 addresses, and not empty"),
@@ -154,7 +152,6 @@ def check_prover:
   (["PROVER_NODE_DISCRETIONARY_FALLBACK", "RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE"][] | select($env[.]) |
     "\(.) is set, and the node does not start with it, since it does not exist any more"),
   need($env.MNEMONIC.secret == "operator-b-keys"; "the keys of the prover do not come from operator-b-keys"),
-  need(($env.RELAYER_PROOF_BUNDLES_ENABLED.value // "false") == ($profile.bundles | tostring); "RELAYER_PROOF_BUNDLES_ENABLED is not \($profile.bundles), as the profile says"),
   (if $profile.bundles then
     (["L1_BUILDER_BUILDERNET_URL", "L1_BUILDER_BUILDERNET_AUTH_KEY"][] | need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")),
     need($env.L1_BUILDER_IDS.value == "BUILDERNET"; "L1_BUILDER_IDS must be BUILDERNET, the only builder of the profile"),
@@ -168,8 +165,6 @@ def check_prover:
 def check_not_a_prover:
   ($nodeA | main) as $container | ($container | full_env) as $env |
   need($container.command | join("\n") | contains("--prover") | not; "operator-a: must not have a prover"),
-  need(($env.RELAYER_PARTIAL_PROOFS_ENABLED.value // "false") == "false" and ($env.RELAYER_PROOF_BUNDLES_ENABLED.value // "false") == "false";
-    "operator-a: partial proofs and bundles need a prover"),
   need($env.MNEMONIC | not; "operator-a: the node must not have the mnemonic, only the accounts of its relayer");
 
 def check_accounts:
@@ -200,12 +195,11 @@ def check_manifest:
   end;
 
 def check_route:
-  ($profile.routes | to_entries | map(select(.value != "none"))) as $executors |
+  ($profile.modes | map(select(executes))) as $executors |
   need($target.name; "the network is not testnet or mainnet"),
   need($target.name as $name | $profile.environments | index($name) != null; "this profile is not for \($network)"),
-  need($executors | length > 0 or $profile.retiring == true; "nobody executes in this profile"),
   if $target.name == "mainnet" then
-    need($executors | all(.value == "private"); "on mainnet, executions can only be private"),
+    need($profile.route | . == null or . == "protect"; "on mainnet, executions can only be private"),
     need($executors | length <= 1; "on mainnet, only one operator can execute at a time")
   else empty end;
 

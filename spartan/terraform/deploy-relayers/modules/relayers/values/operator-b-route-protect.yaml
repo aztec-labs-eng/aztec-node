@@ -1,9 +1,10 @@
-# Every setting of the private route is here, and none is left to the default of the node, so that what the profile does
+# Every setting of the protect route is here, and none is left to the default of the node, so that what the profile does
 # only changes with this file.
 node:
   node:
     relayer:
-      executionRoute: private
+      mode: both
+      executionRoute: protect
       minProfitWei: "0"
       env:
         RELAYER_EXECUTION_TIMING: l1-checkpoint

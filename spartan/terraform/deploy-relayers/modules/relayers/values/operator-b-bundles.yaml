@@ -1,4 +1,4 @@
-# On top of the private route, which executes the exit if the proof lands without it. The list replaces the one there.
+# On top of the protect route, which executes the exit if the proof lands without it. The list replaces the one there.
 node:
   node:
     env:
