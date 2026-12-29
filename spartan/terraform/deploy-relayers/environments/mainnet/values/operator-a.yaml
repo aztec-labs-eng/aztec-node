@@ -2,7 +2,8 @@ node:
   env:
     RELAYER_VAULT_ADDRESS: ""
     RELAYER_PAYEE_ADDRESS: ""
-    # L2 addresses of the apps whose requests it executes, separated by commas
+    # L2 addresses of the apps whose requests it executes, separated by commas: vanilla, unlisted-host and
+    # split
     RELAYER_ALLOWED_APPS: ""
     # Host of the server in relay-testing.yaml
     RELAYER_ALLOWED_HTTP_HOSTS: relay-test-mainnet.rpc.aztec-labs.com

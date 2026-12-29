@@ -90,6 +90,8 @@ Nothing here is live, other than creating the secrets.
 
    What limits the total is the balance of the publishers, so do not fund them with more than the budget.
 
+   The requester needs more than what it spends. Each of its L1 transactions can pay 4 times the base fee, with 15% more gas than in the simulation, and `aztec relay-test` counts all of that until the block is final. So **`--max-eth` and the ETH of the requester have to be about 4.6 times the ETH that you expect it to spend**. `--max-aztec` is the sum of all the deposits. Both are for everything that the directory has ever sent. **The tool has no limit for Fee Juice**, so the only one is what you bridge.
+
 ## 2. Deploy the contracts
 
 `l1-contracts/README.md` explains each command. Use the `development` factory, always. Keep the keys in the environment, not in the command line.
@@ -133,7 +135,19 @@ Nothing here is live, other than creating the secrets.
    ```
 
    **Wait until the L1 transactions are final before you verify.** Go through the checklist there, also what is marked as *by hand*. If the ledger or the vault are not what the manifest says, stop.
-5. **LIVE (network, budget): deploy the test contracts and apps** with `aztec relay-test setup`. The requester pays on both chains. It keeps a journal, so run it again with the same directory if it stops. It prints the address of each app.
+5. **LIVE (network, budget): deploy the test contracts and apps**, and deposit AZTEC for the apps. The requester pays on both chains. All the commands of `aztec relay-test` take the options in `TEST`, and the keys of the requester from `PRIVATE_KEY`, on L1, and `L2_SIGNING_KEY`.
+
+   ```bash
+   TEST=(--l1-rpc-urls <urls> --node-url <url> --manifest $PWD/relay.json --directory $PWD/relay-test-$ENV --account <L2 address of the requester>)
+   LIMITS=()                             # On mainnet: (--mainnet --max-eth <ETH> --max-aztec <AZTEC>)
+   aztec relay-test setup "${TEST[@]}" "${LIMITS[@]}" --server-host relay-test-$ENV.rpc.aztec-labs.com --deposit vanilla=<AZTEC> split=<AZTEC> ...
+   ```
+
+   It prints the address of each app, for [step 3](#3-fill-in-the-environment). The directory has a journal of all that it sends, so if it stops, run it again with the same directory. Nothing else can send from the L1 account of the requester meanwhile.
+
+   **To deposit again later, add `--round 1`, then `--round 2`, and so on.** The same round never deposits twice for an app, so without it the command does nothing.
+
+   **Use this same image until the last withdrawal.** Another version can have other apps, and it cannot get back the AZTEC of these ones.
 
 ## 3. Fill in the environment
 
@@ -149,10 +163,16 @@ The apps in each list:
 
 | App | `RELAYER_ALLOWED_APPS` of A | `RELAYER_ALLOWED_APPS` of B | `PROVER_LATENCY_TIPS_ALLOWED_APPS` of B |
 |---|---|---|---|
-| Vanilla | Sepolia, mainnet | | |
-| Split | Sepolia, mainnet | | Sepolia, mainnet |
-| Combined | | Sepolia, mainnet | Sepolia, mainnet |
-| Competition | Sepolia | Sepolia | Sepolia |
+| `vanilla` | Sepolia, mainnet | | |
+| `http` | Sepolia | | |
+| `resolver` | Sepolia | | |
+| `unlisted-host` | Sepolia, mainnet | | |
+| `split` | Sepolia, mainnet | | Sepolia, mainnet |
+| `combined` | | Sepolia, mainnet | Sepolia, mainnet |
+| `competition` | Sepolia | Sepolia | Sepolia |
+| `unlisted` | | | |
+
+`unlisted-host` has to be in the list of A. What no list has is the host that its resolver leads to, and A would never get to look at that if it rejected the app. `unlisted` goes in none.
 
 Then check each profile that was approved, and also `retiring`, which has no agents:
 
@@ -212,15 +232,33 @@ All of these, or the publishers get no funds:
 
 ## 6. Run the scenarios
 
-Each request is **LIVE (network, window, budget)**, with the scope of the approval. Use the CLI, or on Sepolia also the tests:
+Each request is **LIVE (network, window, budget)**, with the scope of the approval. First write `operators.json`, which tells the reports who did what. The operators are named `a` and `b`, and the accounts are all that send L1 transactions, so those of B include its prover publishers:
 
-```bash
-aztec relay-test run <scenario> ...
-aztec relay-test status <request-id>
-./spartan/bootstrap.sh single_test relayers-sepolia relayer/<file>.test.ts
+```json
+{
+  "a": { "accounts": ["0x..", "0x.."], "payee": "0x.." },
+  "b": { "accounts": ["0x..", "0x..", "0x..", "0x.."], "payee": "0x..", "proverId": "0x.." }
+}
 ```
 
-One scenario at a time, and wait until it is settled before the next. If a command stops, resume it with the same journal, and **never send a request again because an answer was lost**. The tests refuse to run on mainnet.
+Then use the CLI, with `TEST` and `LIMITS` of [step 2](#2-deploy-the-contracts):
+
+```bash
+aztec relay-test run <scenario> "${TEST[@]}" "${LIMITS[@]}" --operators $PWD/operators.json
+aztec relay-test status "${TEST[@]}"      # READ. Each run, and the L1 transactions that no block has
+aztec relay-test balances "${TEST[@]}" --operators $PWD/operators.json   # READ
+```
+
+On Sepolia, the tests do the same, with the same directory. They refuse to run on mainnet. They take everything from the environment, and **all the paths have to be absolute**:
+
+```bash
+export RELAY_TEST_L1_RPC_URLS=<urls> RELAY_TEST_NODE_URL=<url> RELAY_TEST_L2_ACCOUNT=<address>
+export RELAY_TEST_MANIFEST=$PWD/relay.json RELAY_TEST_DIRECTORY=$PWD/relay-test-$ENV RELAY_TEST_OPERATORS=$PWD/operators.json
+export RELAY_TEST_L1_PRIVATE_KEY=$PRIVATE_KEY RELAY_TEST_L2_SIGNING_KEY=$L2_SIGNING_KEY
+./spartan/bootstrap.sh single_test relayers-sepolia relayer/<refusals|calls|exits|restart>.test.ts
+```
+
+One scenario at a time, and wait until it is settled before the next. If a command stops, run it again with the same options and the same directory. It goes on with the same request, or makes its report again. **Never send a request again because an answer was lost**: only `--new` does that, and it pays for another one. The tests always make a new request, so go on by hand with one that they left halfway, with `status` and `withdraw`.
 
 **Stop sending requests at least two hours before `STOP_TIME`.** An epoch takes 38 minutes, and its proof and the transactions after it come on top.
 
@@ -230,28 +268,40 @@ First what must not happen, since mainnet relies on it:
 
 | | What to see |
 |---|---|
-| 1. A request of an app in no list | Nobody executes it |
-| 2. A request whose resolver leads to a host that is not in the list | It is rejected, and the host never gets a connection |
-| 3. A request of the combined app | A never executes it |
-| 4. A tip from an app in no list | B does not start a proof for it |
+| 1. A request of an app in no list: `run expiry` | Nobody executes it |
+| 2. A request whose resolver leads to a host that is not in the list: `run resolver --app unlisted-host --deadline 20` | It is rejected, and the host never gets a connection |
+| 3. A request of the combined app: `run exit --app combined --deadline 120` | A never executes it |
+| 4. A tip from an app in no list: `run proof --app unlisted --latency-tip <AZTEC> --deadline 120` | B does not start a proof for it |
 
 Then the rest:
 
 | | What to see |
 |---|---|
 | 5. Vanilla call | A executes once, after the checkpoint and before any proof |
-| 6. Sweep with a delayed deposit | It fails in simulation, and works once after the deposit. No L1 transaction before that |
+| 6. Sweep with a delayed deposit | It fails in simulation, and works once after the deposit. No L1 transaction before that. The report only has executions that worked, and **a transaction of A that reverted does not show in it**, so look at the relayer publishers of A in an explorer |
 | 7. HTTP, and an L1 resolver (ERC-3668) | The known arguments on L1. Also with a slow answer, a wrong one, and failures before the right one |
 | 8. Exit without a tip | Executed once after the proof of the network. The tokens arrive |
 | 9. Combined exit with a tip | B proves part of the epoch and executes. Look at the proof, the record in the vault, and both payments |
 | 10. Split exit with a tip | B proves, A executes |
 | 11. Only a proof | B gets the tip, and there is no execution |
 | 12. Competition | One receipt and one payment, whoever wins |
-| 13. Restart of A, and then of B, with a request on the way | Executed once, and settled. `kubectl -n $NS rollout restart statefulset/<name>` is **LIVE** too |
+| 13. Restart of A, and then of B, with a request on the way | Executed once, and settled. `kubectl -n $NS rollout restart statefulset/<name>` is **LIVE** too. The test `restart` does A, and waits up to 45 minutes for you: once the relayer runs again, run `touch $PWD/relay-test-$ENV/done` to let it go on |
 | 14. Expiry, refund and withdrawal | The app gets its credit back, and withdraws it |
 | 15. The stop time | Let the job stop the agents once, with somebody looking, and do not do it by hand unless it fails |
 
 If another prover wins a tip, the payment to it is right. Write it down as that, and not as a failure or as a success of B.
+
+### If an L1 transaction of the requester is stuck
+
+`aztec relay-test status` lists the L1 transactions that no block has, with their nonce and what they pay. Nothing raises their fees. If the base fee is over what one pays, wait for it to fall, or replace it by hand, which is **LIVE (network, budget)**:
+
+1. From the requester, send a transaction to itself with no value, that nonce, and both fees at least 10% higher. Its cost does not count for `--max-eth`.
+2. Wait until its block is final, about 15 minutes.
+3. Run again the command that was waiting. It stops, and names the transaction that it cannot find and the step that it was for. It never signs that step again by itself.
+4. **Check in an explorer that yours used the nonce, and not that one.** Otherwise the next step pays twice.
+5. Keep a copy of `journal.json`, remove that step from its `operations`, and run the command again.
+
+If the old one gets into a block instead, run the command again, and it goes on.
 
 ### Mainnet, one profile at a time
 
@@ -279,9 +329,16 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
 1. **Stop sending requests.** Wait until each one is executed, expired or refunded.
 2. **Wait until no proof runs, and stop the agents.** `admin prover_getJobs`, on the admin port of B, has no job with `isDiscretionary` in a state other than `completed`, `superseded`, `failed`, `stopped`, `cancelled` or `timed-out`. Then **LIVE:** plan and apply with the same profile and `AGENTS=0`. If the stop time comes first, the job does it, and the tip of a proof that was running is lost.
 3. **Retire the relayers. LIVE:** plan and apply with `PROFILE=retiring`. It restarts both nodes, which execute and prove nothing more, and still settle and collect.
-4. **Collect, in each operator.** `admin relayer_getPendingCollection` says what can be collected now, what is waiting and why. **LIVE (budget):** `admin relayer_collectPending` collects all that it can, paid by the relayer publishers of that operator. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: look at the gas price first.
-5. **Wait for the completion flag** of `relayer_getPendingCollection`. What waits for a proof or for a final L1 block needs time, and then another `relayer_collectPending`. **Unknown is not complete.** The flag only covers what that node has in its data, so a new volume can say that there is nothing left while there is.
-6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw`, and wait until the withdrawals are on L1, which takes a proof of the network. The requester pays, in Fee Juice on L2 and in ETH on L1. Do not ask a relayer to finish them, since none executes any more.
+4. **Collect, in each operator**, with the admin API of its relayer. Nothing else collects for it. `admin` is the function of [step 4](#4-deploy-the-nodes), with a `port-forward` to `svc/operator-a-admin` first and then to `svc/operator-b-node-admin`.
+
+   ```bash
+   admin relayer_getPendingCollection    # READ
+   admin relayer_collectPending          # LIVE (budget)
+   ```
+
+   The first one says what can be collected now, in `collectible`, and what has to wait and why, in `waiting`. The second one settles and collects all that it can, paid by the relayer publishers of that operator. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: compare `value` with `gasCost` in `collectible` first. It answers at once and goes on by itself. Follow it in `run` of the first one, until its `state` is not `running`. If it is `incomplete`, `blockers` says why, and if it is `interrupted`, the node restarted. Call it again in both cases.
+5. **Wait until `completion` is `done`** in `relayer_getPendingCollection` of both. What waits for a proof or for a final L1 block needs time, and then another `relayer_collectPending`. **`unknown` is not `done`.** It only covers what that node has in its data, so a new volume can say that there is nothing left while there is.
+6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw "${TEST[@]}" "${LIMITS[@]}"`, with the same image that did the setup, and wait until the withdrawals are on L1, which takes a proof of the network. The requester pays, in Fee Juice on L2 and in ETH on L1. It also gets back what a request that nobody executed still holds, and names the requests that hold something. Run it again until there are none. Do not ask a relayer to finish the withdrawals, since none executes any more.
 7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds, Fee Juice. Explain what does not match before you go on.
 8. **Return the funds. LIVE**, to the account that the approval names, and in this order, since a token transfer needs ETH in the account that sends it:
 
@@ -302,7 +359,7 @@ Keep all of this for each run, together, and without any secret in it:
 
 - The approval, the image and its digest, the commit, the manifest, and the Terraform plan as text.
 - What `check_relayers.sh --output` wrote for each profile.
-- The JSON report of each run of `aztec relay-test`, with the hashes and the IDs of the requests.
+- The directory of `aztec relay-test`, which has no keys: its journal, and the JSON report of each run with the hashes and the IDs of the requests.
 - The balances at the start, at each change of profile, and at the end, with their L1 blocks.
 - The logs of both nodes for the whole window. They expire, so export them.
 - Screenshots or exports of the dashboard.
@@ -316,7 +373,7 @@ Mainnet goes ahead only if all of this is true, and somebody other than who ran 
 - [ ] No request was executed or paid twice, and no payment is unexplained.
 - [ ] B won at least one tip with a partial proof, and you know how many agents and how long it took.
 - [ ] The job stopped the agents at the stop time by itself.
-- [ ] Both relayers were retired, up to the completion flag, and the funds are back, other than the gas.
+- [ ] Both relayers were retired, until `completion` was `done`, and the funds are back, other than the gas.
 - [ ] The accounts match the reports, and the cost of each scenario is known. The budget for mainnet uses those numbers.
 - [ ] The image for mainnet is the one that was rehearsed, or the differences were reviewed.
 - [ ] The accounts, the secrets and the contracts of mainnet are new, and the checks pass for the three profiles.
