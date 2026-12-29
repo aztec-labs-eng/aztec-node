@@ -1,7 +1,7 @@
+import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { maxBigint, sumBigint } from '@aztec-labs/foundation/bigint';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 
-import type { BaseFeeHistory } from './base-fee-history.js';
 import { type RelayPayment, computeProfit } from './call-price.js';
 import { type ExitIncome, FEE_NOTICE_S, GUARD_GAS, type GuardedTerms, sumWeights, weighExits } from './guarded-plan.js';
 import { type PlannedProof, landAfter } from './proof-plan.js';
