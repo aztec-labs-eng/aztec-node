@@ -1,6 +1,7 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import { describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
@@ -193,6 +194,26 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     }
     await expect(plan(proof)).resolves.toHaveLength(1);
     expect(operator.getAttempts().filter(isFor(request))).toHaveLength(1);
+  });
+
+  it('can be a request that a full store already keeps for its latency tip, and is then kept for both', async () => {
+    const full = await network.addOperator('bob', {
+      provingJobs: jobs,
+      requestLimits: { maxRequests: 2, maxPayloadBytes: 1_000_000 },
+    });
+    const [withTip, other] = await addExits({ latencyTip: AZTEC, relayTip: 3000n * AZTEC }, { latencyTip: 0n });
+    const prover = EthAddress.random();
+    const lastCheckpoint = CheckpointNumber(network.chain.length);
+    await full.requests.commitToProof({ prover, fromCheckpoint: CheckpointNumber(1), toCheckpoint: lastCheckpoint });
+    await full.requests.markTips();
+    await full.requests.retain(other.id);
+    await full.act();
+    expect(full.requests.isFull).toBe(true);
+    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: false, tipProver: prover });
+
+    await expect(full.planExits()).resolves.toHaveLength(1);
+    expect(full.getAttempts().filter(isFor(withTip))).toHaveLength(1);
+    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: true, tipProver: prover });
   });
 
   it('skips the requests whose call fails', async () => {
