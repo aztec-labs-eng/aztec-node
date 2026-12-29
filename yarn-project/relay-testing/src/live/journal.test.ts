@@ -6,6 +6,7 @@ import { BlockHash } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
 import { readFile, readdir, stat, writeFile } from 'fs/promises';
+import { hostname } from 'os';
 import { join } from 'path';
 
 import { type L1Operation, type L2Operation, LiveJournal } from './journal.js';
@@ -96,6 +97,21 @@ describe('journal of the live tests', () => {
     await expect(LiveJournal.create(directory.path, config)).rejects.toThrow('Another process uses the journal');
     journal.close();
     (await LiveJournal.open(directory.path)).close();
+  });
+
+  it('tells who has the lock, since only a person can know if that process still runs', async () => {
+    await using directory = await makeTemporaryDirectory();
+    const journal = await LiveJournal.create(directory.path, config);
+    const error: Error = await LiveJournal.open(directory.path).catch(err => err);
+    expect(error.message).toContain(`process ${process.pid}`);
+    expect(error.message).toContain(hostname());
+    const [time] = error.message.match(/\d{4}-\d\d-\d\dT[\d:.]+Z/)!;
+    expect(Math.abs(Date.now() - Date.parse(time))).toBeLessThan(60_000);
+    journal.close();
+
+    // As if a process had been killed before it wrote who it was.
+    await writeFile(join(directory.path, 'lock'), '');
+    await expect(LiveJournal.open(directory.path)).rejects.toThrow('does not say which');
   });
 
   it('does not let go of the lock of another process', async () => {

@@ -9,6 +9,7 @@ import type { Buffer } from 'buffer';
 import { randomBytes } from 'crypto';
 import { rmSync } from 'fs';
 import { type FileHandle, mkdir, open, readFile, rename } from 'fs/promises';
+import { hostname } from 'os';
 import { join } from 'path';
 import type { Hex } from 'viem';
 import { z } from 'zod';
@@ -326,6 +327,11 @@ async function readState(directory: string): Promise<JournalState | undefined> {
   }
 }
 
+/** For a person to tell if the process still runs. */
+type LockOwner = { pid: number; host: string; startedAt: string };
+
+const lockOwnerSchema: ZodFor<LockOwner> = z.object({ pid: z.number(), host: z.string(), startedAt: z.string() });
+
 /** Takes the lock of a directory. It never takes the one of another process, which can be in another container. */
 async function lock(directory: string): Promise<() => void> {
   const path = join(directory, 'lock');
@@ -334,9 +340,17 @@ async function lock(directory: string): Promise<() => void> {
     file = await open(path, 'wx', PRIVATE_FILE_MODE);
   } catch (err) {
     if (isErrorWithCode(err, 'EEXIST')) {
+      const { data: owner } = lockOwnerSchema.safeParse(
+        await readFile(path, 'utf8')
+          .then(JSON.parse)
+          .catch(() => null),
+      );
+      const who = owner
+        ? `It is process ${owner.pid} on host ${owner.host}, since ${owner.startedAt}`
+        : 'The lock does not say which';
       throw new LiveTestError(
         'journal',
-        `Another process uses the journal, or was killed while it did. If none is running, delete ${path}.`,
+        `Another process uses the journal, or was killed while it did. ${who}. If it does not run any more, delete ${path}.`,
       );
     }
     if (isErrorWithCode(err, 'ENOENT')) {
@@ -344,7 +358,15 @@ async function lock(directory: string): Promise<() => void> {
     }
     throw err;
   }
-  await file.close();
+  try {
+    const owner: LockOwner = { pid: process.pid, host: hostname(), startedAt: new Date().toISOString() };
+    await file.writeFile(jsonStringify(owner));
+  } catch (err) {
+    rmSync(path, { force: true });
+    throw err;
+  } finally {
+    await file.close();
+  }
   let isLocked = true;
   const unlock = () => {
     // After the first time, the lock can be the one of another process.
