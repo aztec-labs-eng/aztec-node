@@ -25,7 +25,7 @@ A profile says which operator executes, and how. `PROFILE` chooses it.
 | `bundled` | No | privately, and first in a bundle with the proof | Yes |
 | `retiring` | No | No | No |
 
-Private executions go through Flashbots Protect in its Fast mode. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
+Private executions go through Flashbots Protect in its Fast mode, which shows each call to Flashbots, all the builders that it has registered and the searchers in its secure enclaves. The refunds of Flashbots go to the payee. This is also what the node does by default on mainnet and Sepolia, but the files of `independent`, `combined` and `bundled` set the route, the endpoint, the mode and the refunds, and those of `rehearsal` set the route `ordinary`. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
 
 In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
 
@@ -58,7 +58,7 @@ It checks these, among others, and `check_relayers.test.sh` has a mistake of eac
 - The manifest of the relay contracts is of a development deployment on that chain, and has the vault that both use and its proof forwarder. The version of the rollup is that number, and not `canonical`.
 - The lists of apps, of apps with tips and of HTTP hosts are there, and not empty.
 - Executions wait for the L1 checkpoint, and have a limit of what is in flight. Whoever does not execute has neither.
-- On mainnet, executions are private, and only one operator executes.
+- On mainnet, executions are private, with every setting of that route in the values, and only one operator executes.
 - Only the prover node of `bundled` has a builder, which is `BUILDERNET`, only for bundles with a proof and an exit.
 - Proofs go through the L1 RPC, also after a bundle that misses.
 - B makes real proofs of parts of epochs, with three publishers or more: one for a proof, one that stays free, and one in case that a bundle that missed keeps another.

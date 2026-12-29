@@ -267,6 +267,12 @@ expect_failure "mainnet: limit for A, which does not execute" mainnet combined "
 expect_failure "mainnet: limit for B, which does not execute" mainnet independent "operator-b: RELAYER_MAX_IN_FLIGHT_WEI is set, but" "$b" "$b_relayer.env.RELAYER_MAX_IN_FLIGHT_WEI = \"1000\""
 expect_failure "mainnet: no limit for B" mainnet combined "operator-b: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_b" "$b_relayer.env = {}"
 expect_failure "mainnet: Fast is not set" mainnet independent "RELAYER_PRIVATE_RPC_FAST must be set" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"\""
+for pair in independent:operator-a combined:operator-b; do
+  case "$pair" in *a) file=$a settings=$a_env ;; *) file=$b settings=$b_relayer.env ;; esac
+  expect_failure "mainnet: refunds of ${pair#*:} for somebody else" mainnet "${pair%:*}" "${pair#*:}: RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS must be true" \
+    "$file" "$settings.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS = \"false\""
+done
+expect_failure "mainnet: no route for A, which would be private" mainnet independent "operator-a: RELAYER_EXECUTION_ROUTE is not private" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"\""
 expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVATE_RPC_URL does not come from its Secret" "$testing" '.secrets.privateRpcUrl = ""'
 expect_failure "mainnet: no endpoint for bundles" mainnet bundled "L1_BUILDER_BUILDERNET_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'
 expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_PROOF_BUNDLES_ENABLED is not false" "$b" "$b_relayer.env.RELAYER_PROOF_BUNDLES_ENABLED = \"true\""
@@ -284,6 +290,7 @@ expect_failure "limit while retiring" mainnet retiring "RELAYER_MAX_IN_FLIGHT_WE
 expect_failure "partial proofs while retiring" mainnet retiring "RELAYER_PARTIAL_PROOFS_ENABLED is not false" "$b" "$b_relayer.partialProofs.enabled = true" -- --agents 0
 expect_failure "mainnet: key in a file that the profile does not use" mainnet independent "operator-b-execution.yaml has what could be a private key" "$executing_b" ".unused = \"$(app 77)\""
 expect_failure "Sepolia profile with the values of mainnet" mainnet rehearsal "ordinary is not available on mainnet"
+expect_failure "refunds while retiring" mainnet retiring "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS is set, but this operator" "$a" "$a_env.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS = \"true\"" -- --agents 0
 expect_failure "Sepolia: private endpoint without the route" sepolia rehearsal "RELAYER_PRIVATE_RPC_FAST is set, but the route is not private" "$a" "$a_env.RELAYER_PRIVATE_RPC_FAST = \"true\""
 
 # Terraform gives the same values in another way, so both have to lead to the same result.

@@ -1,3 +1,5 @@
+# Every setting of the private route is here, and none is left to the default of the node, so that what the profile does
+# only changes with this file.
 node:
   node:
     relayer:
@@ -6,6 +8,8 @@ node:
       env:
         RELAYER_EXECUTION_TIMING: l1-checkpoint
         RELAYER_PRIVATE_RPC_FAST: "true"
+        # The refunds of Flashbots go to the payee
+        RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS: "true"
     envFrom:
       secrets:
         - name: l1

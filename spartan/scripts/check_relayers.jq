@@ -86,7 +86,8 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   (["RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID"][] | select($env[.]) | "\(.) does not exist any more. Use RELAYER_MAX_IN_FLIGHT_WEI"),
 
   (if $route == "none" then
-    ["RELAYER_MAX_IN_FLIGHT_WEI", "RELAYER_EXECUTION_TIMING", "RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST"][] |
+    ["RELAYER_MAX_IN_FLIGHT_WEI", "RELAYER_EXECUTION_TIMING", "RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST",
+      "RELAYER_PRIVATE_RPC_AUTH_KEY", "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS"][] |
       select($env[.]) | "\(.) is set, but this operator does not execute"
   else
     need($env.RELAYER_EXECUTION_TIMING.value == "l1-checkpoint"; "RELAYER_EXECUTION_TIMING must be l1-checkpoint"),
@@ -94,9 +95,11 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
     need($env.RELAYER_MIN_PROFIT_WEI.value | is_integer; "RELAYER_MIN_PROFIT_WEI must be set"),
     if $route == "private" then
       need($env.RELAYER_PRIVATE_RPC_URL.secret == "private-rpc"; "RELAYER_PRIVATE_RPC_URL does not come from its Secret"),
-      need($env.RELAYER_PRIVATE_RPC_FAST.value | . == "true" or . == "false"; "RELAYER_PRIVATE_RPC_FAST must be set to true or false")
+      need($env.RELAYER_PRIVATE_RPC_FAST.value | . == "true" or . == "false"; "RELAYER_PRIVATE_RPC_FAST must be set to true or false"),
+      need($env.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS.value == "true"; "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS must be true, so that the refunds of Flashbots go to the payee")
     else
-      ["RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST"][] | select($env[.]) | "\(.) is set, but the route is not private"
+      ["RELAYER_PRIVATE_RPC_URL", "RELAYER_PRIVATE_RPC_FAST", "RELAYER_PRIVATE_RPC_AUTH_KEY", "RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS"][] |
+        select($env[.]) | "\(.) is set, but the route is not private"
     end
   end),
 

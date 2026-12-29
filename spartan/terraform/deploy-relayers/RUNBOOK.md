@@ -40,6 +40,7 @@ Nothing here is live, other than creating the secrets.
    in_image 'grep -q RELAYER_MAX_IN_FLIGHT_WEI relayer/dest/config.js' 'limit of what is in flight'
    in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
    in_image 'grep -q PROVER_NODE_DISCRETIONARY_FALLBACK prover-node/dest/config.js' 'proof after a bundle that misses, for bundled'
+   in_image 'grep -q RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS relayer/dest/config.js' 'refunds of Flashbots for the payee'
    in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
    in_image 'grep -q collectPending stdlib/dest/interfaces/relayer.js' 'relayer_collectPending'
    ```
@@ -56,10 +57,10 @@ Nothing here is live, other than creating the secrets.
    | Requester on L2 | Its own key | | Its own account, the claims of Fee Juice, the apps, the requests | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Payer of the ledger, on L2 | Its own key | | The ledger | Nothing | Fee Juice, from the requester on L1, in step 2 |
    | Relayer publishers of A | A | 10, 11 | Executions, settlements and collections of A. The last two also with route `none` | Nothing | ETH, after [step 5](#5-before-you-fund-the-operators) |
-   | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
+   | Payee of A | A | 20 | Sending back what it holds | AZTEC of its executions. On mainnet, also ETH of the refunds of Flashbots, if it pays any | ETH, only [at the end](#7-drain-recover-the-funds-and-shut-down) |
    | Prover publishers of B, in all the profiles | B | 1, 2, 3 | Proofs | Nothing | ETH, after step 5 |
    | Relayer publishers of B | B | 10, 11 | As those of A, for B | Nothing | ETH, after step 5 |
-   | Payee of B | B | 20 | Sending back what it holds | AZTEC of its executions | ETH, only at the end |
+   | Payee of B | B | 20 | Sending back what it holds | The same | ETH, only at the end |
    | Prover ID of B | B | 0 | Sending back what it holds | **AZTEC of the tips for proofs**, and rewards of the rollup | ETH, only at the end |
    | Signer of the bundles, only on mainnet | Its own key | | Nothing | ETH of the refunds of BuilderNet, if it pays any | Never |
 
@@ -72,7 +73,7 @@ Nothing here is live, other than creating the secrets.
    |---|---|
    | `relayers-<env>-operator-a-mnemonic`, `relayers-<env>-operator-b-mnemonic` | The mnemonics |
    | `relayers-<env>-admin-api-key` | A new random key for the admin API of both nodes |
-   | `relayers-mainnet-private-rpc-url` | Endpoint with `eth_sendPrivateTransaction`, for Flashbots Protect |
+   | `relayers-mainnet-private-rpc-url` | `https://relay.flashbots.net`, for Flashbots Protect. It is also the default of the node, but the checks want it from here. With another endpoint, the mode and the refunds are whatever it decides |
    | `relayers-mainnet-proof-bundles-url` | BuilderNet endpoint with `eth_sendBundle`, that supports `droppingTxHashes`. The relay of Flashbots does not work. It cannot be on the same server as one of the L1 endpoints. `bundled` gives it to the builder that it calls `BUILDERNET` |
    | `relayers-mainnet-proof-bundles-auth-key` | Private key of the signer of the bundles |
 
@@ -219,6 +220,7 @@ All of these, or the publishers get no funds:
 - [ ] `relayer_getStatus` of both says `running`, with the vault and the ledger of the manifest, and the declared publishers and payee.
 - [ ] `aztec relay-contracts verify --l1-rpc-urls <urls> --node-url http://localhost:8080 --registry-address <address> --manifest relay.json` passes, with `kubectl -n $NS port-forward svc/operator-a 8080`.
 - [ ] The log of `operator-b-node` has `Sending proofs through the relay proof forwarder at`, with the address in the manifest. If it has `Cannot use the relay proof forwarder` instead, the tips would be lost. That also happens with a forwarder of an earlier build. Then run `deploy-forwarder` again with this image, which is **LIVE** and gives another address, and update `relay-manifest.json`.
+- [ ] On mainnet, the log of the operator that executes has `The relayer sends executions only to a private endpoint, in the fast mode`, and `Flashbots pays the gas refunds of <address> to the payee`, with the declared one. If it has `It is not confirmed that Flashbots pays`, it tries again by itself, and only the refunds depend on that. Write down the address, which is the identity of that relayer for Flashbots. Its key is in the file `relayer-private-rpc-key` of its volume.
 - [ ] `relayer_getPendingCollection` answers in both, with nothing pending. `relayer_collectPending` answers too, and has nothing to collect. The publishers have no ETH yet, so it cannot spend anything.
 - [ ] The init container `check-payee` of both nodes says `The payee is of the mnemonic of this operator`.
 - [ ] Both nodes are at the tip of the chain. A node that was not synced when a request was sent may never see its payload.
@@ -347,7 +349,7 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
    The first one says what can be collected now, in `collectible`, and what has to wait and why, in `waiting`. The second one settles and collects all that it can, paid by the relayer publishers of that operator. It ignores the limits of the automatic settlements, so it **can pay more gas than it collects**: compare `value` with `gasCost` in `collectible` first. It answers at once and goes on by itself. Follow it in `run` of the first one, until its `state` is not `running`. If it is `incomplete`, `blockers` says why, and if it is `interrupted`, the node restarted. Call it again in both cases.
 5. **Wait until `completion` is `done`** in `relayer_getPendingCollection` of both. What waits for a proof or for a final L1 block needs time, and then another `relayer_collectPending`. **`unknown` is not `done`.** It only covers what that node has in its data, so a new volume can say that there is nothing left while there is.
 6. **Withdraw the balances of the apps. LIVE:** `aztec relay-test withdraw "${TEST[@]}" "${LIMITS[@]}"`, with the same image that did the setup, and wait until the withdrawals are on L1, which takes a proof of the network. The requester pays, in Fee Juice on L2 and in ETH on L1. It also gets back what a request that nobody executed still holds, and names the requests that hold something. Run it again until there are none. Do not ask a relayer to finish the withdrawals, since none executes any more.
-7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds, Fee Juice. Explain what does not match before you go on.
+7. **Do the accounts.** For each account, the balances now and at the start. The differences have to match the reports: ETH spent by each publisher, AZTEC of each payee and of the prover ID, tips, refunds of the requests, Fee Juice. The refunds of Flashbots are ETH that the payees got, and no report has them. Explain what does not match before you go on.
 8. **Return the funds. LIVE**, to the account that the approval names, and in this order, since a token transfer needs ETH in the account that sends it:
 
    1. If the prover ID has rewards in the rollup, claim them. Any account can pay for that, such as a prover publisher.
