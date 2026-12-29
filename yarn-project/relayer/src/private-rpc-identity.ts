@@ -3,14 +3,10 @@ import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { InterruptibleSleep } from '@aztec-labs/foundation/sleep';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import type { EthPrivateKey } from '@aztec-labs/node-keystore/types';
-import { randomUUID } from 'crypto';
-import { link, mkdir, open, readFile, rm } from 'fs/promises';
-import { dirname } from 'path';
-import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 
-import { tryParsePrivateKey } from './config.js';
 import { describeError } from './errors.js';
+import { loadIdentityKey } from './key-file.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { PrivateRelayRoute } from './sender-config.js';
 
@@ -80,7 +76,7 @@ export class PrivateRpcIdentity implements RelayerComponent {
   }
 
   private async loadAccount(): Promise<PrivateKeyAccount> {
-    const { route, keyFile, log } = this.deps;
+    const { route, keyFile, dateProvider, log } = this.deps;
     if (route.authKey) {
       const account = privateKeyToAccount(route.authKey.getValue());
       log.info(`Requests to the private endpoint are signed by ${account.address}, from RELAYER_PRIVATE_RPC_AUTH_KEY`, {
@@ -88,24 +84,9 @@ export class PrivateRpcIdentity implements RelayerComponent {
       });
       return account;
     }
-    try {
-      const { key, isNew } = await loadOrCreateKey(keyFile);
-      const account = privateKeyToAccount(key);
-      log.info(
-        `Requests to the private endpoint are signed by ${account.address}, ` +
-          (isNew ? `a new identity. Back up its key, which is in ${keyFile}` : `whose key is in ${keyFile}`),
-        { identity: account.address, keyFile, isNew },
-      );
-      return account;
-    } catch (err) {
-      const account = privateKeyToAccount(generatePrivateKey());
-      const message =
-        `The identity for the private endpoint in ${keyFile} could not be read or saved, and is not used. Requests are ` +
-        `signed by the temporary identity ${account.address} until the node restarts. Reason: ${describeError(err)}`;
-      this.keyFileError = { message, timestamp: this.deps.dateProvider.now() };
-      log.error(message, undefined, { identity: account.address, keyFile });
-      return account;
-    }
+    const { key, problem } = await loadIdentityKey(keyFile, 'the private endpoint', log);
+    this.keyFileError = problem === undefined ? undefined : { message: problem, timestamp: dateProvider.now() };
+    return privateKeyToAccount(key);
   }
 
   private shouldDelegate(): boolean {
@@ -149,75 +130,4 @@ export class PrivateRpcIdentity implements RelayerComponent {
       }
     }
   }
-}
-
-/** Returns the key in a file, or creates the file with a new one. Never replaces a file that exists. */
-async function loadOrCreateKey(path: string): Promise<{ key: EthPrivateKey; isNew: boolean }> {
-  const saved = await readKey(path);
-  if (saved) {
-    return { key: saved, isNew: false };
-  }
-  const created = parseKey(generatePrivateKey());
-  if (await saveNewKey(path, created)) {
-    return { key: created, isNew: true };
-  }
-  const other = await readKey(path);
-  if (!other) {
-    throw new Error('The file is a link to another one that does not exist');
-  }
-  return { key: other, isNew: false };
-}
-
-/** Returns undefined if the file does not exist. */
-async function readKey(path: string): Promise<EthPrivateKey | undefined> {
-  try {
-    return parseKey(await readFile(path, 'utf-8'));
-  } catch (err) {
-    if (hasCode(err, 'ENOENT')) {
-      return undefined;
-    }
-    throw err;
-  }
-}
-
-function parseKey(content: string): EthPrivateKey {
-  const key = tryParsePrivateKey(content);
-  if (!key) {
-    throw new Error('The file does not have a private key. Restore it, or move it away to get a new one');
-  }
-  return key;
-}
-
-/**
- * Creates the file with the whole key at once, also if the node is killed meanwhile.
- * @returns False if the file exists, since another process can create it first. It stays as it is.
- */
-async function saveNewKey(path: string, key: EthPrivateKey): Promise<boolean> {
-  await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.${randomUUID()}.tmp`;
-  try {
-    const file = await open(temporaryPath, 'wx', 0o600);
-    try {
-      await file.writeFile(`${key}\n`);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    // Unlike a rename, it fails if the file exists.
-    return await link(temporaryPath, path).then(
-      () => true,
-      err => {
-        if (hasCode(err, 'EEXIST')) {
-          return false;
-        }
-        throw err;
-      },
-    );
-  } finally {
-    await rm(temporaryPath, { force: true });
-  }
-}
-
-function hasCode(err: unknown, code: string): boolean {
-  return (err as NodeJS.ErrnoException).code === code;
 }
