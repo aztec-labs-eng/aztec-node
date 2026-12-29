@@ -17,6 +17,7 @@ import {
   type LiveSessionOptions,
   type RunFacts,
   type RunReport,
+  type WaitingTransaction,
   buildRunReport,
   collectAll,
   createRelayerCollector,
@@ -37,7 +38,7 @@ import {
 } from '@aztec-labs/relay-testing/live';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { readFile } from 'fs/promises';
-import { formatEther } from 'viem';
+import { formatEther, formatGwei } from 'viem';
 
 import {
   type SignerOptions,
@@ -185,15 +186,39 @@ export function run(options: RunOptions): Promise<void> {
   });
 }
 
-/** Prints what the chains say about a request. */
-export function printStatus(options: SessionOptions & { id: string }): Promise<void> {
+/** Prints the L1 transactions that wait, and what the chains say about one request or about all. */
+export function printStatus(options: SessionOptions & { id?: string }): Promise<void> {
+  const { id, log } = options;
   return withSafeErrors(() =>
     withSession(options, { isReadOnly: true }, async session => {
-      const run = getRun(session, options.id);
-      printTerms(run, options.log);
-      printReport(await makeReport(session, run, await readRunFacts(session, run)), options.log);
+      const { l1Account } = session.journal.config;
+      for (const waiting of await session.l1.findWaiting()) {
+        describeWaiting(waiting, l1Account).forEach(line => log(line));
+      }
+      for (const run of id === undefined ? session.journal.runs : [getRun(session, id)]) {
+        printTerms(run, log);
+        printReport(await makeReport(session, run, await readRunFacts(session, run)), log);
+      }
     }),
   );
+}
+
+/** Tells what a transaction waits for, and what a person can do. */
+export function describeWaiting(
+  { name, hash, nonce, maxFeePerGas, baseFeePerGas }: WaitingTransaction,
+  account: EthAddress,
+): string[] {
+  const [max, base] = [maxFeePerGas, baseFeePerGas].map(fee => formatGwei(fee));
+  const state = `L1 transaction ${hash} for ${name} is in no block. It pays up to ${max} gwei, and the base fee is ${base}.`;
+  if (maxFeePerGas >= baseFeePerGas) {
+    return [state, 'If it does not get into one, run the command that sent it again, which sends the same bytes.'];
+  }
+  return [
+    state,
+    `It is stuck until the base fee falls, and nothing here replaces it. To not wait, send another transaction from ` +
+      `${account} with nonce ${nonce}, such as one to itself with no value, whose two fees are at least 10% higher. Its ` +
+      `cost does not count for the limits. Once it is final, run the command again, which makes a new one for ${name}.`,
+  ];
 }
 
 /** Saves the reports of one run or of all, with what the logs of the operators add to them. */

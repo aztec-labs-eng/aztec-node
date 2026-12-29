@@ -1,4 +1,5 @@
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -11,11 +12,18 @@ import {
   type TransactionSerializedEIP1559,
   formatEther,
   keccak256,
+  parseTransaction,
 } from 'viem';
 
 import { LiveTestError } from './errors.js';
 import type { L1Attempt, L1Operation, LiveJournal } from './journal.js';
 import { type PollOptions, poll } from './poll.js';
+
+/**
+ * How many times the base fee a transaction can pay. It never gets a higher fee later, and all of this counts for the
+ * limits until its block is final.
+ */
+const BASE_FEE_MARGIN = 4n;
 
 /** The most that a journal can spend. It counts what each transaction can cost until it is known what it cost. */
 export type SpendLimits = { maxEth?: bigint; maxAztec?: bigint };
@@ -25,6 +33,18 @@ export type L1SenderOptions = SpendLimits & PollOptions;
 
 /** A transaction to send once. */
 export type L1Call = Pick<L1Operation, 'to' | 'data'> & Partial<Pick<L1Operation, 'aztec'>>;
+
+/** A transaction of the journal that no block has, and that can still get into one. */
+export type WaitingTransaction = {
+  /** The one of its operation. */
+  name: string;
+  hash: Hex;
+  nonce: number;
+  /** The most that it pays, which has to be over the base fee for a block to take it. */
+  maxFeePerGas: bigint;
+  /** The one of the last block. */
+  baseFeePerGas: bigint;
+};
 
 type AttemptState =
   | { type: 'included'; receipt: TransactionReceipt }
@@ -50,14 +70,7 @@ export class L1Sender {
 
   /** Sends again all that a reorg or a process that stopped left out of the chain, and waits for it. */
   public async recover(): Promise<void> {
-    const pending = compactArray(
-      this.journal.operations.map(([name, operation]) => {
-        const attempt =
-          operation.chain === 'l1' && !operation.included?.isFinal ? operation.attempts.at(-1) : undefined;
-        return attempt && { name, attempt };
-      }),
-    ).sort((a, b) => a.attempt.nonce - b.attempt.nonce);
-    for (const { name, attempt } of pending) {
+    for (const { name, attempt } of this.getUnfinished()) {
       await this.follow(name, attempt);
     }
   }
@@ -107,6 +120,36 @@ export class L1Sender {
     };
   }
 
+  /** Finds what no block has yet. It sends nothing, so it also works while another process sends. */
+  public async findWaiting(): Promise<WaitingTransaction[]> {
+    const { baseFeePerGas } = await this.client.getBlock({ includeTransactions: false });
+    const found = await asyncMap(this.getUnfinished(), async ({ name, attempt }) => {
+      const { type } = await this.getState(attempt);
+      if (type !== 'waiting') {
+        return undefined;
+      }
+      const { maxFeePerGas } = parseTransaction(await this.readTransaction(attempt.hash));
+      const { hash, nonce } = attempt;
+      return { name, hash, nonce, maxFeePerGas: maxFeePerGas ?? 0n, baseFeePerGas: baseFeePerGas ?? 0n };
+    });
+    return compactArray(found);
+  }
+
+  /** Returns the last transaction of each operation that is not final, in the order in which they can be included. */
+  private getUnfinished(): { name: string; attempt: L1Attempt }[] {
+    return compactArray(
+      this.journal.operations.map(([name, operation]) => {
+        const attempt =
+          operation.chain === 'l1' && !operation.included?.isFinal ? operation.attempts.at(-1) : undefined;
+        return attempt && { name, attempt };
+      }),
+    ).sort((a, b) => a.attempt.nonce - b.attempt.nonce);
+  }
+
+  private async readTransaction(hash: Hex): Promise<TransactionSerializedEIP1559> {
+    return bufferToHex(await this.journal.readTransaction(hash)) as TransactionSerializedEIP1559;
+  }
+
   private getAttempts(name: string): L1Attempt[] {
     return this.journal.getL1Operation(name)?.attempts ?? [];
   }
@@ -114,7 +157,7 @@ export class L1Sender {
   private async sign(name: string, operation: L1Operation): Promise<L1Attempt> {
     const nonce = await this.getNonce();
     const { to, data, aztec, attempts } = operation;
-    const signed = await signTransaction(this.client, { to: to.toString(), data, nonce });
+    const signed = await signTransaction(this.client, { to: to.toString(), data, nonce }, BASE_FEE_MARGIN);
     const { serializedTransaction, gas, maxFeePerGas } = signed;
     const attempt = { hash: keccak256(serializedTransaction), nonce, maxCost: gas * maxFeePerGas };
     this.checkLimits(name, attempt.maxCost, attempts.length === 0 ? aztec : 0n);
@@ -170,8 +213,7 @@ export class L1Sender {
     const { receipt } = await this.poll(`L1 transaction ${attempt.hash} for ${name}`, async () => {
       const state = await this.getState(attempt);
       if (state.type === 'waiting' && !wasSent) {
-        const bytes = await this.journal.readTransaction(attempt.hash);
-        await sendTransaction(this.client, bufferToHex(bytes) as TransactionSerializedEIP1559);
+        await sendTransaction(this.client, await this.readTransaction(attempt.hash));
         wasSent = true;
       }
       if (state.type === 'included') {

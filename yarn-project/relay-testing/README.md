@@ -38,11 +38,11 @@ The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/r
 |---|---|
 | `setup` | Deploys the contracts, reads back what they were set to, and only then deposits for the apps |
 | `run <scenario>` | Makes a request, follows it until the vault settles it, and saves a report |
-| `status <id>`, `balances`, `report` | Only read, also while another command runs |
+| `status [id]`, `balances`, `report` | Only read, also while another command runs |
 | `withdraw` | Takes the AZTEC of the apps back to L1 |
 | `collect` | Makes a relayer collect all that it is owed, for an operator that is about to stop it |
 
-They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory. A transaction counts for the most that it can cost until its block is final, about twice what it ends up costing, so `--max-eth` needs that margin. There is no limit for the Fee Juice of the L2 account.
+They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory. A transaction counts for the most that it can cost until its block is final, about four times what it ends up costing, so `--max-eth` needs that margin. There is no limit for the Fee Juice of the L2 account.
 
 ### The L2 account
 
@@ -56,7 +56,15 @@ The directory of a test has everything that it did and is about to do. Each tran
 - A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted or another transaction used its nonce, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node says that it is not valid. A node that fails or is behind is no reason for a new one.
 - A run keeps the terms and the ID of its request. Other terms need another run.
 
-Only one process can send with a directory at a time, and nothing else can use the L1 account meanwhile. It has no keys, but do not lose it or share it: the relay requests that it has are the only record of what to get back.
+An L1 transaction can pay four times the base fee of when it was signed, and **it never gets a higher fee**. `status` says if one waits, and why. If the base fee is over what it pays, either wait for it to fall, or replace it by hand:
+
+1. From the L1 account of the tests, send a transaction to itself with no value, the nonce that `status` prints, and both fees at least 10% higher. Its cost does not count for the limits.
+2. Wait until its block is final, about 15 minutes.
+3. Run again the command that was waiting. It makes a new transaction for the same step.
+
+If the old one gets into a block instead, there is nothing to do: the same command goes on with it.
+
+Only one process can send with a directory at a time, and nothing else can use the L1 account meanwhile. A process that was killed leaves its lock behind, and the error of the next one names the process, its host and when it started. Delete the file only if that process does not run any more. It has no keys, but do not lose it or share it: the relay requests that it has are the only record of what to get back.
 
 ### Reports
 

@@ -188,6 +188,52 @@ describe('sender of the L1 transactions of a live test', () => {
     expect(sender.getSpent().eth).toBeGreaterThan(0n);
   });
 
+  it('can pay a base fee that is several times higher, and says what waits for a lower one', async () => {
+    await cheatCodes.setAutomine(false, { silent: true });
+    const { baseFeePerGas } = await client.getBlock();
+    const sent = makeSender({ timeoutS: 0.2 }).send('mint', mint);
+    await expect(sent).rejects.toThrow('Run this again');
+    const [{ hash, nonce }] = journal.getL1Operation('mint')!.attempts;
+
+    await cheatCodes.setNextBlockBaseFeePerGas(baseFeePerGas! * 100n);
+    await cheatCodes.mine();
+    const [waiting, ...others] = await makeSender().findWaiting();
+    expect(others).toEqual([]);
+    expect(waiting).toMatchObject({ name: 'mint', hash, nonce });
+    expect(waiting.maxFeePerGas).toBeGreaterThan(baseFeePerGas! * 4n);
+    expect(waiting.maxFeePerGas).toBeLessThan(waiting.baseFeePerGas);
+
+    // The RPC can forget it meanwhile, so what sends it again has to be the same.
+    await cheatCodes.setAutomine(true, { silent: true });
+    await cheatCodes.setNextBlockBaseFeePerGas(baseFeePerGas! * 4n);
+    const { transactionHash, blockNumber } = await (await restart()).send('mint', mint);
+    expect(transactionHash).toBe(hash);
+    expect((await client.getBlock({ blockNumber })).baseFeePerGas).toBe(baseFeePerGas! * 4n);
+    expect(await makeSender().findWaiting()).toEqual([]);
+    expect(await getMinted()).toBe(1n);
+  });
+
+  it('goes on after a person replaces a transaction that waits', async () => {
+    await cheatCodes.setAutomine(false, { silent: true });
+    await expect(makeSender({ timeoutS: 0.2 }).send('mint', mint)).rejects.toThrow('Run this again');
+    const [{ nonce, maxCost }] = journal.getL1Operation('mint')!.attempts;
+    const [{ maxFeePerGas }] = await makeSender().findWaiting();
+    const fees = { maxFeePerGas: maxFeePerGas * 2n, maxPriorityFeePerGas: maxFeePerGas };
+    const hash = await client.sendTransaction({ to: client.account.address, value: 0n, nonce, ...fees });
+    await cheatCodes.setAutomine(true, { silent: true });
+    await cheatCodes.mine();
+    const { blockNumber } = await client.waitForTransactionReceipt({ hash });
+    expect(await makeSender().findWaiting()).toEqual([]);
+    await cheatCodes.mineUntilFinalized(blockNumber);
+
+    await (await restart()).send('mint', mint);
+    expect(await getMinted()).toBe(1n);
+    // The one that never got to the chain costs nothing.
+    const [, second] = journal.getL1Operation('mint')!.attempts;
+    expect(makeSender().getSpent().eth).toBe(second.maxCost);
+    expect(maxCost).toBeGreaterThan(0n);
+  });
+
   it('does not send when the account has transactions of somebody else', async () => {
     await cheatCodes.setAutomine(false, { silent: true });
     await client.sendTransaction({ to: RECIPIENT, value: 1n });

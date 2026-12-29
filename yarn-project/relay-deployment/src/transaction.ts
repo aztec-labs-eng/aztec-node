@@ -30,10 +30,13 @@ export type SignedTransaction = {
  * Simulates and signs a transaction. It does not use the gas estimates of the RPC, since some limit their gas, and the
  * rules of Amsterdam charge several times more for code than those before it. Nothing here logs the errors of viem, which
  * have the URL of the RPC.
+ * @param baseFeeMargin - How many times the base fee of the last block it can pay. Nothing replaces the transaction with a
+ * higher fee later, so this leaves room for the base fee to rise.
  */
 export async function signTransaction(
   client: ExtendedViemWalletClient,
   request: TransactionRequest,
+  baseFeeMargin = 2n,
 ): Promise<SignedTransaction> {
   const block = await client.getBlock({ includeTransactions: false });
   const maxForFork = getMaxL1TxGasLimit(isAmsterdamBlock(block));
@@ -44,8 +47,7 @@ export async function signTransaction(
   const { logs } = await simulate(client, request, gas);
 
   const { maxPriorityFeePerGas } = await client.estimateFeesPerGas();
-  // Nothing replaces the transaction with a higher fee later, so leave room for the base fee to rise.
-  const maxFeePerGas = 2n * (block.baseFeePerGas ?? 0n) + maxPriorityFeePerGas;
+  const maxFeePerGas = baseFeeMargin * (block.baseFeePerGas ?? 0n) + maxPriorityFeePerGas;
   const { address } = client.account;
   const balance = await client.getBalance({ address });
   if (balance < gas * maxFeePerGas) {

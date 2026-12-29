@@ -73,7 +73,7 @@ export type LiveSession = {
   manifest: LiveManifest;
   deployment: RelayDeployment;
   journal: LiveJournal;
-  l1: Pick<L1Sender, 'send' | 'getSpent'>;
+  l1: Pick<L1Sender, 'send' | 'getSpent' | 'findWaiting'>;
   l2: Pick<L2Sender, 'send' | 'recover'>;
   fixtures: LiveFixtures;
   ledger: Pick<RelayLedgerContract, 'methods'>;

@@ -1,3 +1,4 @@
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { type RelayManifest, serializeRelayManifest } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
@@ -11,6 +12,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { injectCommands } from './index.js';
+import { describeWaiting } from './live_tests.js';
 
 const L1_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const L2_KEY = `0x${'17'.repeat(32)}`;
@@ -116,6 +118,15 @@ describe('relay-test commands', () => {
     expect(output.join('\n')).toContain(`L1 chain ${'l1ChainId' in manifest ? manifest.l1ChainId : 1}`);
     expect(requests).toEqual([]);
     expect(await readdir(directory)).toEqual(['manifest.json']);
+  });
+
+  it('tells what to do about a transaction only if its fee is too low', () => {
+    const waiting = { name: 'mint:0', hash: '0xaa', nonce: 7, maxFeePerGas: 4_000_000_000n } as const;
+    const account = EthAddress.fromNumber(9);
+    const low = describeWaiting({ ...waiting, baseFeePerGas: 5_000_000_000n }, account).join(' ');
+    expect(low).toContain('up to 4 gwei, and the base fee is 5');
+    expect(low).toContain(`from ${account} with nonce 7`);
+    expect(describeWaiting({ ...waiting, baseFeePerGas: 1n }, account).join(' ')).not.toContain('nonce');
   });
 
   it('does not say the URLs or the keys when a node fails', async () => {

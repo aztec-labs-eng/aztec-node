@@ -106,8 +106,8 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     });
 
   addSessionOptions(group.command('status'))
-    .argument('<id>', 'ID of the request or of the run')
-    .description('Prints how a request is, from what the chains say. Sends nothing.')
+    .argument('[id]', 'ID of the request or of the run, by default all of them')
+    .description('Prints what no L1 block has yet, and how each request is. Sends nothing.')
     .action(async (id, options) => {
       const { printStatus } = await import('./live_tests.js');
       await printStatus({ ...options, id, log, debugLogger });
