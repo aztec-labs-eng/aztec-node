@@ -238,7 +238,7 @@ export class L1BundleJournal {
       const states = await this.resolveStates(view, finalizedBlockNumber);
       const updated = this.getBundles().map(bundle => ({
         ...bundle,
-        transactions: bundle.transactions.map(tx => ({ ...tx, state: states.get(tx)! })),
+        transactions: bundle.transactions.map(tx => ({ ...tx, state: states.get(tx.hash)! })),
       }));
       await view.assertCanonical();
 
@@ -252,13 +252,13 @@ export class L1BundleJournal {
   }
 
   /**
-   * Returns the state of every transaction as of the block of the view. A proof that keeps missing its block leaves many
-   * with the same nonce, so what it reads depends on the nonces, and not on how many there are.
+   * Returns the state of every transaction, by its hash, as of the block of the view. A proof that keeps missing its
+   * block leaves many with the same nonce, so what it reads depends on the nonces, and not on how many there are.
    */
   private async resolveStates(
     view: CanonicalL1View,
     finalizedBlockNumber = -1n,
-  ): Promise<Map<BundledTransaction, BundledTransactionState>> {
+  ): Promise<Map<Hex, BundledTransactionState>> {
     this.receiptTurn++;
     const groups = groupByNonce(this.getBundles());
     const states = await Promise.all(groups.map(group => this.resolveNonce(group, view, finalizedBlockNumber)));
@@ -270,11 +270,11 @@ export class L1BundleJournal {
     group: BundledTransactionInBundle[],
     view: CanonicalL1View,
     finalizedBlockNumber: bigint,
-  ): Promise<[BundledTransaction, BundledTransactionState][]> {
+  ): Promise<[Hex, BundledTransactionState][]> {
     const { sender, nonce } = group[0].tx;
     const isUsedForGood = group.some(({ tx: { state } }) => state.type !== 'pending' && state.irreversible);
     if (!isUsedForGood && (await view.getTransactionCount(sender)) <= nonce) {
-      return group.map(({ tx }) => [tx, { type: 'pending' }]);
+      return group.map(({ tx }) => [tx.hash, { type: 'pending' }]);
     }
     const winner = await this.findWinner(group, view);
     if (winner) {
@@ -282,25 +282,24 @@ export class L1BundleJournal {
       const { blockNumber, blockHash } = outcome;
       const irreversible = blockNumber <= finalizedBlockNumber || winner.irreversible;
       return group.map(({ tx }) => [
-        tx,
+        tx.hash,
         tx.hash === hash
           ? { type: 'mined', irreversible, ...outcome }
           : { type: 'replaced', irreversible, blockNumber, blockHash },
       ]);
     }
     return await Promise.all(
-      group.map(async ({ tx }): Promise<[BundledTransaction, BundledTransactionState]> => {
-        const { state } = tx;
+      group.map(async ({ tx: { hash, state } }): Promise<[Hex, BundledTransactionState]> => {
         if (state.type === 'replaced') {
           if (state.irreversible) {
-            return [tx, state];
+            return [hash, state];
           }
           if ((await view.getBlockHash(state.blockNumber)) === state.blockHash) {
-            return [tx, { ...state, irreversible: state.blockNumber <= finalizedBlockNumber }];
+            return [hash, { ...state, irreversible: state.blockNumber <= finalizedBlockNumber }];
           }
         }
         const { number: blockNumber, hash: blockHash } = view.block;
-        return [tx, { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash }];
+        return [hash, { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash }];
       }),
     );
   }
