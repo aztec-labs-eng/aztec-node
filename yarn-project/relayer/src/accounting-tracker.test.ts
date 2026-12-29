@@ -4,7 +4,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { type RelayDeployment, computeRelayDomain } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -12,7 +12,14 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { numberToHex } from 'viem';
 
-import { type AccountingWindow, FEE_ROUTES, FEE_TYPES, type FeeType } from './accounting-ledger.js';
+import {
+  AccountingLedger,
+  type AccountingWindow,
+  FEE_ROUTES,
+  FEE_TYPES,
+  type FeeStatus,
+  type FeeType,
+} from './accounting-ledger.js';
 import { AccountingTracker, type AccountingTrackerDeps, openAccountingDatabase } from './accounting-tracker.js';
 import { SentTransactions } from './sent-transactions.js';
 import { FakeAccountingL1, type FakeBlockContent } from './test/fake_accounting_l1.js';
@@ -439,6 +446,115 @@ describe('AccountingTracker', () => {
       options = { hasOtherProvers: true };
       await restart();
       expect(getWindow()).toMatchObject({ isComplete: false });
+    });
+
+    describe('after an account signs something and leaves the node before the accounting sees it', () => {
+      const newAccount = EthAddress.fromNumber(0xaa);
+      const [hash, replacement] = times(2, i => numberToHex(i + 77, { size: 32 }));
+      /** The transaction that the account signed, as L1 mines it. */
+      const pending = { sender: newAccount, nonce: 0, hash, cost: 20n };
+
+      beforeEach(async () => {
+        options = { accounts: [account, newAccount] };
+        await restart();
+        sent.onSigned({ sender: newAccount, nonce: 0, hash, channel: 'public', purpose: 'mandatory_proof' });
+        sent.onSigned({ sender: newAccount, nonce: 0, hash: replacement, channel: 'public', replaces: hash });
+        options = { accounts: [account] };
+        await restart();
+      });
+
+      const getTotalFees = (status: FeeStatus) => getWindow().totals.getFees('mandatory_proof', 'ordinary', status);
+
+      it.each([
+        { name: 'the transaction', mined: pending, status: 'success' } as const,
+        { name: 'one that reverted', mined: { ...pending, isReverted: true }, status: 'reverted' } as const,
+        { name: 'its replacement', mined: { ...pending, hash: replacement }, status: 'success' } as const,
+      ])('counts $name once', async ({ mined, status }) => {
+        await mine();
+        expect(getTotalFees(status)).toBe(0n);
+        await restart();
+        await mine({ transactions: [mined] });
+        expect(getTotalFees(status)).toBe(20n);
+        await mine();
+        await restart();
+        await mine();
+        expect(getTotalFees(status)).toBe(20n);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+      });
+
+      it('counts all of them if they are mined at different times', async () => {
+        const later = { ...pending, nonce: 1, hash: numberToHex(80, { size: 32 }), cost: 5n };
+        options = { accounts: [account, newAccount] };
+        await restart();
+        sent.onSigned({ ...later, channel: 'public', purpose: 'mandatory_proof' });
+        options = { accounts: [account] };
+        await restart();
+        await mine({ transactions: [pending] });
+        await restart();
+        await mine();
+        await mine({ transactions: [later] });
+        expect(getTotalFees('success')).toBe(25n);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+      });
+
+      it('leaves out what others send from it later, also if it comes back', async () => {
+        await mine({ transactions: [pending] });
+        await mine({ transactions: [{ ...pending, nonce: 1, hash: numberToHex(79, { size: 32 }) }] });
+        options = { accounts: [account, newAccount] };
+        await restart();
+        await mine({ transactions: [send(2, 7n, { sender: newAccount })] });
+        expect(getTotalFees('success')).toBe(27n);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+      });
+
+      it('is not complete, and goes on, if another transaction uses its nonce', async () => {
+        await mine({ transactions: [{ ...pending, hash: numberToHex(79, { size: 32 }) }] });
+        dateProvider.advanceTime(11 * MINUTE_S);
+        const { timestamp } = await mine();
+        expect(tracker.getSnapshot()?.asOf).toBe(BigInt(timestamp));
+        expect(getWindow()).toMatchObject({ isComplete: false });
+        await mine({}, 7 * DAY_S);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+        expect(getTotalFees('success')).toBe(0n);
+      });
+
+      it('is not complete, and goes on, if L1 cannot say where the account was', async () => {
+        l1.firstBlockWithState = l1.last.number + 1;
+        await mine({ transactions: [pending] });
+        dateProvider.advanceTime(11 * MINUTE_S);
+        const { timestamp } = await mine();
+        expect(tracker.getSnapshot()?.asOf).toBe(BigInt(timestamp));
+        expect(getWindow()).toMatchObject({ isComplete: false });
+        await mine({}, 7 * DAY_S);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+      });
+
+      it('counts it if an earlier version went on without the account', async () => {
+        await stop();
+        const database = await openAccountingDatabase({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+        const ledger = new AccountingLedger(database, computeRelayDomain(deployment).toString());
+        await ledger.load();
+        const { number, hash, timestamp } = l1.mine(12);
+        await ledger.advance({
+          cursor: { number, hash, timestamp: BigInt(timestamp) },
+          completeSince: ledger.getState()!.completeSince,
+          blocks: [],
+          nonces: [{ sender: account, nonce: 0 }],
+          reviewedUnpaid: [],
+        });
+        await ledger.close();
+        await start();
+        await mine({ transactions: [pending] });
+        expect(getTotalFees('success')).toBe(20n);
+        expect(getWindow()).toMatchObject({ isComplete: true });
+      });
+
+      it('counts it if the accounting has to start again first', async () => {
+        l1.removeFrom(1);
+        await mine({}, 7 * DAY_S + 12);
+        await mine({ transactions: [pending] });
+        expect(getTotalFees('success')).toBe(20n);
+      });
     });
 
     it('follows a new account from where it is', async () => {

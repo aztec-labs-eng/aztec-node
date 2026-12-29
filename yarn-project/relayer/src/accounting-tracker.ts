@@ -207,7 +207,10 @@ export class AccountingTracker implements RelayerComponent {
     const previous = await this.checkCursor(ledger);
     if (!previous) {
       const nonces = await Promise.all(
-        accounts.map(async sender => ({ sender, nonce: await getTransactionCount(client, sender, last) })),
+        (await getFollowedAccounts(accounts, ledger)).map(async ({ sender }) => ({
+          sender,
+          nonce: await getTransactionCount(client, sender, last),
+        })),
       );
       log.info(`Starting the accounting of the relayer at L1 block ${last.number}`, { blockNumber: last.number });
       const { timestamp } = last;
@@ -393,30 +396,13 @@ class AccountingPass {
     const known = new Map((await this.ledger.getNonces()).map(({ sender, nonce }) => [sender.toString(), nonce]));
     const next: AccountNonce[] = [];
     const { client, accounts } = this.deps;
-    for (const sender of accounts) {
+    for (const { sender, end } of await getFollowedAccounts(accounts, this.ledger)) {
       const count = await getTransactionCount(client, sender, this.to);
       const start = known.get(sender.toString()) ?? (await this.getFirstNonce(sender, count));
-      await this.readNonces(sender, start, count);
+      await this.readNonces(sender, start, Math.min(count, end));
       next.push({ sender, nonce: count });
-      known.delete(sender.toString());
-    }
-    for (const [account, nonce] of known) {
-      const left = await this.readFormerAccount({ sender: EthAddress.fromString(account), nonce });
-      next.push(...(left ? [left] : []));
     }
     return next;
-  }
-
-  /** Follows an account that the node does not use any more while something that it signed can still be mined. */
-  private async readFormerAccount({ sender, nonce }: AccountNonce): Promise<AccountNonce | undefined> {
-    const lastSent = await this.ledger.getLastSentNonce(sender);
-    if (lastSent === undefined || lastSent < nonce) {
-      return undefined;
-    }
-    const count = await getTransactionCount(this.deps.client, sender, this.to);
-    // What comes after the transactions of this node is of whoever has the account now.
-    await this.readNonces(sender, nonce, Math.min(count, lastSent + 1));
-    return count <= lastSent ? { sender, nonce: count } : undefined;
   }
 
   private async readNonces(sender: EthAddress, start: number, end: number): Promise<void> {
@@ -592,6 +578,22 @@ function isSameNonce(a: AccountNonce, b: AccountNonce): boolean {
 
 function uniqueAddresses(addresses: EthAddress[]): Hex[] {
   return unique(addresses.map(address => address.toString()));
+}
+
+/**
+ * Returns the accounts of the node, and those that it does not use any more while the ledger has something that they
+ * signed. What those have from `end` on is of whoever uses them now.
+ */
+async function getFollowedAccounts(
+  accounts: EthAddress[],
+  ledger: AccountingLedger,
+): Promise<{ sender: EthAddress; end: number }[]> {
+  const signed = await ledger.getLastSentNonces();
+  const former = signed.filter(({ sender }) => !accounts.some(account => account.equals(sender)));
+  return [
+    ...accounts.map(sender => ({ sender, end: Infinity })),
+    ...former.map(({ sender, nonce }) => ({ sender, end: nonce + 1 })),
+  ];
 }
 
 /** Returns the first nonce of an account that was not used in a block. */

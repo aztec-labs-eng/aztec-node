@@ -222,11 +222,20 @@ export class AccountingLedger {
     return saved.map(value => jsonParseWithSchema(value, SentTransactionSchema));
   }
 
-  /** Returns the last nonce with which the node signed a transaction of an account, or undefined if there is none. */
-  public async getLastSentNonce(sender: EthAddress): Promise<number | undefined> {
-    const range = { start: `${sender}:`, end: getAccountEnd(sender), reverse: true, limit: 1 };
-    const [last] = await toArray(this.sent.keysAsync(range));
-    return last === undefined ? undefined : parseNonceKey(last).nonce;
+  /** Returns the last nonce that each account signed with, of those with transactions that it still remembers. */
+  public async getLastSentNonces(): Promise<AccountNonce[]> {
+    const result: AccountNonce[] = [];
+    // The last key is of the last nonce of an account, and before all those of the account goes another one.
+    let end: string | undefined;
+    for (;;) {
+      const [key] = await toArray(this.sent.keysAsync({ end, reverse: true, limit: 1 }));
+      if (key === undefined) {
+        return result;
+      }
+      const last = parseNonceKey(key);
+      result.push(last);
+      end = `${last.sender}:`;
+    }
   }
 
   /** Adds executions that may turn out to be unpaid, without those that are there already. */
@@ -440,9 +449,4 @@ function getSentRange(key: AccountNonce): { start: string; end: string } {
   const prefix = getNonceKey(key);
   // The character that follows the separator of the hash.
   return { start: `${prefix}:`, end: `${prefix};` };
-}
-
-/** Returns a key that goes after all those of an account. */
-function getAccountEnd(account: EthAddress): string {
-  return `${account};`;
 }

@@ -1,3 +1,4 @@
+import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
@@ -223,9 +224,30 @@ describe('AccountingLedger', () => {
     const sent = await (await open()).getSent(first);
     expect(sent).toHaveLength(3);
     expect(sent).toEqual(expect.arrayContaining([first, replacement, cancellation]));
-    expect(await ledger.getLastSentNonce(account)).toBe(10);
-    expect(await ledger.getLastSentNonce(otherAccount)).toBe(1);
-    expect(await ledger.getLastSentNonce(EthAddress.fromNumber(0xcc))).toBeUndefined();
+  });
+
+  it('knows the last nonce that each account signed with, until it forgets its transactions', async () => {
+    expect(await ledger.getLastSentNonces()).toEqual([]);
+    const lastSent = [
+      { sender: account, nonce: 10 },
+      { sender: otherAccount, nonce: 1 },
+    ];
+    for (const transaction of [
+      makeSent(1),
+      makeSent(10),
+      makeSent(2),
+      ...times(2, i => makeSent(i, { sender: otherAccount })),
+    ]) {
+      await ledger.saveSent(transaction);
+    }
+    const found = await (await open()).getLastSentNonces();
+    expect(found).toHaveLength(2);
+    expect(found).toEqual(expect.arrayContaining(lastSent));
+
+    await advance(0);
+    await advance(1, { blocks: [makeBlock(1, { transactions: [makeTransaction(10)] })] });
+    await advance(31);
+    expect(await ledger.getLastSentNonces()).toEqual([lastSent[1]]);
   });
 
   it('forgets the transactions with a nonce when its block leaves the longest window', async () => {

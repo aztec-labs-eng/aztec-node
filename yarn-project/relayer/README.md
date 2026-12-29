@@ -1204,10 +1204,12 @@ With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs an
 
 **The accounting starts at the last final block when the relayer first runs, and does not read the earlier ones.** So a window is complete 7 or 30 days later. After a restart the relayer reads the blocks that it missed. It has its own database, in `relayer-accounting`. If you delete it, the accounting starts again, and nothing else changes.
 
+**An account that you take out of the node still counts** until everything that it signed there is final, also if it only signed once and the node restarted since. What others send from it later does not count.
+
 If the relayer cannot find something out, it leaves it out, logs a warning that says what it is, and the window is not complete until that time leaves it. It never estimates an amount. That happens if:
 
 - **Something else uses an account of the relayer or of the prover**, so there is a nonce that the node did not sign for. What a validator of the same node sends from the account of the prover is fine: the node knows that it is not for a proof, and leaves it out.
-- The node ended before it could save what a transaction is for. Transactions do not wait for that, so that the accounting never delays a proof. If the relayer signed it, the node still finds it in its own journal.
+- The node ended before it could save what a transaction is for. Transactions do not wait for that, so that the accounting never delays a proof. If the relayer signed it, the node still finds it in its own journal. **The window does not say so if you also take the account out before that transaction is final**, since the node then does not know that it exists.
 - The relayer still gets tips of a prover ID that it was set to collect for before. It takes that ID for one of another node, even if this node proved with it, since it does not know who pays for those proofs.
 - The L1 RPC says for 10 minutes that it does not have a receipt or a price. For the price and the nonces, the RPC needs the state of the last final blocks, up to about 100 blocks ago. Full nodes keep it. If the relayer was stopped for longer, it needs an archive node to get what it missed.
 
@@ -1217,7 +1219,9 @@ If the RPC does not answer, or what it says is not all of the same chain, the re
 
 Each node only knows what its own accounts pay. **If the prover is in another node, neither of them knows the margin of both**: one has the tips, and the other one what the proofs cost. A relayer with an ID in `RELAYER_PROVER_IDS` that is not of the prover of its node logs a warning when it starts, and its windows are never complete. To get a margin, run the relayer in the node that proves, and leave the accounting on only there. Otherwise there is none.
 
-Two nodes with the same payee or the same prover ID each count all of its earnings. Leave the accounting on in only one of them, and set `RELAYER_ACCOUNTING_ENABLED=false` in the rest, which then do not export any of these metrics. The other one does not know what those pay, so its margin is only right if they pay nothing.
+**Give each node that pays for its own transactions a different payee**, if you want to know the margin of each one. Two nodes with the same payee or the same prover ID each count all of its earnings, but only what their own accounts pay. So each one shows the income of both and the costs of one, and its margin is too high, although its windows can be complete. No node checks this, since it does not know about the others.
+
+If they have to share it, leave the accounting on in only one of them, and set `RELAYER_ACCOUNTING_ENABLED=false` in the rest, which then do not export any of these metrics. The other one does not know what those pay, so its margin is only right if they pay nothing.
 
 ## Adding components
 
