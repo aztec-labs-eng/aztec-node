@@ -401,10 +401,11 @@ describe('Discretionary proofs', () => {
       await node.addCheckpoints(1, 4);
       const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
       await retryFastUntil(() => node.trees.length === 2, 'both proofs to start');
-      expect(node.trees[0].prioritySlot).toBeLessThan(node.trees[1].prioritySlot);
-      node.trees[0].done.resolve();
+      const [first, second] = node.treesByPriority;
+      expect(first.prioritySlot).toBeLessThan(second.prioritySlot);
+      first.done.resolve();
       await node.waitForState(shorter.jobId, 'completed');
-      node.trees[1].done.resolve();
+      second.done.resolve();
       await node.waitForState(longer.jobId, 'completed');
       expect(node.l1.sent.map(({ to }) => to)).toEqual([2, 3]);
     });
@@ -453,8 +454,9 @@ describe('Discretionary proofs', () => {
       const [shorter, longer] = [await node.request(EPOCH, 2), await node.request(EPOCH, 3)];
       await retryFastUntil(() => node.trees.length === 2, 'both proofs to start');
       longer.release();
-      await retryFastUntil(() => node.trees[1].aborted !== undefined, 'the longer one to stop');
-      expect(node.trees[0].aborted).toBeUndefined();
+      const [first, second] = node.treesByPriority;
+      await retryFastUntil(() => second.aborted !== undefined, 'the longer one to stop');
+      expect(first.aborted).toBeUndefined();
       node.finishProofs();
       await node.waitForState(shorter.jobId, 'completed');
     });
@@ -500,51 +502,64 @@ describe('Discretionary proofs', () => {
       await node.start({ accounts: 2, maxPendingJobs: 3, privateAttempts: attempts.attempts });
       await node.addCheckpoints(1, 4);
       const isHeld = (id: string) => node.sessions.getJobs().find(({ uuid }) => uuid === id)?.isHeld;
-      const jobs = [await node.request(EPOCH, 1), await node.request(EPOCH, 2)];
-      for (const { jobId } of jobs) {
-        await retryFastUntil(() => isHeld(jobId) || attempts.pending.length > 0, 'an attempt');
-        expect(isHeld(jobId)).toBeUndefined();
-        attempts.expire();
+      for (const length of [1, 2]) {
+        const { jobId } = await node.request(EPOCH, length);
         await retryFastUntil(() => isHeld(jobId), 'the proof to be held');
       }
       await expect(node.sessions.requestDiscretionaryProof(node.makeRequest(EPOCH, 2))).resolves.toEqual({
         refusal: 'busy',
       });
-      await expect(node.request(EPOCH, 3)).resolves.toBeDefined();
+      const longer = await node.request(EPOCH, 3);
+      await retryFastUntil(() => isHeld(longer.jobId), 'the longer proof to be held too');
+      expect(attempts.lengths).toContain(3);
       expect(node.l1.sent).toEqual([]);
     });
   });
 });
 
-/** Private attempts that nobody mines, and that can be mined until they expire. */
+/** Private attempts that nobody mines, and that can still be mined afterwards. */
 class MissedAttempts {
-  public pending: PrivateProofAttempt[] = [];
-  private readonly attempted = new Set<CheckpointNumber>();
-  private onChange = () => {};
+  private readonly pending: PrivateProofAttempt[] = [];
   public readonly attempts = mock<PrivateAttemptsLike>();
 
   constructor() {
-    this.attempts.onChange.mockImplementation(listener => (this.onChange = listener));
     this.attempts.canAttempt.mockImplementation(({ toCheckpoint }) =>
-      Promise.resolve(!this.attempted.has(toCheckpoint)),
+      Promise.resolve(!this.lengths.includes(toCheckpoint)),
     );
     this.attempts.getPending.mockImplementation(() => this.pending);
-    this.attempts.getFallback.mockImplementation(({ toCheckpoint }) =>
-      this.attempted.has(toCheckpoint) ? 'hold' : undefined,
+    this.attempts.findReplaceable.mockImplementation(({ toCheckpoint }) =>
+      this.lengths.every(length => length < toCheckpoint) ? this.pending : undefined,
     );
-    this.attempts.attempt.mockImplementation(({ submission: { epochNumber, toCheckpoint } }) => {
-      this.attempted.add(toCheckpoint);
-      this.pending = [
-        mock<PrivateProofAttempt>({ epoch: epochNumber, toCheckpoint, isDiscretionary: true, fallback: 'hold' }),
-      ];
+    this.attempts.getFallback.mockImplementation(({ toCheckpoint }) =>
+      this.lengths.includes(toCheckpoint) ? 'hold' : undefined,
+    );
+    this.attempts.attempt.mockImplementation(({ submission, endBlock, publisher: { l1TxUtils } }) => {
+      const { epochNumber: epoch, toCheckpoint } = submission;
+      const feesPerGas = { maxFeePerGas: 7n, maxPriorityFeePerGas: 1n };
+      this.pending.push({
+        id: `attempt-${toCheckpoint}`,
+        l1ChainId: 1,
+        rollup: EthAddress.random(),
+        obligation: `epoch:${epoch}:until:${toCheckpoint}`,
+        epoch,
+        isDiscretionary: true,
+        fallback: 'hold',
+        toCheckpoint,
+        endBlock,
+        sender: l1TxUtils.getSenderAddress(),
+        nonce: 0,
+        hash: '0x01',
+        ...feesPerGas,
+        targetBlockNumber: 1n,
+        deadlineMs: Number.MAX_SAFE_INTEGER,
+      });
+      jest.mocked(l1TxUtils.getPrivateTransaction).mockReturnValue({ nonce: 0, feesPerGas });
       return Promise.resolve({ type: 'missed', reason: 'not-included' });
     });
   }
 
-  /** Makes sure that nothing can be mined any more. */
-  public expire(): void {
-    this.pending = [];
-    this.onChange();
+  public get lengths(): CheckpointNumber[] {
+    return this.pending.map(({ toCheckpoint }) => toCheckpoint);
   }
 }
 
@@ -782,6 +797,11 @@ class TestNode {
       throw new Error(`Refused: ${result.refusal}`);
     }
     return result;
+  }
+
+  /** The trees can start in another order than the one in which they were asked for. */
+  public get treesByPriority(): FakeTree[] {
+    return [...this.trees].sort((a, b) => a.prioritySlot - b.prioritySlot);
   }
 
   public finishProofs(): void {

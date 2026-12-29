@@ -203,15 +203,18 @@ export class ProverPublisherFactory {
   /**
    * Returns what sending a discretionary proof would cost now, or undefined if there is no account for it. The gas is
    * the limit of the last proof that went the same way, since it changes with the L1 fork and with the epoch.
+   * @param replaceable - Accounts whose private transaction a discretionary proof can replace.
    */
-  public async estimateSpareCost(): Promise<ProofSubmissionCost | undefined> {
+  public async estimateSpareCost(replaceable: EthAddress[] = []): Promise<ProofSubmissionCost | undefined> {
     const { publisherManager } = this.deps;
     const reserved = await this.findReservedAccount();
+    const isFree = (account: L1TxUtils) =>
+      !hasPrivateTransaction(account) || replaceable.some(address => address.equals(account.getSenderAddress()));
     // Without a lease, which would keep a mandatory proof from using the account in the meantime.
     const spare =
       reserved &&
       (await this.findAccount(
-        account => account !== reserved && !hasPrivateTransaction(account) && publisherManager.isLeasable(account),
+        account => account !== reserved && isFree(account) && publisherManager.isLeasable(account),
         this.getSpareRequirement(),
       ));
     if (!spare) {

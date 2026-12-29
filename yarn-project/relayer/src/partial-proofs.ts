@@ -278,7 +278,8 @@ export class PartialProofs implements RelayerComponent {
     const prefixes = await this.findPrefixes(market, state);
     while (!this.stopping.signal.aborted) {
       const candidates = [...prefixes.values()]
-        .filter(({ key }) => !this.wanted.has(key) && this.failures.get(key)?.block !== state.block.number)
+        .filter(prefix => !this.wanted.has(prefix.key) && !this.isBehindHeld(prefix))
+        .filter(({ key }) => this.failures.get(key)?.block !== state.block.number)
         .map((prefix): PlannedProof => ({ ...prefix, landsAt, cost }));
       const chosen = chooseProof(this.getSchedule(cost, state), candidates, market, minProfitWei, margin);
       if (!chosen) {
@@ -289,6 +290,13 @@ export class PartialProofs implements RelayerComponent {
       // It is wanted now, or the prover refused it.
       prefixes.delete(key);
     }
+  }
+
+  /** Returns whether a longer proof of the epoch is held. The prover only sends longer ones than that. */
+  private isBehindHeld({ epoch, toCheckpoint }: EpochPrefix): boolean {
+    return Array.from(this.wanted.values()).some(
+      wanted => wanted.epoch === epoch && wanted.toCheckpoint > toCheckpoint && this.getJob(wanted)?.isHeld,
+    );
   }
 
   /** Returns the prefixes of the epochs that end where a tip does, if this node and L1 have the same ones. */

@@ -16,6 +16,7 @@ import {
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { unique } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -38,6 +39,7 @@ import {
   TimeoutError as ViemTimeoutError,
   keccak256,
   parseEther,
+  parseTransaction,
 } from 'viem';
 import { type PrivateKeyAccount, generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -1705,9 +1707,9 @@ describe('private attempts of proofs', () => {
       await startNode();
     });
 
-    const submitDiscretionary = (length = 1) =>
+    const submitDiscretionary = (length = 1, id = 'discretionary') =>
       submit(length, {
-        id: 'discretionary',
+        id,
         discretionary: {
           approveCost: async cost => ((await approveAll(cost)) && isApproved ? { minimumNew } : undefined),
         },
@@ -1789,12 +1791,15 @@ describe('private attempts of proofs', () => {
     });
 
     describe('after a miss', () => {
+      const waitForEndOfAttempt = () =>
+        retryFastUntil(() => !Reflect.get(node!.attempts, 'isAttempting'), 'the end of the attempt');
+
       /** Offers a proof that no block has. */
       const miss = async (length?: number) => {
         const submitted = await submitDiscretionary(length);
         const bundle = await waitForBundle();
         await mine();
-        await retryFastUntil(() => !Reflect.get(node!.attempts, 'isAttempting'), 'the end of the attempt');
+        await waitForEndOfAttempt();
         return { ...submitted, transaction: bundle.txs[0] };
       };
 
@@ -1914,6 +1919,114 @@ describe('private attempts of proofs', () => {
         });
         await expectNothingSent();
         expect(builder.requests).toEqual([]);
+      });
+
+      describe('if there is a longer one', () => {
+        const waitForBundles = (count: number) =>
+          retryFastUntil(() => builder.bundles.length >= count, 'the longer proof', 30);
+        const getNonces = () => builder.bundles.map(({ txs }) => parseTransaction(txs[0]).nonce);
+        const getSenders = () => planner.planned.map(({ proof }) => proof.sender.toString());
+
+        it('offers that one with the same account and nonce, also after a restart', async () => {
+          const { outcome } = await miss();
+          const longer = await submitDiscretionary(2, 'longer');
+          await waitForBundles(2);
+          await mine();
+          await restartNode();
+          await expect(outcome).resolves.toEqual('withdrawn');
+          await expect(longer.outcome).resolves.toBeDefined();
+          const longest = await submitDiscretionary(CHECKPOINTS, 'longest');
+          await waitForBundles(3);
+          await builder.mineHonestly(builder.bundles[2]);
+          await expect(longest.outcome).resolves.toEqual('published');
+          expect(getNonces()).toEqual([0, 0, 0]);
+          expect(unique(getSenders())).toHaveLength(1);
+          await waitForNoPending();
+          await expectNothingSent();
+        });
+
+        it('has a cost for that one, and still keeps an account for the mandatory ones', async () => {
+          await miss();
+          await expect(node!.estimateDiscretionaryCost()).resolves.toMatchObject({ recordsProof: true });
+          const other = node!.accounts.find(account => account !== getPlannedAccount())!;
+          await chain.cheatCodes.setBalance(other.getSenderAddress(), 0n);
+          await expect(node!.estimateDiscretionaryCost()).resolves.toBeUndefined();
+        });
+
+        it('waits until the target block passes if the builder refuses the first one', async () => {
+          builder.answer = ({ id }) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
+          await submitDiscretionary();
+          await waitForBundle();
+          await submitDiscretionary(2, 'longer');
+          await sleep(3000);
+          expect(builder.bundles).toHaveLength(1);
+          await mine();
+          await waitForBundles(2);
+          expect(getNonces()).toEqual([0, 0]);
+        });
+
+        it('does not offer one that is not longer', async () => {
+          await miss(2);
+          await submitDiscretionary(1, 'shorter');
+          await expectNothingSent();
+          expect(builder.bundles).toHaveLength(1);
+        });
+
+        it('does not send it to the pool without an exit for it, also after a change of the fallback', async () => {
+          await miss();
+          discretionaryFallback = 'ordinary';
+          await restartNode();
+          planner.hasExit = false;
+          await submitDiscretionary(2, 'longer');
+          await retryFastUntil(() => planner.planned.length === 2, 'the exit to be asked for');
+          await expectNothingSent();
+          // Nor once it had its attempt.
+          planner.hasExit = true;
+          await waitForBundles(2);
+          await mine();
+          await expectNothingSent();
+        });
+
+        it('asks for its cost again, and uses the next nonce, if the first one lands while it is prepared', async () => {
+          const { transaction } = await miss();
+          const { promise, resolve } = promiseWithResolvers<void>();
+          planner.before = () => promise;
+          const longer = await submitDiscretionary(2, 'longer');
+          await retryFastUntil(() => planner.planned.length === 2, 'the exit to be asked for');
+          await expect(builder.mine(transaction)).resolves.toEqual(['success']);
+          costs = [];
+          resolve();
+          await waitForBundles(2);
+          expect(costs).not.toEqual([]);
+          await builder.mineHonestly(builder.bundles[1]);
+          await expect(longer.outcome).resolves.toEqual('published');
+          expect(getNonces()).toEqual([0, 1]);
+        });
+
+        it.each([
+          ['first', [100n, 1n]],
+          ['last', [1n, 100n]],
+        ])('can still replace all of them with a mandatory one if the %s one has higher fees', async (_, baseFees) => {
+          const setBaseFee = async (baseFeeGwei: bigint) => {
+            await chain.cheatCodes.setNextBlockBaseFeePerGas(baseFeeGwei * 10n ** 9n);
+            await mine();
+          };
+          await setBaseFee(baseFees[0]);
+          await miss();
+          await setBaseFee(baseFees[1]);
+          await submitDiscretionary(2, 'longer');
+          await waitForBundles(2);
+          await mine();
+          await waitForEndOfAttempt();
+          planner.hasExit = false;
+          const mandatory = await submit();
+          const ordinary = await expectReplacement();
+          const highest = Math.max(...planner.planned.map(({ proof }) => Number(proof.maxFeePerGas)));
+          expect(Number(ordinary.maxFeePerGas)).toBeGreaterThanOrEqual(highest * 1.1);
+          await mine();
+          await expect(mandatory.outcome).resolves.toEqual('published');
+          await waitForNoPending();
+        });
       });
 
       describe('with the ordinary fallback', () => {

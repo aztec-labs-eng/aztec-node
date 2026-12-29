@@ -15,8 +15,8 @@ import {
 } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
+import { maxBigint } from '@aztec-labs/foundation/bigint';
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
-import { maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
@@ -293,6 +293,39 @@ export class PrivateProofAttempts {
     return attempt && (attempt.fallback ?? 'hold');
   }
 
+  /**
+   * Returns the pending attempts of an epoch that a discretionary proof replaces, or undefined if it cannot replace one of
+   * them, and so has to wait. It can replace the shorter discretionary ones that are held, once their target blocks have
+   * passed. All have to share the account and the nonce that it uses, so that L1 mines one of them at most.
+   */
+  public findReplaceable({
+    epochNumber,
+    toCheckpoint,
+  }: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint'>): PrivateProofAttempt[] | undefined {
+    const pending = this.getPending().filter(({ epoch }) => epoch === epochNumber);
+    const canReplace = pending.every(
+      attempt =>
+        this.isReplaceable(attempt) &&
+        attempt.toCheckpoint < toCheckpoint &&
+        attempt.nonce === pending[0].nonce &&
+        attempt.sender.equals(pending[0].sender),
+    );
+    return canReplace ? pending : undefined;
+  }
+
+  /** Returns the accounts that can still send a discretionary proof, if it is longer than the ones that they are tied to. */
+  public getReplaceableAccounts(): EthAddress[] {
+    return this.getPending()
+      .filter(attempt => this.isReplaceable(attempt))
+      .map(({ sender }) => sender);
+  }
+
+  private isReplaceable({ isDiscretionary, fallback, targetBlockNumber }: PrivateProofAttempt): boolean {
+    return (
+      isDiscretionary && fallback !== 'ordinary' && this.head !== undefined && this.head.number >= targetBlockNumber
+    );
+  }
+
   /** Returns whether a proof can have an attempt, as far as what is known without reading L1. */
   public async canAttempt(submission: EpochProofSubmission): Promise<boolean> {
     const { epochNumber: epoch, deadline, discretionary } = submission;
@@ -304,7 +337,10 @@ export class PrivateProofAttempts {
     if (this.findAttemptFor(toObligation(submission, discretionary !== undefined))) {
       return false;
     }
-    if (this.getPending().some(attempt => attempt.epoch === epoch)) {
+    const isBlocked = discretionary
+      ? !this.findReplaceable(submission)
+      : this.getPending().some(attempt => attempt.epoch === epoch);
+    if (isBlocked) {
       return false;
     }
     const { ethereumSlotDuration } = this.deps.config;
@@ -346,10 +382,15 @@ export class PrivateProofAttempts {
     }
     // A mandatory proof does not wait for another block only to have a chance of an exit.
     const canWait = submission.discretionary !== undefined || offers.alone !== undefined;
+    const replaced = submission.discretionary ? this.findReplaceable(submission) : [];
+    if (!replaced) {
+      return { type: 'not-sent', reason: 'another proof of its epoch can still be mined' };
+    }
     const endMs = dateProvider.now() + config.ethereumSlotDuration * 1000;
     while (!signal.aborted && dateProvider.now() < endMs) {
       const target = this.chooseTarget(await this.sync());
-      const result = target && (await this.tryAttemptFor(target, submission.deadline, offers, request, context));
+      const result =
+        target && (await this.tryAttemptFor(target, submission.deadline, offers, request, replaced, context));
       if (result) {
         return result;
       }
@@ -364,12 +405,16 @@ export class PrivateProofAttempts {
     return { type: 'not-sent', reason };
   }
 
-  /** Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was recorded. */
+  /**
+   * Makes the attempt for one block. Returns undefined if L1 moved on, or the time was over, before it was recorded.
+   * @param replaced - The pending attempts that this one is for replacing.
+   */
   private async tryAttemptFor(
     target: BundleTarget,
     deadline: Date,
     offers: ProofOffers,
     request: PrivateProofRequest,
+    replaced: PrivateProofAttempt[],
     context: object,
   ): Promise<PrivateProofResult | undefined> {
     const { client, rollup, l1ChainId, dateProvider } = this.deps;
@@ -390,9 +435,17 @@ export class PrivateProofAttempts {
     if (nonce === undefined) {
       return { type: 'not-sent', reason: 'the account has a pending transaction' };
     }
+    const sender = l1TxUtils.getSenderAddress();
+    const replaceable = discretionary ? this.findReplaceable(submission) : [];
+    // With any other nonce, L1 could mine this proof after one of those, for tips that were counted for this one.
+    const isSame = (attempt: PrivateProofAttempt) =>
+      replaced.includes(attempt) && attempt.nonce === nonce && attempt.sender.equals(sender);
+    if (replaceable?.length !== replaced.length || !replaceable.every(isSame)) {
+      return { type: 'not-sent', reason: 'the proofs that it had to replace have changed' };
+    }
     const feesPerGas = await l1TxUtils.getFeesPerGas();
-    // Throws if the fee cap leaves no room for the ordinary transaction to replace this one.
-    const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, feesPerGas);
+    // Throws if the fee cap leaves no room for the ordinary transaction to replace this one, and the ones before.
+    const replacement = await l1TxUtils.getFeesPerGas({}, false, 1, getHighestFees([feesPerGas, ...replaced]));
     const required = (gasLimit * replacement.maxFeePerGas * REPLACEMENT_FEE_MARGIN) / 100n;
     if ((await l1TxUtils.getSenderBalance()) < required) {
       return { type: 'not-sent', reason: 'the account cannot pay for the ordinary transaction too' };
@@ -414,7 +467,6 @@ export class PrivateProofAttempts {
     }
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
-    const sender = l1TxUtils.getSenderAddress();
     const endArchiveRoot = publicInputs.endArchiveRoot;
     if (signal.aborted || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
       return undefined;
@@ -676,15 +728,16 @@ export class PrivateProofAttempts {
     this.lastSyncError = message;
   }
 
-  /** Makes each account replace the transaction that can still be mined, if it has one. */
+  /** Makes each account replace the transactions with its next nonce that can still be mined, if it has any. */
   private tieAccounts(): void {
     const unused = this.getUnusedAttempts();
     for (const { sender } of this.attempts.values()) {
-      const pending = maxBy(
-        unused.filter(attempt => attempt.sender.equals(sender)),
-        ({ nonce }) => -nonce,
-      );
-      this.deps.findAccount(sender)?.setPrivateTransaction(pending && { nonce: pending.nonce, feesPerGas: pending });
+      const pending = unused.filter(attempt => attempt.sender.equals(sender));
+      const nonce = Math.min(...pending.map(attempt => attempt.nonce));
+      const next = pending.filter(attempt => attempt.nonce === nonce);
+      this.deps
+        .findAccount(sender)
+        ?.setPrivateTransaction(next.length > 0 ? { nonce, feesPerGas: getHighestFees(next) } : undefined);
     }
   }
 
@@ -732,6 +785,16 @@ export class PrivateProofAttempts {
     const bundle = this.journals?.bundles.getBundles().find(({ id }) => id === attemptId);
     return bundle?.transactions.find(({ role }) => role === 'proof')?.state;
   }
+}
+
+/** Returns the highest of each of the two fees. A transaction that replaces one with both replaces all of them. */
+function getHighestFees(
+  fees: Pick<PrivateProofAttempt, 'maxFeePerGas' | 'maxPriorityFeePerGas'>[],
+): Pick<PrivateProofAttempt, 'maxFeePerGas' | 'maxPriorityFeePerGas'> {
+  return {
+    maxFeePerGas: maxBigint(...fees.map(({ maxFeePerGas }) => maxFeePerGas)),
+    maxPriorityFeePerGas: maxBigint(...fees.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas)),
+  };
 }
 
 function toObligation(

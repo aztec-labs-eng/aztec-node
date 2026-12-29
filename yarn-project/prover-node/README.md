@@ -380,32 +380,33 @@ There is no RPC method for it, since a check over the network could not stop a t
 The node calls the check right before it signs each transaction with the proof: the first one, each replacement with a
 higher fee, and each new one after running out of gas. The check gets the most that the transaction can cost. If it says
 no, fails, or takes more than 5 seconds, nothing is signed, and the node asks again 12 seconds later, until the proof is
-released or its epoch expires. Meanwhile it sends the next one that is ready. If a transaction is pending and neither its replacement nor itself is approved any more,
-or the proof is released, the node cancels it with a transfer of 21,000 gas. After a restart, the node does not replace a
-transaction of a discretionary proof, and cancels it if it does not land soon.
+released or its epoch expires. Meanwhile it sends the next one that is ready. If a transaction is pending and neither
+its replacement nor itself is approved any more, or the proof is released, the node cancels it with a transfer of 21,000
+gas. After a restart, the node does not replace a transaction of a discretionary proof, and cancels it if it does not
+land soon.
 
 A discretionary proof never delays or replaces a mandatory one:
 
 - **Sessions.** Mandatory sessions never reuse a discretionary one, and it does not count for
   `PROVER_NODE_MAX_PENDING_JOBS`. The node refuses a discretionary proof if it would leave no room for one more session.
-  An epoch can have several at once, each up to another checkpoint. Those that are [held](#after-a-miss) do not count. If
-  the checkpoints of one change, it ends instead of starting again.
+  An epoch can have several at once, each up to another checkpoint. Those that are [held](#after-a-miss) do not count.
+  If the checkpoints of one change, it ends instead of starting again.
 - **Same checkpoints.** If a mandatory session starts over the checkpoints of a discretionary one, the discretionary one
   is cancelled, and the mandatory one gets the proving jobs that are done or running. Any other cancellation aborts the
   proving jobs, except those that another session needs.
 - **Same checkpoints, already sent.** The rollup rejects the second proof of the same checkpoints from a prover. If the
   transaction of a discretionary proof is pending when a mandatory one of the same checkpoints is ready, the node cancels
   it and sends the mandatory one. If that fails, the node tries once more, and finds out if the other one had landed.
-- **Agents.** Its top-tree jobs go behind every other job in the broker, of any epoch. If a mandatory session needs one of
-  them, the job gets the priority of that session. An agent does not leave a job that it has started, so a mandatory job
-  can wait for as long as one top-tree job takes. Among discretionary proofs of an epoch, the shorter ones go first. They
-  share the block-level jobs, which are the same ones that the whole epoch needs, but not those of the top tree: a longer
-  proof makes its own root of each checkpoint, also of those that a shorter one has. This
-  needs a broker that knows the priority of these jobs, so if it runs apart, update it before the prover node.
+- **Agents.** Its top-tree jobs go behind every other job in the broker, of any epoch. If a mandatory session needs one
+  of them, the job gets the priority of that session. An agent does not leave a job that it has started, so a mandatory
+  job can wait for as long as one top-tree job takes. Among discretionary proofs of an epoch, the shorter ones go first.
+  They share the block-level jobs, which are the same ones that the whole epoch needs, but not those of the top tree: a
+  longer proof makes its own root of each checkpoint, also of those that a shorter one has. This needs a broker that
+  knows the priority of these jobs, so if it runs apart, update it before the prover node.
 - **Publishing.** The publishing service sends it next to its queue, and only when no mandatory proof is ready. It does
-  not count when the service chooses the longest proof of an epoch. Discretionary proofs are sent one at a time, as soon as
-  they are ready. If several of an epoch are, the longest one goes first, since it earns the same as all of them for one
-  transaction.
+  not count when the service chooses the longest proof of an epoch. Discretionary proofs are sent one at a time, as soon
+  as they are ready. If several of an epoch are, the longest one goes first, since it earns the same as all of them for
+  one transaction.
 - **Accounts.** It is only sent if another publisher account is idle and can pay for a mandatory proof. So the node needs
   at least **two publisher accounts** to send discretionary proofs. If the other account stops working and a mandatory
   proof has no account, the node cancels the transaction of the discretionary one.
@@ -444,7 +445,7 @@ chooses with `PROVER_NODE_DISCRETIONARY_FALLBACK`:
 
 - `hold`, the default: the node never sends it again. It waits until L1 has the proof, from that attempt or from somebody
   else, or until its deadline. With a route other than `ordinary`, a discretionary proof that could not have an attempt does
-  not go to the public pool either.
+  not go to the public pool either. A longer one can still [replace it](#a-longer-proof-after-a-miss).
 - `ordinary`: the node sends it through its L1 RPC if it still pays, with the same account and nonce. It reads the proven tip
   and asks for the approval again before it signs. The transaction fails if the proof does not add the checkpoints that pay
   for it.
@@ -453,6 +454,22 @@ The choice is saved with each attempt. So it holds for that proof after a restar
 and a change only affects later attempts. A node whose route is `ordinary` again makes no new attempts, but still follows the
 earlier ones. If it cannot read its journals, it counts every discretionary proof as one that had its
 attempt.
+
+### A longer proof after a miss
+
+A discretionary proof that is held keeps its account and nonce, since it can still be mined. A longer one of the same
+epoch can have an attempt of its own in the meantime, which takes the place of the first one:
+
+- It goes from the same account and with exactly the same nonce, so L1 mines one of them at most. It has to be longer
+  than all the held ones of its epoch, and their target blocks have to have passed.
+- The node checks this again on the last L1 block before it signs. If the first one was mined by then, it signs nothing.
+  It tries again 12 seconds later, with the next nonce, once its cost is approved again.
+- As long as the first one can still be mined, it does not go to the public pool, also if it gets no attempt or if the
+  setting is `ordinary` by then.
+- The transaction that replaces them, such as the next mandatory proof, starts with fees that are enough for all of
+  them.
+
+One that is not longer waits until the nonce is used.
 
 ### Timing
 
@@ -502,7 +519,7 @@ what the two say together with L1. Neither has the signed transactions, so nothi
 | Accepted or unknown | Both | The node looks at L1 until the target block passes, or its slot does without a block. It stops earlier if another mandatory proof can go | The next proof of the epoch goes the ordinary way, with the same account and nonce, without waiting |
 | Missed | Both, with the nonce free | The service looks at L1 and chooses the proof of the epoch again. It goes the ordinary way with the same account and nonce, unless L1 has a proof that makes it useless | Same, once the epoch has a proof again |
 | Mined | Both, with the block | The proof is `published`, with or without the exit. If its receipt cannot be read, the service looks for the proof on L1 | L1 has the proof. The node does not prove the epoch again if it is the full one |
-| Held | Both, with the nonce free | Only for a discretionary proof with `hold`. Nothing is sent. See [After a miss](#after-a-miss) | Same |
+| Held | Both, with the nonce free | Only for a discretionary proof with `hold`. It is not sent again. A [longer one](#a-longer-proof-after-a-miss) can replace it | Same |
 | Reverted | Both, with the block | The nonce was used, but nothing was proven. The proof goes the ordinary way from any account | Same, once the epoch has a proof again |
 | Replaced | Both, with the block | Another transaction used the nonce, so the private one cannot be mined. This is how a miss ends. It also looks like this while the L1 RPC lacks the receipt of the private one. If L1 has the proof, the service keeps the candidate until its window closes, and sends it again if a reorg takes the proof back | Nothing is left to do |
 | Moved by a reorg | Both, with the new block | The node reads the event of the rollup again. If the transaction proves nothing in its new block, a mandatory proof goes back to the queue | Same, once the epoch has a proof again |
@@ -513,8 +530,9 @@ An attempt is abandoned if it is of a discretionary proof that is not being sent
 its epoch in the queue and L1 has already proven its range or its window has closed. **The node pays for no transaction only
 to use its nonce.** Until something uses it:
 
-- The account sends no discretionary proofs, and has no other attempts. If the attempt was of a discretionary proof, no other
-  one of its epoch goes, not even the same one.
+- The account sends no discretionary proofs, and has no other attempts, except for a
+  [longer proof](#a-longer-proof-after-a-miss) of the epoch of a discretionary one. No other discretionary proof of that
+  epoch goes.
 - The next mandatory proof goes the ordinary way, without an attempt, from that account if it can pay and nothing that it
   sent is still being followed. If there are several such accounts, the one of the oldest epoch goes first. If none can be
   used, the proof goes from any other account.

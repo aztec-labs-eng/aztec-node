@@ -490,6 +490,18 @@ describe('PartialProofs', () => {
         await expect(approve(1, getHighestPrice((3n * ETH) / 2n, 2n))).resolves.toBeDefined();
       });
 
+      it('asks for no shorter one than one that is not going to be sent again, but for a longer one', async () => {
+        prover.update(prover.requests[1].jobId, 'publishing-proof', { isHeld: true });
+        prover.end(prover.requests[0].jobId, 'failed');
+        await mine();
+        await mine();
+        expect(getWanted()).toEqual([10]);
+        chain.addTx([]);
+        addTip(11, ETH);
+        await mine();
+        expect(getWanted()).toEqual([10, 11]);
+      });
+
       it('signs nothing for the shorter one once the longer one is signed, unless that one stops paying', async () => {
         [0, 1].forEach(makeReady);
         await expect(approve(1)).resolves.toBeDefined();

@@ -330,7 +330,7 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
     if (!this.sessionManager || this.config.proverNodeDisableProofPublish) {
       return undefined;
     }
-    return await this.publisherFactory.estimateSpareCost();
+    return await this.publisherFactory.estimateSpareCost(this.privateAttempts?.getReplaceableAccounts());
   }
 
   // ---------------- Service lifecycle ----------------

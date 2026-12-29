@@ -99,7 +99,15 @@ export type PublisherLike = Pick<
 /** Subset of `PrivateProofAttempts` the service uses. */
 export type PrivateAttemptsLike = Pick<
   PrivateProofAttempts,
-  'canAttempt' | 'attempt' | 'getPending' | 'getFallback' | 'offersAlone' | 'wasProofLost' | 'findOffered' | 'onChange'
+  | 'canAttempt'
+  | 'attempt'
+  | 'getPending'
+  | 'getFallback'
+  | 'findReplaceable'
+  | 'offersAlone'
+  | 'wasProofLost'
+  | 'findOffered'
+  | 'onChange'
 >;
 
 /** Config for the publishing service. */
@@ -731,7 +739,7 @@ export class ProofPublishingService {
     }
     const ready = Array.from(this.epochs.values())
       .flatMap(bucket => Array.from(bucket.candidates.values()))
-      .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c.epoch))
+      .filter(c => c.discretionary && c.startBlock - 1 <= proven && !this.isHeld(c) && this.canUseSpare(c))
       .filter(c => !this.refusedDiscretionary.has(c.id))
       .sort((a, b) => a.epoch - b.epoch || b.endBlock - a.endBlock);
     if (ready.length > 0) {
@@ -744,11 +752,8 @@ export class ProofPublishingService {
   /** Tells the discretionary candidates whether their only attempt is over, so that nothing is going to send them. */
   private reportHeld(): void {
     for (const candidate of Array.from(this.epochs.values()).flatMap(({ candidates }) => [...candidates.values()])) {
-      const isPending = this.getPendingAttempts(candidate.epoch).some(
-        ({ isDiscretionary, toCheckpoint }) => isDiscretionary && toCheckpoint === candidate.toCheckpoint,
-      );
-      const isBusy = isPending || this.isBeingSentAsDiscretionary(candidate);
-      candidate.discretionary?.onHeldChange?.(!isBusy && this.isHeld(candidate));
+      const isHeld = !this.isBeingSentAsDiscretionary(candidate) && this.isHeld(candidate);
+      candidate.discretionary?.onHeldChange?.(isHeld);
     }
   }
 
@@ -761,12 +766,15 @@ export class ProofPublishingService {
   }
 
   /**
-   * Returns whether a discretionary candidate of an epoch can use an account. While a transaction of another attempt can
-   * still be mined, it can only replace that one, which has to be discretionary with the `ordinary` fallback.
+   * Returns whether a discretionary candidate can use an account. While a transaction of another attempt of its epoch can
+   * still be mined, it can only replace that one, which has to be discretionary. If that one is held, the candidate also
+   * has to be longer.
    */
-  private canUseSpare(epoch: EpochNumber): boolean {
-    return this.getPendingAttempts(epoch).every(
-      ({ isDiscretionary, fallback }) => isDiscretionary && fallback === 'ordinary',
+  private canUseSpare(candidate: PublishCandidate): boolean {
+    const pending = this.getPendingAttempts(candidate.epoch);
+    return (
+      pending.every(({ isDiscretionary, fallback }) => isDiscretionary && fallback === 'ordinary') ||
+      this.deps.privateAttempts?.findReplaceable(this.toSubmission(candidate)) !== undefined
     );
   }
 
@@ -805,9 +813,14 @@ export class ProofPublishingService {
     const { candidate } = run;
     const { approveCost } = candidate.discretionary!;
     const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
+    const { privateAttempts, config, publisherFactory } = this.deps;
+    const pending = this.getPendingAttempts(candidate.epoch);
+    // The checkpoints of a held proof stay out of the public pool, whatever the setting is now.
+    const replacesHeld = pending.some(attempt => attempt.isDiscretionary && attempt.fallback !== 'ordinary');
+    const newFallback = replacesHeld ? 'hold' : (config.discretionaryFallback ?? 'hold');
     let spare: Awaited<ReturnType<PublisherFactoryLike['tryCreateSpare']>>;
     try {
-      spare = await this.deps.publisherFactory.tryCreateSpare(this.getPendingAttempts(candidate.epoch).at(0)?.sender);
+      spare = await publisherFactory.tryCreateSpare(pending.at(0)?.sender);
       if (!spare) {
         this.log.verbose(`No account is free for the discretionary proof ${candidate.id}`, context);
         run.lacksAccount = true;
@@ -826,12 +839,11 @@ export class ProofPublishingService {
           isAbandoned: () => run.abandonedAs !== undefined,
         },
       };
-      const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher);
+      const result = await this.tryDiscretionaryPrivately(run, submission, spare.publisher, newFallback);
       if (result) {
         return toOutcome(result);
       }
-      const { privateAttempts, config } = this.deps;
-      const isOnlyPrivate = !!privateAttempts?.offersAlone && config.discretionaryFallback !== 'ordinary';
+      const isOnlyPrivate = replacesHeld || (!!privateAttempts?.offersAlone && newFallback === 'hold');
       const fallback = privateAttempts?.getFallback(submission) ?? (isOnlyPrivate ? 'hold' : 'ordinary');
       if (fallback === 'hold') {
         this.log.info(`Not sending the discretionary proof ${candidate.id} to the public pool`, context);
@@ -859,6 +871,7 @@ export class ProofPublishingService {
     run: DiscretionaryRun,
     submission: EpochProofSubmission,
     publisher: PublisherLike,
+    fallback: DiscretionaryFallback,
   ): Promise<SubmitEpochProofResult | undefined> {
     const { privateAttempts } = this.deps;
     if (!(await privateAttempts?.canAttempt(submission))) {
@@ -868,7 +881,7 @@ export class ProofPublishingService {
     const result = await privateAttempts!.attempt({
       submission,
       endBlock: run.candidate.endBlock,
-      fallback: this.deps.config.discretionaryFallback ?? 'hold',
+      fallback,
       publisher,
       signal,
     });

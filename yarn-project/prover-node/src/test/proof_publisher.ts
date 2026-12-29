@@ -5,7 +5,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import type { ProofClaimRecorder } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofClaimRecorder, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -142,6 +142,11 @@ export class TestProofPublisher {
       throw new Error('The node has no private attempts');
     }
     return this.privateAttempts;
+  }
+
+  /** Returns what a discretionary proof would cost now, or undefined if there is no account for it. */
+  public estimateDiscretionaryCost(): Promise<ProofSubmissionCost | undefined> {
+    return this.factory.estimateSpareCost(this.privateAttempts?.getReplaceableAccounts());
   }
 
   /** Writes nothing, so this is also a crash. */

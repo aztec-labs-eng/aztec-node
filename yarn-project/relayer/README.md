@@ -934,6 +934,8 @@ To start, a proof has to add at least `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` to
 
 The jobs of the shorter proofs of an epoch go first in the prover, always behind those that the node has to do. The proofs are sent one at a time, as soon as each one is ready. If two are, the longer one goes first, since it wins the tips of both with one transaction. If it does not pay by then, the other one is sent at once.
 
+With private bundles, a proof that misses its block is [not sent again](../prover-node/README.md#after-a-miss) by default, but a builder can still have it mined. The relayer does not count it any more, and only asks for longer proofs of that epoch, which take its place. Only one of them can be mined, so a longer one counts the tips of both.
+
 A longer proof makes again the last steps of the checkpoints that a shorter one also has, since those jobs depend on the length of the proof. The proofs of the blocks are made once.
 
 #### When it gives up
