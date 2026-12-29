@@ -75,8 +75,15 @@ export type CapturedPendingRequest = Pick<
   payload: CapturedPayload;
 };
 
-/** IDs of the requests that a change to the store added or updated, and of those that it removed. */
-export type RelayRequestChanges = { updated: Fr[]; removed: Fr[] };
+/** What a change to the store did. */
+export type RelayRequestChanges = {
+  /** IDs of the requests that it added or updated. */
+  updated: Fr[];
+  /** IDs of the requests that it removed. */
+  removed: Fr[];
+  /** Whether a prover of the operator committed to another proof, which can win tips. */
+  hasNewProof?: boolean;
+};
 
 /** Which requests of the L2 chain to read. An `executable` one has its payload in the store. */
 export type RelayRequestFilter = 'all' | 'awaiting-payload' | 'executable';
@@ -200,6 +207,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly lookupAttempts: AztecAsyncMap<string, number>; // key: request ID
   private readonly totals: AztecAsyncSingleton<Totals>;
   private readonly finalTimestamp: AztecAsyncSingleton<string>; // of the last final L2 block, in seconds
+  private readonly startBlock: AztecAsyncSingleton<number>; // L2 block after which it looks for requests
   private readonly payees: AztecAsyncMap<string, boolean>; // key: address
   private readonly provers: AztecAsyncMap<string, boolean>; // key: address
   private readonly collectibleSince: AztecAsyncMap<string, string>; // key: address, value: time in seconds
@@ -218,7 +226,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   private lastTotals = EMPTY_TOTALS;
   /** Proofs that are saved, but whose requests are not all marked yet. */
-  private readonly unmarkedProofs = new Set<string>();
+  private readonly unmarkedProofs = new Map<string, CommittedProof>();
 
   constructor(
     private readonly store: AztecAsyncKVStore,
@@ -241,6 +249,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.lookupAttempts = store.openMap(`${domain}_lookup_attempts`);
     this.totals = store.openSingleton(`${domain}_totals`);
     this.finalTimestamp = store.openSingleton(`${domain}_final_timestamp`);
+    this.startBlock = store.openSingleton(`${domain}_start_block`);
     this.payees = store.openMap(`${domain}_payees`);
     this.provers = store.openMap(`${domain}_provers`);
     this.collectibleSince = store.openMap(`${domain}_collectible_since`);
@@ -268,10 +277,11 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Has to be called before anything else, for `isFull` to know what is there. */
   public async load(): Promise<void> {
     this.lastTotals = await this.getTotals();
-    // Something could have interrupted the last ones.
+    // Nothing says which ones were marked before a restart.
     for (const proof of await this.getCommittedProofs()) {
-      await this.protectTips(proof);
+      this.unmarkedProofs.set(getProofKey(proof), proof);
     }
+    await this.markTips();
   }
 
   /** Whether the requests that cannot be dropped leave no room for other optional work, as of the last change. */
@@ -306,6 +316,17 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   public getL2BlockHash(number: number): Promise<string | undefined> {
     return this.tips.getL2BlockHash(BlockNumber(number));
+  }
+
+  /** Returns the L2 block from which to look for requests while the store has no block, if that was saved. */
+  public async getStartBlock(): Promise<BlockNumber | undefined> {
+    const number = await this.startBlock.getAsync();
+    return number === undefined ? undefined : BlockNumber(number);
+  }
+
+  /** Has to be called before the store takes any proof, whose tips can be in any block from that one on. */
+  public async setStartBlock(number: BlockNumber): Promise<void> {
+    await this.startBlock.set(number);
   }
 
   /** Saves the requests of the next block of the chain. Doing it again changes nothing. */
@@ -484,8 +505,10 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   /**
-   * Saves that a prover of the operator is about to publish a proof, and keeps the requests whose latency tips it can win,
-   * also those of blocks that arrive later. Has to be called before anything of the proof leaves the node.
+   * Saves that a prover of the operator is about to publish a proof, which can win the latency tips of its checkpoints. Has
+   * to be called before anything of the proof leaves the node, so it takes the same however many requests there are. The
+   * store keeps those of blocks that arrive later, and the ones that it has from {@link markTips} on. If it drops one
+   * before that, it remembers its block as that of any other tip.
    * @param opts.needsRoom - Throws if what the store cannot drop leaves no room for more, unless it has the proof already.
    */
   public async commitToProof(proof: CommittedProof, { needsRoom = false } = {}): Promise<void> {
@@ -494,12 +517,16 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       if (needsRoom && this.isFull) {
         throw new Error('The store of relay requests is full of requests to settle');
       }
-      this.unmarkedProofs.add(key);
-      // Saved on its own, since it is quick and enough to find the requests after a restart.
       await this.proofs.set(key, [proof.fromCheckpoint, proof.toCheckpoint, proof.prover.toString()]);
+      this.unmarkedProofs.set(key, proof);
+      this.report({ updated: [], removed: [], hasNewProof: true });
     }
-    if (this.unmarkedProofs.has(key)) {
-      await this.protectTips(proof);
+  }
+
+  /** Keeps the requests whose latency tips the last committed proofs can win. Goes on where it failed the last time. */
+  public async markTips(signal?: AbortSignal): Promise<void> {
+    for (const [key, proof] of [...this.unmarkedProofs]) {
+      await this.protectTips(proof, signal);
       this.unmarkedProofs.delete(key);
     }
   }
@@ -579,7 +606,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     return unpackRelayTerms(core).latencyTip > unpackRelayTerms((await this.read(lowest))!.core).latencyTip;
   }
 
-  /** Remembers that the node does not have a block with latency tips that a prover of the operator won. */
+  /** Leaves a block with latency tips that a prover of the operator won for later, since the node did not return it. */
   public async setMissingBlock(
     { blockNumber, checkpoint }: Pick<IncompleteBlock, 'blockNumber' | 'checkpoint'>,
     prover: EthAddress,
@@ -594,22 +621,28 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     });
   }
 
-  /** Returns the first deferred blocks, without those that the node did not have. */
-  public async getDeferredBlocks(limit: number): Promise<DeferredBlock[]> {
-    return (await toArray(this.deferredBlocks.entriesAsync({ limit }))).map(([number, [checkpoint, prover]]) => ({
+  /** Returns the first deferred blocks until one, without those that the node did not return. */
+  public async getDeferredBlocks(limit: number, until?: BlockNumber): Promise<DeferredBlock[]> {
+    const end = until === undefined ? undefined : until + 1;
+    return (await toArray(this.deferredBlocks.entriesAsync({ limit, end }))).map(([number, [checkpoint, prover]]) => ({
       blockNumber: BlockNumber(number),
       checkpoint: CheckpointNumber(checkpoint),
       prover: EthAddress.fromString(prover),
     }));
   }
 
-  /** Returns how many blocks are deferred, and how many of those the node did not have the last time. */
-  public async countDeferredBlocks(): Promise<{ available: number; missing: number }> {
-    const [available, missing] = await Promise.all([this.deferredBlocks.sizeAsync(), this.missingBlocks.sizeAsync()]);
+  /**
+   * Returns how many blocks are deferred, and how many the node did not return the last time.
+   * @param until - Last block to count. All of them by default.
+   */
+  public async countDeferredBlocks(until?: BlockNumber): Promise<{ available: number; missing: number }> {
+    const count = async (map: AztecAsyncMap<number, StoredDeferredBlock>) =>
+      until === undefined ? await map.sizeAsync() : (await toArray(map.keysAsync({ end: until + 1 }))).length;
+    const [available, missing] = await Promise.all([count(this.deferredBlocks), count(this.missingBlocks)]);
     return { available, missing };
   }
 
-  /** Makes `getDeferredBlocks` return again the blocks that the node did not have, since it may have them by now. */
+  /** Makes `getDeferredBlocks` return again the blocks that the node did not return, since it may do so by now. */
   public async retryMissingBlocks(): Promise<void> {
     await this.store.transactionAsync(async () => {
       for (const [number, value] of await toArray(this.missingBlocks.entriesAsync())) {
@@ -828,13 +861,17 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     const updated = [...changes].filter(([, { after }]) => after).map(([id]) => Fr.fromString(id));
     const removed = [...changes].filter(([, { before, after }]) => before && !after).map(([id]) => Fr.fromString(id));
     if (updated.length > 0 || removed.length > 0) {
-      try {
-        this.onChange({ updated, removed });
-      } catch (err) {
-        this.log.error('Error handling a change of the relay requests', err);
-      }
+      this.report({ updated, removed });
     }
     return result;
+  }
+
+  private report(changes: RelayRequestChanges): void {
+    try {
+      this.onChange(changes);
+    } catch (err) {
+      this.log.error('Error handling a change of the relay requests', err);
+    }
   }
 
   /**
@@ -1008,7 +1045,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   private async getTotals(): Promise<Totals> {
-    return { ...EMPTY_TOTALS, ...(await this.totals.getAsync()) };
+    return (await this.totals.getAsync()) ?? EMPTY_TOTALS;
   }
 
   /** Returns the proofs that provers of the operator may have published, until all their checkpoints are final. */
@@ -1021,10 +1058,11 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   }
 
   /** Keeps the requests whose latency tips a proof can win, from the last block to the first one that it includes. */
-  private async protectTips(proof: CommittedProof): Promise<void> {
+  private async protectTips(proof: CommittedProof, signal?: AbortSignal): Promise<void> {
     let end: IndexKey | undefined;
     let isDone = false;
     while (!isDone) {
+      signal?.throwIfAborted();
       isDone = await this.commit(async changes => {
         const range = { end, reverse: true, limit: BATCH_SIZE };
         const keys = await toArray(this.byBlock.all.map.valuesAsync(range));

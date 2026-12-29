@@ -4,7 +4,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
-import { type OutboxWitness, RELAY_VAULT_ABI, type RelayDeployment } from '@aztec-labs/relay-lib';
+import { type OutboxWitness, RELAY_VAULT_ABI, type RelayDeployment, relayCoreToAbi } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { decodeFunctionData, numberToHex } from 'viem';
 
@@ -15,7 +15,7 @@ import type { DeferredBlock } from './request-store.js';
 import type { RelayRequest } from './request.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { TestL2Chain } from './test/l2_chain.js';
-import { makeExecutionPayload } from './test/requests.js';
+import { makeCapturedRequest, makeExecutionPayload } from './test/requests.js';
 import { makeSettledLog } from './test/vault_logs.js';
 
 const MINUTE_S = 60;
@@ -79,11 +79,13 @@ describe('SettlementTracker', () => {
           setTipProver: () => Promise.resolve(),
           getIncompleteBlocks: () => Promise.resolve([]),
           dismissBlock: () => Promise.resolve(),
+          markTips: () => Promise.resolve(),
           get hasRoomForTips() {
             return deferred.length === 0;
           },
           setMissingBlock: () => Promise.resolve(),
           getDeferredBlocks: () => Promise.resolve(deferred),
+          countDeferredBlocks: () => Promise.resolve({ available: deferred.length, missing: 0 }),
           forget: () => Promise.resolve(),
         },
         restoreTips: () => Promise.resolve([]),
@@ -110,6 +112,20 @@ describe('SettlementTracker', () => {
     return save(request);
   };
 
+  /** Adds an L2 block with a transaction that has several of those. */
+  const addManyExecuted = (count: number): RelayRequest[] => {
+    const others = times(count - 1, () => makeCapturedRequest(deployment));
+    const messages = others.map(({ messageHash }) => messageHash);
+    const { request } = chain.addRequest(deployment, makeExecutionPayload(), {}, messages);
+    const { txHash, inclusion } = request;
+    return [
+      save(request),
+      ...others.map(({ id, core, messageHash }, i) =>
+        save({ ...request, id, core, messageHash, txHash, inclusion: { ...inclusion!, messageIndexInTx: i + 1 } }),
+      ),
+    ];
+  };
+
   /** Changes a request in the store. */
   const save = (request: RelayRequest): RelayRequest => {
     requests.set(request.id.toString(), request);
@@ -132,10 +148,8 @@ describe('SettlementTracker', () => {
         if (call.functionName !== 'settle' || !isVaultOpen) {
           return { status: 'failure', gasUsed: 1n, data: '0x', logs: [] };
         }
-        const { leafIndex } = call.args[0][0].paymentWitness;
-        const settled = [...requests.values()].find(
-          ({ inclusion }) => inclusion && BigInt(inclusion.blockNumber - 1) === leafIndex,
-        )!;
+        const { salt } = call.args[0][0].request;
+        const settled = [...requests.values()].find(({ core }) => relayCoreToAbi(core).salt === salt)!;
         const logs = [makeSettledLog(vault, settled.id, payee, 100n)];
         return { status: 'success', gasUsed: 100_000n, data: '0x', logs };
       }),
@@ -184,10 +198,27 @@ describe('SettlementTracker', () => {
     prove();
     expect(await mine()).toHaveLength(1);
     deferred = [{ blockNumber: BlockNumber(1), checkpoint: CheckpointNumber(1), prover: payee }];
-    await expect(tracker.restoreDeferred(new AbortController().signal)).resolves.toEqual({
+    await expect(tracker.restoreDeferred(BlockNumber(1), new AbortController().signal)).resolves.toEqual({
       isAnyRead: false,
+      left: 1,
+      errors: [],
       toSettle: [],
     });
+  });
+
+  it('does not offer what others settled, however many at once', async () => {
+    const all = times(30, () => addManyExecuted(4)).flat();
+    prove();
+    let ready: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      ready = await mine();
+    }
+    expect(ready).toHaveLength(all.length);
+    settledByOthers = all.slice(1).map(({ id }) => id);
+    isVaultOpen = false;
+    l1Block++;
+    // One pass is not enough to check them all again.
+    expect((await update()).filter(id => id !== all[0].id.toString())).toEqual([]);
   });
 
   it('does not look again at requests that wait for a proof, on any L1 block', async () => {

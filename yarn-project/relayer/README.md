@@ -114,7 +114,7 @@ Whoever decides what to send has two duties:
 
 ## Requests
 
-The `RelayRequestTracker` follows the L2 chain of the node and saves its relay requests. On a node that never ran a relayer, it starts at the last final block. **It does not look for earlier requests, so this relayer never executes or settles them.** If the relayer lost its data directory, the vault still owes it for the requests before that, but somebody else has to settle them. After that it goes on from the last block that it saved, however old, one block at a time.
+The `RelayRequestTracker` follows the L2 chain of the node and saves its relay requests. On a node that never ran a relayer, it starts at the last final block. **It does not look for earlier requests, so this relayer never executes or settles them.** If the relayer lost its data directory, the vault still owes it for the requests before that, but somebody else has to settle them. It saves that block before it takes any proof, so a restart before the first block that it saves does not skip any. After that it goes on from the last block that it saved, however old, one block at a time.
 
 Anyone can write anything in a transaction, so the tracker only trusts what the ledger did:
 
@@ -164,7 +164,7 @@ Neither depends on deadlines, on the price of gas, on [what is in flight](#what-
 
 If the store drops a request with a latency tip that has no mark yet, it saves the number of its L2 block. If a prover of the operator turns out to be the first one, the relayer reads that block again from the node and saves the tips that have room.
 
-**A proof that the node has to send never waits for the store.** If the mark cannot be saved in 5 seconds, the prover logs an error and sends the proof, and the relayer finds the tips once the proof is final. A proof that is only [worth its cost](#proofs-of-part-of-an-epoch) is not sent without it.
+**A proof that the node has to send never waits for the store.** Before it goes out, the store only saves which checkpoints it has, which takes the same however many requests there are. The marks come right after that, and a tip that the store drops before it has its mark is remembered as above. If even that cannot be saved in 5 seconds, the prover logs an error and sends the proof, and the relayer finds the tips once the proof is final. A proof that is only [worth its cost](#proofs-of-part-of-an-epoch) is not sent without it.
 
 #### More latency tips than the store has room for
 
@@ -173,8 +173,8 @@ Anyone can make many requests with a latency tip that is worth less than its set
 What has no room is not lost. The store **defers its L2 block**: it saves the number of the block, the prover that won it and which tip comes next, which takes the same space for one tip as for a thousand. The relayer does not read a deferred block again by itself, not even when there is room.
 
 - `relayer_getPendingCollection` has them in `waiting` with the reason `deferred`. It counts blocks, since it does not know the amounts, and `completion` is never `done` while there is one.
-- [`relayer_collectPending`](#collecting-on-request) reads them again, 5 blocks at a time and the highest tips of each first, as long as there is room, and settles them to make room for the next ones. There is room once a final L1 block has the settlements, so each round takes about 15 minutes, and meanwhile it collects what they paid. It also settles the other tips that take the room. It saves how far it got, so another call goes on from there.
-- The node may not have an old block any more. Then the reason is `block-missing`, and each new call tries again. **The vault still owes those tips**, but the relayer needs a node that has the block to settle them.
+- [`relayer_collectPending`](#collecting-on-request) reads them again, 5 blocks at a time and the highest tips of each first, as long as there is room, and settles them to make room for the next ones. There is room once a final L1 block has the settlements, so each round takes about 15 minutes. It also settles the other tips that take the room, if they are from L2 blocks until the one in which it started. Later ones can take the room that it needs, and then it gives up. It collects what all of them paid once, at the end. It saves how far it got, so another call goes on from there.
+- The node may not have an old block any more. Then the reason is `block-missing`, as if it fails to read the block, and each new call tries again. One block does not hold back the others. **The vault still owes those tips**, but the relayer needs a node that has the block to settle them.
 
 #### A store full of requests to settle
 
@@ -912,7 +912,7 @@ It answers with what the relayer found out on the last L1 block that it looked a
 | `beneficiaries` | What there is for each payee and prover, including those that the operator does not use any more |
 | `run` | The last collection that the operator asked for: its state, its transactions, and what holds it back |
 
-A request is either in `settlements` or in `waiting`. When it is settled, its latency tip goes from there to `balances`, so nothing is counted twice. **An amount that is missing is not known, which is not zero**: read `problems` then.
+A request is either in `settlements` or in `waiting`. When it is settled, its latency tip goes from there to `balances`, so nothing is counted twice. That also holds for a tip whose proof is not final yet, from the `RequestSettled` events of the vault in the last 96 L1 blocks, which take one `eth_getLogs` for each new L1 block. If L1 takes longer than that to have final blocks, an estimate can overlap with a balance. **An amount that is missing is not known, which is not zero**: read `problems` then.
 
 | Reason | What it waits for |
 |---|---|
@@ -925,7 +925,7 @@ A request is either in `settlements` or in `waiting`. When it is settled, its la
 | `gas-price-limit`, `no-funds` | Gas to cost less than `L1_GAS_PRICE_MAX`, or ETH in the accounts of the relayer |
 | `no-witness`, `not-in-chain`, `not-checked` | The node to prove its message, an L2 block to include it again, or the relayer to look at it |
 | `deferred` | A call to `relayer_collectPending`, to read again the L2 blocks of won tips that the store [has no room for](#more-latency-tips-than-the-store-has-room-for). `count` and `unknownCount` are blocks |
-| `block-missing` | The same, but the node did not have those L2 blocks the last time |
+| `block-missing` | The same, but the node did not have those L2 blocks the last time, or could not read them |
 | `not-final` | Nothing: it is paid or owes nothing, but an L1 reorg can still change that |
 
 #### `relayer_collectPending`
@@ -936,14 +936,14 @@ It answers at once with `accepted`, `already-running` or `nothing-to-collect`, a
 
 | `state` | Meaning |
 |---|---|
-| `running` | It settles the requests that could be settled when it started and those of the `deferred` blocks, in as many batches as needed, and then collects the balances |
-| `finished` | Nothing of that is left |
-| `incomplete` | Something is left, and `blockers` says why. It gives up after 30 minutes without a transaction that works, after 5 that revert, or after 6 hours |
+| `running` | It settles the requests that could be settled when it started and those of the `deferred` blocks, in as many batches as needed, and then collects once for each payee and prover |
+| `finished` | Nothing of that is left. A balance that arrived after it collected waits for the usual conditions, or for another call |
+| `incomplete` | Something is left, and `blockers` says why. It stops settling after 30 minutes without progress or after 5 settlements that revert, and then collects what there is. It ends after an hour without progress, or after 5 collections that revert |
 | `interrupted` | The relayer stopped in the middle. It does not go on after a restart, but takes into account what it sent. Call it again |
 
-It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. A batch does not wait for the one before to be final, so after an L1 reorg one of them can revert and cost its gas.
+It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. What it has to do is fixed when it starts, and progress is only a transaction in a block or fewer `deferred` blocks than ever, so others cannot keep it going. A batch does not wait for the one before to be final, so after an L1 reorg one of them can revert and cost its gas.
 
-A request that is refused does not hold back the others. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
+A request that is refused does not hold back the others. Neither does an L2 block that the node cannot read: the collection does the rest, and ends as `incomplete` with that reason. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
 
 #### When nothing is left
 
@@ -955,7 +955,7 @@ A request that is refused does not hold back the others. Once it ends, the relay
 - The vault has no balance for any payee or prover that the operator has had, not even one that is worth less than a wei, on the last L1 block and on the last final one.
 - The relayer read all of it a few minutes ago at most, and the node has all the L2 blocks that provers of the operator proved.
 
-If it cannot find out, it is `unknown`. **It only knows about the requests in its data directory**: with a new one, it says `done` although the vault may still owe for requests from before. A new request or an L1 reorg makes it `pending` again.
+If it cannot find out, it is `unknown`. **It only knows about the requests in its data directory**: with a new one, it says `done` although the vault may still owe for requests from before. It is also `unknown` from the moment in which something new is saved, such as a proof that a prover of the operator is about to send, until the relayer looks at it. A new request or an L1 reorg makes it `pending` again.
 
 ### Settlement metrics
 

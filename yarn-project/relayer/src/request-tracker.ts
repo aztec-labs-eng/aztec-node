@@ -224,9 +224,16 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     this.checkRoom(store);
 
     const [saved, { finalized }] = await Promise.all([store.getL2Tips(), blockSource.getL2Tips()]);
+    let startingBlock: BlockNumber | undefined;
     if (saved.proposed.number === 0) {
-      this.log.info(`Looking for relay requests from L2 block ${finalized.block.number}, the last final one`, {
-        blockNumber: finalized.block.number,
+      startingBlock = await store.getStartBlock();
+      if (startingBlock === undefined) {
+        startingBlock = finalized.block.number;
+        await store.setStartBlock(startingBlock);
+      }
+      this.log.info(`Looking for relay requests from L2 block ${startingBlock}`, {
+        blockNumber: startingBlock,
+        finalizedBlockNumber: finalized.block.number,
       });
     } else {
       this.log.info(`Looking for relay requests after L2 block ${saved.proposed.number}`, {
@@ -251,7 +258,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     const stream = new EventDrivenL2BlockStream(blockSource, localData, this, this.log.createChild('block-stream'), {
       pollIntervalMS: pollIntervalMs,
       batchSize: BLOCK_BATCH_SIZE,
-      startingBlock: saved.proposed.number === 0 ? finalized.block.number : undefined,
+      startingBlock,
     });
     this.resources.defer(() => stream.stop());
     if (this.isStopping) {

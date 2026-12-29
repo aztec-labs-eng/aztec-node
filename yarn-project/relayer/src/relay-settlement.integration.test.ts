@@ -137,6 +137,8 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
   let isFailing: (request: { method: string; params: unknown[] }) => boolean;
   /** Whether the node still has the L2 blocks. */
   let hasOldBlocks: boolean;
+  /** L2 blocks that the node has, but cannot read. */
+  let brokenBlocks: number[];
   /** Whether the transactions that the relayer sends get lost. */
   let dropsTransactions: boolean;
   /** Says which calls to the vault fail with less gas than the first simulation gives them. */
@@ -183,6 +185,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     heldAccounts = [];
     isFailing = () => false;
     hasOldBlocks = true;
+    brokenBlocks = [];
     dropsTransactions = false;
     failsWithFinalGas = undefined;
     onSimulate = undefined;
@@ -251,6 +254,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       requests: store,
       restoreTips: async ({ blockNumber }: Pick<IncompleteBlock, 'blockNumber'>, by: EthAddress) => {
         const { block, request } = blocks[blockNumber - 1];
+        if (brokenBlocks.includes(blockNumber)) {
+          throw new Error(`Cannot read L2 block ${blockNumber}`);
+        }
         return hasOldBlocks ? await store.completeBlock(block, [request], by) : undefined;
       },
     };
@@ -1670,6 +1676,124 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
     });
 
+    /** Lets someone else settle a tip of the operator. */
+    const addSettledTip = async () => {
+      const request = await addRequest('proof-only', { latencyTip: AZTEC });
+      await prove();
+      await settleFromOthers(request);
+    };
+
+    it('collects once from each beneficiary, whatever others settle for it in the meantime', async () => {
+      await addSettledTip();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      for (let i = 0; i < 4; i++) {
+        await addSettledTip();
+        await act();
+      }
+      await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+      expect(countItems()).toEqual(['collect']);
+      await expect(getTokens(l1, prover)).resolves.toEqual(AZTEC);
+      await expect(getClaimable(prover)).resolves.toEqual(4n * AZTEC);
+    });
+
+    it('does not collect again if it learns in the middle of a pass that it already did', async () => {
+      await addSettledTip();
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      expect(countItems()).toEqual(['collect']);
+      const before = stack.pool.attempts.getAttempts().map(attempt => ({ ...attempt }));
+      await addSettledTip();
+      const { number } = await l1.publicClient.getBlock();
+      await retryFastUntil(() => (stack.pool.getHeadNumber() ?? 0n) >= number, 'the pool to see the block');
+      jest.spyOn(stack.pool.attempts, 'getAttempts').mockReturnValueOnce(before);
+      await act();
+      await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
+      expect(countItems()).toEqual(['collect']);
+    });
+
+    /** Mines what the relayer sent in a block in which the vault always reverts. */
+    const revertPending = async () => {
+      const vault = l1.contracts.vault;
+      const code = await l1.publicClient.getCode({ address: vault.toString() });
+      await l1.cheatCodes.etch(vault, '0x5f5ffd');
+      await mineOnly();
+      await l1.cheatCodes.etch(vault, code!);
+      await mineOnly();
+    };
+
+    it('gives up on the settlements that keep reverting, and collects the rest', async () => {
+      const [request, other] = [await addRequest('proof-only'), await addRequest('proof-only', { latencyTip: AZTEC })];
+      await prove();
+      await settleFromOthers(other);
+      await mine(5);
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      const countReverted = () =>
+        getCollection().run!.transactions.filter(({ action, state }) => action === 'settle' && state === 'reverted')
+          .length;
+      for (let i = 0; i < 12 && countReverted() < 5; i++) {
+        await act();
+        await revertPending();
+        await stack.worker.sync();
+      }
+      await finishRun();
+      const { run } = getCollection();
+      expect(countReverted()).toEqual(5);
+      expect(run).toMatchObject({ state: 'incomplete', requests: { found: 1, left: 1 } });
+      expect(run!.blockers).toContainEqual(expect.stringContaining('5 settlements reverted'));
+      await expect(isSettled(request)).resolves.toBe(false);
+      await expect(getTokens(l1, prover)).resolves.toEqual(AZTEC);
+    });
+
+    it('collects the rest if it cannot read a block again, and says which one', async () => {
+      await restart({ maxRequests: 1 });
+      const lost = await addRequest('proof-only', { latencyTip: 900n * AZTEC });
+      const kept = await addRequest('proof-only');
+      await prove();
+      brokenBlocks = [1];
+      await mine(5);
+      expect(getCollection()).toMatchObject({
+        completion: 'unknown',
+        problems: [expect.stringContaining('Cannot read L2 block 1')],
+        collectible: { settlements: { count: 1 } },
+      });
+      await expect(collect()).resolves.toMatchObject({
+        state: 'incomplete',
+        blockers: [expect.stringContaining('Cannot read L2 block 1')],
+      });
+      await expect(isSettled(kept)).resolves.toBe(true);
+      await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
+
+      brokenBlocks = [];
+      await passTime(60);
+      await passTime(60);
+      await expect(collect()).resolves.toMatchObject({ state: 'finished' });
+      await expect(isSettled(lost)).resolves.toBe(true);
+    });
+
+    it('says that an account cannot pay for a batch', async () => {
+      for (let i = 0; i < 4; i++) {
+        await addRequest('proof-only');
+      }
+      await prove();
+      await mine(5);
+      const { baseFeePerGas } = await l1.publicClient.getBlock();
+      await l1.cheatCodes.setBalance(accounts[0], 500_000n * (baseFeePerGas! * 2n + parseGwei('2')));
+      await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+      await act();
+      expect(getCollection().run).toMatchObject({
+        state: 'running',
+        blockers: [expect.stringMatching(/enough ETH|cannot pay/)],
+      });
+      dateProvider.setTime(dateProvider.now() + 2 * HOUR_S * 1000);
+      await l1.cheatCodes.warp((await getL1Time()) + 2 * HOUR_S, { silent: true, resetBlockInterval: true });
+      await mine();
+      expect(getCollection().run!.state).toEqual('incomplete');
+      expect(getCollection().run!.blockers).toContainEqual(expect.stringMatching(/enough ETH|cannot pay/));
+    });
+
     it('does not settle what the screening refuses', async () => {
       const [refused, stranger] = [EthAddress.random(), EthAddress.random()];
       await restart({ screening: { maxAddresses: 20, denylist: new Set([refused.toString()]) } });
@@ -1763,6 +1887,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
           fromCheckpoint: CheckpointNumber(first),
           toCheckpoint: CheckpointNumber(chain.length),
         });
+        await stack.store.markTips();
         expect(stack.store.hasRoomForTips).toBe(false);
         // They are not proven when it starts.
         await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
@@ -1770,6 +1895,38 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         await prove();
         await expect(finishRun()).resolves.toMatchObject({ state: 'finished' });
         await expect(Promise.all(requests.map(isSettled))).resolves.toEqual(requests.map(() => true));
+      });
+
+      it('finds the others again if it cannot read one of their blocks', async () => {
+        const requests = await addFlood();
+        await prove();
+        await mine(8);
+        const [broken] = await stack.store.getDeferredBlocks(1);
+        brokenBlocks = [broken.blockNumber];
+        const run = await collect();
+        expect(run).toMatchObject({ state: 'incomplete' });
+        expect(run!.blockers).toContainEqual(expect.stringContaining(`Cannot read L2 block ${broken.blockNumber}`));
+        const settled = await Promise.all(requests.map(isSettled));
+        expect(settled).toEqual(requests.map((_, i) => i !== broken.blockNumber - 1));
+      });
+
+      it('leaves for another time the tips that take the room after it starts', async () => {
+        await addFlood();
+        await prove();
+        await mine(8);
+        await expect(stack.worker.collectPending()).resolves.toEqual({ status: 'accepted' });
+        await act();
+        const late: CapturedRequest[] = [];
+        for (let i = 0; i < 8; i++) {
+          late.push(await addRequest('proof-only', { latencyTip: 5n }));
+        }
+        await prove();
+        // They leave no room for the ones that it still has to find, so it goes on for a while.
+        await finishRun();
+        await passTime(HOUR_S / 2);
+        await expect(finishRun()).resolves.toMatchObject({ state: 'incomplete' });
+        await expect(Promise.all(late.map(isSettled))).resolves.toEqual(late.map(() => false));
+        expect(getCollection().run!.transactions.filter(({ action }) => action === 'collect')).toHaveLength(1);
       });
 
       it('says that the node does not have their blocks, and tries again the next time', async () => {
@@ -1883,6 +2040,34 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         });
         await mine();
         expect(getCollection()).toMatchObject({ completion: 'unknown', isComplete: false });
+      });
+
+      it('is not done from the moment in which a prover commits to a proof, and looks again on the same L1 block', async () => {
+        await restart({ maxRequests: 1 });
+        await addRequest('proof-only', { latencyTip: 900n * AZTEC });
+        await addRequest('proof-only');
+        await mine();
+        expect(getCollection()).toMatchObject({ completion: 'done' });
+        await stack.store.commitToProof({
+          prover,
+          fromCheckpoint: CheckpointNumber(1),
+          toCheckpoint: CheckpointNumber(1),
+        });
+        // The store dropped the only request of that proof.
+        expect(getCollection().completion).toEqual('unknown');
+        await stack.worker.sync();
+        expect(getCollection().completion).toEqual('pending');
+        expect(getWaiting()).toEqual({ 'tip-undecided': { count: 1, amount: 0n, estimate: 0n, unknownCount: 1 } });
+      });
+
+      it('counts once a tip that someone settled before its proof is final', async () => {
+        const request = await addRequest('proof-only');
+        // Without another block, since the proof is final soon after it.
+        await chain.proveAs(prover, l1.rollupCheatCodes, rollup);
+        await settleFromOthers(request);
+        await act();
+        expect(getCollection()).toMatchObject({ collectible: { balances: { count: 1, amount: 1_000n * AZTEC } } });
+        expect(getWaiting()).toEqual({ 'not-final': { count: 1, amount: 0n, estimate: 0n, unknownCount: 0 } });
       });
 
       it('is not done from the moment in which there is something new', async () => {

@@ -183,6 +183,30 @@ describe('RelayRequestTracker', () => {
     await expect(getRequest(call.core)).resolves.toBeUndefined();
   });
 
+  it('starts again from the same block if it stops after it saved a proof and before any block', async () => {
+    const prover = EthAddress.random();
+    const tip = { core: makeRelayCore(undefined) };
+    const first = await addBlock();
+    const finalizeAt = ({ number }: { number: number }) => blockSource.setFinalizedBlockNumber(number);
+    finalizeAt(first);
+    tracker = makeTracker({ proverIds: [prover] });
+    jest.spyOn(blockSource, 'getBlocks').mockRejectedValue(new Error('the node is busy'));
+    await tracker.start(deployment);
+    await tracker.recordProof({
+      proverId: prover,
+      fromCheckpoint: CheckpointNumber(1),
+      toCheckpoint: CheckpointNumber(2),
+      isDiscretionary: false,
+    });
+    await tracker.stop();
+    jest.restoreAllMocks();
+
+    await addBlock(await makeTx([tip]));
+    finalizeAt(await addBlock());
+    await start({ proverIds: [prover] });
+    await expect(getRequest(tip.core)).resolves.toMatchObject({ core: tip.core });
+  });
+
   it('only keeps the tips of proofs of a prover of the operator', async () => {
     const [prover, stranger] = [EthAddress.random(), EthAddress.random()];
     const tip = { core: makeRelayCore(undefined) };
@@ -190,8 +214,10 @@ describe('RelayRequestTracker', () => {
     await start({ proverIds: [prover] });
     const proof = { fromCheckpoint: CheckpointNumber(1), toCheckpoint: CheckpointNumber(1), isDiscretionary: false };
     await tracker.recordProof({ ...proof, proverId: stranger });
+    await tracker.requests.markTips();
     expect((await getRequest(tip.core))!.tipProver).toBeUndefined();
     await tracker.recordProof({ ...proof, proverId: prover });
+    await tracker.requests.markTips();
     await expect(getRequest(tip.core)).resolves.toMatchObject({ tipProver: prover });
   });
 

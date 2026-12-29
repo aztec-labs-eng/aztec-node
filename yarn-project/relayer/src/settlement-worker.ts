@@ -106,6 +106,9 @@ export class SettlementWorker implements RelayerComponent {
   /** What the last pass found out about what is owed, and what follows from it. */
   private facts: CollectionFacts | undefined;
   private summary: CollectionSummary | undefined;
+  /** Changes to the store, and how many of them the summary has. */
+  private changeCount = 0;
+  private summarizedChanges = 0;
   /** Why the last pass could not find out. */
   private problems: string[] = [];
   /** The last collection that the operator asked for, and the one that is being saved. */
@@ -201,7 +204,8 @@ export class SettlementWorker implements RelayerComponent {
 
   private async startManual(): Promise<void> {
     const { tracker, settlements, pool, dateProvider, log } = this.deps;
-    const manual = ManualCollection.start(dateProvider.now(), pool.attempts.getAttempts());
+    const { proposed } = await tracker.requests.getL2Tips();
+    const manual = ManualCollection.start(dateProvider.now(), pool.attempts.getAttempts(), proposed.number);
     await tracker.requests.retryMissingBlocks();
     // Saved first, so that a restart can tell the operator that it was interrupted.
     await tracker.requests.setCollectionRun(manual.toSaved());
@@ -220,6 +224,7 @@ export class SettlementWorker implements RelayerComponent {
 
   /** Has to be called after each change to the store of requests. */
   public onRequestsChanged(changes: RelayRequestChanges): void {
+    this.changeCount++;
     this.deps.settlements.onRequestsChanged(changes);
   }
 
@@ -248,13 +253,13 @@ export class SettlementWorker implements RelayerComponent {
 
   private getSummary(): CollectionSummary {
     const { summary, problems, facts } = this;
-    const { settlements, dateProvider } = this.deps;
+    const { dateProvider } = this.deps;
     if (!this.running || !summary || !facts) {
       return makeUnknownCollection(problems.length > 0 ? problems : ['The relayer has not read L1 yet']);
     }
     const isOld = dateProvider.now() - facts.readAt > MAX_FACTS_AGE_MS;
     // Something new makes no difference to what is already pending.
-    const isOutdated = summary.completion === 'done' && settlements.hasChanges;
+    const isOutdated = summary.completion === 'done' && this.changeCount !== this.summarizedChanges;
     const all = [
       ...problems,
       ...summary.problems,
@@ -294,6 +299,7 @@ export class SettlementWorker implements RelayerComponent {
 
     const { state } = l1;
     const { signal } = this.stopping;
+    const { changeCount } = this;
     const getFinalState = once(this.deps.getFinalL1State);
     let hasMore = false;
     /** Runs a step that returns whether there is more to do on the same L1 block. */
@@ -310,6 +316,12 @@ export class SettlementWorker implements RelayerComponent {
       'check what to settle',
       async () => (hasMoreToCheck = await settlements.update(state, getFinalState, signal)),
     );
+    if (isChecked) {
+      await run('read again the L2 blocks of dropped latency tips', () => {
+        const [error] = settlements.getUnreadBlocks();
+        return error ? Promise.reject(new Error(error)) : Promise.resolve(false);
+      });
+    }
     const hasBalances = await run('read the balances in the vault', () => this.readBalances(state));
     await run('estimate what cannot be settled yet', async () => {
       await settlements.estimateWaiting(state, signal);
@@ -326,6 +338,7 @@ export class SettlementWorker implements RelayerComponent {
     this.problems = this.getErrors([
       'read L1',
       'check what to settle',
+      'read again the L2 blocks of dropped latency tips',
       'read the balances in the vault',
       'find out if anything is owed',
     ]);
@@ -336,29 +349,33 @@ export class SettlementWorker implements RelayerComponent {
     if (manual && !manual.isReady && isChecked && !hasMoreToCheck) {
       manual.setScope(settlements.getReady());
     }
-    let hasRestored = false;
-    if (manual?.isReady) {
-      await run('read again the L2 blocks of latency tips', async () => {
-        const { isAnyRead, toSettle } = await settlements.restoreDeferred(signal);
+    let hasRestored = true;
+    if (manual?.isReady && !manual.hasStoppedSettling) {
+      await run('read again the L2 blocks of deferred latency tips', async () => {
+        const { isAnyRead, left, errors, toSettle } = await settlements.restoreDeferred(manual.untilBlock, signal);
         manual.addToScope(toSettle);
-        if (isAnyRead) {
-          manual.recordProgress(this.deps.dateProvider.now());
-        }
-        return (hasRestored = isAnyRead);
+        manual.recordDeferred(left, this.deps.dateProvider.now());
+        errors.forEach(error => manual.recordFailure(error));
+        hasRestored = isAnyRead || left > 0;
+        return isAnyRead;
       });
     }
-    let hasMoreToSettle = false;
-    const canSettle = await run(
-      'settle requests',
-      async () => (hasMoreToSettle = await this.settle(state, getFinalState)),
-    );
-    // The settlements of a collection add to the balances, so it waits for them, but not for those that fail.
-    const hasToWait = hasMoreToCheck || hasRestored || hasMoreToSettle;
-    if (!(manual && canSettle && (hasToWait || this.getManualCandidates(manual).length > 0))) {
+    let hasMoreToSettle = true;
+    await run('settle requests', async () => (hasMoreToSettle = await this.settle(state, getFinalState)));
+    // The settlements of a collection add to the balances, and it only collects them once.
+    const isSettling =
+      manual && !manual.hasStoppedSettling && (hasRestored || hasMoreToSettle || this.hasMoreToSettle(manual));
+    if (!isSettling) {
       await run('collect from the vault', () => this.collect(state));
     }
     this.updateSummary();
-    if (manual && isChecked && hasBalances && !hasMoreToCheck) {
+    if (isKnown) {
+      this.summarizedChanges = changeCount;
+    }
+    if (manual) {
+      this.addErrorsTo(manual);
+    }
+    if (manual && !isSettling && hasBalances) {
       await run('see if a collection ended', async () => {
         await this.endManualIfDone(manual);
         return false;
@@ -386,14 +403,54 @@ export class SettlementWorker implements RelayerComponent {
       .filter(item => (!manual.isReady || manual.includes(item)) && this.getPayeeStatus(item) !== 'held-back');
   }
 
-  /** Ends a collection that takes too long or that fails too much. Has to go before anything that sends a transaction. */
+  /** Whether a collection has something to settle, or could have it once it is checked or its transaction is in a block. */
+  private hasMoreToSettle(manual: ManualCollection): boolean {
+    const { settlements, sender } = this.deps;
+    return (
+      !manual.isReady ||
+      settlements.hasToCheckAny(manual.requestIds) ||
+      this.getManualCandidates(manual).length > 0 ||
+      sender.isAwaitingBlock(SETTLEMENT_TASK)
+    );
+  }
+
+  /**
+   * Ends a collection that takes too long or that fails too much, or only its settlements. Has to go before anything that
+   * sends a transaction.
+   */
   private endManualIfOverdue(): void {
     const { manual } = this;
-    const reason = manual?.isRunning ? manual.getEndReason(this.deps.dateProvider.now()) : undefined;
-    if (manual && reason) {
+    if (!manual?.isRunning) {
+      return;
+    }
+    const now = this.deps.dateProvider.now();
+    const reason = manual.getEndReason(now);
+    if (reason) {
       manual.blockers.add(reason);
       this.endManual(manual, 'incomplete');
+    } else {
+      manual.stopSettlingIfOverdue(now);
     }
+  }
+
+  /** Takes into account what the pool learned in the middle of a pass. Has to go right before it sends something else. */
+  private followManual(manual: ManualCollection): void {
+    const now = this.deps.dateProvider.now();
+    manual.follow(this.deps.pool.attempts.getAttempts(), now);
+    manual.stopSettlingIfOverdue(now);
+  }
+
+  /** Says what failed in this pass for a collection. */
+  private addErrorsTo(manual: ManualCollection): void {
+    const steps = [
+      'check what to settle',
+      'read again the L2 blocks of dropped latency tips',
+      'read again the L2 blocks of deferred latency tips',
+      'read the balances in the vault',
+      'settle requests',
+      'collect from the vault',
+    ];
+    this.getErrors(steps).forEach(error => manual.blockers.add(error));
   }
 
   private endManual(manual: ManualCollection, state: 'finished' | 'incomplete'): void {
@@ -405,43 +462,43 @@ export class SettlementWorker implements RelayerComponent {
     );
   }
 
-  /** Ends a collection that has nothing else to do. */
+  /** Ends a collection that has nothing else to do. Only for one that does not settle any more. */
   private async endManualIfDone(manual: ManualCollection): Promise<void> {
     const { settlements, sender, tracker } = this.deps;
     const claims = settlements.getClaims().filter(claim => claim.id && manual.includes({ id: claim.id }));
     const owed = claims.filter(({ waitsFor, ready }) => ready || waitsFor !== 'not-final');
     manual.setLeft(owed.length);
-    for (const step of ['read again the L2 blocks of latency tips', 'settle requests', 'collect from the vault']) {
-      const error = this.errors.get(step);
-      if (error) {
-        manual.blockers.add(error);
-      }
-    }
-    const balances = this.balances.filter(({ amount }) => amount > 0n);
-    const tasks = [SETTLEMENT_TASK, ...this.beneficiaries.map(getCollectionTask)];
-    const { available, missing } = await tracker.requests.countDeferredBlocks();
-    const isDone =
-      manual.isReady &&
-      available === 0 &&
-      !settlements.hasChanges &&
-      !owed.some(({ ready, waitsFor }) => !ready && waitsFor === 'not-checked') &&
-      this.getManualCandidates(manual).length === 0 &&
-      balances.every(({ beneficiary }) => manual.isRefused(beneficiary)) &&
-      !tasks.some(task => sender.isAwaitingBlock(task));
-    if (!isDone) {
+    // What arrived after it collected is for the next time.
+    const balances = this.balances.filter(
+      ({ beneficiary, amount }) => amount > 0n && !manual.hasCollected(beneficiary),
+    );
+    if (
+      !balances.every(({ beneficiary }) => manual.isRefused(beneficiary)) ||
+      this.beneficiaries.some(beneficiary => sender.isAwaitingBlock(getCollectionTask(beneficiary)))
+    ) {
       return;
     }
+    const { available, missing } = await tracker.requests.countDeferredBlocks(manual.untilBlock);
+    const unread = settlements.getUnreadBlocks().length;
     if (owed.length > 0) {
-      const reasons = unique(owed.map(({ ready, waitsFor }) => (ready ? this.getObstacle(ready) : waitsFor)));
-      manual.blockers.add(`${owed.length} requests cannot be settled: ${compactArray(reasons).join(', ')}`);
+      const reasons = compactArray(
+        unique(owed.map(({ ready, waitsFor }) => (ready ? this.getObstacle(ready) : waitsFor))),
+      );
+      manual.blockers.add(
+        `${owed.length} requests are not settled${reasons.length > 0 ? `: ${reasons.join(', ')}` : ''}`,
+      );
     }
     if (balances.length > 0) {
       manual.blockers.add(`The vault still has a balance for ${balances.map(b => b.beneficiary).join(', ')}`);
     }
-    if (missing > 0) {
-      manual.blockers.add(`The node does not have ${missing} L2 blocks with latency tips`);
+    if (available > 0) {
+      manual.blockers.add(`There are ${available} more L2 blocks with latency tips`);
     }
-    this.endManual(manual, owed.length + balances.length + missing === 0 ? 'finished' : 'incomplete');
+    if (missing > 0) {
+      manual.blockers.add(`The node did not return ${missing} L2 blocks with latency tips`);
+    }
+    const left = owed.length + balances.length + available + missing + unread;
+    this.endManual(manual, manual.isReady && left === 0 && !manual.hasFailures ? 'finished' : 'incomplete');
   }
 
   private async saveManualEnd(): Promise<void> {
@@ -636,7 +693,7 @@ export class SettlementWorker implements RelayerComponent {
   private async settle(state: CanonicalL1State, getFinalState: () => Promise<CanonicalL1State>): Promise<boolean> {
     const { settlements, sender, baseFees, payeeScreener, vault, config, log, maxBatchItems } = this.deps;
     const manual = this.manual?.isRunning ? this.manual : undefined;
-    if (manual && !manual.isReady) {
+    if (manual && (!manual.isReady || manual.hasStoppedSettling)) {
       return false;
     }
     const isTimeFor = (ready: ReadySettlement[]) => (manual ? ready.length > 0 : this.isTimeToSettle(ready, state));
@@ -667,6 +724,12 @@ export class SettlementWorker implements RelayerComponent {
       return opened === 'busy';
     }
     using slot = opened;
+    if (manual) {
+      this.followManual(manual);
+      if (manual.hasStoppedSettling) {
+        return true;
+      }
+    }
 
     const getWorthIt = () =>
       manual ? getPossible() : getWorthwhile(getPossible(), slot.gasPrice, state.ethPerFeeAsset);
@@ -750,7 +813,10 @@ export class SettlementWorker implements RelayerComponent {
     }
   }
 
-  /** Collects the balances for which it is time. Returns whether to try again on the same L1 block. */
+  /**
+   * Collects the balances for which it is time. A collection that the operator asked for only does it once for each, and it
+   * has to settle before. Returns whether to try again on the same L1 block.
+   */
   private async collect(state: CanonicalL1State): Promise<boolean> {
     let hasMore = false;
     for (const { beneficiary, amount } of this.balances) {
@@ -774,8 +840,14 @@ export class SettlementWorker implements RelayerComponent {
       await tracker.requests.setCollectibleSince(beneficiary, since);
     }
     const manual = this.manual?.isRunning ? this.manual : undefined;
+    if (manual && !manual.isReady && !manual.hasStoppedSettling) {
+      // It started in the middle of the pass.
+      return false;
+    }
     const isOld = getAge(since, state) >= config.maxAgeS;
-    if (manual ? !manual.isReady || manual.isRefused(beneficiary) : !isOld && !this.isEnough([], state)) {
+    if (
+      manual ? manual.isRefused(beneficiary) || manual.hasCollected(beneficiary) : !isOld && !this.isEnough([], state)
+    ) {
       return false;
     }
 
@@ -794,6 +866,12 @@ export class SettlementWorker implements RelayerComponent {
       return opened === 'busy';
     }
     using slot = opened;
+    if (manual) {
+      this.followManual(manual);
+      if (manual.hasCollected(beneficiary) || manual.getEndReason(this.deps.dateProvider.now())) {
+        return true;
+      }
+    }
     if (!manual && value <= VAULT_GAS.collect.least * slot.gasPrice) {
       return false;
     }

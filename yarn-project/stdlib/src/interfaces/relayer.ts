@@ -90,7 +90,7 @@ export const CollectionWaitReasons = [
    * `collectPending` reads again.
    */
   'deferred',
-  /** The same, but the node does not have the L2 block any more. */
+  /** The same, but the node does not have the L2 block any more, or could not read it. */
   'block-missing',
   /** It is paid or owes nothing, but an L1 reorg can still change that. */
   'not-final',
