@@ -2,7 +2,7 @@ import type { Archiver } from '@aztec-labs/archiver';
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
-import { L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type IL1TxObserver, L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
@@ -54,6 +54,8 @@ export type ProverNodeDeps = {
   avmSimulator: AvmSimulator;
   /** How to offer the proofs to private endpoints first. Without it, they are only sent the ordinary way. */
   proofOffers?: ProofOffers;
+  /** Is told of the L1 transactions that the prover signs. */
+  l1TxObserver?: IL1TxObserver;
 };
 
 /** Creates a new prover node subsystem given a config and dependencies */
@@ -108,7 +110,7 @@ export async function createProverNode(
         publicClient,
         proverSigners.signers,
         { ...config, scope: 'prover' },
-        { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider },
+        { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, observer: deps.l1TxObserver },
       );
 
   // Create a funder L1TxUtils from the keystore funding account (if configured)
@@ -119,7 +121,7 @@ export async function createProverNode(
       publicClient,
       [fundingSigner],
       { ...config, scope: 'prover' },
-      { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider },
+      { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider, observer: deps.l1TxObserver },
     );
     funderL1TxUtils = funder;
   }

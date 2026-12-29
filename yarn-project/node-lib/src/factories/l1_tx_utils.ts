@@ -1,7 +1,7 @@
 import type { BlobKzgInstance } from '@aztec-labs/blob-lib/types';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { createDelayer, createL1TxUtils as createL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { IL1TxObserver, L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { createForwarderL1TxUtils as createForwarderL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
 import { omit } from '@aztec-labs/foundation/collection';
@@ -45,6 +45,7 @@ async function createSharedDeps(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
   },
 ) {
   const logger = deps.logger ?? createLogger('l1-tx-utils');
@@ -60,7 +61,7 @@ async function createSharedDeps(
       ? createDelayer(deps.dateProvider, { ethereumSlotDuration: config.ethereumSlotDuration }, logger.getBindings())
       : undefined;
 
-  return { logger, store, metrics, dateProvider: deps.dateProvider, delayer };
+  return { logger, store, metrics, dateProvider: deps.dateProvider, delayer, observer: deps.observer };
 }
 
 /**
@@ -74,6 +75,7 @@ export async function createL1TxUtilsFromWallets(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -95,6 +97,7 @@ export async function createL1TxUtilsFromSigners(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -134,6 +137,7 @@ export async function createForwarderL1TxUtilsFromWallets(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -158,6 +162,7 @@ export async function createForwarderL1TxUtilsFromSigners(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {

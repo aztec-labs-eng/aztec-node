@@ -32,6 +32,7 @@ import { PrivateProofAttemptMetrics } from '../metrics.js';
 import {
   type EpochProofSubmission,
   type ProverNodePublisher,
+  getProofPurpose,
   hasProofEvent,
   isApprovedWithMinimum,
 } from '../prover-node-publisher.js';
@@ -492,7 +493,10 @@ export class PrivateProofAttempts {
       if (signal.aborted || (replaced.length > 0 && (await this.sync()).hash !== target.parent.hash)) {
         return undefined;
       }
-      signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
+      signed = await l1TxUtils.signWithoutSending(
+        { to, data },
+        { nonce, gasLimit, ...fees, purpose: getProofPurpose(submission) },
+      );
       const head = await this.sync();
       if (signal.aborted || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
         return undefined;

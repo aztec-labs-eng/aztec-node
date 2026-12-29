@@ -38,6 +38,8 @@ export type SendAndMonitorOpts = {
    * node can still have it, so its nonce is used again only to replace it. Without this, such a send fails.
    */
   followUnansweredSend?: boolean;
+  /** What the tx is for. Only the observer of the transactions, if any, reads it. */
+  purpose?: string;
 };
 
 /** What a signed transaction can cost at most. */

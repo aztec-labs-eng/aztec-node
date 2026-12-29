@@ -169,6 +169,14 @@ export type ProofRecordingStatus = (typeof ProofRecordingStatuses)[number];
 
 export const ProofRecordingStatuses = ['forwarded', 'failed', 'bypassed'] as const;
 
+/**
+ * What the prover sends an L1 transaction for: a proof that it has to send whatever that costs, or one that it only sends
+ * if somebody approves the cost.
+ */
+export type ProofTransactionPurpose = (typeof ProofTransactionPurposes)[number];
+
+export const ProofTransactionPurposes = ['discretionary_proof', 'mandatory_proof'] as const;
+
 /** Keeps what it takes to get paid what a proof can earn, such as the tips for a fast one. */
 export interface ProofClaimRecorder {
   /**

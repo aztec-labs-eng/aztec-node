@@ -9,7 +9,7 @@ import type { ViemClient } from '../types.js';
 import type { L1TxUtilsConfig } from './config.js';
 import type { L1SignerSource } from './factory.js';
 import { resolveSignerSource } from './factory.js';
-import type { IL1TxMetrics, IL1TxStore } from './interfaces.js';
+import type { IL1TxMetrics, IL1TxObserver, IL1TxStore } from './interfaces.js';
 import { L1TxUtils } from './l1_tx_utils.js';
 import { Delayer } from './tx_delayer.js';
 import type { L1BlobInputs, L1TxConfig, L1TxRequest, SendAndMonitorOpts, SigningCallback } from './types.js';
@@ -32,6 +32,7 @@ export class ForwarderL1TxUtils extends L1TxUtils {
     kzg: BlobKzgInstance | undefined,
     delayer: Delayer | undefined,
     private readonly forwarderAddress: EthAddress,
+    observer?: IL1TxObserver,
   ) {
     super(
       client,
@@ -45,6 +46,8 @@ export class ForwarderL1TxUtils extends L1TxUtils {
       metrics,
       kzg,
       delayer,
+      undefined,
+      observer,
     );
   }
 
@@ -91,6 +94,7 @@ export function createForwarderL1TxUtils(
     metrics?: IL1TxMetrics;
     kzg?: BlobKzgInstance;
     delayer?: Delayer;
+    observer?: IL1TxObserver;
   },
   config?: Partial<L1TxUtilsConfig> & { debugMaxGasLimit?: boolean },
 ): ForwarderL1TxUtils {
@@ -108,5 +112,6 @@ export function createForwarderL1TxUtils(
     deps?.kzg,
     deps?.delayer,
     forwarderAddress,
+    deps?.observer,
   );
 }

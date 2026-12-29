@@ -31,6 +31,7 @@ import type {
   ProofClaimRecorder,
   ProofRecordingStatus,
   ProofSubmissionCost,
+  ProofTransactionPurpose,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { Proof } from '@aztec-labs/stdlib/proofs';
 import type { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
@@ -103,6 +104,13 @@ export type EpochProofSubmission = {
 
 /** What a transaction with a proof is made of. */
 type SubmissionInputs = Omit<EpochProofSubmission, 'epochNumber' | 'kind'>;
+
+/** Returns what the L1 transaction of a proof is for. */
+export function getProofPurpose({
+  discretionary,
+}: Pick<EpochProofSubmission, 'discretionary'>): ProofTransactionPurpose {
+  return discretionary ? 'discretionary_proof' : 'mandatory_proof';
+}
 
 /** A transaction with a proof, ready to be signed. */
 export type PreparedEpochProof = {
@@ -713,7 +721,7 @@ export class ProverNodePublisher {
       const gasConfig = { ...(gasLimit !== undefined && { gasLimit }), txTimeoutAt: args.deadline };
       const spendingControl =
         args.discretionary && this.toSpendingControl(args.discretionary, { recordsProof, minimumNew });
-      const opts = { spendingControl, followUnansweredSend: true };
+      const opts = { spendingControl, followUnansweredSend: true, purpose: getProofPurpose(args) };
       const { receipt, state } = await this.l1TxUtils.sendAndMonitorTransaction(
         { to, data },
         gasConfig,

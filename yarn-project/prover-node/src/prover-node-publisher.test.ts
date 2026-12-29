@@ -764,6 +764,18 @@ describe('prover-node-publisher', () => {
       expect(costs).toEqual(times(2, () => ({ gasLimit: cheap, maxFeePerGas: 5n, recordsProof: true })));
     });
 
+    it('are told apart from the ones that it has to send', async () => {
+      const sentFor: (string | undefined)[] = [];
+      l1Utils.estimateGas.mockResolvedValue(cheap);
+      l1Utils.sendAndMonitorTransaction.mockImplementation((_request, _gasConfig, _blobs, opts) => {
+        sentFor.push(opts?.purpose);
+        return Promise.reject(new Error('Not sent'));
+      });
+      await submit();
+      await publisher.submitEpochProof(args);
+      expect(sentFor).toEqual(['discretionary_proof', 'mandatory_proof']);
+    });
+
     it('are only sent again after they run out of gas with a new approval, and its minimum', async () => {
       l1Utils.estimateGas.mockResolvedValueOnce(1_300_000n);
       getMinimumNew = ({ gasLimit }) => (gasLimit > cheap ? 5 : 3);

@@ -1,3 +1,4 @@
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
 
 import type { L1BlobInputs, L1TxState } from './types.js';
@@ -119,4 +120,25 @@ export interface IL1TxGuard {
    * owner does not know that transaction either, and throws if it cannot tell yet.
    */
   findWinner(nonce: number): Promise<Hex | undefined>;
+}
+
+/** A transaction that was signed, and that is about to be sent. */
+export type L1SignedTransaction = {
+  sender: EthAddress;
+  nonce: number;
+  hash: Hex;
+  /** Whether whoever signed it sends it through another channel than the L1 RPC. */
+  isPrivate: boolean;
+} & (
+  | { /** What it is for, if whoever sends it said so. */ purpose: string | undefined }
+  | { /** The transaction with the same nonce that it speeds up or cancels. */ replaces: Hex }
+);
+
+/** Is told of the transactions that L1TxUtils signs, for example to know later what each one cost. */
+export interface IL1TxObserver {
+  /**
+   * Called before a transaction is sent, which waits for it, but only for a short time. The transaction is sent whatever
+   * this does, so the observer has to accept that it may not know of all of them.
+   */
+  onSigned(tx: L1SignedTransaction): Promise<void>;
 }
