@@ -21,22 +21,14 @@ pub contract RelayScenarioApp {
     use super::{SCENARIO_LEN, URL_PREFIX_LEN};
     use aztec::{
         macros::{functions::{external, initializer, internal, view}, storage::storage},
-        protocol::{
-            address::{AztecAddress, EthAddress},
-            hash::compute_l2_to_l1_message_hash,
-            messaging::l2_to_l1_message::L2ToL1Message,
-            traits::{Deserialize, Packable, Serialize},
-        },
+        protocol::{address::{AztecAddress, EthAddress}, traits::{Deserialize, Packable, Serialize}},
         state_vars::PublicImmutable,
     };
     use compressed_string::CompressedString;
     use relay_ledger_contract::RelayLedger;
     use relay_request_lib::{
         ledger::{request_proof, request_relay},
-        payload::{
-            L1_RESOLVER_PAYLOAD_TYPE, MessageReference, PLAIN_HTTP_PAYLOAD_TYPE, RelayPayload, RESOLVED_ARGS_FLAG,
-            VANILLA_PAYLOAD_TYPE, WITNESSES_FLAG,
-        },
+        payload::{MessageReference, RelayPayload},
         request::RelayDeployment,
         terms::RelayTerms,
         withdrawal::RelayWithdrawal,
@@ -90,16 +82,9 @@ pub contract RelayScenarioApp {
     fn request_sweep(terms: RelayTerms, salt: Field, run_id: Field, minimum: u128) -> Field {
         let config = self.internal.authorize_request(terms.deadline);
         assert(!config.sweep.is_zero(), "This instance has no sweep");
-        let payload = RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: config.sweep,
-            // sweep(bytes32,uint256)
-            selector: 0xb7535bc8,
-            flags: 0,
-            fixed_args: run_id.to_be_bytes::<32>().concat((minimum as Field).to_be_bytes::<32>()),
-            messages: [],
-            handler_data: [],
-        };
+        let args = run_id.to_be_bytes::<32>().concat((minimum as Field).to_be_bytes::<32>());
+        // sweep(bytes32,uint256)
+        let payload = RelayPayload::vanilla(config.sweep, 0xb7535bc8, args);
         request_relay(self.context, config.ledger, terms, salt, payload)
     }
 
@@ -116,16 +101,10 @@ pub contract RelayScenarioApp {
         let config = self.internal.authorize_request(terms.deadline);
         let url_prefix = self.storage.url_prefix.read().to_bytes();
         assert(url_prefix[0] != 0, "This instance has no server");
-        let payload = RelayPayload {
-            payload_type: PLAIN_HTTP_PAYLOAD_TYPE,
-            target: config.target,
-            // answer(bytes32,bytes32,bytes)
-            selector: 0x17e582da,
-            flags: RESOLVED_ARGS_FLAG,
-            fixed_args: answer_args(question, scenario),
-            messages: [],
-            handler_data: url_prefix.concat(scenario.as_bytes()),
-        };
+        let args = question.to_be_bytes::<32>().concat(scenario.as_bytes());
+        let url = url_prefix.concat(scenario.as_bytes());
+        // answer(bytes32,bytes32,bytes)
+        let payload = RelayPayload::with_server(config.target, 0x17e582da, args, [], url);
         request_relay(self.context, config.ledger, terms, salt, payload)
     }
 
@@ -141,16 +120,9 @@ pub contract RelayScenarioApp {
     ) -> Field {
         let config = self.internal.authorize_request(terms.deadline);
         assert(!config.resolver.is_zero(), "This instance has no resolver");
-        let payload = RelayPayload {
-            payload_type: L1_RESOLVER_PAYLOAD_TYPE,
-            target: config.target,
-            // answer(bytes32,bytes32,bytes)
-            selector: 0x17e582da,
-            flags: RESOLVED_ARGS_FLAG,
-            fixed_args: answer_args(question, scenario),
-            messages: [],
-            handler_data: config.resolver.to_be_bytes(),
-        };
+        let args = question.to_be_bytes::<32>().concat(scenario.as_bytes());
+        // answer(bytes32,bytes32,bytes)
+        let payload = RelayPayload::with_resolver(config.target, 0x17e582da, args, [], config.resolver);
         request_relay(self.context, config.ledger, terms, salt, payload)
     }
 
@@ -163,25 +135,16 @@ pub contract RelayScenarioApp {
         let config = self.internal.authorize_request(terms.deadline);
         assert(!config.bridge.is_zero(), "This instance has no bridge");
         let content = self.call(RelayTestBridge::at(config.bridge).exit(salt, amount));
-        let message = L2ToL1Message { recipient: config.target, content }.scope(config.bridge);
-        let payload = RelayPayload {
-            payload_type: VANILLA_PAYLOAD_TYPE,
-            target: config.target,
-            // exit(bytes32,uint256,(uint256,uint256,uint256,bytes32[])[])
-            selector: 0x22befe41,
-            flags: WITNESSES_FLAG,
-            fixed_args: salt
-                .to_be_bytes::<32>()
-                .concat((amount as Field).to_be_bytes::<32>())
-                // The offset of the list of witnesses, which the executor appends.
-                .concat(96.to_be_bytes::<32>()),
-            messages: [MessageReference::new(compute_l2_to_l1_message_hash(
-                message,
-                self.context.version(),
-                self.context.chain_id(),
-            ))],
-            handler_data: [],
-        };
+        let message = MessageReference::from_message(
+            config.bridge,
+            config.target,
+            content,
+            self.context.version(),
+            self.context.chain_id(),
+        );
+        let args = salt.to_be_bytes::<32>().concat((amount as Field).to_be_bytes::<32>());
+        // exit(bytes32,uint256,(uint256,uint256,uint256,bytes32[])[])
+        let payload = RelayPayload::exit(config.target, 0x22befe41, args, [message]);
         request_relay(self.context, config.ledger, terms, salt, payload)
     }
 
@@ -246,11 +209,5 @@ pub contract RelayScenarioApp {
     fn authorize_request(deadline: u64) -> Config {
         self.context.set_expiration_timestamp(deadline);
         self.internal.authorize()
-    }
-
-    /// Encodes the arguments of `answer(bytes32,bytes32,bytes)`, with the offset of the one that the executor appends.
-    #[contract_library_method]
-    fn answer_args(question: Field, scenario: str<SCENARIO_LEN>) -> [u8; 96] {
-        question.to_be_bytes::<32>().concat(scenario.as_bytes()).concat(96.to_be_bytes::<32>())
     }
 }
