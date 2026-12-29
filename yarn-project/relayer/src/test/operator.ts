@@ -4,7 +4,7 @@ import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundl
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
@@ -141,6 +141,7 @@ export type TestOperatorOptions = {
   isExecuting?: boolean;
   /** Gets its metrics. */
   telemetry?: TelemetryClient;
+  log?: Logger;
 };
 
 /** A transaction that an operator sent. */
@@ -243,6 +244,11 @@ export class TestOperator {
   public onlyCollect(): void {
     this.options.isExecuting = false;
     this.options.partialProofs = undefined;
+  }
+
+  /** Lets the relayer execute requests again the next time that it starts. */
+  public executeAgain(): void {
+    this.options.isExecuting = true;
   }
 
   /** What an operator can ask about what the vault owes, and to collect it. */
@@ -350,14 +356,15 @@ export class TestOperator {
 
   /** Returns the transactions that it sent, also the ones that got lost. */
   public getSent(): Promise<SentTransaction[]> {
-    const { vault } = this.network.l1.contracts;
     const sent = this.getRpc().requests.filter(({ method }) => method === 'eth_sendRawTransaction');
     return Promise.all(
       sent.map(async ({ params }) => {
         const serialized = params[0] as TransactionSerializedEIP1559;
-        const { to, data, nonce = 0, maxFeePerGas = 0n } = parseTransaction(serialized);
-        const abi = vault.toString() === to?.toLowerCase() ? RelayVaultAbi : RelayExecutorAbi;
-        const { functionName: action } = decodeFunctionData({ abi, data: data! });
+        const { data, nonce = 0, maxFeePerGas = 0n } = parseTransaction(serialized);
+        const { functionName: action } = decodeFunctionData({
+          abi: [...RelayVaultAbi, ...RelayExecutorAbi],
+          data: data!,
+        });
         const from = await recoverTransactionAddress({ serializedTransaction: serialized });
         return { hash: keccak256(serialized), from, nonce, maxFeePerGas, action, data: data! };
       }),
@@ -389,7 +396,7 @@ export class TestOperator {
     const { pendingTxSource } = this.network;
     const { deployment, contracts } = l1;
     const { vault, outbox } = contracts;
-    const log = createLogger(`relayer:test:${name}`);
+    const { log = createLogger(`relayer:test:${name}`) } = this.options;
     const pollIntervalMs = POLL_INTERVAL_MS;
     const { l1ChainId } = deployment;
     const client = getPublicClient({ l1RpcUrls: [this.getRpc().url], l1ChainId, viemPollingIntervalMS: 20 });

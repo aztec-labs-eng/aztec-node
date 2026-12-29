@@ -2,7 +2,7 @@ import { MockL2BlockSource } from '@aztec-labs/archiver/test';
 import { OutboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -39,7 +39,15 @@ import { TestL2Chain } from './l2_chain.js';
 import { TestOperator, type TestOperatorOptions } from './operator.js';
 import { TestOxideChain } from './oxide_deployment.js';
 import { deployRecordingForwarder, encodeProofSubmission } from './proof_forwarder.js';
-import { type RelayL1, deployRelayTarget, getTokens, setArchiveRoot, setVaultFunds, startRelayL1 } from './relay_l1.js';
+import {
+  type RelayL1,
+  addRelayToL1,
+  deployRelayTarget,
+  getTokens,
+  setArchiveRoot,
+  setVaultFunds,
+  startRelayL1,
+} from './relay_l1.js';
 import { makeExecutionPayload, makeRelayCore } from './requests.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
@@ -80,34 +88,43 @@ export class TestNetworkL1 {
   private network: TestRelayNetwork | undefined;
 
   private constructor(
-    private readonly l1: RelayL1,
+    /** The same L1 with each of the vaults of the rollup. */
+    public readonly vaults: [RelayL1, ...RelayL1[]],
     private readonly dateProvider: ManualDateProvider,
     private readonly target: EthAddress,
     private readonly feeRecipient: EthAddress,
     private snapshot: Hex,
   ) {}
 
-  public static async start(): Promise<TestNetworkL1> {
+  /** @param opts.vaultCount - How many relay vaults the rollup has. A network starts with the first one. */
+  public static async start({ vaultCount = 1 } = {}): Promise<TestNetworkL1> {
     const dateProvider = new ManualDateProvider();
     const l1 = await startRelayL1({ dateProvider });
     try {
-      const { client, cheatCodes, contracts } = l1;
+      const { client, cheatCodes } = l1;
+      const { rollup, outbox } = l1.contracts;
+      const others = await timesAsync(vaultCount - 1, () =>
+        addRelayToL1(l1, { rollupAddress: rollup, outboxAddress: outbox }),
+      );
+      const vaults: [RelayL1, ...RelayL1[]] = [l1, ...others];
       const target = await deployRelayTarget(client);
 
       const feeRecipient = EthAddress.random();
       const start = (await cheatCodes.lastBlockTimestamp()) + 8 * DAY_S;
-      const feeHash = await client.writeContract({
-        address: contracts.vault.toString(),
-        abi: RelayVaultAbi,
-        functionName: 'scheduleFeePolicy',
-        args: [start, FEE_BPS, feeRecipient.toString()],
-      });
-      await client.waitForTransactionReceipt({ hash: feeHash });
+      for (const { contracts } of vaults) {
+        const feeHash = await client.writeContract({
+          address: contracts.vault.toString(),
+          abi: RelayVaultAbi,
+          functionName: 'scheduleFeePolicy',
+          args: [start, FEE_BPS, feeRecipient.toString()],
+        });
+        await client.waitForTransactionReceipt({ hash: feeHash });
+      }
       await cheatCodes.setAutomine(false);
       await cheatCodes.warp(start, { silent: true });
       await cheatCodes.mine(3);
       const snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
-      return new TestNetworkL1(l1, dateProvider, target, feeRecipient, snapshot);
+      return new TestNetworkL1(vaults, dateProvider, target, feeRecipient, snapshot);
     } catch (err) {
       await l1.anvil.stop();
       throw err;
@@ -115,8 +132,9 @@ export class TestNetworkL1 {
   }
 
   public async createNetwork(): Promise<TestRelayNetwork> {
-    this.dateProvider.setTime((await this.l1.cheatCodes.lastBlockTimestamp()) * 1000);
-    this.network = new TestRelayNetwork(this.l1, this.dateProvider, this.target);
+    const [l1] = this.vaults;
+    this.dateProvider.setTime((await l1.cheatCodes.lastBlockTimestamp()) * 1000);
+    this.network = new TestRelayNetwork(l1, this.dateProvider, this.target);
     this.network.addParty('protocol', this.feeRecipient);
     await this.network.blockSource.setInitialHeader(BlockHeader.empty());
     return this.network;
@@ -126,14 +144,14 @@ export class TestNetworkL1 {
   public async reset(): Promise<void> {
     await this.network?.stop();
     this.network = undefined;
-    const { cheatCodes } = this.l1;
+    const { cheatCodes } = this.vaults[0];
     await cheatCodes.rpcCall('anvil_dropAllTransactions', []);
     await cheatCodes.rpcCall('evm_revert', [this.snapshot]);
     this.snapshot = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
   }
 
   public async stop(): Promise<void> {
-    await this.l1.anvil.stop();
+    await this.vaults[0].anvil.stop();
   }
 }
 
@@ -181,11 +199,12 @@ export class TestRelayNetwork {
   public readonly app: AztecAddress;
 
   /**
+   * @param l1 - Has the vault of the new requests, and of what this returns. A relayer works with it from its next start.
    * @param target - Contract that takes any call.
    * @param epoch - The epoch of all the L2 blocks.
    */
   constructor(
-    public readonly l1: RelayL1,
+    public l1: RelayL1,
     public readonly dateProvider: ManualDateProvider,
     private readonly target: EthAddress,
     epoch?: EpochNumber,
