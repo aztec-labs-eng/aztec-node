@@ -515,31 +515,155 @@ It goes on in the background. Look at `run` with `relayer_getPendingCollection`.
 
 **4. Wait until it is done.** Keep the node on until `completion` is `done` and `aztec.relayer.settlement.is_done` has been 1 for an hour. Then set `RELAYER_MODE=off`, or stop the node. The relayer only knows about the requests in its data directory, so a new directory says `done` too soon.
 
-## Settings
+## Configuration reference
 
-The [README of the relayer](../README.md#settings) has every setting of the relayer, with its flag and its default. These are the ones that you are most likely to change. Amounts are in wei, unless the name says something else.
+This is every setting of the relayer, and those of the rest of the node that matter to it. The default applies if you do not set one. Amounts are in whole wei, unless the setting says ETH or gwei. Keep secrets in a keystore or in the secret manager of your deployment. The [README of the relayer](../README.md#settings) has the CLI flags.
 
-| Environment variable | Default | When to set it |
+### Service, accounts and storage
+
+| Setting | Default | When to set it |
 |---|---|---|
-| `RELAYER_MODE` | `off` | Always, to run a relayer |
-| `RELAYER_VAULT_ADDRESS` | The one of your release for the rollup, if it has one | If there is no default, to keep a vault, or to collect from an old one |
-| `RELAYER_PAYEE_ADDRESS` | None with `execute` and `both`. Otherwise, the ID of the prover of the node | To choose who gets what executions earn |
-| `RELAYER_MIN_PROFIT_WEI` | `0` | To only execute what earns more |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `200000000000000000` | To execute more at once, or to risk less |
-| `RELAYER_EXECUTION_TIMING` | `l1-checkpoint` | To execute earlier for all the apps |
-| `RELAYER_EXECUTION_TIMING_BY_APP` | None | To execute earlier or later for some apps |
-| `RELAYER_ALLOWED_APPS` | All the apps | To choose whose calls you execute |
-| `RELAYER_EXECUTION_ROUTE` | `protect` | To send executions to builders |
-| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `0` | To count the work of your prover |
-| `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `1800` | To what a fast proof takes on your hardware |
-| `RELAYER_PROVER_IDS` | The prover of the node | To collect for provers in other nodes. It replaces the default, so include your own |
-| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `20` | To settle when gas is more expensive |
-| `RELAYER_ID` | Made up from the vault, the payee and the provers | To keep the same name in the metrics |
+| `RELAYER_MODE` | `off` | `execute`, `prove`, `both` or `collect` |
+| `RELAYER_VAULT_ADDRESS` | The one of your release for the rollup, if it has one | To choose the vault, or to collect from an old one. Also on a prover without a relayer, to record its proofs. Empty or zero is an error with a relayer |
+| `DATA_DIRECTORY` | None. Required | Where the node keeps its journals, keys and requests. It has to last |
+| `KEY_STORE_DIRECTORY` | None | To read the accounts of the node from files, and not from the variables of the publishers |
+| `RELAYER_PAYEE_ADDRESS` | With `prove` and `collect`, the ID of the prover of the node. Otherwise required | Who gets what executions earn. Not the vault, nor zero |
+| `RELAYER_PUBLISHER_PRIVATE_KEYS` | None | The keys of the relay accounts. Use these, addresses with a remote signer, or a keystore |
+| `RELAYER_PUBLISHER_ADDRESSES` | None | The relay accounts, if a remote signer has their keys |
+| `WEB3_SIGNER_URL` | None | The remote signer of the accounts that are set by address |
+| `RELAYER_ID` | Made up from the rollup, the vault, the payee and the provers | To keep the same name in the metrics. Up to 64 letters, digits, dots, hyphens and underscores. Starts with a letter or a digit |
+| `RELAYER_ACCOUNTING_ENABLED` | `true` | `false` in all but one of the nodes with the same payee or prover ID, so that earnings are not counted twice |
 
-These settings of the node also matter to a relayer:
+### Which requests to execute, and when
 
-| Environment variable | Why |
-|---|---|
-| `ETHEREUM_HOSTS` | The L1 RPC needs `eth_simulateV1` with overrides of the time and the base fee, and `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back |
-| `L1_GAS_PRICE_MAX` | The most that any transaction pays per gas, in gwei. Also limits the collections that you ask for |
-| `PROVER_NODE_MAX_PENDING_JOBS` | Fast proofs need room for two jobs or more. `10` by default |
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_EXECUTION_TIMING` | `l1-checkpoint` | `l2-block` or `mempool`, to execute earlier for the apps without a timing of their own |
+| `RELAYER_EXECUTION_TIMING_BY_APP` | None | Pairs of `<L2 address>:<timing>`, separated by commas. Allows no app by itself |
+| `RELAYER_ALLOWED_APPS` | All the apps | L2 addresses, separated by commas. Also for the tips, if those have no list. An empty list is an error |
+| `RELAYER_EXECUTION_AUTHORITY_IDS` | `0` | The executors of the vault to use, by their IDs. Look at an executor before you add it |
+| `RELAYER_MIN_PROFIT_WEI` | `0` | The least that an execution has to earn after its gas and its settlement |
+| `RELAYER_MAX_IN_FLIGHT_WEI` | `200000000000000000` | The most that all executions can have committed at once. Above 0 |
+| `RELAYER_MONITORING_WINDOW_S` | `86400` | How long to try a request, from the L2 block that its transaction was built on. Up to 604800 |
+| `RPC_SIMULATE_PUBLIC_MAX_GAS_LIMIT` | `10000000000` | The most gas to simulate for an L2 transaction of the mempool |
+
+### Where arguments come from
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_VANILLA_ENABLED` | `true` | `false` to leave out the requests that bring all their arguments |
+| `RELAYER_L1_RESOLVERS_ENABLED` | `true` | `false` to leave out those that get arguments from an L1 contract |
+| `RELAYER_CCIP_READ_ENABLED` | `true` | `false` to send nothing to the gateways that those contracts name |
+| `RELAYER_APP_SERVERS_ENABLED` | `true` | `false` to send nothing to the servers of apps. Does not change the gateways nor Oxide |
+| `RELAYER_OXIDE_ENABLED` | `true` | `false` to finalize no withdrawals from Oxide |
+| `RELAYER_ALLOWED_OXIDE_PORTALS` | All the portals | L1 addresses of portals, separated by commas. An empty list is an error |
+| `RELAYER_ALLOWED_HTTP_HOSTS` | All the public hosts | Exact DNS names for servers of apps, gateways and Oxide. No wildcards, ports, paths or IP addresses |
+| `RELAYER_OXIDE_ATTESTATION_TIMEOUT_MS` | `15000` | The time to get the keys of an enclave. Up to 30000 |
+| `RELAYER_OXIDE_FINALIZATION_TIMEOUT_MS` | `90000` | The time for an enclave to sign a withdrawal. Up to 180000 |
+
+### Top-ups
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `fundingAccount` in a keystore | None | The L1 account that pays for top-ups |
+| `PUBLISHER_FUNDING_THRESHOLD` | None | An account with less than this gets a top-up, in ETH |
+| `PUBLISHER_FUNDING_AMOUNT` | None | What each top-up sends, in ETH |
+| `PUBLISHER_LOW_BALANCE_WARNING_MULTIPLIER` | `4` | Warns if a publisher of a prover or a sequencer cannot pay for this many typical transactions. Sends nothing |
+
+### Proofs
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `PROVER_ID` | The address of the first publisher | Who gets the latency tips. Required to use several publishers from the environment |
+| `PROVER_PUBLISHER_PRIVATE_KEYS` | None | The keys of the publishers of the prover. Two or more for fast proofs |
+| `PROVER_PUBLISHER_ADDRESSES` | None | Those publishers, if a remote signer has their keys |
+| `PROVER_BROKER_HOST` | None. The node runs its own broker | The URL of a broker that runs apart |
+| `PROVER_AGENT_COUNT` | `1` | Agents in the node. `0` if all of them run apart |
+| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `0` | The least that a fast proof has to earn after its L1 costs. Count the work of your prover here |
+| `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `1800` | What a fast proof takes on your hardware. The relayer adds a minute for it to land |
+| `PROVER_LATENCY_TIPS_ALLOWED_APPS` | The apps in `RELAYER_ALLOWED_APPS`, or all | The apps whose tips can start a fast proof |
+| `PROVER_NODE_MAX_PENDING_JOBS` | `10` | Proofs of the prover at once. Two or more for fast proofs, or `0` for no limit |
+| `PROVER_NODE_DISABLE_PROOF_PUBLISH` | `false` | Leave it at `false` to earn tips |
+| `PROVER_NODE_DISABLE_FULL_EPOCH_PROVING` | `false` | `true` only if you do not have to prove whole epochs |
+| `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | The one of the vault | Another proof forwarder for the same vault |
+| `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | None | Sends proofs to another contract, which does not record them. An error with `prove` and `both` |
+
+### Routes
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_EXECUTION_ROUTE` | `protect` | `builders`, or `public` on a chain that is not mainnet |
+| `RELAYER_PRIVATE_RPC_URL` | Flashbots on mainnet and Sepolia. Required on other chains | Another endpoint with `eth_sendPrivateTransaction`, for the route `protect` |
+| `RELAYER_PRIVATE_RPC_FAST` | `true` | `false` to only share executions with Flashbots |
+| `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `3` | L1 blocks in which each execution can be. From 1 to 25 |
+| `RELAYER_PRIVATE_RPC_AUTH_KEY` | One that the node creates in `DATA_DIRECTORY` | To use an identity of your own |
+| `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | Only with a key that the node created | `true` to also send the gas refunds of your own key to the payee. `false` to never ask |
+| `PROVER_NODE_PROOF_ROUTE` | `ordinary` | `protect` or `builders`, to offer the proofs without exits there first |
+| `PROVER_NODE_PRIVATE_RPC_URL` | None. Required for `protect` | The private endpoint for those proofs |
+| `PROVER_NODE_PRIVATE_RPC_FAST` | `false` | `true` to share those proofs with more builders |
+| `PROVER_NODE_DISCRETIONARY_FALLBACK` | `hold` | `ordinary` to send a fast proof through the L1 RPC after a private miss, if it still pays |
+
+### Builders and bundles
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_PROOF_BUNDLES_ENABLED` | `false` | `true` to offer builders each proof with the executions that wait for it. Experimental |
+| `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | `50000000` | The limit of your L1 RPC for a simulation, if it is lower |
+| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | `0.25` | The part of the time to send a regular proof that has to be left to offer it privately. From 0 to 1 |
+| `PROVER_NODE_MAX_EXIT_PLANNING_MS` | `4000` | How long a fast proof waits for executions. From 0 to 4000 |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | `2000` | How long before the next L1 block it stops waiting. Above 0, and less than an L1 slot |
+| `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a fast proof with the proposal of its last checkpoint. Experimental |
+| `PROVER_NODE_EARLY_BLOCK_PROVING` | `false` | `true` to prove blocks before their checkpoint is on L1. Needed for the setting above |
+| `L1_BUILDER_IDS` | On mainnet, the five default builders | Your own list of builders, which replaces them all. Capital letters, digits and underscores |
+| `L1_BUILDER_<ID>_URL` | None. Required | Its endpoint, with `eth_sendBundle`. `https` on mainnet |
+| `L1_BUILDER_<ID>_AUTH_KEY` | None. Required | The key that signs the requests to it. No account of the node has it |
+| `L1_BUILDER_<ID>_USES` | None. Required | What it can get: `exit`, `proof`, `joint` and `proposal`, separated by commas |
+| `L1_BUILDER_<ID>_DROPPING_TX_HASHES` | `false` | `true` if it can leave out an execution that fails. Needed for `joint` and `proposal` |
+| `L1_BUILDER_<ID>_BLOBS` | `false` | `true` if it takes blob transactions. Needed for `proposal` |
+
+### Screening
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_SCREENING_LIST_FILE` | None | A file with the L1 addresses to refuse, one per line. Read when the node starts |
+| `RELAYER_SCREENING_URL` | None | The full URL of a service that has to clear each address |
+| `RELAYER_SCREENING_API_KEY` | None | Its key, in the `x-api-key` header |
+| `RELAYER_SCREENING_CHAIN` | None | The `chain` in the requests to it |
+| `RELAYER_SCREENING_VERIFICATION_HASH` | None | The `verification_hash` in the requests to it |
+| `RELAYER_SCREENING_METHOD` | `simulateV1` | `trace` to also find addresses that leave no log |
+| `RELAYER_SCREENING_MAX_ADDRESSES` | `64` | The most addresses that a call can have. From 1 to 256 |
+| `RELAYER_SCREENING_TRACE_MAX_GAS` | None | Only for `trace` with an RPC without JavaScript tracers. Limits the gas of a call, and not the memory of its trace |
+
+### Settle and collect
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `RELAYER_PROVER_IDS` | The prover of the node, if it has one | The provers to collect for. It replaces the default, so include your own |
+| `RELAYER_SETTLEMENT_MAX_AGE_S` | `604800` | The age from which the relayer looks for cheap gas, however small the amount |
+| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `100000000000000000` | The amount from which it does, however new. Counts the gas of executions |
+| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `20` | The most to pay per gas for it, with the priority fee |
+
+### Shared settings of the node
+
+| Setting | Default | When to set it |
+|---|---|---|
+| `L1_CHAIN_ID` | `31337` | The chain of your L1 RPC. `1` for mainnet. The option `--network` sets it |
+| `ETHEREUM_HOSTS` | None. Required | Your L1 RPCs. They need `eth_simulateV1` with overrides of the time and the base fee, and `eth_feeHistory` for 1,024 blocks at a time, up to 7,168 blocks back |
+| `ETHEREUM_DEBUG_HOSTS` | The same as `ETHEREUM_HOSTS` | An L1 RPC of your own for `trace` |
+| `ETHEREUM_SLOT_DURATION` | `12` | Seconds of an L1 slot |
+| `AZTEC_ADMIN_PORT` | `8880` | The port of the admin API. Keep it private |
+| `AZTEC_ADMIN_API_KEY_HASH` | That of a key that the node creates and logs once | The SHA-256 hash, in hex, of an admin key of your own |
+| `L1_GAS_PRICE_MAX` | `2000` | The most that any transaction of the node pays per gas, in gwei. Also limits a collection that you ask for |
+| `L1_GAS_LIMIT_BUFFER_PERCENTAGE` | `20` | What to add to the gas that a transaction is estimated to take |
+| `L1_BLOB_FEE_PER_GAS_MAX` | `3000` | The most to pay per blob gas, in gwei. The relayer sends no blobs |
+| `L1_PRIORITY_FEE_BUMP_PERCENTAGE` | `20` | What to add to the priority fee of the first attempt |
+| `L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE` | `50` | What to add for each replacement |
+| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_GWEI` | `0` | The least priority fee, in gwei |
+| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_FOR_CAP_GWEI` | `0.001` | The least priority fee that the limit against wrong estimates starts from, in gwei |
+| `L1_TX_MONITOR_MAX_ATTEMPTS` | `3` | The most replacements of a public transaction to speed it up |
+| `L1_TX_MONITOR_CHECK_INTERVAL_MS` | `1000` | How often to look for its receipt |
+| `L1_TX_MONITOR_STALL_TIME_MS` | `12000` | How long to wait before a replacement |
+| `L1_TX_MONITOR_TX_TIMEOUT_MS` | `120000` | How long to wait for it to be mined. With `0`, the relayer uses the default |
+| `L1_TX_MONITOR_CANCEL_TX_ON_TIMEOUT` | `true` | Whether to cancel it after that. The relayer never does |
+| `L1_TX_MONITOR_TX_CANCELLATION_TIMEOUT_MS` | `288000` | How long to wait for a cancellation, in the roles that do |
+| `L1_TX_MONITOR_TX_UNSEEN_CONSIDERED_DROPPED_MS` | `72000` | How long the mempool can lack a transaction before it counts as dropped |

@@ -1,9 +1,14 @@
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
-import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
-import { resolveRelayerSettings } from '@aztec-labs/relayer';
-import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
+import {
+  DEFAULT_DISPATCH_LEAD_MS,
+  DEFAULT_MAX_EXIT_PLANNING_MS,
+  countIgnoredPublisherKeys,
+  createKeyStoreForProver,
+} from '@aztec-labs/prover-node/config';
+import { type ProtectRelayRoute, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { createKeyStoreForRelayer, relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -13,6 +18,9 @@ import { generatePrivateKey } from 'viem/accounts';
 import { aztecNodeConfigMappings, getConfigEnvVars } from './config.js';
 
 const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
+
+/** What the prover chart gives to the node. `spartan/scripts/prover_relayer_chart.test.sh` writes it. */
+const chartFixture = new URL('../../fixtures/prover-relayer-chart.json', import.meta.url);
 
 /** Where the examples of the guide have their files. */
 const GUIDE_DIRECTORY = '/etc/aztec';
@@ -41,6 +49,14 @@ const examples = getBlocks('sh')
 const fullExample = examples.find(({ settings }) => settings.some(([, value]) => value === 'both'))!;
 
 const keystores = getBlocks('json').filter(block => block.includes('schemaVersion'));
+
+/** The rows of the reference with the name of an environment variable. */
+const reference = [
+  ...guide.slice(guide.indexOf('\n## Configuration reference\n')).matchAll(/^\| `([A-Z0-9_]+)` \| ([^|]+) \|/gm),
+].map(([, name, defaultText]) => ({ name, defaultText }));
+
+/** Returns what the node knows about an environment variable, which can be more than one option. */
+const getMappings = (name: string) => Object.values(aztecNodeConfigMappings).filter(({ env }) => env === name);
 
 describe('operator guide of the relayer', () => {
   const originalEnv = process.env;
@@ -131,6 +147,38 @@ describe('operator guide of the relayer', () => {
     expect(modes.map(([, mode]) => mode)).toEqual(expect.arrayContaining(['execute', 'prove', 'both']));
   });
 
+  it.each([
+    { mode: 'prove', values: 'minimalProve' },
+    { mode: 'both', values: 'minimalBoth' },
+  ])('has the settings that the prover chart renders for the mode $mode', async ({ mode, values }) => {
+    const rendered = JSON.parse(await readFile(chartFixture, 'utf-8'))[values];
+    for (const [file, content] of Object.entries(rendered.keystores)) {
+      await writeFile(join(directory, 'keys', file), JSON.stringify(content));
+    }
+    const example = readExample(
+      examples.find(({ settings }) => settings.some(([, value]) => value === mode))!.settings,
+    );
+    // The chart has the accounts in keystores.
+    const isShared = (name: string) => name.startsWith('RELAYER_') && name !== 'RELAYER_PUBLISHER_PRIVATE_KEYS';
+    expect(Object.keys(rendered.env).filter(isShared).sort()).toEqual(Object.keys(example).filter(isShared).sort());
+
+    const files = { DATA_DIRECTORY: directory, KEY_STORE_DIRECTORY: join(directory, 'keys') };
+    const inChart = startNode({ ...rendered.env, ...files }, rendered.isProver);
+    const inGuide = startNode(example, true);
+    // Without the accounts, which are not the same.
+    const describeNode = ({ config, relayer }: ReturnType<typeof startNode>) => ({
+      mode: relayer.mode,
+      inactive: relayer.inactive,
+      publishers: relayer.publishers.length,
+      route: relayer.execution?.sender.route.type,
+      timing: relayer.execution?.policy.rules.timing,
+      maxInFlightWei: relayer.execution?.maxInFlightWei,
+      partialProofs: relayer.partialProofs && { ...relayer.partialProofs, proverId: undefined },
+      agents: config.proverAgentCount,
+    });
+    expect(describeNode(inChart)).toEqual(describeNode(inGuide));
+  });
+
   it.each(keystores.map((keystore, i) => ({ keystore, number: i + 1 })))(
     'has a valid keystore $number',
     async ({ keystore }) => {
@@ -141,12 +189,39 @@ describe('operator guide of the relayer', () => {
   );
 
   it('only names settings that exist', () => {
-    const known = Object.values(aztecNodeConfigMappings).map(({ env }) => env as string | undefined);
     const named = [...guide.matchAll(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g)].map(([name]) => name);
     const settings = named.filter(
       name => NODE_SETTING.test(name) && !name.startsWith('L1_BUILDER_') && !(name in values),
     );
     expect(settings).not.toHaveLength(0);
-    expect(settings.filter(name => !known.includes(name))).toEqual([]);
+    expect(settings.filter(name => getMappings(name).length === 0)).toEqual([]);
+  });
+
+  it('has every setting of the relayer in its reference, once', () => {
+    const names = reference.map(({ name }) => name);
+    const expected = Object.values(relayerConfigMappings).map(({ env }) => env);
+    expect(expected.filter(name => names.filter(other => other === name).length !== 1)).toEqual([]);
+  });
+
+  it('has the defaults of the node in its reference', () => {
+    const { relayer } = startNode(readExample(fullExample.settings), true);
+    const route = relayer.execution!.sender.route as ProtectRelayRoute;
+    // Settings that are unset until the node looks at others.
+    const later: Record<string, unknown> = {
+      RELAYER_PRIVATE_RPC_FAST: route.fast,
+      RELAYER_PRIVATE_RPC_MAX_BLOCKS: route.maxBlocks,
+      PROVER_NODE_DISPATCH_LEAD_MS: DEFAULT_DISPATCH_LEAD_MS,
+      PROVER_NODE_MAX_EXIT_PLANNING_MS: DEFAULT_MAX_EXIT_PLANNING_MS,
+    };
+    const rows = reference.flatMap(row => getMappings(row.name).map(mapping => ({ ...row, mapping })));
+    expect(rows).not.toHaveLength(0);
+    const actual = rows.map(({ name, mapping }) => [name, mapping.defaultValue ?? later[name]]);
+    const documented = rows.map(({ name, defaultText, mapping }) => {
+      const [, value] = defaultText.match(/^`([^`]+)`$/) ?? [];
+      // Words are for a setting without a default of its own.
+      return [name, value === undefined ? undefined : mapping.parseEnv ? mapping.parseEnv(value) : value];
+    });
+    const isEmpty = (value: unknown) => value === undefined || (Array.isArray(value) && value.length === 0);
+    expect(documented).toEqual(actual.map(([name, value]) => [name, isEmpty(value) ? undefined : value]));
   });
 });

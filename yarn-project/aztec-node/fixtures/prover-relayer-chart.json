@@ -1,4 +1,77 @@
 {
+  "minimalBoth": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_MODE": "both",
+      "RELAYER_PAYEE_ADDRESS": "0x2222222222222222222222222222222222222222",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "payee": "0x2222222222222222222222222222222222222222",
+          "publisher": [
+            "0x69affb505f990d0db6e1cb5983189a83ad56a44faf361747e0022b8f9244eaca",
+            "0xf6de565fccc4f8bd889962a460f6e36921233cff0eaf14ab2e56134f93f8d38e"
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
+  "minimalProve": {
+    "env": {
+      "DATA_DIRECTORY": "/data/data",
+      "PROVER_AGENT_COUNT": "0",
+      "PROVER_BROKER_HOST": "http://prover-broker.test.svc.cluster.local:8080",
+      "PROVER_REAL_PROOFS": "true",
+      "PUBLISHERS_PER_PROVER": "2",
+      "PUBLISHER_KEY_INDEX_START": "8000",
+      "RELAYER_MODE": "prove",
+      "RELAYER_VAULT_ADDRESS": "0x1111111111111111111111111111111111111111",
+      "WEB3_SIGNER_URL": ""
+    },
+    "isProver": true,
+    "keystores": {
+      "prover.json": {
+        "prover": {
+          "id": "0x7c5FC21681b22b16bf79CEF6d1aDBf5C09044d8A",
+          "publisher": [
+            "0x12036f7376bc8f97d68ff282495e8a683f22f3d550b678bda737393b9a75016f",
+            "0x909d3b06e0b914bd1757d710bf6446fc356a26c0eb86df3bdc3f19fced772be9"
+          ]
+        },
+        "remoteSigner": null,
+        "schemaVersion": 1
+      },
+      "relayer.json": {
+        "relayer": {
+          "publisher": [
+            "0x69affb505f990d0db6e1cb5983189a83ad56a44faf361747e0022b8f9244eaca"
+          ]
+        },
+        "schemaVersion": 1
+      }
+    }
+  },
   "off": {
     "env": {
       "DATA_DIRECTORY": "/data/data",

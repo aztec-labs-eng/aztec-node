@@ -6,6 +6,7 @@ import { relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { Command } from 'commander';
+import { readFile } from 'fs/promises';
 
 import { aztecStartOptions } from './aztec_start_options.js';
 import { addOptions, extractRelevantOptions } from './util.js';
@@ -313,5 +314,20 @@ describe('aztec_start_options commander integration', () => {
     const opts = cmd.opts();
     expect(opts['p2p.p2pPort']).toBe(DEFAULT_P2P_PORT);
     expect(typeof opts['p2p.p2pPort']).toBe('number');
+  });
+
+  it('has the defaults of the admin API that the guide for operators of relayers has', async () => {
+    const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
+    const documented = [...guide.matchAll(/^\| `(AZTEC_\w+)` \| (?:`([^`]+)`|[^|]+) \|/gm)].map(([, name, value]) => ({
+      option: Object.values(aztecStartOptions)
+        .flat()
+        .find(({ env }) => env === name),
+      value,
+    }));
+    expect(documented).not.toHaveLength(0);
+    for (const { option, value } of documented) {
+      expect(option).toBeDefined();
+      expect(value).toEqual(option!.defaultValue?.toString());
+    }
   });
 });

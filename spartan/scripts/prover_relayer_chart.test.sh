@@ -53,6 +53,18 @@ node:
       partialProofs: { minProfitWei: "2000" }
 YAML
 
+# The least that a relayer needs, as in the minimal configurations of the guide for operators.
+cat > "$work/minimal.yaml" <<'YAML'
+node:
+  node:
+    relayer:
+      mode: both
+      vaultAddress: "0x1111111111111111111111111111111111111111"
+      payeeAddress: "0x2222222222222222222222222222222222222222"
+      publisherKeyIndexStart: 9000
+      publisherCount: 2
+YAML
+
 # The mnemonic in a Secret that the chart does not make.
 cat > "$work/existing-secret.yaml" <<'YAML'
 node:
@@ -328,6 +340,8 @@ inputs() {
   describe_node < "$work/manifest.yaml" | get_node_inputs | jq --arg name "$name" '{ ($name): . }'
 }
 {
+  inputs minimalBoth minimal <<< '{}'
+  inputs minimalProve minimal <<< 'node: { node: { relayer: { mode: prove, payeeAddress: null, publisherCount: 1 } } }'
   inputs off <<< '{}'
   inputs sidecar sidecar <<< '{}'
   inputs vaultWithoutRelayer vault <<< '{}'
