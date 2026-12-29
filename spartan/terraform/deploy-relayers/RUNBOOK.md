@@ -41,6 +41,7 @@ Nothing here is live, other than creating the secrets.
    in_image 'grep -q L1_BUILDER_IDS ethereum/dest/private_bundles/builder_settings.js' 'list of L1 builders, for bundled'
    in_image 'grep -q PROVER_NODE_DISCRETIONARY_FALLBACK prover-node/dest/config.js' 'proof after a bundle that misses, for bundled'
    in_image 'grep -q RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS relayer/dest/config.js' 'refunds of Flashbots for the payee'
+   in_image 'grep -q RELAYER_PRIVATE_RPC_MAX_BLOCKS relayer/dest/config.js' 'private executions for several blocks'
    in_image 'grep -q getPendingCollection stdlib/dest/interfaces/relayer.js' 'relayer_getPendingCollection'
    in_image 'grep -q collectPending stdlib/dest/interfaces/relayer.js' 'relayer_collectPending'
    ```
@@ -85,11 +86,11 @@ Nothing here is live, other than creating the secrets.
    | Test contracts, deposits, bridge and withdrawals, paid by the requester | Simulate them on Sepolia. For mainnet, what they took in the rehearsal |
    | L2 transactions, in Fee Juice of the requester and of the payer of the ledger | The same |
    | Return of the funds | An AZTEC transfer from each payee and from the prover ID, and an ETH transfer from each account. **Keep this ETH in the publishers until the end** |
-   | Each execution, settlement and collection | "What it costs" in `yarn-project/relayer/README.md` |
+   | Each execution, settlement and collection | "What it costs" in `yarn-project/relayer/README.md`. A private execution can be for the third block, where it pays up to 26.6% more base fee than in the next one |
    | Each proof on L1 | Gas of recent proofs of that rollup, plus 410,000 for the forwarder, which includes its check that the proof adds enough checkpoints. If another prover was first, the transaction fails before it verifies the proof, and only pays for that check |
    | Tips and deposits | Number of requests times the tip. Most of it comes back to our own payees |
    | Agents | Number of agents times hours times the price of a machine with 16 cores and 64 GB |
-   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost, and less than what a publisher holds. It limits what is committed at once, **not what can be lost over time** |
+   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost in the last of its blocks, and less than what a publisher holds. It limits what is committed at once, **not what can be lost over time** |
 
    What limits the total is the balance of the publishers, so do not fund them with more than the budget.
 
@@ -312,11 +313,11 @@ If the old one gets into a block instead, run the command again, and it goes on.
 In this order: `independent`, `combined`, `bundled`. Each one is a separate **LIVE** approval.
 
 1. Before the first one, repeat 1 to 4 of Sepolia, with the smallest amounts that work.
-2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others.
-3. Change the profile only when nothing is in flight, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
+2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others. Do not change the number of blocks of the private executions between them. For each execution, write down in which of its blocks it was mined.
+3. Change the profile only when nothing is in flight, which for a private execution is three L1 blocks after it was sent, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
 4. In `bundled`, B offers each proof with its exit once, to a single builder, `BUILDERNET`, which gets nothing else. For each request, write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
 
-   After a miss, B sends the proof through its L1 RPC, if it still pays, with the same account and nonce. Then it executes the exit.
+   After a miss, B sends the proof through its L1 RPC, if it still pays, with the same account and nonce. Then it executes the exit, alone and for any of three blocks, while the bundle was only for one.
 
    **If nobody needs the proof any more after a miss, such as because another prover won, B loses the use of one account.** It does not replace that proof, and the account sends no other until something uses the nonce. A restart changes nothing. B needs two free accounts for each proof, and has three. So it goes on after the first such miss, and **stops sending proofs after a second one**. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof.
 
@@ -330,7 +331,7 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 - A relayer restarts again and again, or its state is not `running` for more than a few minutes.
 - The network itself has trouble. This is an experiment, so it goes last.
 
-To stop: send no more requests, scale the agents to zero with `kubectl -n $NS scale deployment/operator-b-agent --replicas=0`, and apply `retiring`. The person with the approval can do this without asking again. Then go on with the next section.
+To stop: send no more requests, scale the agents to zero with `kubectl -n $NS scale deployment/operator-b-agent --replicas=0`, and apply `retiring`. The person with the approval can do this without asking again. A private execution that was already sent can still be mined in the next three L1 blocks, and nothing takes it back. Then go on with the next section.
 
 ## 7. Drain, recover the funds, and shut down
 

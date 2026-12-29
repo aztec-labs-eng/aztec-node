@@ -272,6 +272,10 @@ for pair in independent:operator-a combined:operator-b; do
   expect_failure "mainnet: refunds of ${pair#*:} for somebody else" mainnet "${pair%:*}" "${pair#*:}: RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS must be true" \
     "$file" "$settings.RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS = \"false\""
 done
+for value in '""' '"0"' '"26"'; do
+  expect_failure "mainnet: number of blocks is $value" mainnet independent "RELAYER_PRIVATE_RPC_MAX_BLOCKS must be set, from 1 to 25" "$a" "$a_env.RELAYER_PRIVATE_RPC_MAX_BLOCKS = $value"
+done
+expect_failure "mainnet: number of blocks for B, which does not execute" mainnet independent "operator-b: RELAYER_PRIVATE_RPC_MAX_BLOCKS is set, but" "$b" "$b_relayer.env.RELAYER_PRIVATE_RPC_MAX_BLOCKS = \"3\""
 expect_failure "mainnet: no route for A, which would be private" mainnet independent "operator-a: RELAYER_EXECUTION_ROUTE is not private" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"\""
 expect_failure "mainnet: no private endpoint" mainnet independent "RELAYER_PRIVATE_RPC_URL does not come from its Secret" "$testing" '.secrets.privateRpcUrl = ""'
 expect_failure "mainnet: no endpoint for bundles" mainnet bundled "L1_BUILDER_BUILDERNET_URL does not come from its Secret" "$b" '.node.node.envFrom.secrets = [{ "name": "l1" }, { "name": "admin-api" }, { "name": "operator-b-keys" }, { "name": "private-rpc" }]'

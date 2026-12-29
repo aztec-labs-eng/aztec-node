@@ -4,6 +4,8 @@ node:
   env:
     RELAYER_EXECUTION_ROUTE: private
     RELAYER_PRIVATE_RPC_FAST: "true"
+    # Each execution can be in any of the next three L1 blocks
+    RELAYER_PRIVATE_RPC_MAX_BLOCKS: "3"
     # The refunds of Flashbots go to the payee
     RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS: "true"
     RELAYER_EXECUTION_TIMING: l1-checkpoint
