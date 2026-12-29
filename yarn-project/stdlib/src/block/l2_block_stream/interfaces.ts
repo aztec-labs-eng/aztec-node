@@ -103,10 +103,10 @@ export type L2BlockStreamEvent =
   | /**
    * Reports last correct block (new tip of the proposed chain). Note that this is not necessarily the anchor block
    * that will be used in the transaction - if the chain has already moved past the reorg, we'll also see blocks-added
-   * events that will push the anchor block forward. `block` is the prune target (the new proposed tip); `checkpointed`
-   * and `proven` are the source's confirmed checkpointed and proven tips (each a block and checkpoint id). Each is used
-   * to clamp the corresponding local cursor when it leads the source tip, so a cursor never overshoots its own source
-   * frontier during a prune (the source guarantees proven <= checkpointed).
+   * events that will push the anchor block forward. `block` is the prune target (the new proposed tip), which is never
+   * below the local finalized block; `checkpointed` and `proven` are the source's confirmed checkpointed and proven tips
+   * (each a block and checkpoint id). Each is used to clamp the corresponding local cursor when it leads the source tip,
+   * so a cursor never overshoots its own source frontier during a prune (the source guarantees proven <= checkpointed).
    */ {
       type: 'chain-pruned';
       block: L2BlockId;
@@ -118,7 +118,7 @@ export type L2BlockStreamEvent =
       block: L2BlockId;
       checkpoint: CheckpointId;
     }
-  | /** Reports new finalized block (proven and finalized on L1). */ {
+  | /** Reports new finalized block (proven and finalized on L1), which is never below the local finalized block. */ {
       type: 'chain-finalized';
       block: L2BlockId;
       checkpoint: CheckpointId;

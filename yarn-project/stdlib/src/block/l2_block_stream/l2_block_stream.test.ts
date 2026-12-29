@@ -1326,6 +1326,73 @@ describe('L2BlockStream', () => {
       ]);
     });
 
+    it.each([
+      { sourceHas: 'a different block', servedUpTo: 10 },
+      { sourceHas: 'no block', servedUpTo: 8 },
+    ])(
+      'keeps the local tips when the source reports a lower tip and has $sourceHas at the local one, which is finalized',
+      async ({ servedUpTo }) => {
+        localData.setProposed(10);
+        localData.setFinalized(10);
+        setRemoteTips(8);
+        // The source serves the header of block 8 by hash, as without it the pass would end before moving the tip.
+        blockSource.getBlockData.mockImplementation(query =>
+          'hash' in query ? serveBlockData(query) : serveForkedBlockData(10, servedUpTo)(query),
+        );
+
+        const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { tipsOnly: true });
+        await blockStream.work();
+
+        expect(handler.events).toEqual([]);
+      },
+    );
+
+    it('keeps the local tips while the source ends below the local finalized one, then recovers', async () => {
+      localData.setProposed(12);
+      localData.setFinalized(10);
+      setRemoteTips(8);
+
+      const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { tipsOnly: true });
+      await blockStream.work();
+      expect(handler.events).toEqual([]);
+
+      // The source catches up to the finalized block, which is the lowest one the stream can prune to.
+      setRemoteTips(10, 0, 0, 10);
+      await blockStream.work();
+      expect(handler.events).toEqual([
+        { type: 'chain-pruned', block: makeBlockId(10), checkpointed: makeTipId(0), proven: makeTipId(0) },
+        { type: 'chain-proposed', ...makeProposedTip(10) },
+      ]);
+    });
+
+    it('keeps the local tips when the source drops below the local finalized one during the walk-back', async () => {
+      localData.setProposed(12);
+      localData.setFinalized(10);
+      setRemoteTips(8);
+      blockSource.getL2Tips.mockResolvedValueOnce({
+        proposed: makeBlockId(11),
+        checkpointed: makeTipId(0),
+        proven: makeTipId(0),
+        finalized: makeTipId(10),
+      });
+
+      const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { tipsOnly: true });
+      await blockStream.work();
+
+      expect(handler.events).toEqual([]);
+    });
+
+    it('keeps the local finalized tip when the source reports a lower one', async () => {
+      localData.setProposed(12);
+      localData.setFinalized(10);
+      setRemoteTips(12, 0, 0, 6);
+
+      const blockStream = new TestL2BlockStream(blockSource, localData, handler, undefined, { tipsOnly: true });
+      await blockStream.work();
+
+      expect(handler.events).toEqual([]);
+    });
+
     it('prunes when the source returns a different block above the proposed tip it reported', async () => {
       // Local synced to 10. A reorg replaces block 10, and the source reports its tips at 8, before it has synced the
       // new chain up to 10. Block 9 is above that tip too, but block 10 has already proven the reorg.
