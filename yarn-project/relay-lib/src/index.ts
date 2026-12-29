@@ -16,6 +16,7 @@ export * from './ledger.js';
 export * from './lookup_inputs.js';
 export * from './lookup_results.js';
 export * from './manifest.js';
+export * from './offers.js';
 export * from './oxide.js';
 export * from './payload.js';
 export * from './payload_stream.js';

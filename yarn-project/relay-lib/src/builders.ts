@@ -161,7 +161,7 @@ export function buildOxideRequest(
     messages: [message],
   };
   const payload = buildPayload(RelayPayloadType.OXIDE_WITHDRAWAL, call, Buffer.from(fleetUrl));
-  const { maxArgsLen = computeMaxArgsLength(payload, OXIDE_RESOLVED_ARGS_LENGTH) } = terms;
+  const { maxArgsLen = computeMaxArgsLength(getCallShape(payload), OXIDE_RESOLVED_ARGS_LENGTH) } = terms;
   return buildExecutionRequest(context, payload, { ...terms, maxArgsLen });
 }
 
@@ -236,8 +236,11 @@ export function buildExecutionRequest(
 
 /** Returns what determines how much gas the executor needs for a payload. */
 export function getOverheadParams(payload: ExecutionPayload, maxArgsLen: number): OverheadParams {
-  const { fixedArgs, flags, messages } = payload;
-  return { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
+  return { maxArgsLen, ...getCallShape(payload) };
+}
+
+function getCallShape({ fixedArgs, flags, messages }: ExecutionPayload): Omit<OverheadParams, 'maxArgsLen'> {
+  return { fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
 }
 
 function buildRequest(
@@ -299,15 +302,18 @@ function computeDefaultMaxArgsLength(payload: ExecutionPayload): number {
       'A request with arguments to resolve needs a limit on their length',
     );
   }
-  return computeMaxArgsLength(payload, 0);
+  return computeMaxArgsLength(getCallShape(payload), 0);
 }
 
 /** Returns the length of the longest arguments that a call can have, up to the limit of the protocol. */
-function computeMaxArgsLength({ flags, fixedArgs, messages }: ExecutionPayload, resolvedArgsLength: number): number {
+export function computeMaxArgsLength(
+  { flags, fixedArgsLength, messageCount }: Omit<OverheadParams, 'maxArgsLen'>,
+  resolvedArgsLength: number,
+): number {
   const length = computeTargetArgsLength({
     flags,
-    fixedArgsLength: fixedArgs.length,
-    pathLengths: times(messages.length, () => MAX_WITNESS_PATH_LENGTH),
+    fixedArgsLength,
+    pathLengths: times(messageCount, () => MAX_WITNESS_PATH_LENGTH),
     resolvedArgsLength,
   });
   return Math.min(length, MAX_TARGET_ARGS_LENGTH);
