@@ -19,7 +19,7 @@ The [README of the relayer](../../yarn-project/relayer/README.md#settings) expla
 | `node.node.relayer` | In `PROVER_RELAYER` | What |
 |---|---|---|
 | `enabled` | `enabled` | Whether the prover node has a relayer. Off if unset |
-| `vaultAddress` | `vault_address` | L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
+| `vaultAddress` | `vault_address` | Optional with a relayer, if the node version has [a default](../../yarn-project/relayer/README.md#which-vault) for the rollup. The node does not start if it has none. An empty string is an error. L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns |
 | `executionRoute` | `execution_route` | Optional. `private` by default, `ordinary`, or `none`, which only settles and collects. On mainnet and Sepolia, `private` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
 | `minProfitWei` | `min_profit_wei` | Least that an execution has to earn. Not needed with the route `none` |
@@ -64,6 +64,8 @@ You need the relay vault of the network with its [proof forwarder](../../l1-cont
        "partial_proofs": { "enabled": true, "min_profit_wei": "<wei>" }
      }'
      ```
+
+     Leave out `vault_address` to use the default vault of the node version, if it has one for the rollup.
 
      The route `private` uses the relay of Flashbots on mainnet and Sepolia. For another endpoint, and on other L1 chains, it needs `"secret_name"`, with a Secret that has `RELAYER_PRIVATE_RPC_URL`. On mainnet, `ordinary` is not available.
 

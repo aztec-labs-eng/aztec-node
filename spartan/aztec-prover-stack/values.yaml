@@ -43,7 +43,7 @@ node:
     # There are no defaults here because the pod has a hash of its values, and any new one restarts every prover node.
     # relayer:
     #   enabled: true
-    #   vaultAddress: ""
+    #   vaultAddress: "0x..." # Optional if the node version has a default for the rollup
     #   payeeAddress: ""
     #   executionRoute: "" # Optional. private by default, ordinary or none
     #   minProfitWei: ""

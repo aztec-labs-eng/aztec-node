@@ -94,10 +94,12 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- fail "relayer.partialProofs.enabled is required with the relayer. Set it to true to prove part of an epoch when tips pay for it, or to false to only prove whole epochs" -}}
 {{- end -}}
 
-{{- range $name, $address := pick $addresses "vaultAddress" "payeeAddress" -}}
-{{- if not $address -}}{{- fail (printf "relayer.%s is required" $name) -}}{{- end -}}
+{{- if not $addresses.payeeAddress -}}{{- fail "relayer.payeeAddress is required" -}}{{- end -}}
+{{- /* The node has a default for some rollups, and checks the payee against it. A blank value is likely a mistake. */ -}}
+{{- if and (not $addresses.vaultAddress) (not (kindIs "invalid" $r.vaultAddress)) -}}
+{{- fail "relayer.vaultAddress is empty. Set it to the relay vault, or remove it to use the default of the node version" -}}
 {{- end -}}
-{{- if eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
+{{- if and $addresses.vaultAddress (eq (lower $addresses.payeeAddress) (lower $addresses.vaultAddress)) -}}{{- fail "relayer.payeeAddress is the vault, which cannot be paid. Set another address" -}}{{- end -}}
 {{- $routes := list "private" "ordinary" "none" -}}
 {{- $route := $managed.RELAYER_EXECUTION_ROUTE -}}
 {{- if not (has $route $routes) -}}{{- fail (printf "relayer.executionRoute has to be one of %s. It is private if it is not set" (join ", " $routes)) -}}{{- end -}}

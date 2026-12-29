@@ -225,7 +225,13 @@ expect_failure "no minimum profit of a partial proof" "relayer.partialProofs.min
   scheduler <<< 'node: { node: { relayer: { partialProofs: { minProfitWei: null } } } }'
 expect_failure "no minimum profit of an execution" "relayer.minProfitWei requires an explicit nonnegative integer" \
   scheduler <<< 'node: { node: { relayer: { minProfitWei: null } } }'
-expect_failure "no vault" "relayer.vaultAddress is required" scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
+expect_failure "empty vault" "relayer.vaultAddress is empty" scheduler <<< 'node: { node: { relayer: { vaultAddress: "" } } }'
+expect_failure "no payee" "relayer.payeeAddress is required" scheduler <<< 'node: { node: { relayer: { payeeAddress: null } } }'
+expect_failure "vault that is the payee" "relayer.payeeAddress is the vault" \
+  scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1111111111111111111111111111111111111111" } } }'
+expect_node "no vault, which leaves it to the node" \
+  '(.env.RELAYER_ENABLED == "true") and (.env | has("RELAYER_VAULT_ADDRESS") | not) and (.explicitEnv | has("RELAYER_VAULT_ADDRESS") | not)' \
+  scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
 expect_failure "address that is not one" "relayer.payeeAddress must be a nonzero Ethereum address" \
   scheduler <<< 'node: { node: { relayer: { payeeAddress: "0x1234" } } }'
 expect_failure "vault that is not an address, with the relayer off" "relayer.vaultAddress must be a nonzero Ethereum address" \
@@ -309,6 +315,7 @@ inputs() {
   inputs off <<< '{}'
   inputs sidecar sidecar <<< '{}'
   inputs vaultWithoutRelayer vault <<< '{}'
+  inputs relayerWithDefaultVault scheduler <<< 'node: { node: { relayer: { vaultAddress: null } } }'
   inputs relayerWithSidecar scheduler sidecar <<< 'node: { node: { relayer: { executionRoute: none, minProfitWei: null, partialProofs: { enabled: false, minProfitWei: null } } } }'
   inputs scheduler scheduler <<< '{}'
   inputs schedulerWithForwarder scheduler <<< 'node: { node: { relayer: { proofForwarderAddress: "0x3333333333333333333333333333333333333333", partialProofs: { provingTimeSeconds: 900 }, env: { RELAYER_OXIDE_ENABLED: true } } } }'
