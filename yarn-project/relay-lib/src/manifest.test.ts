@@ -45,6 +45,7 @@ describe('relay manifest', () => {
       ...manifest,
       executors: [...manifest.executors, { authorityId: 3, address: EthAddress.random() }],
       proofForwarder: EthAddress.random(),
+      submissionGuard: EthAddress.random(),
       oxideAdapter: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
     };
     expect(await parseRelayManifest(serializeRelayManifest(manifest))).toEqual(manifest);

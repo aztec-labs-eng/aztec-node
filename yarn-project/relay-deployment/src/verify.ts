@@ -25,8 +25,10 @@ import {
 } from './bindings.js';
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
 import { findDeploymentTransaction } from './deploy.js';
+import { computeProofForwarderAddress } from './forwarder-address.js';
 import { type RollupProtocol, findProtocolMismatches, hasCode, readRegistry } from './network.js';
 import type { RelayRelease } from './release.js';
+import { findGuardMismatches } from './submission-guard.js';
 
 /** The points that {@link verifyRelayDeployment} checks. */
 export type RelayCheckName =
@@ -38,6 +40,7 @@ export type RelayCheckName =
   | 'vault code'
   | 'executor code'
   | 'proof forwarder code'
+  | 'submission guard code'
   | 'Oxide adapter code'
   | 'factory'
   | 'rollup'
@@ -53,6 +56,7 @@ export type RelayCheckName =
   | 'executor values'
   | 'fees'
   | 'proof forwarder values'
+  | 'submission guard values'
   | 'AZTEC token'
   | 'permissions of the executor'
   | 'first deposit';
@@ -151,6 +155,10 @@ class RelayVerifier {
     if (manifest.proofForwarder) {
       await this.checkCode('proof forwarder code', manifest.proofForwarder, 'forwarder');
       await this.checkContract('proof forwarder values', () => this.checkForwarder(manifest.proofForwarder!));
+    }
+    if (manifest.submissionGuard) {
+      await this.checkCode('submission guard code', manifest.submissionGuard, 'submissionGuard');
+      await this.checkContract('submission guard values', () => this.checkGuard(manifest.submissionGuard!));
     }
     if (manifest.oxideAdapter) {
       await this.checkCode(
@@ -445,6 +453,17 @@ class RelayVerifier {
       'proof forwarder values',
       [differs('VAULT', await read.VAULT(), vault), differs('ROLLUP', await read.ROLLUP(), rollup)],
       'it sends proofs to the rollup, and records them in the vault',
+    );
+  }
+
+  private async checkGuard(address: EthAddress) {
+    const { rollup, vault, executors, proofForwarder } = this.manifest;
+    const forwarder = proofForwarder ?? computeProofForwarderAddress(vault);
+    const expected = { forwarder, rollup, vault, executor: executors[0].address };
+    this.report(
+      'submission guard values',
+      await findGuardMismatches(this.client, address, expected),
+      'it sends proofs through the forwarder of the vault, and reads the receipts of its first executor',
     );
   }
 

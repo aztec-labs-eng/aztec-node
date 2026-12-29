@@ -4,6 +4,7 @@ import {
   RelayDeploymentError,
   deployProofForwarder,
   deployRelayContracts,
+  deploySubmissionGuard,
   findKnownDeployment,
   prepareRelayDeployment,
   readRelayDeployment,
@@ -98,6 +99,19 @@ export function deployForwarder({ l1RpcUrls, manifest: path, log, debugLogger, .
     const { proofForwarder } = await deployProofForwarder(client, manifest, release, { log: debugLogger });
     await updateManifestFile(path, manifest, { proofForwarder });
     log(`The proof forwarder is ${proofForwarder}. It is in ${path} too.`);
+  });
+}
+
+/** Deploys the submission guard of a manifest, if it is not there. */
+export function deployGuard({ l1RpcUrls, manifest: path, log, debugLogger, ...signer }: DeployOptions) {
+  return withSafeErrors(async () => {
+    const manifest = await readManifestFile(path);
+    const client = getSigningClient(l1RpcUrls, manifest.l1ChainId, signer);
+    log(describeFactory(manifest));
+    const release = await getRelayRelease();
+    const { submissionGuard } = await deploySubmissionGuard(client, manifest, release, { log: debugLogger });
+    await updateManifestFile(path, manifest, { submissionGuard });
+    log(`The submission guard is ${submissionGuard}. It is in ${path} too.`);
   });
 }
 

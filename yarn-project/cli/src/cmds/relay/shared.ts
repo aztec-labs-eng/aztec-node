@@ -164,13 +164,14 @@ export async function readManifestFile(path: string): Promise<RelayManifest> {
 }
 
 /** What commands add to a manifest after it is prepared. */
-type AddedFields = Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'oxideAdapter'>;
+type AddedFields = Pick<RelayManifest, 'transaction' | 'proofForwarder' | 'submissionGuard' | 'oxideAdapter'>;
 
 /** Serializes the part of a manifest that no command changes, to tell whether two are of the same deployment. */
 function serializePreparedFields(manifest: RelayManifest): string {
   const added: Record<keyof AddedFields, undefined> = {
     transaction: undefined,
     proofForwarder: undefined,
+    submissionGuard: undefined,
     oxideAdapter: undefined,
   };
   return serializeRelayManifest({ ...manifest, ...added });

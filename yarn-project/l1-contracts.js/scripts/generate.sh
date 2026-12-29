@@ -30,6 +30,7 @@ contracts=(
   RelayTestResolver
   RelayTestSweep
   RelayVault
+  SubmissionGuard
 )
 
 deployed_contracts=(
@@ -38,6 +39,7 @@ deployed_contracts=(
   RelayFactory
   RelayProofForwarder
   RelayVault
+  SubmissionGuard
 )
 
 out=../../l1-contracts/out

@@ -1,4 +1,4 @@
-import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
 
@@ -21,6 +21,25 @@ export async function deployProofForwarder(
   release: RelayRelease,
   { log, timeoutMs = DEFAULT_TIMEOUT_MS }: DeployRelayOptions = {},
 ): Promise<RelayManifest> {
+  await assertVaultDeployed(client, manifest, release);
+  const { address, paddedSalt, calldata } = getForwarderDeployment(manifest.vault);
+  const proofForwarder = EthAddress.fromString(address);
+  await deployThroughProxy(
+    client,
+    {
+      name: 'proof forwarder',
+      address: proofForwarder,
+      salt: paddedSalt,
+      initCode: calldata,
+      deployedCode: RELEASE_CODE.forwarder,
+    },
+    { log, timeoutMs },
+  );
+  return { ...manifest, proofForwarder };
+}
+
+/** Checks that the vault of a manifest is deployed, on the chain of the client, before deploying a contract for it. */
+export async function assertVaultDeployed(client: ViemClient, manifest: RelayManifest, release: RelayRelease) {
   assertManifestOfRelease(manifest, release);
   await assertChain(client, manifest);
   const { vault } = manifest;
@@ -35,19 +54,4 @@ export async function deployProofForwarder(
       `The vault at ${vault} is not the one of the manifest: ${mismatches.join('; ')}.`,
     );
   }
-
-  const { address, paddedSalt, calldata } = getForwarderDeployment(vault);
-  const proofForwarder = EthAddress.fromString(address);
-  await deployThroughProxy(
-    client,
-    {
-      name: 'proof forwarder',
-      address: proofForwarder,
-      salt: paddedSalt,
-      initCode: calldata,
-      deployedCode: RELEASE_CODE.forwarder,
-    },
-    { log, timeoutMs },
-  );
-  return { ...manifest, proofForwarder };
 }

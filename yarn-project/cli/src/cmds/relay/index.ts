@@ -111,6 +111,22 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
       await deployForwarder({ ...options, log, debugLogger });
     });
 
+  addSignerOptions(
+    group
+      .command('deploy-guard')
+      .description(
+        'Deploys the L1 contract that makes a proof depend on the executions that pay for it, once the proof forwarder ' +
+          'is deployed. No node uses it yet.',
+      ),
+    'any account with ETH',
+  )
+    .addOption(l1RpcUrlsOption)
+    .addOption(manifestOption)
+    .action(async options => {
+      const { deployGuard } = await import('./relay_contracts.js');
+      await deployGuard({ ...options, log, debugLogger });
+    });
+
   addL2SignerOptions(
     group
       .command('deploy-ledger')

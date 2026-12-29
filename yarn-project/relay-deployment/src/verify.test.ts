@@ -31,6 +31,7 @@ import { foundry } from 'viem/chains';
 import { RELEASE_CODE } from './code.js';
 import { findKnownDeployment, readRelayDeployment } from './find.js';
 import { deployProofForwarder } from './forwarder.js';
+import { deploySubmissionGuard } from './submission-guard.js';
 import { TEST_RELEASE, deployRelayForTests } from './test/index.js';
 import { type VerifyRelayOptions, hasPassed, verifyRelayDeployment } from './verify.js';
 
@@ -44,7 +45,7 @@ describe('relay deployment check', () => {
   let l1: L1ContractAddresses;
   let rollupVersion: number;
   const protocol = { vkTreeRoot: Fr.random(), protocolContractsHash: Fr.random() };
-  /** A deployment that is right, with its forwarder. */
+  /** A deployment that is right, with its forwarder and its submission guard. */
   let manifest: RelayManifest;
   /** Another deployment for the same rollup, with another governance. */
   let other: RelayManifest;
@@ -110,8 +111,14 @@ describe('relay deployment check', () => {
     client = createExtendedL1Client([started.rpcUrl], PRIVATE_KEY, foundry, 20);
     const deploy = (governance?: EthAddress) =>
       deployRelayForTests(client, { rollup: l1.rollupAddress, registry, ...(governance && { governance }) });
-    manifest = await deployProofForwarder(client, await deploy(), TEST_RELEASE);
-    other = await deployProofForwarder(client, await deploy(l1.governanceAddress), TEST_RELEASE);
+    const deployAll = async (governance?: EthAddress) =>
+      deploySubmissionGuard(
+        client,
+        await deployProofForwarder(client, await deploy(governance), TEST_RELEASE),
+        TEST_RELEASE,
+      );
+    manifest = await deployAll();
+    other = await deployAll(l1.governanceAddress);
     await cheatCodes.mine(2);
   });
 
@@ -175,6 +182,7 @@ describe('relay deployment check', () => {
       'registry',
       'executor values',
       'proof forwarder values',
+      'submission guard values',
     ]);
     expect(failures[0].detail).toMatch(/the rollup of the vault is .*; the Inbox of the vault is/);
     expect(failures[1].detail).toMatch(
@@ -218,7 +226,7 @@ describe('relay deployment check', () => {
     expect(failures.map(({ name }) => name)).toEqual(['ledger instance']);
   });
 
-  it.each(['factory', 'vault', 'executor', 'forwarder'] as const)(
+  it.each(['factory', 'vault', 'executor', 'forwarder', 'submissionGuard'] as const)(
     'fails if the code of the %s is not the same',
     async contract => {
       const address = {
@@ -226,8 +234,10 @@ describe('relay deployment check', () => {
         vault: manifest.vault,
         executor: manifest.executors[0].address,
         forwarder: manifest.proofForwarder!,
+        submissionGuard: manifest.submissionGuard!,
       }[contract];
-      const name = contract === 'forwarder' ? 'proof forwarder code' : `${contract} code`;
+      const names = { forwarder: 'proof forwarder', submissionGuard: 'submission guard' };
+      const name = `${contract in names ? names[contract as keyof typeof names] : contract} code`;
 
       // The last bytes are the metadata of the compiler, which no function uses.
       await changeCode(address, RELEASE_CODE[contract].code.length / 2 - 5);
@@ -276,13 +286,28 @@ describe('relay deployment check', () => {
 
   it('fails for the forwarder of another vault', async () => {
     const failures = await findFailures({ proofForwarder: other.proofForwarder });
-    expect(failures.map(({ name }) => name)).toEqual(['proof forwarder values']);
+    expect(failures.map(({ name }) => name)).toEqual(['proof forwarder values', 'submission guard values']);
     expect(failures[0].detail).toMatch(/VAULT is/);
+    expect(failures[1].detail).toMatch(/FORWARDER is/);
+  });
+
+  it('fails for the submission guard of another vault, or for one that does not exist', async () => {
+    const failures = await findFailures({ submissionGuard: other.submissionGuard });
+    expect(failures.map(({ name }) => name)).toEqual(['submission guard values']);
+    expect(failures[0].detail).toMatch(/FORWARDER is .*; VAULT is .*; EXECUTOR is/);
+    expect((await findFailures({ submissionGuard: EthAddress.random() })).map(({ name }) => name)).toEqual([
+      'submission guard code',
+      'submission guard values',
+    ]);
   });
 
   it('fails for a forwarder that does not exist', async () => {
     const failures = await findFailures({ proofForwarder: EthAddress.random() });
-    expect(failures.map(({ name }) => name)).toEqual(['proof forwarder code', 'proof forwarder values']);
+    expect(failures.map(({ name }) => name)).toEqual([
+      'proof forwarder code',
+      'proof forwarder values',
+      'submission guard values',
+    ]);
     expect(failures[0].detail).toMatch(/there is no contract/);
   });
 
@@ -305,7 +330,7 @@ describe('relay deployment check', () => {
 
   it('fails until the deployment is final', async () => {
     const { vault, ...recent } = await deployRelayForTests(client, { rollup: l1.rollupAddress });
-    const changes = { vault, ...recent, proofForwarder: undefined };
+    const changes = { vault, ...recent, proofForwarder: undefined, submissionGuard: undefined };
     expect((await findFailures(changes)).map(({ name }) => name)).toEqual(['finality']);
     await cheatCodes.mine(2);
     expect(await findFailures(changes)).toEqual([]);
@@ -378,7 +403,7 @@ describe('relay deployment check', () => {
 
   describe('from the address of the vault', () => {
     it('makes the same manifest', async () => {
-      const { proofForwarder: _proofForwarder, ...expected } = manifest;
+      const { proofForwarder: _proofForwarder, submissionGuard: _submissionGuard, ...expected } = manifest;
       const found = await readRelayDeployment(client, manifest.vault, TEST_RELEASE, 1n);
       expect(found).toEqual({ ...expected, preparedAtBlock: expect.any(Number) });
       expect(hasPassed(await verifyRelayDeployment(client, found, TEST_RELEASE, { isManifestFromChain: true }))).toBe(

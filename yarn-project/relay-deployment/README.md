@@ -11,6 +11,7 @@ Deploys the contracts by which L2 contracts pay for L1 calls, and checks deploym
 | `proxy` | Deploys a contract through the deterministic deployment proxy |
 | `forwarder` | Deploys the contract with which provers record their proofs |
 | `forwarder-address` | Computes the address of that contract from the vault. Prover nodes use it too, from `@aztec-labs/relay-deployment/forwarder-address`, so that they look where it is deployed |
+| `submission-guard` | Deploys the contract that makes a proof depend on the executions that pay for it, and finds it for a node, with a check of its code and of what it is for. Its address comes from the forwarder |
 | `ledger` | Deploys the ledger on L2, and keeps the compiled ledger with a manifest. It has the compiled contract, so it is only in `@aztec-labs/relay-deployment/ledger` |
 | `verify` | Compares a deployment with its manifest and with the code of this release |
 | `find` | Makes a manifest from what is on L1, given the vault |
@@ -27,7 +28,7 @@ The addresses of the L1 contracts come from a factory and how many deployments i
 - **A vault at the address of the manifest can be somebody else's.** Everything that uses one compares its rollup, ledger and governance with the manifest. The event of the factory only says when it was deployed.
 - The nodes behind an RPC can have different blocks, and one that is behind can still have a vault that is no longer on the chain. So what is concluded from a deployment being final is read at the number of the last final block. A node without that block fails, and then the command has to be run again.
 - If somebody else took the addresses, it only says to prepare another deployment once that is final. Then the factory can never go back, so an earlier transaction for the manifest can only fail, even if it is still pending.
-- The proof forwarder has an address that comes from its bytecode and the vault, through the deterministic deployment proxy. The one of the ledger does not depend on who deploys it. So both can be deployed again without any effect.
+- The proof forwarder has an address that comes from its bytecode and the vault, through the deterministic deployment proxy. The one of the submission guard comes from its bytecode and the forwarder in the same way, and the one of the ledger does not depend on who deploys it. So all of them can be deployed again without any effect.
 
 The gas limit comes from a simulation with the rules of the chain, and not from the estimate of the RPC. The RPC has to support `eth_simulateV1`, with up to 50M gas after Amsterdam, and to have the state of the last final block.
 

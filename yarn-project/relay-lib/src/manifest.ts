@@ -64,6 +64,8 @@ export type RelayManifest = {
   executors: RelayExecutorEntry[];
   /** The contract with which provers record their proofs in the vault, once it is deployed. */
   proofForwarder?: EthAddress;
+  /** The contract that makes proofs depend on the executions that pay for them, once it is deployed. */
+  submissionGuard?: EthAddress;
   /** The contract that finalizes withdrawals from Oxide, if the chain has it. */
   oxideAdapter?: EthAddress;
   /** The L2 contract that holds the balances of the apps. */
@@ -93,6 +95,7 @@ const manifestSchema: ZodFor<RelayManifest & { version: number }> = z.strictObje
   vault: address,
   executors: z.array(z.strictObject({ authorityId: uint.max(0xffff), address })),
   proofForwarder: optional(address),
+  submissionGuard: optional(address),
   oxideAdapter: optional(address),
   ledger: AztecAddress.schema,
   ledgerInstance: ContractInstancePreimageSchema,

@@ -4,7 +4,7 @@ Solidity contracts that belong to this repository. The ones of the protocol, suc
 
 | Path | What it holds |
 |---|---|
-| `src/relay` | The contracts that execute and settle relay requests, the one that deploys them, and the target of requests that withdraw from Oxide |
+| `src/relay` | The contracts that execute and settle relay requests, the one that deploys them, the ones through which provers submit proofs, and the target of requests that withdraw from Oxide |
 | `src/relay/testing` | The targets and the resolver of the requests that test relayers on live networks. Not for production |
 | `src/mock` | Contracts that only tests deploy, in Solidity or TypeScript |
 | `test` | Forge tests |
@@ -166,6 +166,29 @@ It prints the address, and adds it to the manifest. The address comes from the b
 - **A proof can ask for a minimum.** `submitEpochRootProofGuarded` does the same, but fails unless the proof moves the proven tip by at least some checkpoints when it is mined. It is for proofs that are only worth their gas if they prove something new. It checks that before the verification, so a proof that comes too late costs little gas. A prover that has to prove an epoch uses `submitEpochRootProof`, which also takes a proof of what is proven already.
 - **The prover is the one in the proof.** The rollup never looks at who calls it, so the forwarder changes nothing about rewards.
 - **Gas.** It sets aside about 370,000 gas for the vault before it calls the rollup, so a transaction needs a limit that is higher by about 380,000. There is no limit at which the proof succeeds and there is too little gas to record it, so gas estimates are safe. What it does not use is not paid for. The guard adds about 30,000 gas. The first record of an epoch adds about 65,000 gas to a proof before Amsterdam, and about 155,000 with its rules.
+
+## Deploying the submission guard
+
+Some proofs are only worth their gas if the prover also earns the executions that they make possible. `SubmissionGuard` is for a prover that sends such a proof and those executions in one private bundle. **No node uses it yet.** The bundle has three parts, in this order:
+
+1. `submitProof` sends the proof through the proof forwarder. It fails, before it verifies the proof, if anything is not as in the plan of the prover: the block and the one before it, the proven tip, the deadline of the latency tips, the price of AZTEC, or an execution that is there already. After the proof it checks that the prover is the first one for all the new checkpoints and, if the plan counts on latency tips, that the vault recorded them now.
+2. The executions, from other accounts.
+3. `assertTips` fails unless `submitProof` had the same plan in the same block, and enough of the executions paid the account of the prover. One that is missing, or that pays somebody else, adds nothing. One that pays less than its minimum makes it fail, so that the others cannot hide a loss.
+
+**It is not atomic. If `assertTips` fails or is missing, L1 keeps the proof, and the prover pays for it.** Only a builder that includes a bundle as a whole or not at all, and drops it if one of these two transactions fails, prevents that. The most that a prover can lose is the gas limit times the highest fee of every transaction that it signed for the bundle, also the executions.
+
+It belongs to a proof forwarder, and takes the vault, the rollup and the first executor of the vault from it. It has no owner and no funds, and only remembers the last plan of each account. Anyone can deploy it after the forwarder, and use it:
+
+```bash
+aztec relay-contracts deploy-guard --l1-rpc-urls <urls> --manifest relay.json
+```
+
+It prints the address, and adds it to the manifest. The address comes from the bytecode and the forwarder, so running it again finds the same contract. `aztec relay-contracts verify` then checks its code and its four addresses.
+
+- **The account that sends both transactions has to be the one of the plan, and cannot have code.** So an account with an EIP-7702 delegation cannot use it.
+- **Each account can have one plan in each block**, with up to 8 executions. All that the prover signs for the bundle has to be in it, with a weight of zero if the proof does not depend on it.
+- **It does not check the protocol fee.** The vault only takes changes for deadlines more than 7 days ahead, so a plan should have no tip with a later deadline.
+- **The plan has the lowest price of AZTEC that it accepts.** A proposal in the same block can lower the price by 1%.
 
 ## Deploying the adapter for Oxide
 

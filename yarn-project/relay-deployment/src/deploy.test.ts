@@ -29,6 +29,7 @@ import { deployRelayContracts } from './deploy.js';
 import { computeProofForwarderAddress } from './forwarder-address.js';
 import { deployProofForwarder } from './forwarder.js';
 import { type RelayDeploymentTarget, makeLedgerInstance, prepareRelayDeployment } from './prepare.js';
+import { computeSubmissionGuardAddress, deploySubmissionGuard, findSubmissionGuard } from './submission-guard.js';
 import { TEST_RELEASE, deployRelayForTests } from './test/index.js';
 import { hasPassed, verifyRelayDeployment } from './verify.js';
 
@@ -421,6 +422,70 @@ describe.each(['osaka', 'amsterdam'])('relay deployment with the rules of %s', h
       const nonce = await owner.getTransactionCount({ address: owner.account.address });
       expect(await deployProofForwarder(owner, manifest, TEST_RELEASE)).toEqual(deployed);
       expect(await owner.getTransactionCount({ address: owner.account.address })).toEqual(nonce);
+    });
+  });
+
+  describe('the submission guard', () => {
+    beforeAll(deployFactory);
+
+    const getBindings = ({ rollup, vault, executors, proofForwarder }: RelayManifest) => ({
+      forwarder: proofForwarder!,
+      rollup,
+      vault,
+      executor: executors[0].address,
+    });
+
+    it('is the same contract, no matter who deploys it', async () => {
+      const manifest = await deployProofForwarder(client, await deploy(await prepare()), TEST_RELEASE);
+      await expect(findSubmissionGuard(client, getBindings(manifest))).resolves.toEqual({
+        problem: expect.stringMatching(/there is no contract/),
+      });
+
+      const deployed = await deploySubmissionGuard(client, manifest, TEST_RELEASE);
+      const guard = computeSubmissionGuardAddress(manifest.proofForwarder!);
+      expect(deployed).toEqual({ ...manifest, submissionGuard: guard });
+      await expect(findSubmissionGuard(client, getBindings(manifest))).resolves.toEqual({ guard });
+
+      const nonce = await owner.getTransactionCount({ address: owner.account.address });
+      expect(await deploySubmissionGuard(owner, manifest, TEST_RELEASE)).toEqual(deployed);
+      expect(await owner.getTransactionCount({ address: owner.account.address })).toEqual(nonce);
+    });
+
+    it('cannot be used by a node with other contracts, or if its code is another', async () => {
+      const manifest = await deployProofForwarder(client, await deploy(await prepare()), TEST_RELEASE);
+      const { submissionGuard } = await deploySubmissionGuard(client, manifest, TEST_RELEASE);
+      const bindings = getBindings(manifest);
+      for (const [key, name] of [
+        ['rollup', 'ROLLUP'],
+        ['vault', 'VAULT'],
+        ['executor', 'EXECUTOR'],
+      ]) {
+        await expect(findSubmissionGuard(client, { ...bindings, [key]: EthAddress.random() })).resolves.toEqual({
+          problem: expect.stringMatching(new RegExp(`${name} is .* and not`)),
+        });
+      }
+      // The guard of another forwarder has another address.
+      await expect(findSubmissionGuard(client, { ...bindings, forwarder: EthAddress.random() })).resolves.toEqual({
+        problem: expect.stringMatching(/there is no contract/),
+      });
+      await cheatCodes.etch(submissionGuard!, '0x00');
+      await expect(findSubmissionGuard(client, bindings)).resolves.toEqual({
+        problem: expect.stringMatching(/its code has 1 bytes/),
+      });
+    });
+
+    it('is only deployed after the vault and the proof forwarder', async () => {
+      const reason = 'not_deployed';
+      const manifest = await prepare();
+      await expect(deploySubmissionGuard(client, manifest, TEST_RELEASE)).rejects.toMatchObject({
+        reason,
+        message: expect.stringMatching(/The vault is not at/),
+      });
+      const deployed = await deploy(manifest);
+      await expect(deploySubmissionGuard(client, deployed, TEST_RELEASE)).rejects.toMatchObject({
+        reason,
+        message: expect.stringMatching(/The proof forwarder is not at/),
+      });
     });
   });
 

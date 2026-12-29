@@ -48,6 +48,7 @@ describe('manifest file', () => {
   const makeChanges = () => ({
     transaction: { hash: Fr.random().toString(), blockNumber: manifest.preparedAtBlock + 1 },
     proofForwarder: EthAddress.random(),
+    submissionGuard: EthAddress.random(),
     oxideAdapter: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
   });
 
@@ -55,13 +56,20 @@ describe('manifest file', () => {
     const link = join(directory, 'link.json');
     await symlink(path, link);
     for (let round = 0; round < 10; round++) {
-      const { transaction, proofForwarder, oxideAdapter } = makeChanges();
+      const { transaction, proofForwarder, submissionGuard, oxideAdapter } = makeChanges();
       await Promise.all([
         updateManifestFile(path, manifest, { transaction }),
         updateManifestFile(link, manifest, { proofForwarder }),
+        updateManifestFile(link, manifest, { submissionGuard }),
         updateManifestFile(path, manifest, { oxideAdapter }),
       ]);
-      expect(await readManifestFile(path)).toEqual({ ...manifest, transaction, proofForwarder, oxideAdapter });
+      expect(await readManifestFile(path)).toEqual({
+        ...manifest,
+        transaction,
+        proofForwarder,
+        submissionGuard,
+        oxideAdapter,
+      });
     }
     expect((await readdir(directory)).sort()).toEqual(['link.json', 'manifest.json']);
   });

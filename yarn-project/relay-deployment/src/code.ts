@@ -4,6 +4,7 @@ import {
   RelayFactoryDeployedCode,
   RelayProofForwarderDeployedCode,
   RelayVaultDeployedCode,
+  SubmissionGuardDeployedCode,
 } from '@aztec-labs/l1-contracts.js';
 import { Buffer } from 'buffer';
 import type { Hex } from 'viem';
@@ -21,6 +22,7 @@ export const RELEASE_CODE = {
   vault: RelayVaultDeployedCode,
   executor: RelayExecutorDeployedCode,
   forwarder: RelayProofForwarderDeployedCode,
+  submissionGuard: SubmissionGuardDeployedCode,
   oxideAdapter: OxideWithdrawalAdapterDeployedCode,
 } satisfies Record<string, DeployedCode>;
 
