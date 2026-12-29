@@ -60,15 +60,15 @@ describe('createAztecNodeService for a validator with a keystore that has no val
   it.each<[string, object]>([
     ['an empty list of validators', { validators: [] }],
     ['a slasher', { validators: [], slasher: randomKey() }],
-    ['a funding account and a relayer', { fundingAccount: randomKey(), relayer }],
     ['a slasher and a relayer', { slasher: randomKey(), relayer }],
   ])('goes on with only %s', async (_, keyStore) => {
     // It passes the check of the keystore and fails on the next one, which needs no L1 either.
     await expect(start(keyStore)).rejects.toThrow(/chain id/);
   });
 
-  it('does not start with only a relayer', async () => {
+  it('does not start with only a relayer, also if it has a funding account', async () => {
     await expect(start({ relayer })).rejects.toThrow(missingValidator);
+    await expect(start({ relayer, fundingAccount: randomKey() })).rejects.toThrow(missingValidator);
   });
 });
 

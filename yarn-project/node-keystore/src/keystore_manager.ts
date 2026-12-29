@@ -338,10 +338,10 @@ export class KeystoreManager {
     };
   }
 
-  /** Returns whether there are accounts for a relayer, and for no other role. */
+  /** Returns whether there are accounts for a relayer, and for no other role. An account to fund it is not a role. */
   hasOnlyRelayer(): boolean {
-    const { relayer, prover, slasher, fundingAccount } = this.keystore;
-    return relayer !== undefined && this.getValidatorCount() === 0 && !prover && !slasher && !fundingAccount;
+    const { relayer, prover, slasher } = this.keystore;
+    return relayer !== undefined && this.getValidatorCount() === 0 && !prover && !slasher;
   }
 
   /** Create the signers of the relayer's publisher accounts and return them with its payee, if they are configured. */
