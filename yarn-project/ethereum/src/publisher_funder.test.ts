@@ -4,16 +4,18 @@ import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
-import { type Hex, decodeFunctionData } from 'viem';
+import { type MockProxy, mock } from 'jest-mock-extended';
+import { type GetBlockReturnType, type TransactionReceipt, decodeFunctionData } from 'viem';
 
 import { aggregate3ValueAbi } from './contracts/multicall.js';
-import type { L1TxConfig, L1TxRequest, L1TxUtils, SendAndMonitorOpts } from './l1_tx_utils/index.js';
+import type { L1TxRequest, L1TxState, L1TxUtils } from './l1_tx_utils/index.js';
 import {
   type IPublisherFunderMetrics,
   PublisherFunder,
   type PublisherFundingAmounts,
   type PublisherFundingStatus,
 } from './publisher_funder.js';
+import type { ExtendedViemWalletClient } from './types.js';
 
 const GAS = 100n;
 const FEE = 2n;
@@ -43,7 +45,7 @@ describe('PublisherFunder', () => {
 
   const create = async (amounts: PublisherFundingAmounts | undefined) => {
     const metrics: IPublisherFunderMetrics = { recordFunding: status => statuses.push(status) };
-    funder = new TestPublisherFunder(l1 as unknown as L1TxUtils, amounts, { metrics, dateProvider });
+    funder = new TestPublisherFunder(l1.utils, amounts, { metrics, dateProvider });
     await funder.start();
   };
 
@@ -95,7 +97,7 @@ describe('PublisherFunder', () => {
 
   describe('with little ETH', () => {
     it('leaves the gas in the funding account, and pays for the accounts with the lowest balances', async () => {
-      l1.setBalance(l1.getSenderAddress(), 15_000n + GAS_COST - 1n);
+      l1.setBalance(l1.address, 15_000n + GAS_COST - 1n);
       setBalances(30n, 10n, 20n);
       funder.request(accounts);
       await funder.waitUntilIdle();
@@ -104,7 +106,7 @@ describe('PublisherFunder', () => {
     });
 
     it('pays for all the accounts with exactly enough', async () => {
-      l1.setBalance(l1.getSenderAddress(), 15_000n + GAS_COST);
+      l1.setBalance(l1.address, 15_000n + GAS_COST);
       funder.request(accounts);
       await funder.waitUntilIdle();
       expect(getBalances()).toEqual([5000n, 5000n, 5000n]);
@@ -112,7 +114,7 @@ describe('PublisherFunder', () => {
     });
 
     it('sends nothing if it cannot pay for one, and says so once every 10 minutes', async () => {
-      l1.setBalance(l1.getSenderAddress(), 5000n + GAS_COST - 1n);
+      l1.setBalance(l1.address, 5000n + GAS_COST - 1n);
       const error = jest.spyOn(funder.getLogger(), 'error');
       const requestAt = async (seconds: number) => {
         dateProvider.advanceTime(seconds);
@@ -133,13 +135,13 @@ describe('PublisherFunder', () => {
     it.each(['getBlock', 'getTransactionCount', 'getBalance', 'getFeesPerGas', 'estimateGas'] as const)(
       'sends nothing if %s fails, and does it once it works',
       async method => {
-        l1.failing = method;
+        l1.failOn(method);
         funder.request(accounts);
         await funder.waitUntilIdle();
         expect(getBalances()).toEqual([0n, 0n, 0n]);
         expect(statuses).toEqual(['failed']);
 
-        l1.failing = undefined;
+        l1.failOn(undefined);
         funder.request(accounts);
         await funder.waitUntilIdle();
         expect(getBalances()).toEqual([5000n, 5000n, 5000n]);
@@ -194,7 +196,6 @@ type FailingMethod = 'getBlock' | 'getTransactionCount' | 'getBalance' | 'getFee
 /** The funding account on an L1 that mines each transaction as soon as it is sent. */
 class FakeFundingAccount {
   public nonce = 0;
-  public failing: FailingMethod | undefined;
   public sendError: Error | undefined;
   public reverts = false;
   public isMonitoring = false;
@@ -202,20 +203,48 @@ class FakeFundingAccount {
   /** Set by a test, and otherwise the same as `nonce`. */
   public pendingCount: number | undefined;
   public highestSentNonce: number | undefined;
-  private readonly address = EthAddress.random();
+  public readonly address = EthAddress.random();
+  /** What a funder uses to read L1 and to send from the account. */
+  public readonly utils: MockProxy<L1TxUtils>;
   private readonly balances = new Map<string, bigint>();
+  private readonly client = mock<ExtendedViemWalletClient>();
+  private failing: FailingMethod | undefined;
   private sendAllowed = promiseWithResolvers<void>();
-
-  public readonly client = {
-    getBlock: () => this.answer('getBlock', { number: 1n }),
-    getTransactionCount: ({ blockTag }: { blockTag?: string }) =>
-      this.answer('getTransactionCount', blockTag === 'pending' ? (this.pendingCount ?? this.nonce) : this.nonce),
-    getBalance: ({ address }: { address: Hex }) => this.answer('getBalance', this.balances.get(address) ?? 0n),
-  };
 
   constructor(balance: bigint) {
     this.setBalance(this.address, balance);
     this.sendAllowed.resolve();
+
+    const { client } = this;
+    this.failOn(undefined);
+    client.getTransactionCount.mockImplementation(({ blockTag }) =>
+      this.answer('getTransactionCount', blockTag === 'pending' ? (this.pendingCount ?? this.nonce) : this.nonce),
+    );
+    client.getBalance.mockImplementation(({ address }) =>
+      this.answer('getBalance', this.balances.get(address.toLowerCase()) ?? 0n),
+    );
+
+    this.utils = mock<L1TxUtils>({ client });
+    Object.defineProperty(this.utils, 'isMonitoring', { get: () => this.isMonitoring });
+    this.utils.getSenderAddress.mockReturnValue(this.address);
+    this.utils.getHighestSentNonce.mockImplementation(() => this.highestSentNonce);
+    this.utils.getFeesPerGas.mockImplementation(() =>
+      this.answer('getFeesPerGas', { maxFeePerGas: FEE, maxPriorityFeePerGas: 1n }),
+    );
+    this.utils.estimateGas.mockImplementation(() => this.answer('estimateGas', GAS));
+    this.utils.sendAndMonitorTransaction.mockImplementation((request, _config, _blobs, opts) =>
+      this.send(request, opts?.nonce),
+    );
+  }
+
+  /** Makes a method fail, and no other. */
+  public failOn(method: FailingMethod | undefined): void {
+    this.failing = method;
+    if (method === 'getBlock') {
+      this.client.getBlock.mockRejectedValue(new Error('getBlock failed'));
+    } else {
+      this.client.getBlock.mockResolvedValue(mock<GetBlockReturnType>({ number: 1n }));
+    }
   }
 
   public getBalance(account: EthAddress): bigint {
@@ -234,28 +263,7 @@ class FakeFundingAccount {
     this.sendAllowed.resolve();
   }
 
-  public getSenderAddress(): EthAddress {
-    return this.address;
-  }
-
-  public getHighestSentNonce(): number | undefined {
-    return this.highestSentNonce;
-  }
-
-  public getFeesPerGas() {
-    return this.answer('getFeesPerGas', { maxFeePerGas: FEE, maxPriorityFeePerGas: 1n });
-  }
-
-  public estimateGas() {
-    return this.answer('estimateGas', GAS);
-  }
-
-  public async sendAndMonitorTransaction(
-    { data, value }: L1TxRequest,
-    _config: L1TxConfig,
-    _blobs: undefined,
-    { nonce }: SendAndMonitorOpts,
-  ) {
+  private async send({ data, value }: L1TxRequest, nonce: number | undefined) {
     this.isSending = true;
     await this.sendAllowed.promise;
     this.isSending = false;
@@ -275,18 +283,10 @@ class FakeFundingAccount {
       }
       this.setBalance(this.address, this.getBalance(this.address) - value!);
     }
-    return { receipt: { transactionHash: '0x', status: this.reverts ? 'reverted' : 'success' } };
-  }
-
-  public restart(): void {}
-  public interrupt(): void {}
-
-  public loadStateAndResumeMonitoring(): Promise<void> {
-    return Promise.resolve();
-  }
-
-  public waitMonitoringStopped(): Promise<void> {
-    return Promise.resolve();
+    return {
+      receipt: mock<TransactionReceipt>({ transactionHash: '0x', status: this.reverts ? 'reverted' : 'success' }),
+      state: mock<L1TxState>(),
+    };
   }
 
   private answer<T>(method: FailingMethod, result: T): Promise<T> {

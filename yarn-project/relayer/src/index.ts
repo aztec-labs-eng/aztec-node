@@ -15,7 +15,6 @@ export * from './default-builders.js';
 export * from './deployment.js';
 export * from './early-lookups.js';
 export * from './factory.js';
-export { RelayerConfigError } from './errors.js';
 export * from './execution-follower.js';
 export * from './execution-policy.js';
 export * from './exit-planner.js';
