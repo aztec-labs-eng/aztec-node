@@ -9,13 +9,13 @@ import {
   computeRelayContractAddresses,
   computeRelayFactoryAddress,
 } from '@aztec-labs/relay-lib';
+import { readInRanges } from '@aztec-labs/relay-lib/client';
 
 import { isWrongContractError, parseLedger, readVaultBindings } from './bindings.js';
 import { findDeploymentTransaction } from './deploy.js';
 import { RelayDeploymentError } from './errors.js';
 import { getDeploymentCount, hasCode } from './network.js';
 import { findOxideAdapter, makeLedgerInstance } from './prepare.js';
-import { readInRanges } from './ranges.js';
 import type { RelayRelease } from './release.js';
 
 /**

@@ -16,6 +16,7 @@ import {
   assertRelayManifest,
   getRelayFactorySalt,
 } from '@aztec-labs/relay-lib';
+import { readInRanges } from '@aztec-labs/relay-lib/client';
 import { type Hex, type Log, encodeFunctionData, parseEventLogs } from 'viem';
 
 import { findManifestMismatches, isSameHex } from './bindings.js';
@@ -24,7 +25,6 @@ import { RelayDeploymentError } from './errors.js';
 import { getDeploymentCount, hasCode } from './network.js';
 import { checkRollup, findOxideAdapter } from './prepare.js';
 import { deployThroughProxy } from './proxy.js';
-import { readInRanges } from './ranges.js';
 import { type RelayRelease, assertManifestOfRelease } from './release.js';
 import { type SignedTransaction, sendTransaction, signTransaction, waitForPendingTransactions } from './transaction.js';
 

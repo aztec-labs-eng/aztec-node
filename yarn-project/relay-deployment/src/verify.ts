@@ -10,6 +10,7 @@ import {
   computeWithdrawalDomain,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
+import { readInRanges } from '@aztec-labs/relay-lib/client';
 import { computeContractAddressFromInstance } from '@aztec-labs/stdlib/contract';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import { PublicKeys } from '@aztec-labs/stdlib/keys';
@@ -25,7 +26,6 @@ import {
 import { RELEASE_CODE, findCodeMismatch } from './code.js';
 import { findDeploymentTransaction } from './deploy.js';
 import { type RollupProtocol, findProtocolMismatches, hasCode, readRegistry } from './network.js';
-import { readInRanges } from './ranges.js';
 import type { RelayRelease } from './release.js';
 
 /** The points that {@link verifyRelayDeployment} checks. */

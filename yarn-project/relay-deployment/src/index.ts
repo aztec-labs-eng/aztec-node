@@ -6,7 +6,7 @@ export { computeProofForwarderAddress } from './forwarder-address.js';
 export * from './forwarder.js';
 export type { RollupProtocol } from './network.js';
 export * from './prepare.js';
-export { readInRanges } from './ranges.js';
+export { readInRanges } from '@aztec-labs/relay-lib/client';
 export * from './release.js';
 export { type SignedTransaction, sendTransaction, signTransaction } from './transaction.js';
 export * from './verify.js';
