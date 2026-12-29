@@ -3,6 +3,7 @@ import { minBigint } from '@aztec-labs/foundation/bigint';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { RelayWithdrawal } from '@aztec-labs/relay-lib';
 import { TxHash } from '@aztec-labs/stdlib/tx';
+import { formatEther } from 'viem';
 
 import { finalizeWithdrawal, getAppBalance, recoverCredits, sendL2 } from './actions.js';
 import { readRunFacts } from './facts.js';
@@ -11,7 +12,7 @@ import type { LiveWithdrawal } from './journal.js';
 import { poll } from './poll.js';
 import { getRequestOperation } from './requests.js';
 import { LIVE_APP_NAMES, type LiveRun } from './run.js';
-import { type LiveSession, getL2Contract } from './session.js';
+import { type LiveSession, assertSameVersion, getL2Contract } from './session.js';
 
 /** What came back from the apps, and what did not yet. */
 export type WithdrawResult = {
@@ -30,7 +31,7 @@ type RequestedWithdrawal = LiveWithdrawal & { txHash: TxHash };
 export async function withdrawAll(session: LiveSession): Promise<WithdrawResult> {
   const { journal, client, fixtures, polling, log } = session;
   const open: LiveRun[] = [];
-  for (const run of journal.runs.filter(({ isOver }) => !isOver)) {
+  for (const run of journal.runs) {
     if (!(await tryToClose(session, run))) {
       open.push(run);
     }
@@ -43,10 +44,11 @@ export async function withdrawAll(session: LiveSession): Promise<WithdrawResult>
   );
   const fromBlock = [...sent, ...journal.runs.map(run => run.fromBlock)].reduce((a, b) => minBigint(a, b), head);
   for (const app of LIVE_APP_NAMES) {
-    const { address } = fixtures.apps[app].instance;
+    const address = journal.apps[app];
     await recoverCredits(session, address, fromBlock);
     const amount = await getAppBalance(session, address);
     if (amount > 0n) {
+      assertSameVersion(session, `App ${app} still has ${formatEther(amount)} AZTEC at ${address}. `);
       const withdrawal = { app, salt: Fr.random(), amount };
       await journal.addWithdrawal(withdrawal);
       const { methods } = getL2Contract(session, fixtures.apps[app]);
@@ -59,7 +61,7 @@ export async function withdrawAll(session: LiveSession): Promise<WithdrawResult>
   const paid = await asyncMap(requested, async ({ txHash, ...withdrawal }) => {
     const { app, salt, amount } = withdrawal;
     const recipient = journal.config.recovery;
-    const l1Withdrawal: RelayWithdrawal = { app: fixtures.apps[app].instance.address, salt, amount, recipient };
+    const l1Withdrawal: RelayWithdrawal = { app: journal.apps[app], salt, amount, recipient };
     await poll(`the proof of the withdrawal of ${app}`, polling, async () =>
       (await finalizeWithdrawal(session, l1Withdrawal, txHash, fromBlock)) ? true : undefined,
     );
@@ -70,18 +72,13 @@ export async function withdrawAll(session: LiveSession): Promise<WithdrawResult>
 
 /** Settles the request of a run if nobody can execute it any more. Returns whether it holds nothing of its app. */
 async function tryToClose(session: LiveSession, run: LiveRun): Promise<boolean> {
-  const { journal } = session;
   let facts = await readRunFacts(session, run);
   if (facts.request && !facts.settlement) {
     await settleUnexecuted(session, run, facts);
     facts = await readRunFacts(session, run);
   }
   // Without a request, this one never got to the chain, and it is sent only if somebody runs it again.
-  const isOver = facts.settlement !== undefined || !facts.request;
-  if (facts.settlement) {
-    await journal.saveRun({ ...run, isOver });
-  }
-  return isOver;
+  return facts.settlement !== undefined || !facts.request;
 }
 
 /** Returns the withdrawals that L2 has, also the ones that a relayer had to finish. */

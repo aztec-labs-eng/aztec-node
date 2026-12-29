@@ -52,13 +52,12 @@ type AttemptState =
   | { type: 'waiting' }
   /** Another transaction has its nonce, in a block that can still leave the chain. */
   | { type: 'contested' }
-  /** Another transaction has its nonce for good. */
-  | { type: 'replaced' };
+  /** Its nonce was used in a final block, and the RPC does not say by which transaction. */
+  | { type: 'unknown' };
 
 /**
  * The only thing here that sends L1 transactions. It saves each one in the journal before it sends it, and one after the
- * other. An operation gets a second transaction only when the first one cannot have any effect any more: its nonce was
- * used by another one, or it reverted, and that is final.
+ * other. An operation gets a second transaction only when the first one reverted, and that is final.
  */
 export class L1Sender {
   constructor(
@@ -88,11 +87,11 @@ export class L1Sender {
     const last = saved?.attempts.at(-1);
     if (last) {
       const receipt = await this.follow(name, last);
-      if (receipt?.status === 'success') {
+      if (receipt.status === 'success') {
         return receipt;
       }
-      if (receipt && !(await this.isFinal(receipt.blockNumber))) {
-        // A reorg could still make it work, besides the one that replaces it.
+      if (!(await this.isFinal(receipt.blockNumber))) {
+        // A reorg could still make it work, besides the next one.
         throw new LiveTestError(
           'reverted',
           `Transaction ${last.hash} for ${name} reverted. Run this again once L1 block ${receipt.blockNumber} is final.`,
@@ -102,9 +101,8 @@ export class L1Sender {
 
     const attempt = await this.sign(name, { chain: 'l1', to, data, aztec, attempts: this.getAttempts(name) });
     const receipt = await this.follow(name, attempt);
-    if (receipt?.status !== 'success') {
-      const outcome = receipt ? 'reverted' : 'was replaced by one that is not in the journal';
-      throw new LiveTestError('reverted', `Transaction ${attempt.hash} for ${name} ${outcome}.`);
+    if (receipt.status !== 'success') {
+      throw new LiveTestError('reverted', `Transaction ${attempt.hash} for ${name} reverted.`);
     }
     return receipt;
   }
@@ -204,57 +202,52 @@ export class L1Sender {
     return nonce.count;
   }
 
-  /**
-   * Waits until a transaction is included, sending its same bytes again if needed.
-   * @returns Its receipt, or undefined if it can never be included.
-   */
-  private async follow(name: string, attempt: L1Attempt): Promise<TransactionReceipt | undefined> {
+  /** Waits until a transaction is included, sending its same bytes again if needed, and returns its receipt. */
+  private async follow(name: string, attempt: L1Attempt): Promise<TransactionReceipt> {
     let wasSent = false;
-    const { receipt } = await this.poll(`L1 transaction ${attempt.hash} for ${name}`, async () => {
+    const receipt = await this.poll(`L1 transaction ${attempt.hash} for ${name}`, async () => {
       const state = await this.getState(attempt);
+      if (state.type === 'unknown') {
+        const { address } = this.client.account;
+        throw new LiveTestError(
+          'not_included',
+          `Nonce ${attempt.nonce} of ${address} was used in a final block, and the RPC has no receipt of ` +
+            `${attempt.hash}, which is for ${name}. Look for that hash in an explorer. If it is there, use an RPC that ` +
+            `has it. If another transaction used the nonce, remove ${name} from the operations in journal.json.`,
+        );
+      }
       if (state.type === 'waiting' && !wasSent) {
+        // It counts already, and the limits can be lower than when it was signed.
+        this.checkLimits(name, 0n, 0n);
         await sendTransaction(this.client, await this.readTransaction(attempt.hash));
         wasSent = true;
       }
-      if (state.type === 'included') {
-        return { receipt: state.receipt };
-      }
-      const included = this.journal.getL1Operation(name)?.included;
-      if (state.type === 'replaced' && included) {
-        // The account is only for this, so it is more likely that the RPC is behind or deletes old receipts.
-        throw new Error(
-          `The RPC does not have the receipt of ${included.hash}, which was in block ${included.blockNumber}`,
-        );
-      }
-      return state.type === 'replaced' ? { receipt: undefined } : undefined;
+      return state.type === 'included' ? state.receipt : undefined;
     });
     await this.saveOutcome(name, attempt, receipt);
     return receipt;
   }
 
-  private async saveOutcome(name: string, attempt: L1Attempt, receipt: TransactionReceipt | undefined): Promise<void> {
+  private async saveOutcome(name: string, attempt: L1Attempt, receipt: TransactionReceipt): Promise<void> {
     const operation = this.journal.getL1Operation(name)!;
-    const isFinal = !receipt || (await this.isFinal(receipt.blockNumber));
+    const { blockNumber } = receipt;
+    const isFinal = await this.isFinal(blockNumber);
     // In another block it could cost more, so until then what counts is the most that it can cost.
-    const cost = isFinal ? (receipt ? receipt.gasUsed * receipt.effectiveGasPrice : 0n) : undefined;
+    const cost = isFinal ? receipt.gasUsed * receipt.effectiveGasPrice : undefined;
     const attempts = operation.attempts.map(other => (other.hash === attempt.hash ? { ...attempt, cost } : other));
-    const included = receipt?.status === 'success' && {
-      hash: attempt.hash,
-      blockNumber: receipt.blockNumber,
-      isFinal,
-    };
-    await this.journal.saveOperation(name, { ...operation, attempts, included: included || undefined });
+    const included = receipt.status === 'success' ? { hash: attempt.hash, blockNumber, isFinal } : undefined;
+    await this.journal.saveOperation(name, { ...operation, attempts, included });
   }
 
   private async getState({ hash, nonce }: L1Attempt): Promise<AttemptState> {
-    // The receipt goes last: if the nonce was used before it, and it is not there, another transaction used it.
+    // The receipt goes last, since a block can have the transaction meanwhile.
     const finalized = await this.getTransactionCount('finalized');
     const latest = await this.getTransactionCount('latest');
     const receipt = await this.getReceipt(hash);
     if (receipt) {
       return { type: 'included', receipt };
     }
-    return { type: finalized > nonce ? 'replaced' : latest > nonce ? 'contested' : 'waiting' };
+    return { type: finalized > nonce ? 'unknown' : latest > nonce ? 'contested' : 'waiting' };
   }
 
   private async getReceipt(hash: Hex): Promise<TransactionReceipt | undefined> {

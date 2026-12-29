@@ -6,6 +6,8 @@ import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
+import { readFile, writeFile } from 'fs/promises';
+import { join } from 'path';
 import { type Hex, TransactionReceiptNotFoundError, encodeFunctionData } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -52,6 +54,12 @@ describe('sender of the L1 transactions of a live test', () => {
       throw new Error('No answer from https://user:secret@rpc.test');
     },
     getTransaction: () => Promise.reject(new Error('No answer from https://user:secret@rpc.test')),
+  });
+
+  /** Returns a client whose RPC does not have receipts. */
+  const makePrunedClient = (): ExtendedViemWalletClient => ({
+    ...client,
+    getTransactionReceipt: ({ hash }) => Promise.reject(new TransactionReceiptNotFoundError({ hash })),
   });
 
   beforeAll(async () => {
@@ -130,19 +138,21 @@ describe('sender of the L1 transactions of a live test', () => {
     expect(await getMinted()).toBe(1n);
   });
 
-  it('makes another transaction only once the nonce is taken for good', async () => {
-    await expect(makeSender({}, makeBrokenClient(false)).send('mint', mint)).rejects.toThrow('Run this again');
-    const [first] = journal.getL1Operation('mint')!.attempts;
-    const hash = await client.sendTransaction({ to: RECIPIENT, value: 1n, nonce: first.nonce });
-    const { blockNumber } = await client.waitForTransactionReceipt({ hash });
-
-    await expect((await restart()).send('mint', mint)).rejects.toThrow('Run this again');
-    expect(journal.getL1Operation('mint')!.attempts).toHaveLength(1);
-
-    await cheatCodes.mineUntilFinalized(blockNumber);
-    const { transactionHash } = await (await restart()).send('mint', mint);
-    expect(transactionHash).not.toBe(first.hash);
+  it('stops if the nonce was used in a final block and it cannot find how', async () => {
+    // The process stops after the RPC takes the transaction, and then the RPC forgets old receipts.
+    await cheatCodes.setAutomine(false, { silent: true });
+    await expect(makeSender({ timeoutS: 0.2 }).send('mint', mint)).rejects.toThrow('Run this again');
+    await cheatCodes.setAutomine(true, { silent: true });
+    await cheatCodes.mine();
+    await cheatCodes.mineUntilFinalized(await cheatCodes.blockNumber());
+    const [{ hash, maxCost }] = journal.getL1Operation('mint')!.attempts;
+    await restart();
+    const sender = makeSender({}, makePrunedClient());
+    await expect(sender.send('mint', mint)).rejects.toThrow(hash);
+    await expect(sender.recover()).rejects.toThrow(hash);
     expect(await getMinted()).toBe(1n);
+    expect(journal.getL1Operation('mint')!.attempts).toHaveLength(1);
+    expect(sender.getSpent().eth).toBe(maxCost);
   });
 
   it('makes another transaction only once the failure of the first one is final', async () => {
@@ -168,11 +178,7 @@ describe('sender of the L1 transactions of a live test', () => {
   it('does not do again what was done, if the RPC does not have its receipt any more', async () => {
     const { blockNumber } = await makeSender().send('mint', mint);
     await cheatCodes.mineUntilFinalized(blockNumber);
-    const prunedClient: ExtendedViemWalletClient = {
-      ...client,
-      getTransactionReceipt: ({ hash }) => Promise.reject(new TransactionReceiptNotFoundError({ hash })),
-    };
-    await expect(makeSender({}, prunedClient).send('mint', mint)).rejects.toThrow('does not have the receipt');
+    await expect(makeSender({}, makePrunedClient()).send('mint', mint)).rejects.toThrow('has no receipt');
     expect(await getMinted()).toBe(1n);
     expect(journal.getL1Operation('mint')!.included).toBeDefined();
   });
@@ -216,7 +222,7 @@ describe('sender of the L1 transactions of a live test', () => {
   it('goes on after a person replaces a transaction that waits', async () => {
     await cheatCodes.setAutomine(false, { silent: true });
     await expect(makeSender({ timeoutS: 0.2 }).send('mint', mint)).rejects.toThrow('Run this again');
-    const [{ nonce, maxCost }] = journal.getL1Operation('mint')!.attempts;
+    const [{ nonce }] = journal.getL1Operation('mint')!.attempts;
     const [{ maxFeePerGas }] = await makeSender().findWaiting();
     const fees = { maxFeePerGas: maxFeePerGas * 2n, maxPriorityFeePerGas: maxFeePerGas };
     const hash = await client.sendTransaction({ to: client.account.address, value: 0n, nonce, ...fees });
@@ -226,12 +232,15 @@ describe('sender of the L1 transactions of a live test', () => {
     expect(await makeSender().findWaiting()).toEqual([]);
     await cheatCodes.mineUntilFinalized(blockNumber);
 
+    await expect((await restart()).send('mint', mint)).rejects.toThrow(
+      'remove mint from the operations in journal.json',
+    );
+    journal.close();
+    const path = join(directory.path, 'journal.json');
+    const { operations: _, ...others } = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...others, operations: {} }));
     await (await restart()).send('mint', mint);
     expect(await getMinted()).toBe(1n);
-    // The one that never got to the chain costs nothing.
-    const [, second] = journal.getL1Operation('mint')!.attempts;
-    expect(makeSender().getSpent().eth).toBe(second.maxCost);
-    expect(maxCost).toBeGreaterThan(0n);
   });
 
   it('does not send when the account has transactions of somebody else', async () => {
@@ -240,6 +249,18 @@ describe('sender of the L1 transactions of a live test', () => {
     await expect(makeSender().send('mint', mint)).rejects.toThrow('not of this journal');
     expect(journal.operations).toEqual([]);
     await cheatCodes.mine();
+  });
+
+  it('does not send again what is over the limits of now', async () => {
+    const aztec = 10n;
+    await expect(makeSender({}, makeBrokenClient(false)).send('first', { ...mint, aztec })).rejects.toThrow();
+    journal.close();
+    journal = await LiveJournal.open(directory.path);
+    await expect(makeSender({ maxAztec: 9n }).recover()).rejects.toMatchObject({ reason: 'over_limit' });
+    await expect(makeSender({ maxEth: 0n }).recover()).rejects.toMatchObject({ reason: 'over_limit' });
+    expect(await getMinted()).toBe(0n);
+    await makeSender({ maxAztec: aztec }).recover();
+    expect(await getMinted()).toBe(1n);
   });
 
   it('never spends more than its limits, with what it already sent', async () => {

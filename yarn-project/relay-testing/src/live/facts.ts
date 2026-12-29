@@ -33,6 +33,8 @@ export type RunFacts = {
   timestamp: bigint;
   /** L1 block that all this is from. */
   l1BlockNumber: bigint;
+  /** The last one with a proof on L1. */
+  provenCheckpoint: bigint;
   request?: { txHash: TxHash; blockNumber: number; timestamp: bigint; fee: bigint };
   checkpoint?: { number: number; blockNumber: bigint; timestamp: bigint };
   /** The first proof of the checkpoint. */
@@ -66,9 +68,16 @@ export async function readRunFacts(session: LiveSession, run: LiveRun): Promise<
   }
   const l2Facts = await readL2Facts(session, run);
   const reader = new L1Reader(session, run, head.number);
+  const provenCheckpoint = await session.client.readContract({
+    address: session.manifest.rollup.toString(),
+    abi: RollupAbi,
+    functionName: 'getProvenCheckpointNumber',
+    blockNumber: head.number,
+  });
   return {
     timestamp: head.timestamp,
     l1BlockNumber: head.number,
+    provenCheckpoint,
     ...l2Facts,
     ...(l2Facts.checkpoint && (await reader.readProof(BigInt(l2Facts.checkpoint.number)))),
     executions: await reader.readExecutions(),
@@ -78,7 +87,12 @@ export async function readRunFacts(session: LiveSession, run: LiveRun): Promise<
 }
 
 async function readL2Facts({ node, journal }: LiveSession, run: LiveRun): Promise<Partial<RunFacts>> {
-  const attempts = journal.getL2Operation(getRequestOperation(run))?.attempts ?? [];
+  const { attempts = [], included } = journal.getL2Operation(getRequestOperation(run)) ?? {};
+  const makeUnknownError = (txHash: string) =>
+    new Error(
+      `The state of run ${run.id} is unknown, since the L2 node does not have all of transaction ${txHash}, which has its ` +
+        `request. It can hold AZTEC of its app. Use a node that has it.`,
+    );
   for (const { hash } of attempts) {
     const receipt = await node.getTxReceipt(hash);
     if (!receipt.isMined() || receipt.hasExecutionReverted()) {
@@ -86,7 +100,7 @@ async function readL2Facts({ node, journal }: LiveSession, run: LiveRun): Promis
     }
     const block = await node.getBlockData(receipt.blockNumber);
     if (!block) {
-      continue;
+      throw makeUnknownError(hash.toString());
     }
     const request = {
       txHash: hash,
@@ -101,6 +115,9 @@ async function readL2Facts({ node, journal }: LiveSession, run: LiveRun): Promis
     }
     const { blockNumber, timestamp } = checkpoint.l1;
     return { request, checkpoint: { number: checkpointNumber, blockNumber, timestamp } };
+  }
+  if (included) {
+    throw makeUnknownError(included.hash);
   }
   return {};
 }

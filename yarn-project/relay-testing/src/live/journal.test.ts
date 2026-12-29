@@ -11,9 +11,10 @@ import { join } from 'path';
 
 import { type L1Operation, type L2Operation, LiveJournal } from './journal.js';
 import type { LiveRun } from './run.js';
-import { makeLiveConfig, makeTemporaryDirectory } from './test/config.js';
+import { makeLiveApps, makeLiveConfig, makeTemporaryDirectory } from './test/config.js';
 
 const config = makeLiveConfig();
+const apps = makeLiveApps();
 
 const l1Operation: L1Operation = {
   chain: 'l1',
@@ -43,7 +44,7 @@ const run: LiveRun = {
   requestId: new Fr(7),
   operators: { ours: { accounts: [EthAddress.fromNumber(1)], payee: EthAddress.fromNumber(2) } },
   balancesBefore: { app: 1n },
-  isOver: false,
+  parameters: '{}',
 };
 
 describe('journal of the live tests', () => {
@@ -54,7 +55,7 @@ describe('journal of the live tests', () => {
     await journal.saveOperation('one', l1Operation);
     await journal.saveOperation('two', l2Operation);
     await journal.saveRun(run);
-    await journal.saveRun({ ...run, isOver: true });
+    await journal.saveRun({ ...run, parameters: '{"amount":"1"}' });
     await journal.addWithdrawal(withdrawal);
     await journal.saveTransaction('0xaa', Buffer.from('bytes'));
     journal.close();
@@ -65,7 +66,7 @@ describe('journal of the live tests', () => {
     expect(opened.getL2Operation('two')).toEqual(l2Operation);
     expect(opened.getL1Operation('two')).toBeUndefined();
     expect(opened.getL1Operation('toString')).toBeUndefined();
-    expect(opened.runs).toEqual([{ ...run, isOver: true }]);
+    expect(opened.runs).toEqual([{ ...run, parameters: '{"amount":"1"}' }]);
     expect(opened.withdrawals).toEqual([withdrawal]);
     expect(await opened.readTransaction('0xaa')).toEqual(Buffer.from('bytes'));
     opened.close();
@@ -75,7 +76,7 @@ describe('journal of the live tests', () => {
     await using directory = await makeTemporaryDirectory();
     const state = join(directory.path, 'state');
     const journal = await LiveJournal.create(state, config);
-    await journal.save();
+    await journal.save(apps);
     await journal.saveTransaction('0xaa', Buffer.from('bytes'));
     const report = await journal.saveReport('1-sweep', '{}');
     const getMode = async (path: string) => (await stat(path)).mode & 0o777;
@@ -92,7 +93,7 @@ describe('journal of the live tests', () => {
   it('is only for one process', async () => {
     await using directory = await makeTemporaryDirectory();
     const journal = await LiveJournal.create(directory.path, config);
-    await journal.save();
+    await journal.save(apps);
     await expect(LiveJournal.open(directory.path)).rejects.toThrow('Another process uses the journal');
     await expect(LiveJournal.create(directory.path, config)).rejects.toThrow('Another process uses the journal');
     journal.close();
@@ -138,7 +139,7 @@ describe('journal of the live tests', () => {
   it('is only for what it was created for', async () => {
     await using directory = await makeTemporaryDirectory();
     const first = await LiveJournal.create(directory.path, config);
-    await first.save();
+    await first.save(apps);
     first.close();
     const other = makeLiveConfig({ recipient: EthAddress.fromNumber(99) });
     await expect(LiveJournal.create(directory.path, other)).rejects.toThrow('the same values as before: recipient');
@@ -146,6 +147,15 @@ describe('journal of the live tests', () => {
     const journal = await LiveJournal.create(directory.path, { salt, ...rest });
     expect(journal.config).toEqual(config);
     journal.close();
+  });
+
+  it('keeps the apps of its setup, whatever a later version has', async () => {
+    await using directory = await makeTemporaryDirectory();
+    const journal = await LiveJournal.create(directory.path, config);
+    await journal.save(apps);
+    await journal.save({ ...apps, vanilla: apps.split });
+    journal.close();
+    expect((await LiveJournal.openToRead(directory.path)).apps).toEqual(apps);
   });
 
   it('is not replaced if it is damaged or not there', async () => {

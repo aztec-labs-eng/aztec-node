@@ -5,6 +5,7 @@ import { describeWithAnvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { BlockNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
+import { mapValues } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -39,7 +40,7 @@ import {
   buildRunReport,
   computeLiveFixtures,
   createRun,
-  findOpenRun,
+  findLastRun,
   followRun,
   getAztecToken,
   getRun,
@@ -54,6 +55,7 @@ import { BlockHash } from '@aztec-labs/stdlib/block';
 import { L1PublishedData } from '@aztec-labs/stdlib/checkpoint';
 import {
   BlockHeader,
+  DroppedTxReceipt,
   GlobalVariables,
   MinedTxReceipt,
   TxExecutionResult,
@@ -151,6 +153,8 @@ describeWithAnvil('runs of the live tests', () => {
       unlistedHost: 'unlisted.test',
       salt: new Fr(1),
     });
+    const fixtures = await computeLiveFixtures(journal.config);
+    await journal.save(mapValues(fixtures.apps, ({ instance }) => instance.address));
     const polling = { timeoutS: 5, pollingIntervalS: 0.02 };
     const node = mock<LiveSession['node']>();
     node.getTxReceipt.mockImplementation(async hash => {
@@ -181,7 +185,7 @@ describeWithAnvil('runs of the live tests', () => {
       journal,
       l1: new L1Sender(client, journal, polling, log),
       l2: { recover: () => Promise.resolve(), send: (name, content) => sendL2(journal, name, content) },
-      fixtures: await computeLiveFixtures(journal.config),
+      fixtures,
       ledger: {
         methods: Object.fromEntries([
           [
@@ -254,13 +258,14 @@ describeWithAnvil('runs of the live tests', () => {
     for (const { instance } of Object.values(session.fixtures.apps)) {
       balances.set(instance.address.toString(), 1000n * AZTEC);
     }
-    const operators = { ours: { accounts: [getRelayer()], payee: OPERATOR_PAYEE, proverId: PROVER } };
-    const run = await createRun(session, { windowS: 3600, operators, ...options });
+    const run = await createRun(session, { windowS: 3600, operators: getOperators(), ...options });
     await sendRequest(session, run);
     return run;
   };
 
-  const getRelayer = () => EthAddress.fromString(relayer.account.address);
+  const getOperators = () => ({
+    ours: { accounts: [EthAddress.fromString(relayer.account.address)], payee: OPERATOR_PAYEE, proverId: PROVER },
+  });
 
   /** Proves all of L2 as the prover of the operator, and tells the vault. */
   const prove = async () => {
@@ -312,9 +317,12 @@ describeWithAnvil('runs of the live tests', () => {
   };
 
   it('follows a request until its relayer is paid', async () => {
-    const run = await start({ scenario: 'vanilla', latencyTip: 5n * AZTEC });
-    expect(findOpenRun(session, 'vanilla')).toEqual(run);
-    expect(findOpenRun(session, 'sweep')).toBeUndefined();
+    const latencyTip = 5n * AZTEC;
+    const run = await start({ scenario: 'vanilla', latencyTip });
+    const options = { scenario: 'vanilla', latencyTip, windowS: 3600, operators: getOperators() } as const;
+    expect(findLastRun(session, options)).toEqual(run);
+    expect(findLastRun(session, { ...options, scenario: 'sweep' })).toBeUndefined();
+    expect(() => findLastRun(session, { ...options, latencyTip: 1n })).toThrow('had other options');
     expect((await makeReport(run)).outcome).toMatchObject({ execution: 'waiting', isSettled: false });
     await prove();
     const execution = await execute(run);
@@ -322,8 +330,9 @@ describeWithAnvil('runs of the live tests', () => {
     const facts = await followRun(session, run, 1);
     expect(facts.executions.map(({ hash }) => hash)).toEqual([execution]);
     expect(facts.settlement?.hash).toBe(settlement);
-    expect(findOpenRun(session, 'vanilla')).toBeUndefined();
-    expect(getRun(session, run.requestId.toString())).toEqual({ ...run, isOver: true });
+    // Its report can still fail, so this is no reason to pay for another one.
+    expect(findLastRun(session, options)).toEqual(run);
+    expect(getRun(session, run.requestId.toString())).toEqual(run);
 
     expect((await makeReport(run)).outcome.isCollected).toBe(false);
     const args = [PROVER.toString()] as const;
@@ -379,6 +388,36 @@ describeWithAnvil('runs of the live tests', () => {
     await expect(readRunFacts(session, { ...run, fromBlock: run.fromBlock + 1000n })).rejects.toThrow('is behind');
   });
 
+  it('still knows of a request whose settlement a reorg took out', async () => {
+    const run = await start({ scenario: 'vanilla' });
+    await prove();
+    await execute(run);
+    const beforeSettlement = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+    await settle(run);
+    await followRun(session, run, 1);
+    await l1.cheatCodes.rpcCall('evm_revert', [beforeSettlement]);
+    balances.clear();
+    expect((await withdrawAll(session)).open.map(({ id }) => id)).toEqual([run.id]);
+  });
+
+  it('does not say that nothing is left if the node does not have a request that was included', async () => {
+    const run = await start({ scenario: 'vanilla' });
+    balances.clear();
+    jest.mocked(session.node.getTxReceipt).mockImplementation(hash => Promise.resolve(new DroppedTxReceipt(hash)));
+    await expect(withdrawAll(session)).rejects.toThrow(run.id);
+    await expect(readRunFacts(session, run)).rejects.toThrow('unknown');
+  });
+
+  it('does not say that nothing is left if this version gives other addresses to the apps', async () => {
+    await start({ scenario: 'vanilla' });
+    const { address } = session.fixtures.apps.vanilla.instance;
+    balances.clear();
+    balances.set(address.toString(), 5n * AZTEC);
+    session = { ...session, fixtures: await computeLiveFixtures({ ...session.journal.config, salt: new Fr(2) }) };
+    await expect(withdrawAll(session)).rejects.toThrow(address.toString());
+    await expect(createRun(session, { scenario: 'vanilla', windowS: 3600 })).rejects.toThrow('version');
+  });
+
   it('withdraws a deposit that never got to its app, before any run', async () => {
     const amount = 3n * AZTEC;
     const { address } = session.fixtures.apps.vanilla.instance;
@@ -412,10 +451,10 @@ describeWithAnvil('runs of the live tests', () => {
 
   it('only deposits for a sweep after its delay', async () => {
     const run = await start({ scenario: 'sweep', depositDelayS: 600 });
-    await followRun(session, run, 0.1);
+    await expect(followRun(session, run, 0.1)).rejects.toThrow('L1 has proven 0, call: pending');
     expect(session.journal.getL1Operation(`sweep:${run.id}`)).toBeUndefined();
     await warp(700);
-    await followRun(session, run, 0.3);
+    await expect(followRun(session, run, 0.3)).rejects.toThrow('not settled');
     await prove();
     await execute(run);
     await settle(run);
@@ -437,7 +476,7 @@ describeWithAnvil('runs of the live tests', () => {
     const address = run.core.app.toString();
     const left = balances.get(address)!;
     await prove();
-    await followRun(session, run, 0.1);
+    await expect(followRun(session, run, 0.1)).rejects.toThrow('not settled');
     expect((await readRunFacts(session, run)).settlement).toBeUndefined();
 
     await warp(4000);

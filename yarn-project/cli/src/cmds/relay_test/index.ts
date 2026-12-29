@@ -66,10 +66,10 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
   addSendingOptions(group.command('run'))
     .argument('<scenario>', 'vanilla, sweep, http, resolver, exit, proof, expiry or withdrawal')
     .description(
-      'Requests something from L2, follows it until it is settled, and saves its report. If the last run of the same ' +
-        'scenario and app is not over, it goes on with it, and ignores the options for its request.',
+      'Requests something from L2, follows it until it is settled, and saves its report. It goes on ' +
+        'with the last run of the same scenario and app, or makes its report again, if the options are the same.',
     )
-    .option('--new', 'Start another run, even if the last one is not over')
+    .option('--new', 'Start another run, which pays for another request')
     .option('--app <name>', 'App that requests it, if it is not the usual one of the scenario')
     .option(
       '--deadline <minutes>',
@@ -96,7 +96,7 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     .addOption(makeOperatorsOption())
     .option(
       '--timeout <minutes>',
-      'How long to follow it. The run is not over after it',
+      'How long to follow it. Run it again to go on after it',
       parseMinutes,
       SEVERAL_EPOCHS_MINUTES,
     )
@@ -128,24 +128,6 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     .action(async options => {
       const { withdraw } = await import('./live_tests.js');
       await withdraw({ ...options, log, debugLogger });
-    });
-
-  group
-    .command('collect')
-    .description(
-      'Makes a relayer collect all that it is owed, even if it is less than the gas, and waits until nothing is left. ' +
-        'Its operator has to stop it from taking new requests first, and can stop it for good after this.',
-    )
-    .addOption(
-      new Option('--admin-url <url>', 'URL of the admin API of the node with the relayer')
-        .env('RELAY_TEST_ADMIN_URL')
-        .makeOptionMandatory(true),
-    )
-    .addOption(new Option('--admin-api-key <string>', 'Key of the admin API').env('RELAY_TEST_ADMIN_API_KEY'))
-    .option('--timeout <minutes>', 'How long to wait', parseMinutes, SEVERAL_EPOCHS_MINUTES)
-    .action(async options => {
-      const { collect } = await import('./live_tests.js');
-      await collect({ ...options, log });
     });
 
   return program;

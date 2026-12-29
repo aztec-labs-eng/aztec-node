@@ -18,7 +18,6 @@ import {
   assertReady,
   buildRunReport,
   createRun,
-  findOpenRun,
   followRun,
   liveOperatorsSchema,
   openLiveSession,
@@ -89,13 +88,11 @@ export class RelayerNetworkTest {
     this.session = await withSafeErrors(() => openSession(this.config, this.log));
   }
 
-  /** Requests something, or goes on with the request of an earlier test that stopped halfway. */
+  /** Requests something. If a test stops halfway, `aztec relay-test withdraw` gets back what its request holds. */
   public async request({ windowS = 6 * HOUR, ...options }: RequestOptions): Promise<LiveRun> {
     const { session, operators, log } = this;
     return await withSafeErrors(async () => {
-      const run =
-        findOpenRun(session, options.scenario, options.app) ??
-        (await createRun(session, { ...options, windowS, operators }));
+      const run = await createRun(session, { ...options, windowS, operators });
       log.info(`Run ${run.id} has request ${run.requestId} of app ${run.app}`);
       await sendRequest(session, run);
       return run;

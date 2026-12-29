@@ -5,7 +5,7 @@ import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
 
 import { getAppBalance, getAztecToken, getL1Balance } from './actions.js';
 import type { LiveAppName, LiveOperators } from './run.js';
-import type { LiveSession } from './session.js';
+import { type LiveSession, assertSameVersion } from './session.js';
 
 /**
  * Returns the balances that a run can change, by name: the ones of its app, the vault, the accounts that get tokens, and
@@ -16,6 +16,7 @@ export async function readBalances(
   app: LiveAppName,
   operators: LiveOperators,
 ): Promise<Record<string, bigint>> {
+  assertSameVersion(session);
   const { client, fixtures, journal, deployment } = session;
   const { l1Account, recipient, recovery } = journal.config;
   const aztec = await getAztecToken(session);

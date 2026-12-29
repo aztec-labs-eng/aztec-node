@@ -37,10 +37,9 @@ The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/r
 | Command | What it does |
 |---|---|
 | `setup` | Deploys the contracts, reads back what they were set to, and only then deposits for the apps |
-| `run <scenario>` | Makes a request, follows it until the vault settles it, and saves a report |
+| `run <scenario>` | Makes a request, follows it until the vault settles it, and saves a report. Again with the same options, it goes on with that request or makes its report again. **Only `--new` pays for another one** |
 | `status [id]`, `balances`, `report` | Only read, also while another command runs |
 | `withdraw` | Takes the AZTEC of the apps back to L1 |
-| `collect` | Makes a relayer collect all that it is owed, for an operator that is about to stop it |
 
 They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory. A transaction counts for the most that it can cost until its block is final, about four times what it ends up costing, so `--max-eth` needs that margin. There is no limit for the Fee Juice of the L2 account.
 
@@ -53,14 +52,15 @@ It has to be deployed and have Fee Juice before the setup. `aztec-wallet create-
 The directory of a test has everything that it did and is about to do. Each transaction is there, signed, before it is sent, and so is each request with its ID. After any failure, **run the same command again with the same directory**:
 
 - What the chain has already is not sent again.
-- A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted or another transaction used its nonce, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node says that it is not valid. A node that fails or is behind is no reason for a new one.
+- A transaction without an outcome is sent again with the same bytes. It gets a new one only when the old one cannot have an effect any more: on L1, when it reverted, and that is final. On L2, when it expired, its anchor block is not in the chain, or the node says that it is not valid. A node that fails or is behind is no reason for a new one.
 - A run keeps the terms and the ID of its request. Other terms need another run.
+- The journal has the addresses of the apps. **Finish with the version that did the setup**: another one can have other apps, and then it stops, since it cannot call the ones with the AZTEC.
 
 An L1 transaction can pay four times the base fee of when it was signed, and **it never gets a higher fee**. `status` says if one waits, and why. If the base fee is over what it pays, either wait for it to fall, or replace it by hand:
 
 1. From the L1 account of the tests, send a transaction to itself with no value, the nonce that `status` prints, and both fees at least 10% higher. Its cost does not count for the limits.
 2. Wait until its block is final, about 15 minutes.
-3. Run again the command that was waiting. It makes a new transaction for the same step.
+3. Run again the command that was waiting. It stops and names the transaction that it lost and its step. **Check in an explorer that the nonce was used by yours and not by that one.** Then remove the step from `operations` in `journal.json`, and run the command again.
 
 If the old one gets into a block instead, there is nothing to do: the same command goes on with it.
 

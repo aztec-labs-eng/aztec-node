@@ -98,6 +98,8 @@ export type LiveWithdrawal = { app: LiveAppName; salt: Fr; amount: bigint };
 type JournalState = {
   version: number;
   config: LiveConfig;
+  /** Unset until the setup knows that its account is right. */
+  apps?: LiveAppAddresses;
   operations: Record<string, LiveOperation>;
   runs: LiveRun[];
   withdrawals: LiveWithdrawal[];
@@ -126,6 +128,9 @@ const operationSchema = z.discriminatedUnion('chain', [
   }),
 ]);
 
+/** Where each app is on L2. */
+export type LiveAppAddresses = Record<LiveAppName, AztecAddress>;
+
 const configSchema: ZodFor<LiveConfig> = z.object({
   l1ChainId: z.number(),
   rollup: schemas.EthAddress,
@@ -144,6 +149,7 @@ const configSchema: ZodFor<LiveConfig> = z.object({
 const journalSchema = z.object({
   version: z.literal(JOURNAL_VERSION),
   config: configSchema,
+  apps: optional(z.record(z.enum(LIVE_APP_NAMES), AztecAddress.schema)),
   operations: z.record(z.string(), operationSchema),
   runs: z.array(liveRunSchema),
   withdrawals: z.array(z.object({ app: z.enum(LIVE_APP_NAMES), salt: schemas.Fr, amount: schemas.BigInt })),
@@ -208,9 +214,17 @@ export class LiveJournal {
     }
   }
 
-  /** Saves the journal, so that its directory is only for this deployment from now on. */
-  public async save(): Promise<void> {
-    await this.write(this.state);
+  /** Saves the journal, so that its directory is only for this deployment and these apps from now on. */
+  public async save(apps: LiveAppAddresses): Promise<void> {
+    await this.write({ ...this.state, apps: this.state.apps ?? apps });
+  }
+
+  /** The apps that the setup deployed. Another version of the tests computes other addresses. */
+  public get apps(): LiveAppAddresses {
+    if (!this.state.apps) {
+      throw new LiveTestError('journal', 'The journal does not have the addresses of the apps.');
+    }
+    return this.state.apps;
   }
 
   /** Lets another process use the journal. */

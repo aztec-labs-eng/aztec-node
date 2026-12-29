@@ -2,6 +2,7 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import type { ContractFunctionInteraction } from '@aztec-labs/aztec.js/contracts';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { RelayTestSweepAbi } from '@aztec-labs/l1-contracts.js';
 import {
   type BuiltRelayRequest,
@@ -37,7 +38,7 @@ import {
   type LiveRun,
   type LiveScenario,
 } from './run.js';
-import { type LiveSession, getL2Contract } from './session.js';
+import { type LiveSession, assertSameVersion, getL2Contract } from './session.js';
 
 /** What a run offers, by default, on top of what the gas costs now. */
 const GAS_PRICE_MARGIN = 4n;
@@ -73,6 +74,7 @@ export type LiveRunOptions = {
  * need another run.
  */
 export async function createRun(session: LiveSession, options: LiveRunOptions): Promise<LiveRun> {
+  assertSameVersion(session);
   const { client, node, journal, fixtures, deployment } = session;
   const { scenario, app = LIVE_SCENARIOS[scenario], operators = {} } = options;
   const action = chooseAction(options, app);
@@ -112,7 +114,7 @@ export async function createRun(session: LiveSession, options: LiveRunOptions): 
     requestId,
     operators,
     balancesBefore: await readBalances(session, app, operators),
-    isOver: false,
+    parameters: describeOptions(options),
   };
   await journal.saveRun(run);
   return run;
@@ -127,17 +129,28 @@ export function getRun({ journal }: Pick<LiveSession, 'journal'>, id: string): L
   return run;
 }
 
-/** Returns the last run of a scenario with an app, if it is not over. */
-export function findOpenRun(
-  { journal }: Pick<LiveSession, 'journal'>,
-  scenario: LiveScenario,
-  app: LiveAppName = LIVE_SCENARIOS[scenario],
-): LiveRun | undefined {
-  return journal.runs.findLast(run => run.scenario === scenario && run.app === app && !run.isOver);
+/** Returns the last run of a scenario with an app, to go on with it. Fails if it asked for something else. */
+export function findLastRun({ journal }: Pick<LiveSession, 'journal'>, options: LiveRunOptions): LiveRun | undefined {
+  const { scenario, app = LIVE_SCENARIOS[scenario] } = options;
+  const run = journal.runs.findLast(run => run.scenario === scenario && run.app === app);
+  if (run && run.parameters !== describeOptions(options)) {
+    throw new LiveTestError(
+      'refused',
+      `Run ${run.id} had other options: ${run.parameters}. Use the same to go on with it, or start a new one.`,
+    );
+  }
+  return run;
+}
+
+function describeOptions({ scenario, app = LIVE_SCENARIOS[scenario], operators = {}, ...others }: LiveRunOptions) {
+  const { windowS, latencyTip, relayTip, maxAztecPerGas, amount, depositDelayS, serverScenario } = others;
+  const request = { windowS, latencyTip, relayTip, maxAztecPerGas, amount, depositDelayS, serverScenario };
+  return jsonStringify({ scenario, app, ...request, operators });
 }
 
 /** Sends the L2 transaction with the request of a run, unless a checkpoint has it already. */
 export async function sendRequest(session: LiveSession, run: LiveRun): Promise<MinedTxReceipt> {
+  assertSameVersion(session);
   const { node, deployment, l2, journal } = session;
   const name = getRequestOperation(run);
   if (run.action.type === 'sweep' && run.action.deposit === 'first') {
@@ -149,8 +162,10 @@ export async function sendRequest(session: LiveSession, run: LiveRun): Promise<M
   if (isLate && !journal.getL2Operation(name)?.included) {
     await l2.recover();
     if (!journal.getL2Operation(name)?.included) {
-      await journal.saveRun({ ...run, isOver: true });
-      throw new LiveTestError('refused', `Run ${run.id} is over: its deadline passed before L2 had its request.`);
+      throw new LiveTestError(
+        'refused',
+        `Run ${run.id} is over: its deadline passed before L2 had its request. Start a new one.`,
+      );
     }
   }
 

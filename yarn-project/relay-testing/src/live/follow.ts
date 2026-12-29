@@ -36,10 +36,26 @@ export function getRunState(run: LiveRun, facts: RunFacts) {
   });
 }
 
+/** Says in one line how far a run is, for the person who waits for it. */
+export function describeRun(run: LiveRun, facts: RunFacts): string {
+  const { request, checkpoint, provenCheckpoint, settlement } = facts;
+  if (!request) {
+    return 'L2 does not have the request';
+  }
+  if (!checkpoint) {
+    return `included in L2 block ${request.blockNumber}, which is in no checkpoint yet`;
+  }
+  const { execution, latency } = getRunState(run, facts);
+  return (
+    `included in checkpoint ${checkpoint.number}, L1 has proven ${provenCheckpoint}, call: ${execution}, tip for the ` +
+    `proof: ${latency}, ${settlement ? 'settled' : 'not settled'}`
+  );
+}
+
 /**
  * Waits until the vault settles the request of a run, and does what is left of the run: its deposit, if it has a delay,
  * and the refund if nobody executed it in time. It sends nothing that a relayer should.
- * @param timeoutS - How long to wait. Call this again to go on after it.
+ * @param timeoutS - How long to wait. Then it fails, and says how far the run is. Call this again to go on.
  * @param onProgress - Gets the facts each time that they are read.
  * @returns The last facts.
  */
@@ -49,7 +65,7 @@ export async function followRun(
   timeoutS: number,
   onProgress: (facts: RunFacts) => void = () => {},
 ): Promise<RunFacts> {
-  const { journal, polling } = session;
+  const { polling } = session;
   const timer = new Timer();
   while (true) {
     const facts = await poll(`the state of run ${run.id}`, polling, () => readRunFacts(session, run));
@@ -58,11 +74,13 @@ export async function followRun(
       if (getRunState(run, facts).execution === 'expired') {
         await recoverCredits(session, run.core.app, run.fromBlock);
       }
-      await journal.saveRun({ ...run, isOver: true });
       return facts;
     }
     if (timer.s() > timeoutS) {
-      return facts;
+      throw new LiveTestError(
+        'not_included',
+        `Run ${run.id} is not settled after ${timeoutS}s: ${describeRun(run, facts)}. Run this again to go on.`,
+      );
     }
     if (isDepositDue(session, run, facts)) {
       await depositForSweep(session, run);

@@ -5,7 +5,8 @@ import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-import type { LiveConfig } from '../journal.js';
+import type { LiveAppAddresses, LiveConfig } from '../journal.js';
+import { LIVE_APP_NAMES } from '../run.js';
 
 /** Returns what a journal is for, with addresses that nothing has. */
 export function makeLiveConfig(overrides: Partial<LiveConfig> = {}): LiveConfig {
@@ -24,6 +25,12 @@ export function makeLiveConfig(overrides: Partial<LiveConfig> = {}): LiveConfig 
     salt: new Fr(8),
     ...overrides,
   };
+}
+
+/** Returns addresses for the apps, which nothing has. */
+export function makeLiveApps(): LiveAppAddresses {
+  const entries = LIVE_APP_NAMES.map((name, i) => [name, AztecAddress.fromBigIntUnsafe(100n + BigInt(i))]);
+  return Object.fromEntries(entries);
 }
 
 /** Creates an empty directory that goes away with the test. */

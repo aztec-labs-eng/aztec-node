@@ -11,7 +11,7 @@ import type { L2Fixture } from '../l2_fixtures.js';
 import { bridgeTestTokens, depositForApp, mintTestTokens, sendL2 } from './actions.js';
 import { LiveTestError } from './errors.js';
 import { LIVE_APP_NAMES, type LiveAppName } from './run.js';
-import { type LiveSession, getL2Contract } from './session.js';
+import { type LiveSession, assertSameVersion, getL2Contract } from './session.js';
 
 /** Test tokens to mint in each round, and the part of them that goes to L2. They are worth nothing. */
 const MINTED_TOKENS = 10n ** 24n;
@@ -30,6 +30,7 @@ export type LiveDeposits = {
  * again with the same values to go on. Before the first deposit, it reads back everything that the contracts were set to.
  */
 export async function setUpLiveTest(session: LiveSession, { round, amounts }: LiveDeposits): Promise<void> {
+  assertSameVersion(session);
   await deployL1Contracts(session);
   await deployL2Contracts(session);
   await bindTokens(session);

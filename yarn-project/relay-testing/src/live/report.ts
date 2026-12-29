@@ -347,7 +347,10 @@ function getBundleOutcome({ requestId }: LiveRun, facts: RunFacts, events: Opera
   return isOurs ? 'fallback' : 'competitor-won';
 }
 
-function findProblems({ core, action }: LiveRun, { executions, targetCalls, settlement, proof }: RunFacts): string[] {
+function findProblems(
+  { core, action, operators }: LiveRun,
+  { executions, targetCalls, settlement, proof }: RunFacts,
+): string[] {
   const problems: string[] = [];
   const check = (isRight: boolean, problem: string) => {
     if (!isRight) {
@@ -355,6 +358,11 @@ function findProblems({ core, action }: LiveRun, { executions, targetCalls, sett
     }
   };
   check(executions.length <= 1, `The request was executed ${executions.length} times`);
+  for (const { from, payee } of executions) {
+    const [name, operator] = Object.entries(operators).find(([, { accounts }]) => accounts.some(isAddress(from))) ?? [];
+    const isRight = !operator?.payee || isAddress(payee)(operator.payee);
+    check(isRight, `Operator ${name} executed it for ${payee}, and not for its payee ${operator?.payee}`);
+  }
   check(targetCalls.length <= 1, `The target did what the call asks for ${targetCalls.length} times`);
   const isCallExpected = executions.length > 0 && action.type !== 'proof';
   check(!isCallExpected || targetCalls.length > 0, 'The request was executed, and the target did nothing');

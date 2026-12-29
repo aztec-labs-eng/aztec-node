@@ -17,7 +17,6 @@ import { describeWaiting } from './live_tests.js';
 const L1_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
 const L2_KEY = `0x${'17'.repeat(32)}`;
 const URL_KEY = 'key-of-the-url';
-const ADMIN_KEY = 'key-of-the-admin';
 
 describe('relay-test commands', () => {
   let directory: string;
@@ -26,7 +25,7 @@ describe('relay-test commands', () => {
   let server: Server;
   let url: string;
   /** What the server gets in each request, and what it answers. */
-  let respond: (body: { id: number; method: string }[], apiKey: string | undefined) => object[] | undefined;
+  let respond: (body: { id: number; method: string }[]) => object[] | undefined;
 
   const makeProgram = () => {
     const program = new Command('aztec').exitOverride();
@@ -53,9 +52,9 @@ describe('relay-test commands', () => {
           chunks.push((chunk as Buffer).toString());
         }
         const calls = [JSON.parse(chunks.join(''))].flat();
-        const answers = respond(calls, request.headers['x-api-key']?.toString());
+        const answers = respond(calls);
         response.writeHead(answers ? 200 : 500, { 'content-type': 'application/json' });
-        response.end(answers ? JSON.stringify(answers) : `Failed at ${url} with ${ADMIN_KEY}`);
+        response.end(answers ? JSON.stringify(answers) : `Failed at ${url}`);
       };
       handle().catch(() => response.destroy());
     });
@@ -72,7 +71,7 @@ describe('relay-test commands', () => {
 
   afterEach(async () => {
     await rm(directory, { recursive: true, force: true });
-    for (const secret of [L1_KEY, L2_KEY, URL_KEY, ADMIN_KEY]) {
+    for (const secret of [L1_KEY, L2_KEY, URL_KEY]) {
       expect(output.join('\n')).not.toContain(secret);
     }
   });
@@ -86,23 +85,19 @@ describe('relay-test commands', () => {
     help = '';
     await expect(run('relay-test', '--help')).rejects.toMatchObject({ code: 'commander.helpDisplayed' });
     expect(help).toContain('Usage: aztec relay-test');
-    for (const name of ['setup', 'balances', 'run', 'status', 'withdraw', 'report', 'collect']) {
+    for (const name of ['setup', 'balances', 'run', 'status', 'withdraw', 'report']) {
       expect(help).toMatch(new RegExp(`^  ${name} `, 'm'));
     }
   });
 
   it('does not print the keys of the environment in the help', async () => {
     process.env.L2_SIGNING_KEY = L2_KEY;
-    process.env.RELAY_TEST_ADMIN_API_KEY = ADMIN_KEY;
     try {
       await expect(run('relay-test', 'run', '--help')).rejects.toMatchObject({ code: 'commander.helpDisplayed' });
-      await expect(run('relay-test', 'collect', '--help')).rejects.toMatchObject({ code: 'commander.helpDisplayed' });
-      expect(help).toContain('RELAY_TEST_ADMIN_API_KEY');
+      expect(help).toContain('L2_SIGNING_KEY');
       expect(help).not.toContain(L2_KEY);
-      expect(help).not.toContain(ADMIN_KEY);
     } finally {
       delete process.env.L2_SIGNING_KEY;
-      delete process.env.RELAY_TEST_ADMIN_API_KEY;
     }
   });
 
@@ -146,22 +141,4 @@ describe('relay-test commands', () => {
   ])('checks what it gets before anything else: %j', async ([name, ...args], message) => {
     await expect(runWith({ factoryKind: 'development' }, name, ...args)).rejects.toThrow(message);
   });
-
-  it('waits until a relayer says that it has nothing left to collect', async () => {
-    const collect = (key: string) =>
-      run('relay-test', 'collect', '--admin-url', url, '--admin-api-key', key, '--timeout', '1');
-    let hasCollected = false;
-    respond = (calls, apiKey) =>
-      apiKey === ADMIN_KEY
-        ? calls.map(({ id, method }) => {
-            hasCollected ||= method === 'relayer_collectPending';
-            const completion = hasCollected ? 'done' : 'unknown';
-            const pending = { completion, problems: [], collectible: { amount: hasCollected ? '0' : '5' } };
-            return { jsonrpc: '2.0', id, result: method.endsWith('getPendingCollection') ? pending : { status: 'ok' } };
-          })
-        : undefined;
-    await collect(ADMIN_KEY);
-    expect(hasCollected).toBe(true);
-    expect(output.at(-1)).toContain('nothing left');
-  }, 60_000);
 });

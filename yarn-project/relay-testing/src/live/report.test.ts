@@ -10,6 +10,7 @@ import { zeroAddress } from 'viem';
 
 import { type ExitParams, buildExitRequest } from '../requests.js';
 import type { L1Fact, RunFacts } from './facts.js';
+import { describeRun } from './follow.js';
 import { parseOperatorLogs } from './operator_logs.js';
 import { buildRunReport, runReportSchema } from './report.js';
 import type { LiveRun } from './run.js';
@@ -60,7 +61,7 @@ describe('report of a run', () => {
     requestId: request.id,
     operators: { ours: OURS },
     balancesBefore: { app: 1_000_000_000n, recipientTokens: 5n },
-    isOver: false,
+    parameters: '{}',
   };
   const reserved = computeMaxCost(unpackRelayTerms(request.core)).total;
 
@@ -76,6 +77,7 @@ describe('report of a run', () => {
   const waiting: RunFacts = {
     timestamp: 1300n,
     l1BlockNumber: 110n,
+    provenCheckpoint: 3n,
     request: { txHash: TxHash.fromBigInt(1n), blockNumber: 7, timestamp: 1110n, fee: 1n },
     checkpoint: { number: 4, blockNumber: 101n, timestamp: 1212n },
     executions: [],
@@ -186,6 +188,21 @@ describe('report of a run', () => {
     const report = build(facts);
     expect(report.outcome).toMatchObject({ executedBy: 'somebody else', provenBy: 'somebody else' });
     expect(report.problems).toEqual([]);
+  });
+
+  it('says how far a run is', () => {
+    expect(describeRun(run, { ...waiting, request: undefined })).toBe('L2 does not have the request');
+    expect(describeRun(run, { ...waiting, checkpoint: undefined })).toContain('in no checkpoint');
+    expect(describeRun(run, waiting)).toContain('included in checkpoint 4, L1 has proven 3, call: pending');
+    expect(describeRun(run, settled)).toContain('call: executed, tip for the proof: earned, settled');
+  });
+
+  it('has a problem if an operator executes for an account that is not its payee', () => {
+    // The vault pays whoever the execution says, so nothing on L1 notices.
+    const other = address(0xdead).toString();
+    const executions = settled.executions.map(execution => ({ ...execution, payee: other }));
+    const facts = { ...settled, executions, settlement: { ...settled.settlement!, payee: other } };
+    expect(build(facts).problems).toEqual([expect.stringContaining('not for its payee')]);
   });
 
   it.each<[string, Partial<RunFacts>]>([

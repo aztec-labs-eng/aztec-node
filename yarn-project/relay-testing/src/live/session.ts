@@ -2,6 +2,7 @@ import { Contract } from '@aztec-labs/aztec.js/contracts';
 import { getFeeJuiceBalance } from '@aztec-labs/aztec.js/utils';
 import { ContractInitializationStatus, type Wallet } from '@aztec-labs/aztec.js/wallet';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
+import { mapValues } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RelayLedgerContract, RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
@@ -25,6 +26,7 @@ import { type LiveConfig, LiveJournal } from './journal.js';
 import { L1Sender, type SpendLimits } from './l1_sender.js';
 import { L2Sender } from './l2_sender.js';
 import type { PollOptions } from './poll.js';
+import { LIVE_APP_NAMES } from './run.js';
 import type { LiveWallet } from './wallet.js';
 
 const MAINNET_CHAIN_ID = 1;
@@ -127,13 +129,13 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
     const { wallet, account: actual, stop } = await openWallet(l2.node);
     resources.defer(stop);
     await assertAccount(wallet, node, actual, account);
-    if (!isReadOnly) {
-      // Not before, so that a wrong account can be corrected.
-      await journal.save();
-    }
 
     const l1 = new L1Sender(client, journal, { ...options, ...polling }, log);
     const fixtures = await computeLiveFixtures(journal.config);
+    if (!isReadOnly) {
+      // Not before the account is right, so that it can be corrected.
+      await journal.save(mapValues(fixtures.apps, ({ instance }) => instance.address));
+    }
     await wallet.registerContract(getLedgerInstance(manifest), RelayLedgerContractArtifact);
     await registerFixtures(wallet, fixtures);
     if (!isReadOnly) {
@@ -158,6 +160,19 @@ export async function openLiveSession(options: LiveSessionOptions): Promise<Live
   } catch (err) {
     await resources.disposeAsync();
     throw err;
+  }
+}
+
+/**
+ * Fails if this version of the tests has other contracts than the one that did the setup. Then it can still read the
+ * balances of the apps in the ledger, but not call them.
+ */
+export function assertSameVersion({ journal, fixtures }: Pick<LiveSession, 'journal' | 'fixtures'>, reason = ''): void {
+  if (LIVE_APP_NAMES.some(name => !journal.apps[name].equals(fixtures.apps[name].instance.address))) {
+    throw new LiveTestError(
+      'refused',
+      `${reason}This version has other apps than the one that did the setup, and cannot call those. Use that version.`,
+    );
   }
 }
 

@@ -19,10 +19,9 @@ import {
   type RunReport,
   type WaitingTransaction,
   buildRunReport,
-  collectAll,
-  createRelayerCollector,
   createRun,
-  findOpenRun,
+  describeRun,
+  findLastRun,
   followRun,
   getAppBalance,
   getRun,
@@ -43,7 +42,6 @@ import { formatEther, formatGwei } from 'viem';
 import {
   type SignerOptions,
   createNodeClient,
-  fetchFromNode,
   getReleaseProtocol,
   getSigningClient,
   readManifestFile,
@@ -55,8 +53,6 @@ const DEFAULT_DEADLINE_MINUTES = 6 * 60;
 
 /** Longer than a request takes to get to a checkpoint, so that relayers have time to see it. */
 const EXPIRY_DEADLINE_MINUTES = 20;
-
-const COLLECTION_POLLING_INTERVAL_S = 15;
 
 type SessionOptions = SignerOptions & {
   l1RpcUrls: string[];
@@ -155,32 +151,29 @@ export function run(options: RunOptions): Promise<void> {
     const operators = await readOperators(options.operators);
     const defaultDeadline = scenario === 'expiry' ? EXPIRY_DEADLINE_MINUTES : DEFAULT_DEADLINE_MINUTES;
     const windowS = 60 * (options.deadline ?? defaultDeadline);
-    const request = { latencyTip, relayTip, amount, depositDelayS, serverScenario, operators };
+    const request = { scenario, app, windowS, latencyTip, relayTip, amount, depositDelayS, serverScenario, operators };
 
     await withSendingSession(options, {}, async session => {
-      const open = isNew ? undefined : findOpenRun(session, scenario, app);
-      const run = open ?? (await createRun(session, { scenario, app, windowS, ...request }));
-      if (open) {
-        log(`Going on with run ${run.id}, with the terms that it had. To start another one, use --new.`);
+      const last = isNew ? undefined : findLastRun(session, request);
+      const run = last ?? (await createRun(session, request));
+      if (last) {
+        log(`Going on with run ${run.id}. To start another one, use --new.`);
       }
       printTerms(run, log);
       const { txHash, blockNumber } = await sendRequest(session, run);
       log(`L2 transaction ${txHash} has the request, in block ${blockNumber}.`);
 
-      let last = '';
+      let state = '';
       const facts = await followRun(session, run, timeout * 60, facts => {
-        const state = describeState(session, run, facts);
-        if (state !== last) {
-          log(state);
-          last = state;
+        const next = describeRun(run, facts);
+        if (next !== state) {
+          log(`L1 block ${facts.l1BlockNumber}: ${next}`);
+          state = next;
         }
       });
       const report = await makeReport(session, run, facts);
       printReport(report, log);
       log(`Report: ${await saveReport(session, report)}`);
-      if (!facts.settlement) {
-        throw new Error(`Run ${run.id} is not settled yet. Run the same command again to go on with it.`);
-      }
       assertNoProblems(report);
     });
   });
@@ -217,7 +210,7 @@ export function describeWaiting(
     state,
     `It is stuck until the base fee falls, and nothing here replaces it. To not wait, send another transaction from ` +
       `${account} with nonce ${nonce}, such as one to itself with no value, whose two fees are at least 10% higher. Its ` +
-      `cost does not count for the limits. Once it is final, run the command again, which makes a new one for ${name}.`,
+      `cost does not count for the limits. Once it is final, run the command again, which says how to go on.`,
   ];
 }
 
@@ -261,33 +254,6 @@ export function withdraw(options: SendingOptions & { timeout: number }): Promise
       log('The apps have nothing left.');
     }),
   );
-}
-
-/** Makes a relayer collect all that it is owed before its operator stops it. */
-export function collect(options: {
-  adminUrl: string;
-  adminApiKey?: string;
-  timeout: number;
-  log: LogFn;
-}): Promise<void> {
-  const { adminUrl, adminApiKey, timeout, log } = options;
-  return withSafeErrors(async () => {
-    const collector = createRelayerCollector(adminUrl, fetchFromNode, adminApiKey);
-    const polling = { timeoutS: timeout * 60, pollingIntervalS: COLLECTION_POLLING_INTERVAL_S };
-    let last = '';
-    await collectAll(collector, polling, ({ completion, collectible, waiting = [], problems }) => {
-      const state = [
-        `Completion: ${completion}. It can collect ${formatEther(collectible?.amount ?? 0n)} AZTEC now`,
-        ...waiting.map(({ reason, count, amount }) => `${count} wait (${reason}), ${formatEther(amount)} AZTEC`),
-        ...problems,
-      ].join('. ');
-      if (state !== last) {
-        log(state);
-        last = state;
-      }
-    });
-    log('The relayer has nothing left to collect.');
-  });
 }
 
 type SessionParams = Pick<LiveSessionOptions, 'isReadOnly' | 'timeoutS'> & {
@@ -380,13 +346,6 @@ function printTerms({ id, app, core, requestId, createdAt }: LiveRun, log: LogFn
     `It offers ${formatEther(relayTip)} AZTEC to its relayer and ${formatEther(latencyTip)} to its prover, and pays for ` +
       `up to ${maxTotalGasLimit} gas at ${formatEther(maxAztecPerGas)} AZTEC each.`,
   );
-}
-
-function describeState({ manifest }: LiveSession, run: LiveRun, facts: RunFacts): string {
-  const { outcome, times } = buildRunReport({ manifest, run, facts, balances: run.balancesBefore });
-  const { checkpointed, proven, settled } = times;
-  const steps = Object.entries({ checkpointed, proven, settled }).flatMap(([name, time]) => (time ? [name] : []));
-  return `L1 block ${facts.l1BlockNumber}: ${[...steps, `call: ${outcome.execution}`].join(', ')}`;
 }
 
 function printReport({ outcome, times, transactions, eth, aztec, balances, problems }: RunReport, log: LogFn): void {

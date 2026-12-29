@@ -23,7 +23,7 @@ import { foundry } from 'viem/chains';
 import { LiveJournal } from './journal.js';
 import { type LiveSession, type LiveSessionOptions, openLiveSession } from './session.js';
 import { assertReady, setUpLiveTest } from './setup.js';
-import { makeTemporaryDirectory } from './test/config.js';
+import { makeLiveApps, makeTemporaryDirectory } from './test/config.js';
 import { FakeL2 } from './test/fake_l2.js';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
@@ -49,6 +49,11 @@ describe('setup of a live test', () => {
   const account = AztecAddress.fromBigIntUnsafe(77n);
   const getTokens = (owner: Hex) =>
     client.readContract({ address: token, abi: TestERC20Abi, functionName: 'balanceOf', args: [owner] });
+  const makeIdentity = () => {
+    const { l1ChainId, rollup, rollupVersion, ledger, vault } = manifest;
+    const l1Account = EthAddress.fromString(client.account.address);
+    return { l1ChainId, rollup, rollupVersion, ledger, vault, l1Account, l2Account: account };
+  };
   const getNonce = () => client.getTransactionCount({ address: client.account.address });
 
   const run = async (deposits = DEPOSITS, overrides: Partial<LiveSessionOptions> = {}) => {
@@ -236,6 +241,15 @@ describe('setup of a live test', () => {
   it('can be corrected after a first try with another account', async () => {
     await expect(run(DEPOSITS, { account: AztecAddress.fromBigIntUnsafe(78n) })).rejects.toThrow('give address');
     await expectSetUp(await run());
+  });
+
+  it('does not go on with a setup of another version, whose apps have other addresses', async () => {
+    const journal = await LiveJournal.create(directory.path, { ...makeIdentity(), ...options.setup! });
+    await journal.save(makeLiveApps());
+    journal.close();
+    const nonce = await getNonce();
+    await expect(run()).rejects.toThrow('Use that version');
+    expect(await getNonce()).toBe(nonce);
   });
 
   it('does not deposit for an app that has no configuration', async () => {

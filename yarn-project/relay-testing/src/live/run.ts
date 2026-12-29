@@ -99,8 +99,8 @@ export type LiveRun = {
   operators: LiveOperators;
   /** Balances before the run, by the name that the report gives them. */
   balancesBefore: Record<string, bigint>;
-  /** Whether there is nothing left to do or to wait for. */
-  isOver: boolean;
+  /** All that was asked for, as JSON, to only go on with it for the same. */
+  parameters: string;
 };
 
 const serverScenarioSchema = z.string().transform((name, context): ServerScenario => {
@@ -153,5 +153,5 @@ export const liveRunSchema = z.object({
   requestId: schemas.Fr,
   operators: liveOperatorsSchema,
   balancesBefore: z.record(z.string(), schemas.BigInt),
-  isOver: z.boolean(),
+  parameters: z.string(),
 }) as ZodFor<LiveRun>;

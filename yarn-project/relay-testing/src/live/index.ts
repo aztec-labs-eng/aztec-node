@@ -1,15 +1,14 @@
 export { approve, depositForApp, getAppBalance, getAztecToken, mintTestTokens, recoverCredits } from './actions.js';
 export { readBalances } from './balances.js';
-export { type OwedToRelayer, type RelayerCollector, collectAll, createRelayerCollector } from './collection.js';
 export { LiveTestError, type LiveTestErrorReason } from './errors.js';
 export { type RunFacts, readRunFacts } from './facts.js';
 export { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
-export { followRun, getRunState } from './follow.js';
+export { describeRun, followRun } from './follow.js';
 export { type LiveConfig, LiveJournal, type LiveWithdrawal } from './journal.js';
 export { L1Sender, type SpendLimits, type WaitingTransaction } from './l1_sender.js';
 export { type OperatorEvent, parseOperatorLogs } from './operator_logs.js';
 export { type RunReport, type RunReportInputs, buildRunReport, runReportSchema } from './report.js';
-export { type LiveRunOptions, createRun, findOpenRun, getRequestOperation, getRun, sendRequest } from './requests.js';
+export { type LiveRunOptions, createRun, findLastRun, getRequestOperation, getRun, sendRequest } from './requests.js';
 export {
   LIVE_APPS,
   LIVE_APP_NAMES,
