@@ -5,7 +5,7 @@ import type { BundleTarget } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { maxBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { times } from '@aztec-labs/foundation/collection';
+import { times, unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
@@ -228,16 +228,25 @@ export class CanonicalL1State {
   }
 
   /** Returns what the vault takes from a tip with the given deadline, in hundredths of a percent. */
-  public getTipFeeBps(deadline: bigint): Promise<number> {
-    return remember(this.cache.tipFees, deadline, async () => {
-      const [, bps] = await this.client.readContract({
+  public async getTipFeeBps(deadline: bigint): Promise<number> {
+    return (await this.getFeePolicy(deadline)).bps;
+  }
+
+  /** Returns the same for each of many deadlines. */
+  public getTipFeesBps(deadlines: bigint[]): Promise<Map<bigint, number>> {
+    return findTipFees(deadlines, deadline => this.getFeePolicy(deadline));
+  }
+
+  private getFeePolicy(deadline: bigint): Promise<FeePolicy> {
+    return remember(this.cache.feePolicies, deadline, async () => {
+      const [effectiveAt, bps] = await this.client.readContract({
         address: this.contracts.vault.toString(),
         abi: RELAY_VAULT_ABI,
         functionName: 'getFeePolicy',
         args: [Number(deadline)],
         blockHash: this.block.hash,
       });
-      return bps;
+      return { effectiveAt, bps };
     });
   }
 
@@ -565,10 +574,40 @@ function createCache() {
     executors: new Map<number, Promise<Hex | undefined>>(),
     roots: new Map<string, Promise<Fr>>(),
     balances: new Map<Hex | 'vault-funds', Promise<bigint>>(),
-    tipFees: new Map<bigint, Promise<number>>(),
+    feePolicies: new Map<bigint, Promise<FeePolicy>>(),
     provers: new Map<CheckpointNumber, Promise<EthAddress | undefined>>(),
     archives: new Map<CheckpointNumber, Promise<Fr>>(),
   };
+}
+
+/** What the vault takes from the tips whose deadline is at some time or later, until the next policy. */
+type FeePolicy = { effectiveAt: number; bps: number };
+
+/**
+ * Returns the fee of the vault for each deadline. Two deadlines with the same policy have no other one between them, so
+ * this takes a few reads for each policy instead of one for each deadline.
+ */
+export async function findTipFees(
+  deadlines: bigint[],
+  getPolicy: (deadline: bigint) => Promise<FeePolicy>,
+): Promise<Map<bigint, number>> {
+  const sorted = unique(deadlines).sort((a, b) => (a < b ? -1 : 1));
+  const fees = new Map<bigint, number>();
+  const find = async (from: number, to: number): Promise<void> => {
+    const [first, last] = await Promise.all([getPolicy(sorted[from]), getPolicy(sorted[to])]);
+    if (first.effectiveAt === last.effectiveAt) {
+      sorted.slice(from, to + 1).forEach(deadline => fees.set(deadline, first.bps));
+    } else if (to - from === 1) {
+      fees.set(sorted[from], first.bps).set(sorted[to], last.bps);
+    } else {
+      const middle = Math.floor((from + to) / 2);
+      await Promise.all([find(from, middle), find(middle, to)]);
+    }
+  };
+  if (sorted.length > 0) {
+    await find(0, sorted.length - 1);
+  }
+  return fees;
 }
 
 /** Computes the base fee of the block that follows another one, by the rules of EIP-1559. */

@@ -75,8 +75,8 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
     return job.uuid;
   }
 
-  public update(uuid: string, status: EpochProvingJobState): void {
-    const job = { ...this.jobs.get(uuid)!, status };
+  public update(uuid: string, status: EpochProvingJobState, overrides: Partial<EpochProvingJob> = {}): void {
+    const job = { ...this.jobs.get(uuid)!, status, ...overrides };
     this.jobs.set(uuid, job);
     this.emit({ type: 'updated', job });
   }

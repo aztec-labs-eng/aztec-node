@@ -12,6 +12,8 @@ const DEFAULT_EXECUTION_AUTHORITY_ID = 0;
 
 /** What a request pays to the prover that first proves its checkpoint, if the vault sees that in time. */
 export type LatencyTip = Readonly<{
+  /** ID of the request. */
+  id: string;
   checkpoint: CheckpointNumber;
   /** In AZTEC base units, with the fee of the protocol. */
   amount: bigint;
@@ -120,7 +122,13 @@ export class LatencyTips {
       (executionAuthorityId === DEFAULT_EXECUTION_AUTHORITY_ID &&
         this.deps.executionAuthorityIds.includes(executionAuthorityId));
     return amount > 0n && isPayable && this.deps.allowedApps.has(core) && isIncluded(request)
-      ? { checkpoint: request.inclusion.checkpointNumber, amount, deadline, isExecuted: isExecutedByRelayer(request) }
+      ? {
+          id: request.id.toString(),
+          checkpoint: request.inclusion.checkpointNumber,
+          amount,
+          deadline,
+          isExecuted: isExecutedByRelayer(request),
+        }
       : undefined;
   }
 }

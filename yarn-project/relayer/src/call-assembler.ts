@@ -276,7 +276,12 @@ export async function computeNetTip(
   deadline: bigint,
   state: Pick<CanonicalL1State, 'getTipFeeBps'>,
 ): Promise<bigint> {
-  return tip - (tip * BigInt(await state.getTipFeeBps(deadline))) / MAX_BPS;
+  return subtractTipFee(tip, await state.getTipFeeBps(deadline));
+}
+
+/** Returns what is left of a tip after a fee in hundredths of a percent. */
+export function subtractTipFee(tip: bigint, feeBps: number): bigint {
+  return tip - (tip * BigInt(feeBps)) / MAX_BPS;
 }
 
 function computeGasLimit({ maxArgsLen, maxTotalGasLimit }: RelayTerms, payload: ExecutionPayload): bigint {

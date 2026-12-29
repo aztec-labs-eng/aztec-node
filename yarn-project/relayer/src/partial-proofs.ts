@@ -1,6 +1,6 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { LruMap } from '@aztec-labs/foundation/collection';
+import { LruMap, LruSet, compactArray, unique } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -16,20 +16,24 @@ import {
   isEpochProvingJobOver,
 } from '@aztec-labs/stdlib/interfaces/server';
 
-import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
-import { ExpectedProofs } from './expected-proofs.js';
+import { type ExpectedProof, ExpectedProofs } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { LatencyTips, type LatencyTipsDeps } from './latency-tips.js';
 import type { PartialProofMetrics, PartialProofOutcome } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
 import {
+  type OptionalProof,
+  type PlannedProof,
   type ProofOffer,
-  type ProofPricer,
-  type ProofPrices,
-  type ProofPricingState,
-  projectProvenTip,
-} from './proof-pricer.js';
+  type ProofSchedule,
+  type TipMarket,
+  chooseProof,
+  getEarlier,
+  priceProof,
+  reviewProofs,
+} from './proof-plan.js';
+import type { ProofPricer, ProofPrices, ProofPricingState } from './proof-pricer.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 
@@ -44,14 +48,12 @@ const LANDING_TIME_S = 60n;
 const START_COST_MARGIN = 25n;
 /** L1 blocks in a row in which gas costs too much before a proof is given up. Nothing is signed meanwhile. */
 const EXPENSIVE_BLOCKS = 5n;
-/** How long to wait after a proof that was given up or failed. */
-const COOLDOWN_MS = 10 * 60_000;
-/** Most proofs to start per epoch, so that tips that come and go cannot keep the prover busy. */
-const MAX_STARTS_PER_EPOCH = 3;
 /** How long to wait to see on L1 a proof that was sent, before asking for another one of the same checkpoints. */
 const MAX_RESULT_WAIT_MS = 10 * 60_000;
-/** Epochs and jobs to remember. */
-const MAX_RECORDS = 64;
+/** Jobs and proofs to remember. */
+const MAX_RECORDS = 256;
+/** Tips to remember after a proof won them. */
+const MAX_WON_TIPS = 4096;
 
 /** The state of L1 that decides which proofs to ask for. */
 export type PartialProofsL1State = ProofPricingState &
@@ -60,21 +62,31 @@ export type PartialProofsL1State = ProofPricingState &
     'block' | 'isLatest' | 'getProvenCheckpoint' | 'getFirstProver' | 'getArchiveRoot' | 'getEpoch'
   >;
 
-/** A proof that the relayer asked for, and still wants. */
-type WantedProof = {
+/** The first checkpoints of an epoch, up to one of them. */
+type EpochPrefix = {
+  /** Different for each last checkpoint, also if an L1 reorg changes it. */
+  readonly key: string;
   readonly epoch: EpochNumber;
+  readonly fromCheckpoint: CheckpointNumber;
   readonly toCheckpoint: CheckpointNumber;
   readonly endArchiveRoot: Fr;
+};
+
+/** A proof that the relayer asked for, and still wants. */
+type WantedProof = EpochPrefix & {
   readonly startedAtMs: number;
   /** Unset while the prover has not answered. */
   job?: { id: string; release: () => void };
-  /** What its transaction can cost, according to the last time that the prover knew. */
-  submission: ProofSubmissionCost;
   /** What it paid the last time that it was enough. */
   offer: ProofOffer;
+  /** What it paid when its last transaction was approved. Unset if the last answer was not to sign one. */
+  signedOffer?: ProofOffer;
   /** First L1 block since which gas costs too much. */
   expensiveSince?: bigint;
 };
+
+/** How a proof that did not get to L1 ended. */
+type Failure = { block: bigint; outcome: PartialProofOutcome };
 
 export type PartialProofsDeps = {
   /** Has the store of requests that is open at each moment. */
@@ -98,9 +110,9 @@ export type PartialProofsDeps = {
 };
 
 /**
- * Asks the prover of the node to prove part of an epoch while the latency tips of relay requests pay for it. Looks again
- * at each L1 block, and gives the proof up once it does not pay. Has one proof at a time, so that a single one can be sent
- * for the same tips, and that the prover never works on more than that for tips that may disappear.
+ * Asks the prover of the node to prove part of an epoch while the latency tips of relay requests pay for it. There can be
+ * several proofs at once, each up to another checkpoint, as long as each one pays with the tips that the others do not
+ * win before. Looks again at each L1 block, and gives up the ones that do not pay.
  *
  * The prover also asks this right before it signs each transaction, and signs nothing unless the proof still pays with
  * what the transaction can cost. The proofs that the prover has to make do not depend on anything here.
@@ -112,17 +124,21 @@ export class PartialProofs implements RelayerComponent {
   private readonly log: Logger;
   private readonly tips: LatencyTips;
   private readonly proofs: ExpectedProofs;
-  /** The last status of the jobs that the prover does not have to do. */
-  private readonly statuses = new LruMap<string, EpochProvingJobState>(MAX_RECORDS);
-  private readonly starts = new LruMap<EpochNumber, number>(MAX_RECORDS);
+  /** The last news of the jobs that the prover does not have to do. */
+  private readonly jobs = new LruMap<string, Pick<EpochProvingJob, 'status' | 'isHeld'>>(MAX_RECORDS);
+  /** The proofs that did not get to L1 the last time, by their key. */
+  private readonly failures = new LruMap<string, Failure>(MAX_RECORDS);
+  /** Requests whose tips were counted as won, so that two proofs do not win the same one. */
+  private readonly wonTips = new LruSet<string>(MAX_WON_TIPS);
   /** Proofs that were sent, until L1 shows which tips they won. */
   private published: { offer: ProofOffer; publishedAtMs: number }[] = [];
-  private wanted: WantedProof | undefined;
+  private readonly wanted = new Map<string, WantedProof>();
   private running: RunningPromise | undefined;
   private stopping = new AbortController();
   /** The last L1 block that was looked at, unless something changed since. */
   private seen: PartialProofsL1State | undefined;
-  private waitUntilMs = 0;
+  /** What a transaction can cost, according to the last time that the prover knew. */
+  private lastSubmission: ProofSubmissionCost | undefined;
   private hasWarnedAccounts = false;
   private hasWarnedRoute = false;
   private lastError: string | undefined;
@@ -157,7 +173,9 @@ export class PartialProofs implements RelayerComponent {
 
   public async stop(): Promise<void> {
     this.stopping.abort();
-    this.release();
+    for (const wanted of Array.from(this.wanted.values())) {
+      this.release(wanted);
+    }
     await this.running?.stop();
     this.proofs.stop();
   }
@@ -172,16 +190,20 @@ export class PartialProofs implements RelayerComponent {
     await this.running?.trigger();
   }
 
-  private onJobChanged({ uuid, status, isDiscretionary }: Readonly<EpochProvingJob>): void {
+  private onJobChanged({ uuid, status, isHeld, isDiscretionary }: Readonly<EpochProvingJob>): void {
     this.seen = undefined;
     if (isDiscretionary) {
-      this.statuses.set(uuid, status);
+      this.jobs.set(uuid, { status, isHeld });
     }
   }
 
-  private release(): void {
-    this.wanted?.job?.release();
-    this.wanted = undefined;
+  private release(wanted: WantedProof): void {
+    this.wanted.delete(wanted.key);
+    wanted.job?.release();
+  }
+
+  private isWanted(wanted: WantedProof): boolean {
+    return this.wanted.get(wanted.key) === wanted && !this.stopping.signal.aborted;
   }
 
   private async runPass(): Promise<void> {
@@ -195,11 +217,14 @@ export class PartialProofs implements RelayerComponent {
       this.seen = state;
       const proven = await state.getProvenCheckpoint();
       await this.checkResults(proven, state);
-      if (this.wanted) {
-        await this.review(this.wanted, proven, state);
-      }
-      if (!this.wanted && !this.stopping.signal.aborted) {
-        await this.startBest(proven, state);
+      await this.forgetEnded(state);
+      const prices = await this.getPrices(proven, state);
+      const submission = this.wanted.size > 0 || prices.tips.length > 0 ? await this.estimateCost() : undefined;
+      if (submission) {
+        const market = getMarket(prices, submission);
+        const cost = prices.getFixedCost(submission);
+        this.review(market, cost, state);
+        await this.startAll(market, cost, submission, state);
       }
       this.lastError = undefined;
     } catch (err) {
@@ -212,57 +237,88 @@ export class PartialProofs implements RelayerComponent {
     }
   }
 
-  /** Asks for the proof that pays the most, if any pays enough. */
-  private async startBest(proven: CheckpointNumber, state: PartialProofsL1State): Promise<void> {
-    const { prover, pricer, blockSource, metrics, config } = this.deps;
-    const now = this.dateProvider.now();
-    // Without room to keep the tips that it wins, a proof can wait.
-    if (now < this.waitUntilMs || this.deps.tracker.requests.isFull) {
-      return;
-    }
-    // What the node proves anyway needs no other proof, nor does what it just sent, even if this L1 node is behind.
-    const provenTip = projectProvenTip(this.withPublished(proven), this.proofs.getProofs({ isMandatory: true }));
-    const open = this.tips
-      .getOpen(state.nextBlock.timestamp + BigInt(Math.ceil(config.provingTimeS)) + LANDING_TIME_S)
-      .filter(({ checkpoint }) => checkpoint > provenTip);
-    const first = CheckpointNumber(provenTip + 1);
-    if (open.length === 0 || (await state.getArchiveRoot(first)).isZero()) {
-      return;
-    }
-    const epoch = await state.getEpoch(first);
-    const starts = this.starts.get(epoch) ?? 0;
-    if (starts >= MAX_STARTS_PER_EPOCH) {
-      return;
-    }
-    const submission = await prover.estimateDiscretionaryProofCost();
+  /** Returns what there is to win, with the tips of the proofs that L1 does not show yet. */
+  private getPrices(proven: CheckpointNumber, state: PartialProofsL1State): Promise<ProofPrices> {
+    return this.deps.pricer.price(this.tips.getOpen(getLandingTime(state)), proven, state);
+  }
+
+  /** Returns what a transaction can cost, or undefined if the prover could not send one that wins tips. */
+  private async estimateCost(): Promise<ProofSubmissionCost | undefined> {
+    const estimate = await this.deps.prover.estimateDiscretionaryProofCost();
+    // It is unknown while the transaction of another proof uses the account.
+    const submission = estimate ?? (this.wanted.size > 0 ? this.lastSubmission : undefined);
     if (!submission) {
       this.warnAccounts();
-      return;
+      return undefined;
     }
     this.hasWarnedAccounts = false;
-    if (!submission.recordsProof) {
+    this.lastSubmission = submission;
+    if (submission.recordsProof) {
+      this.hasWarnedRoute = false;
+    } else {
       this.warnRoute();
-      return;
     }
-    this.hasWarnedRoute = false;
+    return submission;
+  }
 
-    const checkpoints = await blockSource.getCheckpointsData({ epoch });
-    const last = checkpoints.at(-1)?.checkpointNumber ?? provenTip;
-    const inEpoch = open.filter(({ checkpoint }) => checkpoint <= last);
-    const { offers } = await pricer.price(inEpoch, provenTip, submission, state);
-    const [offer] = offers.sort((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1));
-    const margin = (submission.gasLimit * submission.maxFeePerGas * START_COST_MARGIN) / 100n;
-    if (!offer || offer.profit < config.minProfitWei + margin) {
+  /** Asks for the proofs that add enough to the ones on their way, the best one first. */
+  private async startAll(
+    market: TipMarket,
+    cost: bigint,
+    { gasLimit, maxFeePerGas }: ProofSubmissionCost,
+    state: PartialProofsL1State,
+  ): Promise<void> {
+    // Without room to keep the tips that it wins, a proof can wait.
+    if (this.deps.tracker.requests.isFull) {
       return;
     }
-    const { toCheckpoint } = offer;
-    const endArchiveRoot = checkpoints.find(c => c.checkpointNumber === toCheckpoint)?.archive.root;
-    if (!endArchiveRoot?.equals(await state.getArchiveRoot(toCheckpoint))) {
-      return;
+    const { minProfitWei } = this.deps.config;
+    const margin = (gasLimit * maxFeePerGas * START_COST_MARGIN) / 100n;
+    const landsAt = getLandingTime(state) + this.getProvingTime();
+    const prefixes = await this.findPrefixes(market, state);
+    while (!this.stopping.signal.aborted) {
+      const candidates = [...prefixes.values()]
+        .filter(({ key }) => !this.wanted.has(key) && this.failures.get(key)?.block !== state.block.number)
+        .map((prefix): PlannedProof => ({ ...prefix, landsAt, cost }));
+      const chosen = chooseProof(this.getSchedule(cost, state), candidates, market, minProfitWei, margin);
+      if (!chosen) {
+        return;
+      }
+      const { key } = chosen.candidate;
+      await this.startProof(prefixes.get(key)!, chosen.offer);
+      // It is wanted now, or the prover refused it.
+      prefixes.delete(key);
     }
+  }
 
-    const wanted: WantedProof = { epoch, toCheckpoint, endArchiveRoot, startedAtMs: now, submission, offer };
-    this.wanted = wanted;
+  /** Returns the prefixes of the epochs that end where a tip does, if this node and L1 have the same ones. */
+  private async findPrefixes({ tips }: TipMarket, state: PartialProofsL1State): Promise<Map<string, EpochPrefix>> {
+    const { blockSource } = this.deps;
+    const prefixes = new Map<string, EpochPrefix>();
+    const epochs = new Map<EpochNumber, Pick<CheckpointData, 'checkpointNumber' | 'archive'>[]>();
+    for (const toCheckpoint of unique(tips.map(({ checkpoint }) => checkpoint))) {
+      const endArchiveRoot = await state.getArchiveRoot(toCheckpoint);
+      if (endArchiveRoot.isZero()) {
+        continue;
+      }
+      const epoch = await state.getEpoch(toCheckpoint);
+      const checkpoints = epochs.get(epoch) ?? (await blockSource.getCheckpointsData({ epoch }));
+      epochs.set(epoch, checkpoints);
+      const last = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint);
+      if (last?.archive.root.equals(endArchiveRoot)) {
+        const key = `${epoch}:${toCheckpoint}:${endArchiveRoot}`;
+        const fromCheckpoint = checkpoints[0].checkpointNumber;
+        prefixes.set(key, { key, epoch, fromCheckpoint, toCheckpoint, endArchiveRoot });
+      }
+    }
+    return prefixes;
+  }
+
+  private async startProof(prefix: EpochPrefix, offer: ProofOffer): Promise<void> {
+    const { prover, metrics } = this.deps;
+    const { key, epoch, toCheckpoint, endArchiveRoot } = prefix;
+    const wanted: WantedProof = { ...prefix, startedAtMs: this.dateProvider.now(), offer };
+    this.wanted.set(key, wanted);
     const context = { epoch, toCheckpoint, income: offer.income, cost: offer.cost };
     try {
       const result = await prover.requestDiscretionaryProof({
@@ -272,126 +328,161 @@ export class PartialProofs implements RelayerComponent {
         approveCost: cost => this.approve(wanted, cost),
       });
       if ('refusal' in result) {
-        this.wanted = undefined;
+        this.wanted.delete(key);
         this.log.verbose(`The prover does not prove part of epoch ${epoch} now`, { ...context, ...result });
         return;
       }
       wanted.job = { id: result.jobId, release: result.release };
-      if (this.wanted !== wanted) {
+      if (!this.isWanted(wanted)) {
         // This stopped before the prover answered.
         result.release();
         return;
       }
     } catch (err) {
-      this.wanted = undefined;
+      this.wanted.delete(key);
       throw err;
     }
-    this.starts.set(epoch, starts + 1);
     metrics.recordStarted();
-    this.log.info(`Proving epoch ${epoch} up to checkpoint ${toCheckpoint}, since latency tips pay for it`, context);
+    const message = `Proving epoch ${epoch} up to checkpoint ${toCheckpoint}, since latency tips pay for it`;
+    this.log[this.failures.has(key) ? 'verbose' : 'info'](message, context);
   }
 
-  /** Gives up a proof that does not pay any more, and forgets one that is over. */
-  private async review(wanted: WantedProof, proven: CheckpointNumber, state: PartialProofsL1State): Promise<void> {
-    const status = this.getStatus(wanted);
-    if (status && isEpochProvingJobOver({ status })) {
-      this.finish(wanted, getOutcome(status));
-      return;
+  /** Forgets the proofs that are over, and gives up the ones whose checkpoints are not in the chain any more. */
+  private async forgetEnded(state: PartialProofsL1State): Promise<void> {
+    for (const wanted of Array.from(this.wanted.values())) {
+      const status = this.getJob(wanted)?.status;
+      if (status && isEpochProvingJobOver({ status })) {
+        this.finish(wanted, getOutcome(status), state);
+      } else if (!(await this.isInChain(wanted, state))) {
+        this.finish(wanted, 'replaced', state);
+      }
     }
-    // Unknown while its own transaction uses the account.
-    wanted.submission = (await this.deps.prover.estimateDiscretionaryProofCost()) ?? wanted.submission;
-    const prices = await this.getPrices(wanted, wanted.submission, this.withPublished(proven), state);
-    const offer = prices?.getOffer(wanted.toCheckpoint);
-    if (this.wanted !== wanted) {
-      return;
-    }
-    if (offer && this.isEnough(offer)) {
-      wanted.offer = offer;
-      wanted.expensiveSince = undefined;
-      return;
-    }
-    if (!offer || offer.income - wanted.offer.cost < this.deps.config.minProfitWei) {
-      this.finish(wanted, offer ? 'tips' : 'replaced');
-      return;
-    }
-    wanted.expensiveSince ??= state.block.number;
-    if (state.block.number - wanted.expensiveSince >= EXPENSIVE_BLOCKS) {
-      this.finish(wanted, 'gas');
+  }
+
+  private async isInChain({ epoch, toCheckpoint, endArchiveRoot }: EpochPrefix, state: PartialProofsL1State) {
+    const checkpoints = await this.deps.blockSource.getCheckpointsData({ epoch });
+    const root = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint)?.archive.root;
+    return !!root?.equals(endArchiveRoot) && endArchiveRoot.equals(await state.getArchiveRoot(toCheckpoint));
+  }
+
+  /** Gives up the proofs that do not pay any more. */
+  private review(market: TipMarket, cost: bigint, state: PartialProofsL1State): void {
+    const { minProfitWei } = this.deps.config;
+    for (const [key, { verdict, offer }] of reviewProofs(this.getSchedule(cost, state), market, minProfitWei)) {
+      const wanted = this.wanted.get(key);
+      if (!wanted) {
+        continue;
+      }
+      if (verdict === 'drop') {
+        this.finish(wanted, 'tips', state);
+      } else if (verdict !== 'expensive') {
+        wanted.offer = offer;
+        wanted.expensiveSince = undefined;
+      } else {
+        wanted.expensiveSince ??= state.block.number;
+        if (state.block.number - wanted.expensiveSince >= EXPENSIVE_BLOCKS) {
+          this.finish(wanted, 'gas', state);
+        }
+      }
     }
   }
 
   /** Says on what terms the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
   private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
-    const isWanted = () => this.wanted === wanted && !this.stopping.signal.aborted;
-    if (!isWanted()) {
+    const terms = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
+    if (!terms || !this.isWanted(wanted)) {
+      wanted.signedOffer = undefined;
+      // The others may count its tips now.
+      this.seen = undefined;
       return undefined;
     }
+    this.lastSubmission = submission;
+    wanted.offer = wanted.signedOffer = terms.offer;
+    return { minimumNew: terms.minimumNew };
+  }
+
+  private async getTerms(wanted: WantedProof, submission: ProofSubmissionCost) {
     await this.tips.update(this.stopping.signal);
     const state = await this.deps.getL1State();
-    const proven = this.withPublished(await state.getProvenCheckpoint());
-    const prices = await this.getPrices(wanted, submission, proven, state);
-    const minimumNew = prices?.getMinimumNew(wanted.toCheckpoint, this.deps.config.minProfitWei);
-    if (!prices || minimumNew === undefined || !isWanted()) {
+    if (!(await this.isInChain(wanted, state))) {
       return undefined;
     }
-    wanted.submission = submission;
-    wanted.offer = prices.getOffer(wanted.toCheckpoint);
-    return { minimumNew };
-  }
-
-  private isEnough({ profit }: ProofOffer): boolean {
-    return profit >= this.deps.config.minProfitWei;
-  }
-
-  /** Returns what proofs pay on an L1 block, or undefined if the checkpoints of one are not in the chain any more. */
-  private async getPrices(
-    wanted: WantedProof,
-    submission: ProofSubmissionCost,
-    proven: CheckpointNumber,
-    state: PartialProofsL1State,
-  ): Promise<ProofPrices | undefined> {
-    const { pricer, blockSource, config } = this.deps;
-    const { epoch, toCheckpoint, endArchiveRoot, startedAtMs } = wanted;
-    const checkpoints = await blockSource.getCheckpointsData({ epoch });
-    const root = checkpoints.find(({ checkpointNumber }) => checkpointNumber === toCheckpoint)?.archive.root;
-    if (!root?.equals(endArchiveRoot) || !endArchiveRoot.equals(await state.getArchiveRoot(toCheckpoint))) {
+    const prices = await this.getPrices(await state.getProvenCheckpoint(), state);
+    const schedule = this.getSchedule(prices.getFixedCost(submission), state);
+    const proof = schedule.optional.find(({ key }) => key === wanted.key);
+    // A transaction that was signed before can land on its own, while the other proofs still have to be approved.
+    const signed = schedule.optional.filter(({ key }) => key !== wanted.key && this.wanted.get(key)?.signedOffer);
+    if (!proof) {
       return undefined;
     }
-    // Of the proofs that the node makes anyway, one that covers this one and is not ready will be later.
-    const earlier = this.proofs
-      .getProofs({ isMandatory: true })
-      .filter(proof => proof.toCheckpoint < toCheckpoint || proof.isPublishing);
+    const earlier = [...signed, ...getEarlier(schedule, proof)];
+    return priceProof(proof, earlier, getMarket(prices, submission), this.deps.config.minProfitWei);
+  }
+
+  /** Returns all the proofs that can land. */
+  private getSchedule(cost: bigint, state: PartialProofsL1State): ProofSchedule {
+    const landingTime = getLandingTime(state);
+    const mandatory = this.proofs.getProofs({ isMandatory: true });
+    const published = this.published.map(
+      ({ offer: { toCheckpoint } }): PlannedProof => ({
+        key: `published:${toCheckpoint}`,
+        fromCheckpoint: CheckpointNumber(1),
+        toCheckpoint,
+        landsAt: 0n,
+        cost: 0n,
+      }),
+    );
+    const optional = Array.from(this.wanted.values()).map((wanted): OptionalProof | undefined => {
+      const { key, fromCheckpoint, toCheckpoint, startedAtMs, offer } = wanted;
+      const { status, isHeld } = this.getJob(wanted) ?? {};
+      if (isHeld) {
+        return undefined;
+      }
+      const isReady = status === 'publishing-proof';
+      return {
+        key,
+        fromCheckpoint,
+        toCheckpoint,
+        landsAt: landingTime + (isReady ? 0n : this.getProvingTime(startedAtMs)),
+        cost,
+        isReady,
+        lastCost: offer.cost,
+      };
+    });
+    return {
+      first: [...published, ...mandatory.filter(({ isPublishing }) => isPublishing).map(toMandatory)].sort(
+        (a, b) => a.toCheckpoint - b.toCheckpoint,
+      ),
+      mandatory: mandatory.filter(({ isPublishing }) => !isPublishing).map(toMandatory),
+      optional: compactArray(optional),
+    };
+  }
+
+  /** Returns the time in seconds that the prover still needs for a proof. */
+  private getProvingTime(startedAtMs = this.dateProvider.now()): bigint {
     const elapsedS = Math.floor((this.dateProvider.now() - startedAtMs) / 1000);
-    const isProven = this.getStatus(wanted) === 'publishing-proof';
-    const provingTimeS = isProven ? 0 : Math.max(0, Math.ceil(config.provingTimeS) - elapsedS);
-    const open = this.tips.getOpen(state.nextBlock.timestamp + BigInt(provingTimeS) + LANDING_TIME_S);
-    const provenTip = projectProvenTip(proven, earlier);
-    // After an L1 reorg takes back the proof of the previous epoch, this one cannot land.
-    const canLand = checkpoints[0].checkpointNumber <= provenTip + 1;
-    const inRange = canLand ? open.filter(({ checkpoint }) => checkpoint <= toCheckpoint) : [];
-    return await pricer.price(inRange, provenTip, submission, state);
+    return BigInt(Math.max(0, Math.ceil(this.deps.config.provingTimeS) - elapsedS));
   }
 
-  /** Returns the last proven checkpoint once L1 shows the proofs that were sent. */
-  private withPublished(proven: CheckpointNumber): CheckpointNumber {
-    return CheckpointNumber(Math.max(proven, ...this.published.map(({ offer }) => offer.toCheckpoint)));
+  private getJob({ job }: WantedProof): Pick<EpochProvingJob, 'status' | 'isHeld'> | undefined {
+    return job && this.jobs.get(job.id);
   }
 
-  private getStatus({ job }: WantedProof): EpochProvingJobState | undefined {
-    return job && this.statuses.get(job.id);
-  }
-
-  private finish(wanted: WantedProof, outcome: PartialProofOutcome): void {
-    const { epoch, toCheckpoint, offer } = wanted;
-    const now = this.dateProvider.now();
-    this.release();
+  private finish(wanted: WantedProof, outcome: PartialProofOutcome, state: PartialProofsL1State): void {
+    const { key, epoch, toCheckpoint } = wanted;
+    const offer = wanted.signedOffer ?? wanted.offer;
+    this.release(wanted);
     this.deps.metrics.recordEnded(outcome, outcome === 'published' ? offer.income : 0n);
+    const isRepeated = this.failures.get(key)?.outcome === outcome;
     if (outcome === 'published') {
-      this.published.push({ offer, publishedAtMs: now });
-    } else if (outcome !== 'superseded' && outcome !== 'replaced') {
-      this.waitUntilMs = now + COOLDOWN_MS;
+      this.published.push({ offer, publishedAtMs: this.dateProvider.now() });
+      this.failures.delete(key);
+    } else {
+      // The same thing can work on the next L1 block, but nothing changes for it on this one.
+      this.failures.set(key, { block: state.block.number, outcome });
     }
-    this.log.info(`The proof of epoch ${epoch} up to checkpoint ${toCheckpoint} is over: ${outcome}`, {
+    const message = `The proof of epoch ${epoch} up to checkpoint ${toCheckpoint} is over: ${outcome}`;
+    this.log[isRepeated ? 'verbose' : 'info'](message, {
       epoch,
       toCheckpoint,
       outcome,
@@ -413,12 +504,13 @@ export class PartialProofs implements RelayerComponent {
         continue;
       }
       const provers = await Promise.all(tips.map(({ checkpoint }) => state.getFirstProver(checkpoint)));
-      const won = tips.filter((_, i) => provers[i]?.equals(config.proverId));
-      const earned = aztecToWei(sumBigint(won.map(({ netAmount }) => netAmount)), state.ethPerFeeAsset);
-      metrics.recordIncome(earned);
+      const won = tips.filter(({ id }, i) => provers[i]?.equals(config.proverId) && !this.wonTips.has(id));
+      won.forEach(({ id }) => this.wonTips.add(id));
+      const wonIncome = sumBigint(won.map(tip => tip.income));
+      metrics.recordIncome(wonIncome);
       this.log.info(`A proof up to checkpoint ${toCheckpoint} won ${won.length} latency tips out of ${tips.length}`, {
         toCheckpoint,
-        earned,
+        won: wonIncome,
         expected: income,
       });
     }
@@ -460,4 +552,19 @@ function getOutcome(status: EpochProvingJobState): PartialProofOutcome {
     default:
       return 'failed';
   }
+}
+
+/** Returns the first time at which a proof that is ready can be on L1, in seconds. */
+function getLandingTime({ nextBlock }: PartialProofsL1State): bigint {
+  return nextBlock.timestamp + LANDING_TIME_S;
+}
+
+/** Returns what there is to win with a transaction. The vault pays nothing for a proof that it does not learn about. */
+function getMarket(prices: ProofPrices, { recordsProof }: ProofSubmissionCost): TipMarket {
+  return recordsProof ? prices : { ...prices, tips: [] };
+}
+
+/** The prover pays for these in any case, and they win all the tips on their way. */
+function toMandatory({ key, fromCheckpoint, toCheckpoint }: ExpectedProof): PlannedProof {
+  return { key, fromCheckpoint, toCheckpoint, landsAt: 0n, cost: 0n };
 }

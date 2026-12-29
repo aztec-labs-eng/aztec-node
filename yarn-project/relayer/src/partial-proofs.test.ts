@@ -57,7 +57,7 @@ describe('PartialProofs', () => {
     store = new Map();
     firstOfNextEpoch = Infinity;
     chain = new TestL2Chain({ getRoots: () => Promise.resolve([]) });
-    times(8, () => chain.addTx([]));
+    times(10, () => chain.addTx([]));
     prover = new TestProverJobs(chain);
     metrics = new InMemoryMetrics();
     isStoreFull = false;
@@ -126,7 +126,7 @@ describe('PartialProofs', () => {
       getEpoch: checkpoint => Promise.resolve(getEpoch(checkpoint)),
       getVaultFunds: () => Promise.resolve(10n ** 30n),
       getClaimable: () => Promise.resolve(0n),
-      getTipFeeBps: () => Promise.resolve(0),
+      getTipFeesBps: deadlines => Promise.resolve(new Map(deadlines.map(deadline => [deadline, 0]))),
     };
   };
   const getEpoch = (checkpoint: number) => (checkpoint < firstOfNextEpoch ? EPOCH : EpochNumber(EPOCH + 1));
@@ -434,30 +434,137 @@ describe('PartialProofs', () => {
     });
   });
 
-  describe('limits the work of the prover', () => {
-    it('to one proof at a time', async () => {
+  describe('works on several proofs at once', () => {
+    const approve = (i: number, maxFeePerGas = GWEI) =>
+      prover.requests[i].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true });
+    /** The highest price for gas at which a proof of some tips still pays. */
+    const getHighestPrice = (income: bigint, tips = 1n) =>
+      (income - MIN_PROFIT - (VAULT_GAS.collect.most + tips * VAULT_GAS.settle.marginal) * GWEI) / PROOF_GAS;
+    const makeReady = (i: number) => prover.update(prover.requests[i].jobId, 'publishing-proof');
+
+    describe('of which one was on its way when the tip for the other one arrived', () => {
+      beforeEach(async () => {
+        l1.provers = times(5, () => other);
+        addTip(7, ETH);
+        await mine();
+        addTip(10, ETH / 2n);
+        await mine();
+        expect(getWanted()).toEqual([7, 10]);
+      });
+
+      it('only counts for the longer one what the shorter one does not win', async () => {
+        makeReady(0);
+        await expect(approve(0, getHighestPrice(ETH))).resolves.toEqual({ minimumNew: 1 });
+        const highest = getHighestPrice(ETH / 2n);
+        await expect(approve(1, highest)).resolves.toEqual({ minimumNew: 1 });
+        await expect(approve(1, highest + 1n)).resolves.toBeUndefined();
+      });
+
+      it('keeps both if someone else proves part of them', async () => {
+        l1.provers.push(other);
+        await mine();
+        expect(getWanted()).toEqual([7, 10]);
+        await expect(approve(0)).resolves.toEqual({ minimumNew: 1 });
+      });
+
+      it('only gives up the shorter one if someone else proves all of it', async () => {
+        l1.provers.push(other, other);
+        await mine();
+        expect(getWanted()).toEqual([10]);
+        expect(await getEnded()).toEqual({ tips: 1 });
+      });
+
+      it('counts all the tips for the longer one if the shorter one fails', async () => {
+        l1.provers.push(other);
+        prover.end(prover.requests[0].jobId, 'failed');
+        await mine();
+        expect(getWanted()).toEqual([10]);
+        const highest = getHighestPrice((3n * ETH) / 2n, 2n);
+        await expect(approve(1, highest)).resolves.toEqual({ minimumNew: 4 });
+        await expect(approve(1, highest + 1n)).resolves.toBeUndefined();
+      });
+
+      it('counts all the tips for the longer one if the shorter one is not going to be sent again', async () => {
+        prover.update(prover.requests[0].jobId, 'publishing-proof', { isHeld: true });
+        await mine();
+        await expect(approve(1, getHighestPrice((3n * ETH) / 2n, 2n))).resolves.toBeDefined();
+      });
+
+      it('signs nothing for the shorter one once the longer one is signed, unless that one stops paying', async () => {
+        [0, 1].forEach(makeReady);
+        await expect(approve(1)).resolves.toBeDefined();
+        await expect(approve(0)).resolves.toBeUndefined();
+        await expect(approve(1, ETH)).resolves.toBeUndefined();
+        await expect(approve(0, getHighestPrice(ETH))).resolves.toEqual({ minimumNew: 1 });
+      });
+
+      it('gives up only the longer one if its checkpoints change', async () => {
+        chain.reincludeTx(chain.getTx(BlockNumber(9)).data.txHash);
+        await mine();
+        expect(prover.requests.map(({ isReleased }) => isReleased).slice(0, 2)).toEqual([false, true]);
+        expect(await getEnded()).toEqual({ replaced: 1 });
+      });
+
+      it('counts a tip once in the income, although an L1 reorg makes both of them win it', async () => {
+        const send = async (i: number, provers: EthAddress[]) => {
+          makeReady(i);
+          await expect(approve(i)).resolves.toBeDefined();
+          prover.end(prover.requests[i].jobId);
+          await mine();
+          l1.provers.push(...provers);
+          await mine();
+        };
+        await send(0, [proverId, proverId]);
+        expect(await getMetric('income')).toBe(1);
+        l1.provers = times(5, () => other);
+        await mine();
+        await send(
+          1,
+          times(5, () => proverId),
+        );
+        expect(await getEnded()).toEqual({ published: 2 });
+        expect(await getMetric('income')).toBe(1.5);
+      });
+    });
+
+    it('but not on one that adds less than what it costs', async () => {
       addTip(2, ETH);
       await mine();
-      addTip(6, 50n * ETH);
+      addTip(6, getCost(GWEI) + MIN_PROFIT - 1n);
       await mine(3);
       expect(getAsked()).toEqual([2]);
     });
 
-    it('to a few proofs per epoch, some time apart, if tips come and go', async () => {
-      const startBlocks: number[] = [];
-      for (let blocks = 0; blocks < 500; blocks++) {
-        const before = prover.requests.length;
-        const tip = addTip(4, ETH);
+    it('starts again a proof that failed on the next L1 block, however often it did', async () => {
+      addTip(4, ETH);
+      for (let count = 1; count <= 10; count++) {
         await mine();
-        removeTip(tip);
-        await mine();
-        if (prover.requests.length > before) {
-          startBlocks.push(blocks);
-        }
+        expect(getAsked()).toEqual(times(count, () => 4));
+        prover.end(prover.requests[count - 1].jobId, 'failed');
+        // Nothing changed on L1 since then.
+        await partialProofs.sync();
+        await partialProofs.sync();
+        expect(getAsked()).toHaveLength(count);
       }
-      expect(startBlocks.length).toBeGreaterThan(1);
-      expect(startBlocks.length).toBeLessThanOrEqual(5);
-      expect(Math.min(...startBlocks.slice(1).map((block, i) => block - startBlocks[i]))).toBeGreaterThan(5);
+    });
+
+    it('starts others on the same L1 block in which one failed or was given up, also of the next epoch', async () => {
+      firstOfNextEpoch = 5;
+      const tip = addTip(4, ETH);
+      await mine();
+      removeTip(tip);
+      await partialProofs.sync();
+      expect(getWanted()).toEqual([]);
+      addTip(2, ETH);
+      await partialProofs.sync();
+      expect(getWanted()).toEqual([2]);
+      prover.end(prover.requests[1].jobId, 'failed');
+      l1.provers = times(4, () => other);
+      addTip(6, ETH);
+      await partialProofs.sync();
+      expect(getWanted()).toEqual([6]);
+      expect(await getEnded()).toEqual({ tips: 1, failed: 1 });
+      expect(l1.block).toBe(101n);
     });
   });
 
@@ -509,6 +616,16 @@ describe('PartialProofs', () => {
     await expect(approveCost(prover.cost!)).resolves.toBeDefined();
     // Only the tips of both proofs together would pay for this.
     await expect(approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS })).resolves.toBeUndefined();
+  });
+
+  it('only asks again for a proof that was sent if L1 does not show it after a long time', async () => {
+    addTip(3, ETH);
+    await mine();
+    prover.end(prover.requests[0].jobId);
+    await mine(40);
+    expect(getAsked()).toEqual([3]);
+    await mine(20);
+    expect(getAsked()).toEqual([3, 3]);
   });
 
   it('forgets a proof that the prover does not need', async () => {
