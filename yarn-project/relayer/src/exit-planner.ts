@@ -276,7 +276,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       const { gasLimit, data } = exit.projected.call;
       const slotted = await this.accept(exit.item, () => {
         if (gasLimit > gasLeft || size(data) > bytesLeft) {
-          throw new RelayRejectedError('unavailable', 'new-state', `The bundle has no room for ${gasLimit} more gas`);
+          const needed = `${gasLimit} more gas and ${size(data)} more bytes`;
+          throw new RelayRejectedError('unavailable', 'new-state', `The bundle has no room for ${needed}`);
         }
         return this.reserveOne(exit, spend, plan);
       });

@@ -256,7 +256,7 @@ export class TestRelayNetwork {
       ...overrides,
     };
     const { flags, fixedArgs } = payload;
-    const maxArgsLen = 4096;
+    const { maxArgsLen = 4096 } = terms;
     const params = { maxArgsLen, fixedArgsLength: fixedArgs.length, flags, messageCount: messages.length };
     const core = makeRelayCore(payload, {
       maxArgsLen,

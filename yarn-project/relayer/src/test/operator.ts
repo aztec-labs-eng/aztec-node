@@ -34,7 +34,7 @@ import { AllowedApps } from '../allowed-apps.js';
 import { AllowedHosts } from '../allowed-hosts.js';
 import { createArgsLookups } from '../args-lookups.js';
 import { RelayCallAssembler } from '../call-assembler.js';
-import { RelayCallSimulator } from '../call-simulator.js';
+import { type RelayCallScreener, RelayCallSimulator } from '../call-simulator.js';
 import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { RelayExitPlanner } from '../exit-planner.js';
@@ -127,6 +127,8 @@ export type TestOperatorOptions = {
   allowedHosts?: AllowedHosts;
   /** Most gas of a simulation with a proof and exits. As much as an L1 block has, by default. */
   maxSimulationGas?: bigint;
+  /** Decides which calls are safe to send, in place of `screening`. */
+  screener?: RelayCallScreener;
   /** Whether it executes requests, which is the default. Otherwise it only settles and collects. */
   isExecuting?: boolean;
 };
@@ -529,7 +531,7 @@ export class TestOperator {
         dateProvider,
         log,
       });
-      const simulator = new RelayCallSimulator(screening?.calls);
+      const simulator = new RelayCallSimulator(this.options.screener ?? screening?.calls);
       const worker = new RelayWorker({
         tracker,
         reservations,

@@ -77,6 +77,8 @@ export class PreparedBundledCall {
     public readonly projected: ProjectedRelayCall,
     tx: RelayTransaction,
     public readonly price: RelayPrice,
+    /** Until when the answers that cleared its addresses hold. Unset if they do not get old. */
+    public readonly screenedUntilMs?: number,
   ) {
     this.#tx = tx;
   }

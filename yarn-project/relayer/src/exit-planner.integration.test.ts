@@ -1,21 +1,24 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import {
   MAX_BUNDLE_EXITS,
+  MAX_EXIT_DATA_BYTES,
   type PlannedBundle,
   type PlannedProof,
   type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
 import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { chunk, times } from '@aztec-labs/foundation/collection';
+import { chunk, sum, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { RelayFlag, RelayPayloadType, type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
-import { type Hex, keccak256, numberToHex, parseEther, parseGwei, parseTransaction } from 'viem';
+import { type Hex, keccak256, numberToHex, parseEther, parseGwei, parseTransaction, size } from 'viem';
 
 import { AllowedApps } from './allowed-apps.js';
+import type { RelayCallScreener } from './call-simulator.js';
 import { CanonicalL1State } from './l1-state.js';
 import { FakeAppServer } from './test/fake_app_server.js';
 import type { TestOperator, TestOperatorOptions } from './test/operator.js';
@@ -377,6 +380,50 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
         .at(-1)!
         .reduce((sum, { gas }) => sum + BigInt(gas), 0n);
       expect(total).toBeLessThanOrEqual(maxSimulationGas);
+    });
+
+    it('skips a request that does not fit in the size of a bundle for a smaller one', async () => {
+      await useOperator(6);
+      // Takes any arguments.
+      const target = EthAddress.random();
+      await network.l1.cheatCodes.etch(target, '0x00');
+      const makeLarge = (relayTip: bigint) =>
+        network.makeRequest(
+          'execution',
+          { relayTip: relayTip * AZTEC, maxArgsLen: 60_000 },
+          { flags: RelayFlag.REQUIRE_PROVEN, target, fixedArgs: Buffer.alloc(60_000) },
+        );
+      const small = network.makeRequest('execution', {}, { flags: RelayFlag.REQUIRE_PROVEN });
+      const requests = await addAll([...times(5, i => makeLarge(BigInt(6000 - i))), small]);
+      const exits = await plan();
+      expect(getPlanned(exits, requests)).toEqual([0, 1, 2, 3, 5]);
+      const sizes = exits.map(({ serializedTransaction }) => size(parseTransaction(serializedTransaction).data!));
+      expect(sum(sizes)).toBeLessThanOrEqual(MAX_EXIT_DATA_BYTES);
+    });
+
+    it('signs no exit whose screening expired while another one was screened', async () => {
+      let slowMs = 2000;
+      let count = 0;
+      const screener: RelayCallScreener = {
+        maxSimulatedAddresses: 100,
+        screen: async () => {
+          const expiresAtMs = network.dateProvider.now() + 1000;
+          if (++count % 2 === 1) {
+            return { status: 'accepted', expiresAtMs };
+          }
+          // Lets the answer about the first one arrive before.
+          await sleep(10);
+          network.dateProvider.advanceTimeMs(slowMs);
+          return { status: 'accepted', expiresAtMs: expiresAtMs + slowMs };
+        },
+      };
+      await useOperator(2, { screener });
+      const requests = await addExits({ relayTip: 3000n * AZTEC }, { relayTip: 2000n * AZTEC });
+      expect(getPlanned(await plan(), requests)).toEqual([1]);
+      expect(operator.getAttempts()).toHaveLength(1);
+      slowMs = 0;
+      await network.mine(1);
+      expect(getPlanned(await plan(), requests)).toEqual([0, 1]);
     });
 
     it('asks for no simulation if the proof leaves no gas for exits', async () => {

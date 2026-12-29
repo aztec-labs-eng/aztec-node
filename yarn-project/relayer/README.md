@@ -719,7 +719,7 @@ The relayer looks at the 16 requests with the highest tips among those that wait
 - **Gas of the simulation.** The gas limits of the proof and of all the executions have to fit in `RELAYER_BUNDLE_SIMULATION_MAX_GAS` and in an L1 block. One that does not fit is skipped for a smaller one. If the proof alone does not fit, there are no executions, and the relayer warns about it once.
 - **Calldata**: 256 KiB for all of them.
 
-One simulation runs the proof and then all of them, in that order, and there is no second one. Those that fail, do not pay or are screened out are left out, and the rest keep their order. If the L1 RPC refuses the simulation, the proof goes without executions.
+One simulation runs the proof and then all of them, in that order, and there is no second one. Those that fail, do not pay or are screened out are left out, and the rest keep their order. All of them are screened before the first one is signed, so one is also left out if the answers about its addresses get too old by then. If the L1 RPC refuses the simulation, the proof goes without executions.
 
 **Each execution is simulated after the ones before it, and those can be missing from the block.** The relayer or a builder can leave one out, or somebody else can execute its request first. Then the ones after it run on another state than in the simulation. The relayer accepts that, and does not simulate again without them. The checks of the executor and of the vault hold in any order, so a request is never paid for twice, and a builder leaves out an execution that would revert. But one that depends on another request, such as two that trade in the same pool, can use other gas or have another result than in the simulation, and so earn less.
 

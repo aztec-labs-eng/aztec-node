@@ -276,11 +276,15 @@ export class L1RelaySender implements RelaySender {
     { id: bundleId, endpointIds }: PlannedBundle,
     signal: AbortSignal,
   ): Promise<SignedBundleTransaction> {
-    const { tracker, pool, claims } = this.deps;
+    const { tracker, pool, claims, dateProvider } = this.deps;
     const { call } = prepared.projected;
     await this.confirmRequest(call);
     this.checkBeforeSigning(call);
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, tracker.requests));
+    // All the exits of a bundle wait until the last one is screened, and the answers about the others can get old meanwhile.
+    if (prepared.screenedUntilMs !== undefined && prepared.screenedUntilMs <= dateProvider.now()) {
+      throw new RelayRejectedError('stale', 'new-state', 'The answers that cleared its addresses are too old');
+    }
     const nonce = await this.reserveSpend(call, lease.address, prepared.maxSpend);
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
     const { serializedTransaction } = await this.dispatcher.signForBundle(

@@ -149,11 +149,11 @@ export class RelayCallSimulator {
         calls.map(({ projected, fees, assertWorthIt }, i) =>
           toRelayResult(async () => {
             const execution = unwrapRelayResult(executions[i]);
-            const { price } = await this.priceAndScreen(projected.call, txs[i], fees, execution, {
+            const { price, screenedUntilMs } = await this.priceAndScreen(projected.call, txs[i], fees, execution, {
               assertWorthIt,
               signal,
             });
-            return new PreparedBundledCall(projected, txs[i], price);
+            return new PreparedBundledCall(projected, txs[i], price, screenedUntilMs);
           }),
         ),
       );
