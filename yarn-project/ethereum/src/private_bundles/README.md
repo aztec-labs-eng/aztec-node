@@ -33,7 +33,7 @@ A bundle can also have the blob transaction with the checkpoint proposal that it
 4. Call `submit` with the offer that `record` returned.
 5. Call `reconcile` with each L1 head, and look at the state of each transaction.
 
-`submit` does not throw. It resolves once an endpoint accepts the bundle, or once all of them are done. That takes at most 3 seconds, and ends half a second before the target block. The result also has what each endpoint did, which is only for the logs.
+`submit` does not throw. It resolves once an endpoint accepts the bundle, or once all of them are done. That takes at most 3 seconds, and does not end with the target block. Any time left before that block is enough to send the bundle, and a request that has started goes on, since a builder can take it until the last moment. Once the time of the block has come, or the sender stops, nothing is sent, also if that happens while the requests are signed. The result also has what each endpoint did, which is only for the logs.
 
 | Outcome | Meaning |
 |---|---|

@@ -14,6 +14,7 @@ import {
   type OfferShape,
   type PrivateTransport,
   alreadyOffered,
+  getSendProblem,
   notSent,
   toOfferDelivery,
 } from './transport.js';
@@ -21,7 +22,7 @@ import {
 /** Identifies the endpoint in logs and journals. In lowercase, so that no builder has it. */
 export const PROTECT_ENDPOINT_ID = 'private-rpc';
 
-/** Short enough for a node to stop in time, and for the transaction to reach the next block. */
+/** Short enough for a node to stop in time. Does not end with the target block, as for the builders. */
 const REQUEST_TIMEOUT_MS = 3000;
 const MAX_ANSWER_BYTES = 16 * 1024;
 
@@ -68,7 +69,7 @@ export class ProtectTransport implements PrivateTransport {
 
   public async submit(
     recorded: RecordedOffer,
-    { targetTimeMs, signal }: { targetTimeMs?: number; signal?: AbortSignal },
+    { targetTimeMs = Infinity, signal }: { targetTimeMs?: number; signal?: AbortSignal },
   ): Promise<OfferDelivery> {
     const { endpointIds, targetBlockNumber, transactions } = recorded.offer;
     if (recorded.wasOffered) {
@@ -80,20 +81,18 @@ export class ProtectTransport implements PrivateTransport {
     if (!(targetBlockNumber > 0n)) {
       return notSent('it has no target block');
     }
-    if (signal?.aborted) {
-      return notSent('the sender is stopping');
-    }
-    const timeLeftMs = targetTimeMs === undefined ? Infinity : targetTimeMs - Math.ceil(this.dateProvider.now());
-    const timeoutMs = Math.min(this.timeoutMs, timeLeftMs);
-    if (!(timeoutMs > 0)) {
-      return notSent('the target block is too close');
+    const problem = getSendProblem({ targetTimeMs, signal }, this.dateProvider.now());
+    if (problem) {
+      return notSent(problem);
     }
     const [tx] = recorded.takeSignedTransactions();
-    return toOfferDelivery([await this.send(tx, targetBlockNumber, timeoutMs, signal)]);
+    const request = await this.createRequest(tx, targetBlockNumber);
+    const lateProblem = getSendProblem({ targetTimeMs, signal }, this.dateProvider.now());
+    return lateProblem ? notSent(lateProblem) : toOfferDelivery([await this.send(request, signal)]);
   }
 
-  private async send(tx: Hex, maxBlock: bigint, timeoutMs: number, signal?: AbortSignal): Promise<EndpointDelivery> {
-    const { url, fast, mevRefundRecipient } = this.endpoint;
+  private createRequest(tx: Hex, maxBlock: bigint): ReturnType<typeof createSignedRequest> {
+    const { fast, mevRefundRecipient } = this.endpoint;
     const percent = fast ? MEV_REFUND_PERCENT.fast : MEV_REFUND_PERCENT.standard;
     const params = {
       tx,
@@ -107,7 +106,13 @@ export class ProtectTransport implements PrivateTransport {
         }),
       },
     };
-    const { body, headers } = await createSignedRequest(this.getIdentity(), 'eth_sendPrivateTransaction', [params]);
+    return createSignedRequest(this.getIdentity(), 'eth_sendPrivateTransaction', [params]);
+  }
+
+  private async send(
+    { body, headers }: Awaited<ReturnType<typeof createSignedRequest>>,
+    signal?: AbortSignal,
+  ): Promise<EndpointDelivery> {
     const sentAtMs = this.dateProvider.now();
     const toDelivery = (status: EndpointDelivery['status'], reason?: string): EndpointDelivery => ({
       endpointId: PROTECT_ENDPOINT_ID,
@@ -117,8 +122,8 @@ export class ProtectTransport implements PrivateTransport {
       answeredAtMs: this.dateProvider.now(),
     });
     try {
-      const limits = { timeoutMs, maxBytes: MAX_ANSWER_BYTES, signal };
-      const { status, body: text } = await postJson(url.getValue(), body, limits, headers);
+      const limits = { timeoutMs: this.timeoutMs, maxBytes: MAX_ANSWER_BYTES, signal };
+      const { status, body: text } = await postJson(this.endpoint.url.getValue(), body, limits, headers);
       const answer = answerSchema.safeParse(tryParseJson(text));
       if (answer.success && 'error' in answer.data) {
         // Without its message, which could repeat the transaction or the URL in any form.

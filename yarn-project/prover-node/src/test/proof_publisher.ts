@@ -10,6 +10,7 @@ import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { ProofClaimRecorder, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
@@ -52,6 +53,8 @@ export type TestProofPublisherOptions = {
   l1TxObserver?: IL1TxObserver;
   /** Runs each time that a private transport gets an offer, before it does anything. */
   beforeOffer?: () => Promise<unknown> | undefined;
+  /** Defaults to the clock of the chain, which goes on. */
+  dateProvider?: DateProvider;
   overrides?: Partial<PrivateProofAttemptsDeps>;
   /** What the node knows about L1, if it has not seen its last blocks. */
   getSyncedProvenCheckpoint?: () => Promise<CheckpointNumber>;
@@ -82,10 +85,11 @@ export class TestProofPublisher {
     claimRecorder,
     l1TxObserver,
     beforeOffer,
+    dateProvider = chain.dateProvider,
     overrides,
     getSyncedProvenCheckpoint = () => chain.rollup.getProvenCheckpointNumber(),
   }: TestProofPublisherOptions): Promise<TestProofPublisher> {
-    const { rollup, dateProvider, rpcUrl } = chain;
+    const { rollup, rpcUrl } = chain;
     const accounts = keys.map(key =>
       createL1TxUtils(
         createExtendedL1Client([rpcUrl], key, foundry, 100),

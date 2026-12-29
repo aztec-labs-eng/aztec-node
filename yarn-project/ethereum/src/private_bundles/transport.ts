@@ -62,16 +62,24 @@ export interface PrivateTransport {
   getEndpointsFor(shape: OfferShape): string[];
 
   /**
-   * Sends an offer once to all of its endpoints at the same time. Resolves once one of them accepts it, or once there is
-   * nothing left to wait for, always shortly before the target block. Never throws. Sends nothing if it was already
-   * offered, which is `unknown` whatever the first outcome was.
-   * @param opts.targetTimeMs - Earliest time that the target block can have.
+   * Sends an offer once to all of its endpoints at the same time. Any time left before the target block is enough. Resolves
+   * once one of them accepts it, or once all of them are done, which can be a few seconds after the target block if they do
+   * not answer. Never throws. Sends nothing if it was already offered, which is `unknown` whatever the first outcome was.
+   * @param opts.targetTimeMs - Earliest time that the target block can have. Nothing is sent from then on.
    */
   submit(offer: RecordedOffer, opts: { targetTimeMs: number; signal?: AbortSignal }): Promise<OfferDelivery>;
 }
 
-/** With less time than this until the target block, an offer would most likely not get an answer, or not be in it. */
-export const MIN_DISPATCH_LEAD_MS = 750;
+/** Returns why an offer cannot be sent any more, or undefined if it can, however little time is left. */
+export function getSendProblem(
+  { targetTimeMs, signal }: { targetTimeMs: number; signal?: AbortSignal },
+  nowMs: number,
+): string | undefined {
+  if (signal?.aborted) {
+    return 'the sender is stopping';
+  }
+  return targetTimeMs > nowMs ? undefined : 'the time of the target block has come';
+}
 
 /** Returns the outcome of an offer that was not sent. */
 export function notSent(problem: string, endpoints: EndpointDelivery[] = []): OfferDelivery {

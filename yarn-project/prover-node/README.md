@@ -476,13 +476,14 @@ epoch, since the other account is kept for the mandatory ones.
 ### Timing
 
 An attempt is only for the block after the last one that the node has seen. The fees, the exits, their simulation and the
-approval of the cost are all for that block. If its time is close, the node still sends the proof at once: the endpoint needs
-about 750 ms, and may answer after the block. A late answer or none does not mean a miss, since only L1 says what happened.
+approval of the cost are all for that block. The node sends a proof that is ready at once, however little time is left before
+the block, since a builder can still take it. The endpoint may then answer after the block. A late answer or none does not
+mean a miss, since only L1 says what happened.
 
 **The node checks everything again right before it sends**, once the journals have the transactions: that L1 has no other
-block, that a discretionary proof is still worth its cost, that somebody still wants the proof, and that there are 750 ms
-left. If not, nobody got anything, so the node forgets the attempt and prepares another one for the new block, with other
-fees and exits. It does so for one L1 slot at most. A mandatory proof goes the ordinary way instead if it has no
+block, that a discretionary proof is still worth its cost, that somebody still wants the proof, and that the time of the
+block has not come. If not, nobody got anything, so the node forgets the attempt and prepares another one for the new block,
+with other fees and exits. It does so for one L1 slot at most. A mandatory proof goes the ordinary way instead if it has no
 route for proofs alone, or if not enough of the window is left for another attempt.
 
 - **No planner, no wait.** A proof is signed and sent as soon as it can be.
@@ -665,7 +666,7 @@ before their checkpoint lands.
 | `PROVER_NODE_PRIVATE_RPC_FAST` | false | Ask that endpoint for its fast mode, which [shares the proof with more builders and searchers](../relayer/README.md#fast-mode) |
 | `PROVER_NODE_DISCRETIONARY_FALLBACK` | `hold` | What to do with a discretionary proof [after a private miss](#after-a-miss): `hold` or `ordinary` |
 | `PROVER_NODE_SAME_BLOCK_PUBLISH` | `off` | `on` to offer a discretionary proof [in the block of the proposal](#in-the-block-of-a-proposal) of its last checkpoint |
-| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a discretionary proof stops waiting for exits. At least 750 |
+| `PROVER_NODE_DISPATCH_LEAD_MS` | 2000 | Time before the next L1 block at which a discretionary proof stops waiting for exits. More than 0. A proof that is ready does not wait for it |
 | `PROVER_NODE_MAX_EXIT_PLANNING_MS` | 4000 | Most time that a discretionary proof waits for exits. From 0 to 4000 |
 | `PROVER_NODE_TX_GATHERING_INTERVAL_MS`, `_BATCH_SIZE`, `_MAX_PARALLEL_REQUESTS_PER_NODE` | 1000, 10, 100 | Not read. Fetching from peers is set by the p2p `TX_COLLECTION_*` variables |
 | `PROVER_CANCEL_JOBS_ON_STOP` | false | Abort the block-level jobs of a prover when it is removed |

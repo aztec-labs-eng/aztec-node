@@ -1,7 +1,6 @@
 import { isAlreadyKnownTxError } from '@aztec-labs/ethereum/client';
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
 import {
-  MIN_DISPATCH_LEAD_MS,
   type OfferDelivery,
   type PrivateTransport,
   ProtectTransport,
@@ -157,6 +156,9 @@ export function createProtectRelayTransport(
   return new PrivateRelayTransport(new ProtectTransport(endpoint, timeoutMs), () => Infinity);
 }
 
+/** With less time than this until a slot, it could start before the request is signed, and then nothing would be sent. */
+const MIN_TIME_TO_SLOT_MS = 750;
+
 /**
  * Returns the time of the first L1 slot that a transaction for the next block can still reach. If slots are missed, or the
  * next one is too close, the block can be in a later one.
@@ -164,7 +166,7 @@ export function createProtectRelayTransport(
 function getReachableSlotTimeMs(nextTimestamp: bigint, slotDurationS: number, nowMs: number): number {
   const nextMs = Number(nextTimestamp) * 1000;
   const slotMs = slotDurationS * 1000;
-  const missingMs = nowMs + MIN_DISPATCH_LEAD_MS - nextMs;
+  const missingMs = nowMs + MIN_TIME_TO_SLOT_MS - nextMs;
   return nextMs + Math.max(0, Math.ceil(missingMs / slotMs)) * slotMs;
 }
 

@@ -24,7 +24,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
-import { Timer } from '@aztec-labs/foundation/timer';
+import { ManualDateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
@@ -2539,18 +2539,6 @@ describe('private attempts of proofs', () => {
         expect(timer.ms()).toBeLessThan(4000);
       });
 
-      it('waits for the next L1 block if there is no time for this one', async () => {
-        await setTimeLeft(500);
-        await submitDiscretionary();
-        await sleep(2000);
-        expect(builder.requests).toEqual([]);
-        expect(node!.attempts.getPending()).toEqual([]);
-        await mine();
-        await setTimeLeft(11_000);
-        const bundle = await waitForBundle();
-        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
-      });
-
       it.each<[string, () => Promise<unknown>]>([
         ['there is another block', () => mine()],
         ['a reorg replaces the last block', () => chain.cheatCodes.reorgWithReplacement(1)],
@@ -2583,13 +2571,16 @@ describe('private attempts of proofs', () => {
       });
     });
 
-    describe('when something changes once the bundle is recorded', () => {
+    describe('when time passes or something changes while it is prepared', () => {
+      /** Only moves when a test says so. */
+      let clock: ManualDateProvider;
       /** Runs once, after the bundle is on disk and before the node checks it for the last time. */
       let onRecorded: (() => Promise<unknown>) | undefined;
       /** Runs once, after the last check of the node and before the transport does its own. */
       let onOffer: (() => Promise<unknown>) | undefined;
       /** Whether the node can delete the attempt. */
       let canDelete: boolean;
+      let restart: () => Promise<unknown>;
 
       const storeConfig = () => ({ dataDirectory, dataStoreMapSizeKb: 10_000 });
 
@@ -2614,21 +2605,81 @@ describe('private attempts of proofs', () => {
 
       const setTimeLeft = async (ms: number) => {
         const { timestamp } = await client.getBlock();
-        chain.dateProvider.setTime((Number(timestamp) + SLOT_SECONDS) * 1000 - ms);
+        clock.setTime((Number(timestamp) + SLOT_SECONDS) * 1000 - ms);
       };
+
+      const getNextBlock = async () => (await client.getBlockNumber({ cacheTime: 0 })) + 1n;
 
       beforeEach(async () => {
         canDelete = true;
+        clock = new ManualDateProvider(chain.dateProvider.now());
         route = { proverNodeProofRoute: 'builders' };
         const beforeOffer = () => {
           const run = onOffer;
           onOffer = undefined;
           return run?.();
         };
-        await restartNode({ openBundleStore, openAttemptStore }, { beforeOffer });
+        restart = () => restartNode({ openBundleStore, openAttemptStore }, { beforeOffer, dateProvider: clock });
+        await restart();
         // So that a reorg does not take back the contracts.
         await mine();
         await setTimeLeft(11_000);
+      });
+
+      it.each<[string, number, boolean, () => ReturnType<typeof submit>]>([
+        ['a discretionary proof with its exit', 700, true, () => submitDiscretionary()],
+        ['a discretionary proof alone', 200, false, () => submitDiscretionary()],
+        ['a mandatory proof with its exit', 200, true, () => submit()],
+        ['a mandatory proof alone', 1, false, () => submit()],
+      ])('sends %s with %i ms left before the next block', async (_, timeLeftMs, hasExit, send) => {
+        planner.hasExit = hasExit;
+        await setTimeLeft(timeLeftMs);
+        const { outcome } = await send();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(hasExit ? 2 : 1);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+        await builder.mineHonestly(bundle);
+        await expect(outcome).resolves.toEqual('published');
+      });
+
+      /** Moves the clock once at some point of an attempt. */
+      const stages: [string, (move: () => void) => void][] = [
+        ['before it is signed', move => (planner.before = move)],
+        ['once it is recorded', move => (onRecorded = () => Promise.resolve(move()))],
+        ['right before it is sent', move => (onOffer = () => Promise.resolve(move()))],
+      ];
+
+      it.each(stages)('still sends it if there is almost no time left %s', async (_, at) => {
+        at(() => clock.advanceTimeMs(10_900));
+        await submitDiscretionary();
+        const bundle = await waitForBundle();
+        expect(bundle.txs).toHaveLength(2);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+        expect(planner.planned).toHaveLength(1);
+      });
+
+      it('waits for an exit until the lead that is set, however short', async () => {
+        route = { ...route, proverNodeDispatchLeadMs: 100 };
+        await restart();
+        planner.before = () => new Promise(() => {});
+        await setTimeLeft(700);
+        const timer = new Timer();
+        await submitDiscretionary();
+        const bundle = await waitForBundle();
+        expect(timer.ms()).toBeGreaterThan(590);
+        expect(bundle.txs).toHaveLength(1);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
+      });
+
+      it('waits for the next block if the slot of this one has started', async () => {
+        await setTimeLeft(0);
+        await submitDiscretionary();
+        await sleep(1000);
+        expect(planner.planned).toEqual([]);
+        await mine();
+        await setTimeLeft(11_000);
+        const bundle = await waitForBundle();
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
       });
 
       it.each<[string, () => Promise<unknown>]>([
@@ -2678,16 +2729,22 @@ describe('private attempts of proofs', () => {
         await waitForNoPending();
       });
 
-      it('waits for the next block if there is no time left for this one', async () => {
-        onRecorded = () => setTimeLeft(500);
+      it.each(stages)('waits for the next block if the slot of this one starts %s', async (_, at) => {
+        const started = promiseWithResolvers<void>();
+        at(() => {
+          planner.before = () => {};
+          clock.advanceTimeMs(11_000);
+          started.resolve();
+        });
         await submitDiscretionary();
-        await sleep(2000);
+        await started.promise;
+        await sleep(1000);
         expect(builder.requests).toEqual([]);
         expect(node!.attempts.getPending()).toEqual([]);
         await mine();
         await setTimeLeft(11_000);
         const bundle = await waitForBundle();
-        expect(BigInt(bundle.blockNumber)).toEqual((await client.getBlockNumber({ cacheTime: 0 })) + 1n);
+        expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
       });
 
       it('sends nothing if its cost is not approved any more, and can offer it later', async () => {
@@ -2764,7 +2821,7 @@ describe('private attempts of proofs', () => {
         'offers a %s proof for the next block if the transport finds that it is late for this one',
         async (_, send) => {
           const offered = promiseWithResolvers<void>();
-          onOffer = () => setTimeLeft(700).then(offered.resolve);
+          onOffer = () => setTimeLeft(0).then(offered.resolve);
           const { outcome } = await send();
           await offered.promise;
           await sleep(1000);
@@ -2774,7 +2831,7 @@ describe('private attempts of proofs', () => {
           // Still within the slot that the attempt can wait for.
           await setTimeLeft(11_900);
           const bundle = await waitForBundle();
-          expect(BigInt(bundle.blockNumber)).toEqual((await client.getBlockNumber({ cacheTime: 0 })) + 1n);
+          expect(BigInt(bundle.blockNumber)).toEqual(await getNextBlock());
           await builder.mineHonestly(bundle);
           await expect(outcome).resolves.toEqual('published');
           expect(builder.bundles).toHaveLength(1);
@@ -2800,7 +2857,7 @@ describe('private attempts of proofs', () => {
         onRecorded = async () => {
           await mine();
           await setTimeLeft(11_000);
-          deadline.setTime(chain.dateProvider.now() + TEST_SUBMISSION_WINDOW_MS * 0.2);
+          deadline.setTime(clock.now() + TEST_SUBMISSION_WINDOW_MS * 0.2);
         };
         const { outcome } = await submit();
         const [account] = await Promise.race(

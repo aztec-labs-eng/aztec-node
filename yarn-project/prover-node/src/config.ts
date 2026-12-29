@@ -203,8 +203,8 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     env: 'PROVER_NODE_DISPATCH_LEAD_MS',
     description:
       'Time before the next L1 block at which a proof stops waiting for an exit of the relayer, in milliseconds. A proof ' +
-      `that is ready earlier is sent at once. Defaults to ${DEFAULT_DISPATCH_LEAD_MS}. Only valid with ` +
-      'RELAYER_PROOF_BUNDLES_ENABLED.',
+      'that is ready is sent at once, however little time is left. More than 0, and less than an L1 slot. Defaults to ' +
+      `${DEFAULT_DISPATCH_LEAD_MS}. Only valid with RELAYER_PROOF_BUNDLES_ENABLED.`,
     parseEnv: numberConfigHelper(DEFAULT_DISPATCH_LEAD_MS).parseEnv,
   },
   proverNodeMaxExitPlanningMs: {

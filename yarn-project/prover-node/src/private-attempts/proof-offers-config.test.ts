@@ -62,7 +62,7 @@ describe('settings of the private offers of proofs', () => {
   });
 
   it.each<[string, Partial<ProofRouteConfig>, RegExp]>([
-    ['less than what an endpoint needs', { proverNodeDispatchLeadMs: 749 }, /DISPATCH_LEAD_MS/],
+    ['a lead of nothing', { proverNodeDispatchLeadMs: 0 }, /DISPATCH_LEAD_MS/],
     ['a lead of a whole slot', { proverNodeDispatchLeadMs: 12_000, ethereumSlotDuration: 12 }, /DISPATCH_LEAD_MS/],
     ['a negative wait', { proverNodeMaxExitPlanningMs: -1 }, /MAX_EXIT_PLANNING_MS/],
     ['a wait that is too long', { proverNodeMaxExitPlanningMs: 4001 }, /MAX_EXIT_PLANNING_MS/],
@@ -71,9 +71,9 @@ describe('settings of the private offers of proofs', () => {
     expect(() => resolve(config, [], true)).toThrow(message);
   });
 
-  it('take any time that an endpoint can use', () => {
-    const timing = { proverNodeDispatchLeadMs: 750, proverNodeMaxExitPlanningMs: 0 };
-    expect(resolve(timing, [], true)).toMatchObject({ dispatchLeadMs: 750, maxExitPlanningMs: 0 });
+  it('take any lead, however short', () => {
+    const timing = { proverNodeDispatchLeadMs: 1, proverNodeMaxExitPlanningMs: 0 };
+    expect(resolve(timing, [], true)).toMatchObject({ dispatchLeadMs: 1, maxExitPlanningMs: 0 });
   });
 
   it.each<[string, Partial<ProofRouteConfig>, RegExp]>([

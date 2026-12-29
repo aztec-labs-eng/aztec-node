@@ -5,7 +5,6 @@ import {
   type ExitPlanner,
   type IL1BundleStore,
   L1BundleJournal,
-  MIN_DISPATCH_LEAD_MS,
   type OfferShape,
   type PlannedBundle,
   type PlannedProof,
@@ -504,7 +503,7 @@ export class PrivateProofAttempts {
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
     const endArchiveRoot = publicInputs.endArchiveRoot;
-    if (isAbandoned(request) || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+    if (isAbandoned(request) || getTimeLeft() <= 0) {
       return undefined;
     }
     const planning =
@@ -533,7 +532,7 @@ export class PrivateProofAttempts {
       }
       signed = await l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
       const head = await this.sync();
-      if (isAbandoned(request) || head.hash !== target.parent.hash || getTimeLeft() < MIN_DISPATCH_LEAD_MS) {
+      if (isAbandoned(request) || head.hash !== target.parent.hash || getTimeLeft() <= 0) {
         return undefined;
       }
     } finally {
@@ -626,7 +625,7 @@ export class PrivateProofAttempts {
     if (state?.type !== 'mined') {
       // The transport makes its own checks, and nobody has the transactions if those fail.
       if (refused.signal.aborted && !recorded.wasOffered && (await this.tryDiscard(id, recorded))) {
-        return isAbandoned(request) || getTimeLeft() < MIN_DISPATCH_LEAD_MS
+        return isAbandoned(request) || getTimeLeft() <= 0
           ? undefined
           : { type: 'not-sent', reason: 'its transport did not send it' };
       }
@@ -683,7 +682,7 @@ export class PrivateProofAttempts {
     if (isAbandoned(request)) {
       return 'unwanted';
     }
-    return Number(timestamp) * 1000 - this.deps.dateProvider.now() < MIN_DISPATCH_LEAD_MS ? 'too-late' : undefined;
+    return Number(timestamp) * 1000 - this.deps.dateProvider.now() <= 0 ? 'too-late' : undefined;
   }
 
   /**
@@ -746,15 +745,15 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Returns the block after the last one, or undefined if there is no time for it any more, or if its slot just started, so
-   * that there can already be one that this L1 node has not seen.
+   * Returns the block after the last one, however close its slot is. Returns undefined if a slot just started, since it can
+   * already have a block that this L1 node has not seen.
    */
   private chooseTarget({ number, hash, timestamp }: L1Head): BundleTarget | undefined {
     const slotMs = this.deps.config.ethereumSlotDuration * 1000;
     const elapsedMs = Math.max(0, this.deps.dateProvider.now() - Number(timestamp) * 1000);
     const slots = Math.floor(elapsedMs / slotMs);
     const elapsedInSlotMs = elapsedMs - slots * slotMs;
-    if (slotMs - elapsedInSlotMs < MIN_DISPATCH_LEAD_MS || (slots > 0 && elapsedInSlotMs < MAX_BLOCK_DELAY_MS)) {
+    if (slots > 0 && elapsedInSlotMs < MAX_BLOCK_DELAY_MS) {
       return undefined;
     }
     const next = timestamp + BigInt(this.deps.config.ethereumSlotDuration) * BigInt(slots + 1);

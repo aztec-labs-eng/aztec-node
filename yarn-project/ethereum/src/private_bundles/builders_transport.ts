@@ -11,21 +11,17 @@ import { type PrivateOffer, type RecordedOffer, canBeLeftOut } from './offer.js'
 import {
   type EndpointDelivery,
   type IL1BuilderMetrics,
-  MIN_DISPATCH_LEAD_MS,
   type OfferDelivery,
   type OfferShape,
   type PrivateTransport,
   alreadyOffered,
+  getSendProblem,
   notSent,
   toOfferDelivery,
 } from './transport.js';
 
-/** Longest wait for an answer, if the target block is not earlier. */
+/** Longest wait for an answer. Does not end with the target block, since that could stop a request before it leaves. */
 const REQUEST_TIMEOUT_MS = 3000;
-/** Time between the end of a request and the target block. */
-const TARGET_MARGIN_MS = 500;
-/** With less time than this, a request would most likely end without an answer. */
-const MIN_REQUEST_MS = MIN_DISPATCH_LEAD_MS - TARGET_MARGIN_MS;
 /** Far above what a proof and its exits take, and below the limit of any endpoint. */
 const MAX_REQUEST_BYTES = 1024 * 1024;
 /** With blobs, up to what BuilderNet takes. */
@@ -46,6 +42,7 @@ export class BuildersTransport implements PrivateTransport {
     private readonly dateProvider = new DateProvider(),
     private readonly metrics?: IL1BuilderMetrics,
     private readonly log: Logger = createLogger('ethereum:private-bundles'),
+    private readonly timeoutMs = REQUEST_TIMEOUT_MS,
   ) {
     this.builders = new Map(
       builders.map(settings => [settings.id, { settings, client: new BuilderNetClient(settings) }]),
@@ -64,7 +61,7 @@ export class BuildersTransport implements PrivateTransport {
 
   public async submit(
     recorded: RecordedOffer,
-    { targetTimeMs, signal }: { targetTimeMs: number; signal?: AbortSignal },
+    opts: { targetTimeMs: number; signal?: AbortSignal },
   ): Promise<OfferDelivery> {
     const { offer } = recorded;
     if (recorded.wasOffered) {
@@ -74,13 +71,9 @@ export class BuildersTransport implements PrivateTransport {
     if (!(offer.targetBlockNumber > 0n)) {
       return notSent('it has no target block');
     }
-    if (signal?.aborted) {
-      return notSent('the sender is stopping');
-    }
-    const getTimeout = () =>
-      Math.min(REQUEST_TIMEOUT_MS, targetTimeMs - TARGET_MARGIN_MS - Math.ceil(this.dateProvider.now()));
-    if (!(getTimeout() >= MIN_REQUEST_MS)) {
-      return notSent('the target block is too close');
+    const earlyProblem = getSendProblem(opts, this.dateProvider.now());
+    if (earlyProblem) {
+      return notSent(earlyProblem);
     }
 
     const skipped: EndpointDelivery[] = [];
@@ -112,12 +105,12 @@ export class BuildersTransport implements PrivateTransport {
       // Without the error, which could have the signed bytes.
       return notSent('the requests could not be signed', skipped);
     }
-    const timeoutMs = getTimeout();
-    if (signal?.aborted || timeoutMs < MIN_REQUEST_MS) {
-      return notSent(signal?.aborted ? 'the sender is stopping' : 'the target block is too close', skipped);
+    const sentAtMs = this.dateProvider.now();
+    const lateProblem = getSendProblem(opts, sentAtMs);
+    if (lateProblem) {
+      return notSent(lateProblem, skipped);
     }
 
-    const sentAtMs = this.dateProvider.now();
     const deliveries: EndpointDelivery[] = clients.map(({ id }) => ({
       endpointId: id,
       status: 'unknown',
@@ -126,7 +119,7 @@ export class BuildersTransport implements PrivateTransport {
     }));
     const accepted = promiseWithResolvers<void>();
     const send = async (client: BuilderNetClient, i: number) => {
-      const answer = await client.send(body, headers[i], { timeoutMs, signal });
+      const answer = await client.send(body, headers[i], { timeoutMs: this.timeoutMs, signal: opts.signal });
       deliveries[i] = { endpointId: client.id, ...answer, sentAtMs, answeredAtMs: this.dateProvider.now() };
       this.metrics?.recordAnswer(client.id, answer.status);
       this.log.info(`Offered ${offer.id} to builder ${client.id}: ${answer.status}`, {

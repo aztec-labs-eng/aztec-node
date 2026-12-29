@@ -1,5 +1,6 @@
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
@@ -59,11 +60,13 @@ describe('offers of an exit alone', () => {
   describe('through a private RPC', () => {
     let server: FakeBundleBuilder;
     let transport: ProtectTransport;
+    let clock: ManualDateProvider;
 
     beforeEach(async () => {
       server = await FakeBundleBuilder.start();
       server.answer = ({ id }) => ({ body: { jsonrpc: '2.0', id, result: signed.hash } });
-      transport = new ProtectTransport({ url: new SecretValue(server.url), fast: false });
+      clock = new ManualDateProvider();
+      transport = new ProtectTransport({ url: new SecretValue(server.url), fast: false }, undefined, clock);
     });
 
     afterEach(() => server.stop());
@@ -75,13 +78,37 @@ describe('offers of an exit alone', () => {
       expect(server.requests).toHaveLength(1);
     });
 
+    it.each([
+      ['if there is 1 ms left', 1, 1],
+      ['if there is 1 ms left once the request is signed', 800, 1],
+    ])('are sent %s', async (_, beforeMs, afterMs) => {
+      const targetTimeMs = clock.now() + beforeMs;
+      const submitting = transport.submit(toExitOffer(attempt, signed.serializedTransaction), { targetTimeMs });
+      clock.setTime(targetTimeMs - afterMs);
+      await expect(submitting).resolves.toMatchObject({ status: 'accepted' });
+      expect(server.requests).toHaveLength(1);
+    });
+
+    it.each<[string, (targetTimeMs: number, stopping: AbortController) => void]>([
+      ['the time of their target block comes', targetTimeMs => clock.setTime(targetTimeMs)],
+      ['the sender stops', (_, stopping) => stopping.abort()],
+    ])('are not sent if %s while the request is signed', async (_, change) => {
+      const targetTimeMs = clock.now() + 200;
+      const stopping = new AbortController();
+      const recorded = toExitOffer(attempt, signed.serializedTransaction);
+      const submitting = transport.submit(recorded, { targetTimeMs, signal: stopping.signal });
+      change(targetTimeMs, stopping);
+      await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+      expect(server.requests).toEqual([]);
+    });
+
     it('are not sent if they are for others, late, or have more than one transaction', async () => {
       const { offer } = toExitOffer(attempt, signed.serializedTransaction);
       const refusals = [
         { offer: { ...offer, endpointIds: ['A'] } },
         { offer: { ...offer, targetBlockNumber: 0n } },
         { offer: { ...offer, transactions: [offer.transactions[0], offer.transactions[0]] } },
-        { offer, targetTimeMs: Date.now() - 1 },
+        { offer, targetTimeMs: clock.now() },
       ];
       for (const { offer, targetTimeMs } of refusals) {
         const recorded = new RecordedOffer(offer, [signed.serializedTransaction]);

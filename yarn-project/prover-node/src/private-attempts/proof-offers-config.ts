@@ -2,7 +2,6 @@ import { defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import {
   type IL1BuilderMetrics,
   type L1BuildersConfig,
-  MIN_DISPATCH_LEAD_MS,
   type PrivateTransport,
   ProtectTransport,
   createPrivateBundleTransport,
@@ -112,10 +111,8 @@ function resolveTiming(
   }
   const dispatchLeadMs = lead ?? DEFAULT_DISPATCH_LEAD_MS;
   const maxExitPlanningMs = maxPlanning ?? DEFAULT_MAX_EXIT_PLANNING_MS;
-  if (lead !== undefined && !(lead >= MIN_DISPATCH_LEAD_MS && lead < ethereumSlotDuration * 1000)) {
-    throw new ProofRouteConfigError(
-      `PROVER_NODE_DISPATCH_LEAD_MS has to be at least ${MIN_DISPATCH_LEAD_MS}, and less than an L1 slot.`,
-    );
+  if (lead !== undefined && !(lead > 0 && lead < ethereumSlotDuration * 1000)) {
+    throw new ProofRouteConfigError('PROVER_NODE_DISPATCH_LEAD_MS has to be more than 0, and less than an L1 slot.');
   }
   if (!(maxExitPlanningMs >= 0 && maxExitPlanningMs <= DEFAULT_MAX_EXIT_PLANNING_MS)) {
     throw new ProofRouteConfigError(

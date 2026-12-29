@@ -3,7 +3,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { inspect } from '@aztec-labs/foundation/inspect';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
-import { ManualDateProvider, elapsed } from '@aztec-labs/foundation/timer';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { type Hex, keccak256, numberToHex, recoverMessageAddress, stringToHex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 
@@ -15,6 +15,8 @@ import { type PrivateOffer, RecordedOffer } from './offer.js';
 import type { IL1BuilderMetrics, OfferShape } from './transport.js';
 
 const NOW_MS = 1_700_000_000_000;
+/** Ends the requests that a builder never answers. */
+const REQUEST_TIMEOUT_MS = 1000;
 
 describe('BuildersTransport', () => {
   const authKey = generatePrivateKey();
@@ -23,10 +25,12 @@ describe('BuildersTransport', () => {
 
   let builder: FakeBundleBuilder;
   let transport: BuildersTransport;
+  let clock: ManualDateProvider;
   let signed: { hash: Hex; serializedTransaction: Hex }[];
 
   beforeEach(async () => {
     builder = await FakeBundleBuilder.start();
+    clock = new ManualDateProvider(NOW_MS);
     transport = makeTransport(builder.getSettings({ authKey: new SecretValue(authKey) }));
     signed = await Promise.all(
       accounts.map((account, i) =>
@@ -37,7 +41,8 @@ describe('BuildersTransport', () => {
 
   afterEach(() => builder.stop());
 
-  const makeTransport = (...builders: L1Builder[]) => new BuildersTransport(builders, new ManualDateProvider(NOW_MS));
+  const makeTransport = (...builders: L1Builder[]) =>
+    new BuildersTransport(builders, clock, undefined, undefined, REQUEST_TIMEOUT_MS);
 
   /** @param extraBytes - Makes the last transaction longer. */
   const makeOffer = (overrides: Partial<PrivateOffer> = {}, extraBytes = 0) =>
@@ -139,12 +144,56 @@ describe('BuildersTransport', () => {
     expect(builder.requests).toHaveLength(1);
   });
 
-  it('is unknown if there is no answer shortly before the target block', async () => {
-    builder.answer = () => undefined;
-    const [ms, delivery] = await elapsed(() => submit(1000));
-    expect(delivery.status).toEqual('unknown');
-    expect(ms).toBeLessThan(1000);
-    expect(builder.requests).toHaveLength(1);
+  describe('with little time left before the target block', () => {
+    it.each([749, 249, 1])('sends the bundle with %i ms left', async timeLeftMs => {
+      await expect(submit(timeLeftMs)).resolves.toMatchObject({ status: 'accepted' });
+      expect(builder.requests).toHaveLength(1);
+    });
+
+    it.each([700, 200, 1])('sends the bundle if there are %i ms left once its request is signed', async timeLeftMs => {
+      const submitting = submit(800);
+      clock.setTime(NOW_MS + 800 - timeLeftMs);
+      await expect(submitting).resolves.toMatchObject({
+        status: 'accepted',
+        endpoints: [{ sentAtMs: NOW_MS + 800 - timeLeftMs }],
+      });
+      expect(builder.requests).toHaveLength(1);
+    });
+
+    it.each([0, -1])(
+      'does not send the bundle if there are %i ms left once its request is signed',
+      async timeLeftMs => {
+        const submitting = submit(800);
+        clock.setTime(NOW_MS + 800 - timeLeftMs);
+        await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+        expect(builder.requests).toEqual([]);
+      },
+    );
+
+    it('does not send the bundle if it is told to stop while its request is signed', async () => {
+      const stopping = new AbortController();
+      const submitting = submit(200, stopping.signal);
+      stopping.abort();
+      await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+      expect(builder.requests).toEqual([]);
+    });
+
+    it('is unknown if there is no answer, since the endpoint may have it', async () => {
+      builder.answer = () => undefined;
+      await expect(submit(1)).resolves.toMatchObject({ status: 'unknown', endpoints: [{ sentAtMs: NOW_MS }] });
+      expect(builder.requests).toHaveLength(1);
+    });
+
+    it('still reads an answer that comes after the time of the target block', async () => {
+      builder.answer = () => {
+        clock.setTime(NOW_MS + 100);
+        return error(-32602, 400);
+      };
+      await expect(submit(1)).resolves.toMatchObject({
+        status: 'refused',
+        endpoints: [{ sentAtMs: NOW_MS, answeredAtMs: NOW_MS + 100 }],
+      });
+    });
   });
 
   it('is unknown if it cannot connect, or is told to stop during the request', async () => {
@@ -168,7 +217,7 @@ describe('BuildersTransport', () => {
   });
 
   it('does not send a bundle that is late, too large, or stopped', async () => {
-    await expect(submit(600)).resolves.toMatchObject({ status: 'refused' });
+    await expect(submit(0)).resolves.toMatchObject({ status: 'refused' });
     await expect(submit(NaN)).resolves.toMatchObject({ status: 'refused' });
     await expect(submit(-1)).resolves.toMatchObject({ status: 'refused' });
     await expect(submit(12_000, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
@@ -189,24 +238,19 @@ describe('BuildersTransport', () => {
     expect(builder.requests).toEqual([]);
   });
 
-  it('does not send a bundle if the key that signs requests is of one of its accounts, or signing takes too long', async () => {
+  it('does not send a bundle if the key that signs requests is of one of its accounts', async () => {
     const own = makeTransport(builder.getSettings({ authKey: new SecretValue(accountKeys[1]) }));
-    const late = { targetTimeMs: NOW_MS + 12_000 };
-    await expect(own.submit(makeOffer(), late)).resolves.toMatchObject({ status: 'refused' });
-
-    const dateProvider = new ManualDateProvider(NOW_MS);
-    const slow = new BuildersTransport([builder.getSettings()], dateProvider);
-    const submitting = slow.submit(makeOffer(), late);
-    dateProvider.setTime(NOW_MS + 11_900);
-    await expect(submitting).resolves.toMatchObject({ status: 'refused' });
+    await expect(own.submit(makeOffer(), { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+      status: 'refused',
+    });
     expect(builder.requests).toEqual([]);
   });
 
   it('offers a bundle only once, and never says that a second offer was refused', async () => {
     builder.answer = () => undefined;
     const bundle = makeOffer();
-    const first = transport.submit(bundle, { targetTimeMs: NOW_MS + 1000 });
-    const during = transport.submit(bundle, { targetTimeMs: NOW_MS + 1000 });
+    const first = transport.submit(bundle, { targetTimeMs: NOW_MS + 12_000 });
+    const during = transport.submit(bundle, { targetTimeMs: NOW_MS + 12_000 });
     await expect(Promise.all([first, during])).resolves.toMatchObject([{ status: 'unknown' }, { status: 'unknown' }]);
     // The endpoint may have the bundle from the first offer.
     for (const timeLeftMs of [12_000, 0]) {
@@ -232,8 +276,8 @@ describe('BuildersTransport', () => {
 
     afterEach(() => Promise.all(others.map(other => other.stop())));
 
-    const offerToAll = (offer = makeOffer({ endpointIds: ['A', 'B', 'C'] }), timeLeftMs = 1000) =>
-      transport.submit(offer, { targetTimeMs: NOW_MS + timeLeftMs });
+    const offerToAll = (offer = makeOffer({ endpointIds: ['A', 'B', 'C'] })) =>
+      transport.submit(offer, { targetTimeMs: NOW_MS + 12_000 });
     const refuse = ({ id }: BundleRequest) => ({ status: 400, body: { jsonrpc: '2.0', id, error: { code: -32602 } } });
 
     it('gives the same bytes to all, each signed with the key for that builder', async () => {
@@ -260,20 +304,17 @@ describe('BuildersTransport', () => {
         return { body: { jsonrpc: '2.0', id: request.id, result: { bundleHash } } };
       };
       others[1].answer = refuse;
-      const [ms, delivery] = await elapsed(() => offerToAll(undefined, 12_000));
-      // The requests last 3 seconds.
-      expect(ms).toBeLessThan(2500);
-      expect(delivery).toMatchObject({
-        status: 'accepted',
-        endpoints: [{ status: 'unknown' }, { status: 'accepted' }, { status: 'refused' }],
-      });
+      const { status, endpoints } = await offerToAll();
+      expect(status).toEqual('accepted');
+      expect(endpoints).toMatchObject([{ status: 'unknown' }, { status: 'accepted' }, { status: 'refused' }]);
+      expect(endpoints[0]).not.toHaveProperty('answeredAtMs');
     });
 
     it('counts each answer once by its builder, also one that comes after another builder accepted', async () => {
       const answers: [string, string][] = [];
       const metrics: IL1BuilderMetrics = { recordAnswer: (id, status) => answers.push([id, status]) };
       const settings = [builder, ...others].map((each, i) => each.getSettings({ id: 'ABC'[i] }));
-      transport = new BuildersTransport(settings, new ManualDateProvider(NOW_MS), metrics);
+      transport = new BuildersTransport(settings, clock, metrics, undefined, REQUEST_TIMEOUT_MS);
       const late = promiseWithResolvers<void>();
       builder.answer = async ({ id }) => {
         await late.promise;
