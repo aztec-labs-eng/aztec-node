@@ -56,6 +56,11 @@ export type ProofOffersDeps = {
   getAccounts: () => EthAddress[];
   /** Where the proofs with exits go, if the node makes them. */
   joint?: PrivateTransport;
+  /**
+   * Who gets the refunds of the builders that can send them to someone else: the payee of the relayer, as for the proofs
+   * with exits. If the node has no relayer, they go to the key that signs the requests.
+   */
+  refundRecipient: EthAddress | undefined;
   builderMetrics?: IL1BuilderMetrics;
   dateProvider?: DateProvider;
 };
@@ -147,7 +152,7 @@ function resolveTiming(
 
 function resolveAloneTransport(
   config: ProofRouteConfig,
-  { getAccounts, builderMetrics, dateProvider }: ProofOffersDeps,
+  { getAccounts, refundRecipient, builderMetrics, dateProvider }: ProofOffersDeps,
 ): PrivateTransport | undefined {
   const {
     proverNodeProofRoute: route = 'ordinary',
@@ -194,6 +199,7 @@ function resolveAloneTransport(
     ...config,
     builders,
     accounts: getAccounts(),
+    refundRecipient,
     dateProvider,
     metrics: builderMetrics,
   });

@@ -197,6 +197,7 @@ export async function createAztecNodeService(
     ? resolveProofOffers(config, {
         getAccounts: () => keyStoreManager?.getAllAddresses() ?? [],
         joint: relayerSettings?.execution?.proofBundles?.transport,
+        refundRecipient: relayerSettings?.payee,
         builderMetrics,
         dateProvider,
       })

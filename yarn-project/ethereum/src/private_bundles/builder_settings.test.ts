@@ -39,6 +39,17 @@ describe('getL1BuildersFromEnv', () => {
     expect(inspect(builders)).not.toMatch(new RegExp(`${API_KEY}|${keyA.slice(2)}|a\\.example`));
   });
 
+  it.each<[string, boolean]>([
+    ['https://rpc.buildernet.org', true],
+    ['https://direct-eu.BuilderNet.org./', true],
+    ['https://buildernet.org.example', false],
+    ['https://notbuildernet.org', false],
+    ['https://proxy.example/buildernet.org', false],
+  ])('knows if the builder at %s says that it can send the refunds to someone else', (url, refundIdentity) => {
+    const [builder] = read({ ...good, L1_BUILDER_A_URL: url })!;
+    expect(builder.refundIdentity).toBe(refundIdentity);
+  });
+
   it('has no builders by default', () => {
     expect(read({})).toBeUndefined();
     expect(read({ L1_BUILDER_A_URL: '' })).toBeUndefined();

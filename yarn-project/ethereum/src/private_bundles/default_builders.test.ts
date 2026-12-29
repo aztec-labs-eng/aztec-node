@@ -25,7 +25,9 @@ describe('getDefaultL1Builders', () => {
       env[`L1_BUILDER_${id}_DROPPING_TX_HASHES`] = String(droppingTxHashes);
     }
     process.env = env;
-    expect(getL1BuildersFromEnv()).toHaveLength(builders.length);
+    // The same builder gets the same if an operator lists it.
+    expect(getL1BuildersFromEnv()).toMatchObject(builders.map(({ id, refundIdentity }) => ({ id, refundIdentity })));
+    expect(builders.filter(({ refundIdentity }) => refundIdentity).map(({ id }) => id)).toEqual(['BUILDERNET']);
   });
 
   it.each<[string, number | undefined]>([

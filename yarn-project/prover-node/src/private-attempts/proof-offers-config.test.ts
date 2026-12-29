@@ -2,8 +2,10 @@ import {
   type L1Builder,
   PROTECT_ENDPOINT_ID,
   PrivateBundleConfigError,
+  RecordedOffer,
   createPrivateBundleTransport,
 } from '@aztec-labs/ethereum/private-bundles';
+import { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from 'viem';
@@ -32,11 +34,16 @@ describe('settings of the private offers of proofs', () => {
   const protect: Partial<ProofRouteConfig> = { proverNodeProofRoute: 'protect', proverNodePrivateRpcUrl: url };
   const builders: Partial<ProofRouteConfig> = { proverNodeProofRoute: 'builders', l1Builders: [makeBuilder()] };
 
-  const resolve = (config: Partial<ProofRouteConfig>, accounts: EthAddress[] = [], hasJoint = false) => {
+  const resolve = (
+    config: Partial<ProofRouteConfig>,
+    accounts: EthAddress[] = [],
+    hasJoint = false,
+    refundRecipient?: EthAddress,
+  ) => {
     const joint = hasJoint
       ? createPrivateBundleTransport({ ...base, builders: [makeBuilder({ uses: ['joint'] })], accounts: [] })
       : undefined;
-    return resolveProofOffers({ ...base, ...config }, { getAccounts: () => accounts, joint });
+    return resolveProofOffers({ ...base, ...config }, { getAccounts: () => accounts, joint, refundRecipient });
   };
   const getAlone = (offers: ReturnType<typeof resolve>) =>
     offers?.alone?.getEndpointsFor({ type: 'proof', dataBytes: 1 }) ?? [];
@@ -50,6 +57,29 @@ describe('settings of the private offers of proofs', () => {
     expect(getAlone(resolve(protect))).toEqual([PROTECT_ENDPOINT_ID]);
     const other = makeBuilder({ id: 'B', url: new SecretValue('https://other.example'), uses: ['joint'] });
     expect(getAlone(resolve({ ...builders, l1Builders: [makeBuilder(), other] }))).toEqual(['A']);
+  });
+
+  it.each<[string, EthAddress | undefined]>([
+    ['the payee of the relayer', EthAddress.random()],
+    ['the key of the requests if the node has no relayer', undefined],
+  ])('leave the refunds of a proof without exits to %s', async (_, payee) => {
+    const builder = await FakeBundleBuilder.start();
+    try {
+      const l1Builders = [builder.getSettings({ refundIdentity: true })];
+      const { alone } = resolve({ ...builders, l1Builders }, [], false, payee)!;
+      const proof = { role: 'proof' as const, hash: '0x12' as const, sender: EthAddress.random() };
+      const offer = new RecordedOffer(
+        { type: 'proof', id: 'proof', endpointIds: ['TEST'], targetBlockNumber: 7n, transactions: [proof] },
+        ['0x02'],
+      );
+      await expect(alone!.submit(offer, { targetTimeMs: Date.now() + 60_000 })).resolves.toMatchObject({
+        status: 'accepted',
+      });
+      const [{ refundIdentity }] = builder.bundles;
+      expect(refundIdentity && EthAddress.fromString(refundIdentity)).toEqual(payee);
+    } finally {
+      await builder.stop();
+    }
   });
 
   it('send the proofs with exits to the builders whatever the route is', () => {

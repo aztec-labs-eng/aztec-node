@@ -1,7 +1,7 @@
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { mainnet } from 'viem/chains';
 
-import type { L1Builder } from './builder_settings.js';
+import { type L1Builder, takesRefundIdentity } from './builder_settings.js';
 
 /** A builder that this release knows, without the key that signs the requests of the node to it. */
 export type DefaultL1Builder = Omit<L1Builder, 'authKey'>;
@@ -43,11 +43,15 @@ const KNOWN_BUILDERS: { chainId: number; builders: { id: string; url: string }[]
  */
 export function getDefaultL1Builders(l1ChainId: number): DefaultL1Builder[] {
   const known = KNOWN_BUILDERS.find(({ chainId }) => chainId === l1ChainId)?.builders ?? [];
-  return known.map(({ id, url }) => ({
-    id,
-    url: new SecretValue(url),
-    uses: ['joint', 'exit'],
-    droppingTxHashes: true,
-    blobs: false,
-  }));
+  return known.map(({ id, url: value }) => {
+    const url = new SecretValue(value);
+    return {
+      id,
+      url,
+      uses: ['joint', 'exit'],
+      droppingTxHashes: true,
+      blobs: false,
+      refundIdentity: takesRefundIdentity(url),
+    };
+  });
 }

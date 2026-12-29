@@ -25,7 +25,7 @@ const answerSchema = z.object({
 const resultSchema = z.object({ bundleHash: z.custom<Hex>(value => typeof value === 'string' && isHash(value)) });
 const errorSchema = z.object({ code: z.number().int(), message: z.unknown().optional() });
 
-/** A request with `eth_sendBundle`, the same for all the endpoints that get it. */
+/** A request with `eth_sendBundle`. */
 export type BundleRequestBody = { jsonrpc: '2.0'; id: number; method: 'eth_sendBundle'; params: [object] };
 
 /**

@@ -13,6 +13,7 @@ import type { IL1BuilderMetrics, PrivateTransport } from './transport.js';
  * Checks the settings of the builders against those of the node, and returns the transport for all of them. Experimental:
  * no real builder has been tried.
  * @param settings.accounts - Every account that this process can send transactions from.
+ * @param settings.refundRecipient - Who gets the refunds of the builders that can send them to someone else.
  * @throws PrivateBundleConfigError with what to fix.
  */
 export function createPrivateBundleTransport(settings: {
@@ -23,8 +24,9 @@ export function createPrivateBundleTransport(settings: {
   l1DebugRpcUrls?: string[];
   dateProvider?: DateProvider;
   metrics?: IL1BuilderMetrics;
+  refundRecipient?: EthAddress;
 }): PrivateTransport {
-  const { builders, accounts, dateProvider, metrics } = settings;
+  const { builders, accounts, dateProvider, metrics, refundRecipient } = settings;
   for (const { id, url } of builders) {
     const problem = getPrivateEndpointUrlProblem(url.getValue(), settings);
     if (problem) {
@@ -39,7 +41,7 @@ export function createPrivateBundleTransport(settings: {
       );
     }
   }
-  return new BuildersTransport(builders, dateProvider, metrics);
+  return new BuildersTransport(builders, { refundRecipient, dateProvider, metrics });
 }
 
 function getAddressOfKey(id: string, key: SecretValue<Hex>): string {

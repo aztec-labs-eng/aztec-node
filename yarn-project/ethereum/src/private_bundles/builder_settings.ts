@@ -31,6 +31,8 @@ export type L1Builder = {
   droppingTxHashes: boolean;
   /** Whether it takes blob transactions with their blobs. */
   blobs: boolean;
+  /** Whether it takes `refundIdentity`, the address that gets the refunds in place of the one of `authKey`. */
+  refundIdentity?: boolean;
 };
 
 /** Builders of the node, for the prover and the relayer. Nothing is sent to them until something else is turned on. */
@@ -46,6 +48,8 @@ export class PrivateBundleConfigError extends Error {
 
 /** The relay of Flashbots takes `eth_sendBundle`, but its documentation does not have `droppingTxHashes`. */
 const FLASHBOTS_DOMAIN = 'flashbots.net';
+/** The only builder whose documentation has `refundIdentity`: https://buildernet.org/docs/api */
+const BUILDERNET_DOMAIN = 'buildernet.org';
 
 const PREFIX = 'L1_BUILDER';
 const IDS_VARIABLE = 'L1_BUILDER_IDS';
@@ -143,7 +147,8 @@ function readBuilder(id: string): L1Builder {
     const missing = !url ? 'URL' : !authKey ? 'AUTH_KEY' : 'USES';
     throw new PrivateBundleConfigError(`set ${PREFIX}_${id}_${missing}, since ${id} is in ${IDS_VARIABLE}.`);
   }
-  const builder = { id, url, authKey, uses, droppingTxHashes, blobs };
+  const refundIdentity = takesRefundIdentity(url);
+  const builder = { id, url, authKey, uses, droppingTxHashes, blobs, refundIdentity };
   checkBuilder(builder);
   return builder;
 }
@@ -153,9 +158,7 @@ function checkBuilder({ id, url, uses, droppingTxHashes, blobs }: L1Builder): vo
   if (urlProblem) {
     throw new PrivateBundleConfigError(`${PREFIX}_${id}_URL ${urlProblem}`);
   }
-  // A host name can end in a dot.
-  const hostname = new URL(url.getValue()).hostname.replace(/\.$/, '');
-  if (droppingTxHashes && (hostname === FLASHBOTS_DOMAIN || hostname.endsWith(`.${FLASHBOTS_DOMAIN}`))) {
+  if (droppingTxHashes && isOnDomain(url, FLASHBOTS_DOMAIN)) {
     throw new PrivateBundleConfigError(
       `${PREFIX}_${id}_DROPPING_TX_HASHES cannot be set, since the relay of Flashbots does not have that field.`,
     );
@@ -169,6 +172,20 @@ function checkBuilder({ id, url, uses, droppingTxHashes, blobs }: L1Builder): vo
   if (!blobs && uses.includes('proposal')) {
     throw new PrivateBundleConfigError(`${PREFIX}_${id}_USES needs ${PREFIX}_${id}_BLOBS for proposal.`);
   }
+}
+
+/**
+ * Returns whether the documentation of a builder has `refundIdentity`. The others could refuse a bundle with a field that
+ * they do not know.
+ */
+export function takesRefundIdentity(url: SecretValue<string>): boolean {
+  return isOnDomain(url, BUILDERNET_DOMAIN);
+}
+
+function isOnDomain(url: SecretValue<string>, domain: string): boolean {
+  // A host name can end in a dot.
+  const hostname = URL.parse(url.getValue())?.hostname.replace(/\.$/, '');
+  return hostname === domain || !!hostname?.endsWith(`.${domain}`);
 }
 
 function parseUse(value: string): L1BuilderUse {

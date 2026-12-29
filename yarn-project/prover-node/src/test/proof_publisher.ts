@@ -111,6 +111,7 @@ export class TestProofPublisher {
       {
         getAccounts,
         joint: createPrivateBundleTransport({ ...l1Config, builders, accounts: getAccounts(), dateProvider }),
+        refundRecipient: undefined,
         dateProvider,
       },
     );

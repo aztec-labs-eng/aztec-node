@@ -1,4 +1,5 @@
-import type { L1Builder, L1BuilderUse } from '@aztec-labs/ethereum/private-bundles';
+import { type L1Builder, type L1BuilderUse, RecordedOffer } from '@aztec-labs/ethereum/private-bundles';
+import { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { pick } from '@aztec-labs/foundation/collection';
 import { SecretValue, getConfigFromMappings, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -31,6 +32,7 @@ import {
   relayerConfigMappings,
 } from './config.js';
 import { RELAYER_MODES, type RelayerMode } from './relayer-mode.js';
+import type { BuildersRelayRoute } from './sender-config.js';
 import { resolveRelayerSettings, resolveRelayerVault } from './settings.js';
 import { RELAY_TIMINGS } from './worker-config.js';
 
@@ -726,6 +728,43 @@ describe('relayer configuration', () => {
         ],
       }).execution!.proofBundles!;
       expect(transport.getEndpointsFor({ type: 'proof', hasExits: true, dataBytes: 1 })).toEqual(['A']);
+    });
+
+    it('ask for the refunds for the payee, as the executions that go alone', async () => {
+      const builder = await FakeBundleBuilder.start();
+      try {
+        const relayerPayeeAddress = EthAddress.random();
+        const l1Builders = [builder.getSettings({ refundIdentity: true })];
+        const { sender, proofBundles } = resolve({
+          ...enabled,
+          relayerPayeeAddress,
+          relayerExecutionRoute: 'builders',
+          l1Builders,
+        }).execution!;
+        const makeOffer = (role: 'proof' | 'exit') =>
+          new RecordedOffer(
+            {
+              type: role,
+              id: role,
+              endpointIds: ['TEST'],
+              targetBlockNumber: 7n,
+              transactions: [{ role, hash: '0x12', sender: EthAddress.random() }],
+            },
+            ['0x02'],
+          );
+        const { transport: ofExecutions } = sender.route as BuildersRelayRoute;
+        const opts = { targetTimeMs: Date.now() + 60_000 };
+        await expect(ofExecutions.submit(makeOffer('exit'), opts)).resolves.toMatchObject({ status: 'accepted' });
+        await expect(proofBundles!.transport.submit(makeOffer('proof'), opts)).resolves.toMatchObject({
+          status: 'accepted',
+        });
+        expect(builder.bundles.map(({ refundIdentity }) => EthAddress.fromString(refundIdentity!))).toEqual([
+          relayerPayeeAddress,
+          relayerPayeeAddress,
+        ]);
+      } finally {
+        await builder.stop();
+      }
     });
 
     it.each<[string, Partial<NodeConfig>, RegExp]>([

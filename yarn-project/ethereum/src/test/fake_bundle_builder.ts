@@ -11,7 +11,13 @@ import type { ViemPublicClient } from '../types.js';
 import type { EthCheatCodes } from './eth_cheat_codes.js';
 
 /** A bundle as the parameter of `eth_sendBundle` has it. */
-export type ReceivedBundle = { txs: Hex[]; blockNumber: Hex; droppingTxHashes?: Hex[]; revertingTxHashes?: Hex[] };
+export type ReceivedBundle = {
+  txs: Hex[];
+  blockNumber: Hex;
+  droppingTxHashes?: Hex[];
+  revertingTxHashes?: Hex[];
+  refundIdentity?: Hex;
+};
 
 /** A request that the builder received. */
 export type BundleRequest = {

@@ -57,7 +57,9 @@ describe('default builders', () => {
   /** Does what the node does when it starts, and returns where its bundles go. */
   const resolve = async (overrides: Overrides = {}) => {
     const config = { ...makeConfig(), ...overrides };
-    return resolveProofBundlesConfig(config, accounts, false, { defaultBuilders: await load(overrides) });
+    return resolveProofBundlesConfig(config, { payee: EthAddress.random(), accounts }, false, {
+      defaultBuilders: await load(overrides),
+    });
   };
 
   /** The same for the route of the executions. */
@@ -168,9 +170,12 @@ describe('default builders', () => {
     await writeFile(join(dataDirectory, file), key);
     const defaultBuilders = await load();
     const resolveWrong = () =>
-      resolveProofBundlesConfig(makeConfig(), [EthAddress.fromString(privateKeyToAddress(key))], false, {
-        defaultBuilders,
-      });
+      resolveProofBundlesConfig(
+        makeConfig(),
+        { payee: EthAddress.random(), accounts: [EthAddress.fromString(privateKeyToAddress(key))] },
+        false,
+        { defaultBuilders },
+      );
     expect(resolveWrong).toThrow(RelayerConfigError);
     expect(resolveWrong).toThrow(BUILDER_KEY_FILE_PREFIX);
     expect(resolveWrong).not.toThrow(key.slice(2));

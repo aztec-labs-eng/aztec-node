@@ -42,7 +42,7 @@ describe('BuildersTransport', () => {
   afterEach(() => builder.stop());
 
   const makeTransport = (...builders: L1Builder[]) =>
-    new BuildersTransport(builders, clock, undefined, undefined, REQUEST_TIMEOUT_MS);
+    new BuildersTransport(builders, { dateProvider: clock, timeoutMs: REQUEST_TIMEOUT_MS });
 
   /** @param extraBytes - Makes the last transaction longer. */
   const makeOffer = (overrides: Partial<PrivateOffer> = {}, extraBytes = 0) =>
@@ -100,6 +100,52 @@ describe('BuildersTransport', () => {
       expect(address).toEqual(privateKeyToAccount(authKey).address);
       await expect(recoverMessageAddress({ message: keccak256(stringToHex(body)), signature })).resolves.toBe(address);
     }
+  });
+
+  describe('with refunds', () => {
+    let other: FakeBundleBuilder;
+
+    beforeEach(async () => {
+      other = await FakeBundleBuilder.start();
+    });
+
+    afterEach(() => other.stop());
+
+    /** Offers the same bundle to a builder that takes `refundIdentity` and to one that does not say so. */
+    const offerToBoth = async (refundRecipient?: EthAddress) => {
+      const settings = [
+        builder.getSettings({ id: 'WITH_REFUNDS', refundIdentity: true }),
+        other.getSettings({ id: 'OTHER' }),
+      ];
+      transport = new BuildersTransport(settings, { refundRecipient, dateProvider: clock });
+      const offer = makeOffer({ endpointIds: ['WITH_REFUNDS', 'OTHER'] });
+      await expect(transport.submit(offer, { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+        status: 'accepted',
+      });
+      await retryFastUntil(() => builder.requests.length + other.requests.length === 2, 'both requests');
+      return settings;
+    };
+
+    it('asks for them only the builders that can send them to someone else, with a signature of each request', async () => {
+      const payee = EthAddress.random();
+      const settings = await offerToBoth(payee);
+      const [{ refundIdentity, ...bundle }] = builder.bundles;
+      expect(EthAddress.fromString(refundIdentity!)).toEqual(payee);
+      expect(other.bundles).toEqual([bundle]);
+      for (const [i, { body, headers }] of [builder.requests[0], other.requests[0]].entries()) {
+        const [address, signature] = String(headers['x-flashbots-signature']).split(':') as [Hex, Hex];
+        expect(address).toEqual(privateKeyToAccount(settings[i].authKey.getValue()).address);
+        await expect(recoverMessageAddress({ message: keccak256(stringToHex(body)), signature })).resolves.toBe(
+          address,
+        );
+      }
+    });
+
+    it('leaves them to the key of the requests if nobody else gets them', async () => {
+      await offerToBoth();
+      expect(builder.bundles).toEqual(other.bundles);
+      expect(builder.bundles[0]).not.toHaveProperty('refundIdentity');
+    });
   });
 
   const error = (code: number, status: number) => ({
@@ -326,7 +372,7 @@ describe('BuildersTransport', () => {
       const answers: [string, string][] = [];
       const metrics: IL1BuilderMetrics = { recordAnswer: (id, status) => answers.push([id, status]) };
       const settings = [builder, ...others].map((each, i) => each.getSettings({ id: 'ABC'[i] }));
-      transport = new BuildersTransport(settings, clock, metrics, undefined, REQUEST_TIMEOUT_MS);
+      transport = new BuildersTransport(settings, { dateProvider: clock, metrics, timeoutMs: REQUEST_TIMEOUT_MS });
       const late = promiseWithResolvers<void>();
       builder.answer = async ({ id }) => {
         await late.promise;

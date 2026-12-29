@@ -34,12 +34,13 @@ export function getBuilders(
 
 /**
  * Creates the transport to those builders. Each one only gets what its settings allow.
- * @param accounts - The L1 accounts of all the roles of the node.
+ * @param node.payee - The payee of the relayer, which gets the refunds of the builders that can send them to it.
+ * @param node.accounts - The L1 accounts of all the roles of the node.
  * @throws RelayerConfigError with the setting to fix. It never has a URL nor a key.
  */
 export function createBuildersTransport(
   config: RelayerL1Config,
-  accounts: EthAddress[],
+  { payee, accounts }: { payee: EthAddress; accounts: EthAddress[] },
   deps: BuildersDeps,
 ): PrivateTransport {
   try {
@@ -47,6 +48,7 @@ export function createBuildersTransport(
       ...pick(config, 'l1ChainId', 'l1RpcUrls', 'l1DebugRpcUrls'),
       builders: getBuilders(config, deps),
       accounts,
+      refundRecipient: payee,
       metrics: deps.builderMetrics,
       dateProvider: deps.dateProvider,
     });

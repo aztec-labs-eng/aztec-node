@@ -18,7 +18,7 @@ export const DEFAULT_BUNDLE_SIMULATION_MAX_GAS = 50_000_000;
 /**
  * Checks the settings of the bundles with a proof and an exit, for a relayer that executes requests. Returns undefined if
  * they are off.
- * @param accounts - The L1 accounts of all the roles of the node.
+ * @param accounts - The payee of the relayer, and the L1 accounts of all the roles of the node.
  * @throws RelayerConfigError with the setting to fix. It never has a URL nor a key.
  */
 export function resolveProofBundlesConfig(
@@ -28,7 +28,7 @@ export function resolveProofBundlesConfig(
   > &
     RelayerL1Config &
     RelayerProverConfig,
-  accounts: EthAddress[],
+  accounts: { payee: EthAddress; accounts: EthAddress[] },
   isScreening: boolean,
   deps: BuildersDeps = {},
 ): ProofBundlesConfig | undefined {

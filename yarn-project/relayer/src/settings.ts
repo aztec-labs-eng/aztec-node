@@ -185,7 +185,7 @@ function resolveExecutionSettings(
           })
         : undefined,
     },
-    proofBundles: resolveProofBundlesConfig(config, accounts.accounts, isScreening, buildersDeps),
+    proofBundles: resolveProofBundlesConfig(config, accounts, isScreening, buildersDeps),
   };
 }
 

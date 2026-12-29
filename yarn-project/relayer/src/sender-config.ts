@@ -115,9 +115,10 @@ export function parseEndpointUrl(setting: EnvVar, url: SecretValue<string>): URL
 
 function resolveRoute(
   config: RelayRouteConfig,
-  { payee, accounts }: RelaySenderAccounts,
+  senderAccounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps,
 ): RelayRoute {
+  const { payee, accounts } = senderAccounts;
   const {
     relayerExecutionRoute: type = 'protect',
     relayerPrivateRpcUrl: url,
@@ -147,7 +148,7 @@ function resolveRoute(
     if (unused) {
       throw new RelayerConfigError(`${unused[0]} has no effect if RELAYER_EXECUTION_ROUTE is '${type}'.`);
     }
-    return type === 'public' ? { type } : resolveBuildersRoute(config, accounts, buildersDeps);
+    return type === 'public' ? { type } : resolveBuildersRoute(config, senderAccounts, buildersDeps);
   }
 
   if (url?.getValue().trim() === '') {
@@ -199,7 +200,7 @@ function resolveRoute(
 
 function resolveBuildersRoute(
   config: RelayRouteConfig,
-  accounts: EthAddress[],
+  accounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps,
 ): BuildersRelayRoute {
   if (!getBuilders(config, buildersDeps).some(({ uses }) => uses.includes('exit'))) {
