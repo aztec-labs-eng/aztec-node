@@ -146,6 +146,39 @@ unconstrained fn unconstrained_delivery_to_a_non_post_quantum_recipient_defaults
 }
 
 #[test]
+unconstrained fn unconstrained_delivery_establishes_and_reuses_a_post_quantum_handshake_once_the_recipient_registers_a_key() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = OnchainDeliveryTest::at(test_address);
+    let registry = HandshakeRegistry::at(registry_address);
+
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 1));
+    register_post_quantum_public_key(
+        env,
+        recipient,
+        txe_oracles::derive_post_quantum_public_key(recipient),
+    );
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 2));
+    env.call_private(sender, test_contract.emit_event_unconstrained(recipient, 3));
+
+    let handshakes = env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(test_address),
+        registry.get_outgoing_handshakes(sender, recipient),
+    );
+    assert_eq(handshakes.len(), 2);
+    assert_eq(handshakes.get(0).details, HandshakeDetails::post_quantum_non_interactive());
+    assert_eq(handshakes.get(1).details, HandshakeDetails::non_interactive());
+    let next_index = env.call_private(
+        sender,
+        test_contract.next_index_for_secret(
+            handshakes.get(0).secrets.messaging_secret(),
+            MessageDelivery::onchain_unconstrained().into(),
+        ),
+    );
+    assert_eq(next_index, 2);
+}
+
+#[test]
 unconstrained fn unconstrained_delivery_to_an_invalid_recipient_establishes_no_handshake() {
     let (env, registry_address, test_address, sender, _) = setup();
     let test_contract = OnchainDeliveryTest::at(test_address);

@@ -203,22 +203,29 @@ export function firstAvailableMessagingSecretStrategy(
       );
 }
 
-const DEFAULT_MESSAGING_SECRET_STRATEGY_PREFERENCES: MessagingSecretStrategy[] = [
-  { type: 'existing-handshake' },
-  { type: 'recipient-tsk' },
-  { type: 'new-post-quantum-non-interactive-handshake' },
-  { type: 'new-non-interactive-handshake' },
-];
-
 /**
  * The strategy PXE applies when no {@link ResolveMessagingSecretStrategy} hook is configured, for a hook to fall back
- * to: `existing-handshake` when there is one, then `recipient-tsk` when it is available, then
- * `new-post-quantum-non-interactive-handshake` when it is available, and `new-non-interactive-handshake` otherwise.
+ * to.
+ *
+ * It prefers the strategies whose secret stays private from someone able to break elliptic curve keys, for example with
+ * a quantum computer, to those whose secret does not. It is the first available of:
+ *
+ * 1. `recipient-tsk`.
+ * 2. `existing-handshake`, if the handshake is post-quantum.
+ * 3. `new-post-quantum-non-interactive-handshake`. Later unconstrained messages reuse this handshake.
+ * 4. `existing-handshake`, if the handshake is not post-quantum.
+ * 5. `new-non-interactive-handshake`.
  */
 export function defaultMessagingSecretStrategy(
   request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
 ): Promise<MessagingSecretStrategy> {
-  return firstAvailableMessagingSecretStrategy(request, DEFAULT_MESSAGING_SECRET_STRATEGY_PREFERENCES);
+  return firstAvailableMessagingSecretStrategy(request, [
+    { type: 'recipient-tsk' },
+    ...(request.existingHandshake?.postQuantum ? [{ type: 'existing-handshake' as const }] : []),
+    { type: 'new-post-quantum-non-interactive-handshake' },
+    { type: 'existing-handshake' },
+    { type: 'new-non-interactive-handshake' },
+  ]);
 }
 
 /** @deprecated Use {@link defaultMessagingSecretStrategy}. */

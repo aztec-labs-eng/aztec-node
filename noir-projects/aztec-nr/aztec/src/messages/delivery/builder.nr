@@ -241,11 +241,14 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 ///
 /// The message is tagged and encrypted with a messaging secret that the sender and the recipient share. The wallet
 /// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
-/// recipient. PXE's default is to reuse such a handshake if there is one, then the
-/// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
-/// keys, as it can for the sender itself, then a post-quantum non-interactive handshake when the recipient has
-/// registered a post-quantum public key, and a
-/// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.
+/// recipient. PXE's default is the first of these that is available:
+///
+/// 1. The [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`], when PXE can use the
+///    recipient's keys, as it can for the sender itself.
+/// 2. An existing handshake that is post-quantum.
+/// 3. A new post-quantum non-interactive handshake, when the recipient has registered a post-quantum public key.
+/// 4. An existing handshake that is not post-quantum.
+/// 5. A new [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`].
 ///
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
 /// what it requires.
