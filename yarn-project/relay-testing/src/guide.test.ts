@@ -1,3 +1,4 @@
+import { unique } from '@aztec-labs/foundation/collection';
 import { readTestData } from '@aztec-labs/foundation/testing/files';
 
 // @dependency ../../relayer/docs/app-developer-guide.md
@@ -38,7 +39,7 @@ describe('guide for app developers', () => {
     for (const sample of samples) {
       expect(compiled).toContain(sample.replace(IMPORT, ''));
     }
-    expect([...new Set(samples.flatMap(listImports))].sort()).toEqual(listImports(compiled).sort());
+    expect(unique(samples.flatMap(listImports)).sort()).toEqual(listImports(compiled).sort());
   });
 
   it('has Noir of the apps for tests', () => {
