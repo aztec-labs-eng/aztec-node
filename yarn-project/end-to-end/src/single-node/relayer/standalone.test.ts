@@ -1,16 +1,17 @@
 import { EthAddress } from '@aztec-labs/aztec.js/addresses';
 import { Fr } from '@aztec-labs/aztec.js/fields';
 import { retryUntil } from '@aztec-labs/foundation/retry';
+import { RelayClient } from '@aztec-labs/relay-client';
 import { RelayFlag, type RelayTerms, computeReservation, relayTermsToNoir } from '@aztec-labs/relay-lib';
 import { jest } from '@jest/globals';
-import { getAddress, zeroAddress } from 'viem';
+import { concatHex, getAddress, zeroAddress } from 'viem';
 
 import { waitForBlockNumber } from '../../fixtures/wait_helpers.js';
 import { RelayerTest } from './relayer_test.js';
 
 const HOUR = 3600n;
 
-// A relayer in a node that does not prove, for an operator whose prover is in another node. The second case goes on
+// A relayer in a node that does not prove, for an operator whose prover is in another node. The other cases go on
 // with the nodes of the first.
 //
 // RelayerTest: a sequencer without a relayer, a node with only a relayer, and later one with only a fake prover. Mock
@@ -121,5 +122,31 @@ describe('single-node/relayer/standalone', () => {
     const left = balance - amount - gasPayment - terms.relayTip;
     expect(await t.getAppBalance()).toEqual(left);
     expect(await t.getTokens(vault)).toEqual(left);
+  });
+
+  it('pays for a call of an app that only uses its client', async () => {
+    const { wallet, aztecNode: node } = t.context;
+    const app = await t.registerApp();
+    const target = await t.deployTarget();
+    const relay = await RelayClient.create({ node, l1Client: t.anyone, wallet, manifest: t.manifest });
+    const amount = 10_000n * 10n ** 18n;
+    const funded = await relay.fundApp(app.address, amount, { from: t.user });
+    expect(funded).toMatchObject({ status: 'delivered', balance: amount });
+
+    const arg = Fr.random();
+    const request = await relay.buildVanillaRequest(
+      app.address,
+      { target, calldata: concatHex(['0x11223344', arg.toString()]) },
+      { targetGas: 100_000, validForS: 24 * 3600, maxCost: amount },
+    );
+    const { noirTerms, salt } = request;
+    const call = app.methods.call_l1(relay.deployment.ledger, noirTerms, salt, target, arg);
+    const record = await relay.sendRequest(request, call, { from: t.user });
+
+    const { outcome, status } = await relay.waitForExecution(record, { timeoutS: 240 });
+    expect(outcome).toBe('executed');
+    expect(status.execution).toMatchObject({ payee: t.payee });
+    expect(await t.getExecutions(request)).toHaveLength(1);
+    expect((await relay.getAppBalance(app.address)).spendable).toBe(amount - request.costs.reserved.total);
   });
 });

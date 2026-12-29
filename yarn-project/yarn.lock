@@ -1376,6 +1376,7 @@ __metadata:
     "@aztec-labs/prover-client": "workspace:^"
     "@aztec-labs/prover-node": "workspace:^"
     "@aztec-labs/pxe": "workspace:^"
+    "@aztec-labs/relay-client": "workspace:^"
     "@aztec-labs/relay-deployment": "workspace:^"
     "@aztec-labs/relay-lib": "workspace:^"
     "@aztec-labs/relay-testing": "workspace:^"
