@@ -168,7 +168,7 @@ export async function createAztecNodeService(
     }
   }
 
-  // Fails on settings that the operator has to fix. Later problems of the relayer do not affect the rest of the node.
+  // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
   const relayerSettings = resolveRelayerSettings(config, keyStoreManager);
   const proofOffers = config.enableProverNode
     ? resolveProofOffers(config, {
@@ -767,8 +767,8 @@ export async function createAztecNodeService(
       });
 
       if (!options.dontStartProverNode) {
-        await proverNode.start();
         started.push(proverNode);
+        await proverNode.start();
         log.info(`Prover node subsystem started`);
       } else {
         log.info(`Prover node subsystem created but not started`);
@@ -798,7 +798,7 @@ export async function createAztecNodeService(
           getSlotNow: () => epochCache.getSlotNow(),
         };
       };
-      relayer = createRelayer(
+      relayer = await createRelayer(
         config,
         relayerSettings,
         { ...config, rollupVersion: config.rollupVersion },

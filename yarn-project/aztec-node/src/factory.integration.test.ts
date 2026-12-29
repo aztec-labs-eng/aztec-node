@@ -6,10 +6,12 @@ import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import type { AztecAsyncMap } from '@aztec-labs/kv-store';
+import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import { DEFAULT_GENESIS_DATA, protocolContractsHash } from '@aztec-labs/protocol-contracts';
-import { mkdtemp, readdir, rm, writeFile } from 'fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
@@ -210,5 +212,153 @@ describeWithAnvil('createAztecNodeService on a node without validator or prover'
     node = undefined;
     await expect(relayer.getStatus()).resolves.toMatchObject({ state: 'stopped' });
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  describe('with stores of what it signed before', () => {
+    const relayerRole: Partial<AztecNodeConfig> = {
+      relayerEnabled: true,
+      relayerExecutionRoute: 'ordinary',
+      relayerMinProfitWei: 0n,
+      relayerVaultAddress: EthAddress.random(),
+      relayerPayeeAddress: EthAddress.random(),
+      relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
+    };
+    // Its private route is off, so only what an earlier run left makes it look at its journals.
+    const proverRole: Partial<AztecNodeConfig> = {
+      enableProverNode: true,
+      proverAgentCount: 0,
+      proverPublisherPrivateKeys: [new SecretValue(randomKey())],
+    };
+    const privateRoute: Partial<AztecNodeConfig> = {
+      proverNodeProofRoute: 'protect',
+      proverNodePrivateRpcUrl: new SecretValue('http://127.0.0.1:1'),
+    };
+
+    /** The data that a node with both roles leaves after its first start. */
+    let savedDirectory: string;
+    let dataDirectory: string;
+
+    const start = async (roles: Partial<AztecNodeConfig>, directory = dataDirectory) => {
+      const nodeConfig = { ...config, ...roles, dataDirectory: directory };
+      node = await createAztecNodeService(nodeConfig, {}, { genesis: DEFAULT_GENESIS_DATA });
+    };
+
+    const stop = async () => {
+      await node?.stop();
+      node = undefined;
+    };
+
+    beforeAll(async () => {
+      savedDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-signed-test-'));
+      await start({ ...relayerRole, ...proverRole, ...privateRoute }, savedDirectory);
+      await stop();
+    });
+
+    beforeEach(async () => {
+      dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-signed-test-'));
+      await cp(savedDirectory, dataDirectory, { recursive: true });
+    });
+
+    afterEach(async () => {
+      await stop();
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    afterAll(async () => {
+      await rm(savedDirectory, { recursive: true, force: true, maxRetries: 3 });
+    });
+
+    /**
+     * Returns the stores of both roles that the process has open, or none if the system does not say. Others, such as the
+     * one of the archiver, stay open after any stop of a node.
+     */
+    const getOpenStores = async () => {
+      const descriptors = await readdir('/proc/self/fd').catch(() => []);
+      const files = await Promise.all(descriptors.map(fd => readlink(join('/proc/self/fd', fd)).catch(() => '')));
+      return files.filter(file =>
+        /(relayer-[^/]*|l1-attempt-journal|l1-bundle-journal|private-proof-attempts)\/[^/]*$/.test(file),
+      );
+    };
+
+    /** The map is unset if bad records do not keep the node from starting. */
+    type Store = { name: string; map?: string; role: Partial<AztecNodeConfig> };
+
+    const stores: Store[] = [
+      { name: 'l1-attempt-journal', map: 'l1_attempts', role: relayerRole },
+      { name: 'relayer-exposure', map: 'reservations', role: relayerRole },
+      { name: 'relayer-requests', role: relayerRole },
+      { name: 'private-proof-attempts', map: 'private_proof_attempts', role: proverRole },
+      { name: 'l1-bundle-journal', map: 'l1_bundles', role: proverRole },
+    ];
+
+    const getVersion = async (path: string) => JSON.parse(await readFile(join(path, 'db_version'), 'utf-8'));
+
+    /** Ways to break a store. Each returns how to repair it. */
+    const failures: Record<string, (path: string, store: Store) => Promise<() => Promise<unknown>>> = {
+      // Anybody gets this error, and root would not get one about permissions.
+      'cannot be reached': async path => {
+        await rename(path, `${path}-real`);
+        await symlink(path, path);
+        return async () => {
+          await rm(path);
+          await rename(`${path}-real`, path);
+        };
+      },
+      'has a version file that cannot be read': async path => {
+        const file = join(path, 'db_version');
+        await rename(file, `${file}-real`);
+        await mkdir(file);
+        return async () => {
+          await rm(file, { recursive: true });
+          await rename(`${file}-real`, file);
+        };
+      },
+      'has the schema of a later version': async path => {
+        const version = await getVersion(path);
+        const file = join(path, 'db_version');
+        await writeFile(file, JSON.stringify({ ...version, schemaVersion: version.schemaVersion + 1 }));
+        return () => writeFile(file, JSON.stringify(version));
+      },
+      'has a record that cannot be read': async (path, { name, map }) => {
+        const { schemaVersion } = await getVersion(path);
+        const edit = async (change: (records: AztecAsyncMap<string, string>) => Promise<unknown>) => {
+          const store = await createStore(name, schemaVersion, { dataDirectory, dataStoreMapSizeKb: 1024 });
+          await change(store.openMap<string, string>(map!));
+          await store.close();
+        };
+        await edit(records => records.set('0x01', '{"nonce":7}'));
+        return () => edit(records => records.delete('0x01'));
+      },
+    };
+
+    describe.each(stores)('when $name', store => {
+      const possible = Object.keys(failures).filter(failure => store.map || !failure.includes('record'));
+
+      it.each(possible)('%s, does not start until it is repaired', async failure => {
+        const path = join(dataDirectory, store.name);
+        const repair = await failures[failure](path, store);
+        const readData = () => readFile(join(path, 'data.mdb')).catch(() => undefined);
+        const data = await readData();
+
+        const starting = start(store.role);
+        await expect(starting).rejects.toThrow(`${path} cannot be read`);
+        await expect(starting).rejects.toThrow(/Do not delete it/);
+        await expect(getOpenStores()).resolves.toEqual([]);
+        await expect(readData()).resolves.toEqual(data);
+
+        await repair();
+        await start(store.role);
+        await expect(node!.isReady()).resolves.toBe(true);
+        await expect(getOpenStores()).resolves.not.toEqual([]);
+        await stop();
+        await expect(getOpenStores()).resolves.toEqual([]);
+      });
+
+      it('cannot be read, starts without the role that uses it', async () => {
+        await failures['cannot be reached'](join(dataDirectory, store.name), store);
+        await start({});
+        await expect(node!.isReady()).resolves.toBe(true);
+      });
+    });
   });
 });

@@ -171,7 +171,7 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
         const numbers = checkpoints.map(({ checkpointNumber }) => checkpointNumber);
         return compactArray(await Promise.all(numbers.map(number => chain.getCheckpointData({ number }))));
       });
-      const relayer = createRelayer(
+      const relayer = await createRelayer(
         {
           relayerEnabled: true,
           relayerVaultAddress: contracts.vault,

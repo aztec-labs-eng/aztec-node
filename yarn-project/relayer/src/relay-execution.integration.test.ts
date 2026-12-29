@@ -326,12 +326,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       });
       const tracker = { requests: store };
       const senderMetrics = new RelaySenderMetrics(metrics, () => getAccountUsage(pool));
+      const attemptStore = await createL1AttemptStore(storeConfig);
       const pool: RelayPublisherPool = new RelayPublisherPool({
         client,
         signers: keyStore.createRelayerSigners()!.signers,
         payee,
         config: { ethereumSlotDuration: SLOT_S, maxGwei: options.maxGwei },
-        openAttemptStore: async () => hookSaves(await createL1AttemptStore(storeConfig)),
+        attemptStore: hookSaves(attemptStore),
         openTxStore: () => createRelayerL1TxStore(storeConfig, log),
         balanceMetrics: senderMetrics,
         dateProvider,
@@ -439,6 +440,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         await worker.stop();
         await follower.stop();
         await pool.stop();
+        await attemptStore.close();
         await database.close();
       };
       return { database, store, pool, follower, worker, vaultSender, stop };

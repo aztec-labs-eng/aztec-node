@@ -6,15 +6,16 @@ import { SecretValue, getDefaultConfig } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import type { AztecAsyncMap } from '@aztec-labs/kv-store';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
+import { computeRelayDomain } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
 import type { RelayerState } from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import { mkdtemp, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { type Hex, createPublicClient, padHex } from 'viem';
@@ -27,6 +28,7 @@ import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { createRelayer } from './factory.js';
 import { IDENTITY_KEY_FILE } from './private-rpc-identity.js';
 import type { RelayerService } from './relayer-service.js';
+import { openRelayRequestDatabase } from './request-store.js';
 import type { RelayerSettings } from './settings.js';
 import { resolveRelaySettlementConfig } from './settlement-config.js';
 import { FakeRpcServer, type VaultBindings } from './test/fake_rpc_server.js';
@@ -82,7 +84,7 @@ describe('relayer deployment', () => {
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
-  const startRelayer = (overrides: Partial<RelayerSettings> = {}) => {
+  const startRelayer = async (overrides: Partial<RelayerSettings> = {}) => {
     const keyStore: KeyStore = { schemaVersion: 1, remoteSigner: signer.url, relayer: { payee, publisher } };
     const config = {
       relayerEnabled: true,
@@ -101,7 +103,7 @@ describe('relayer deployment', () => {
       settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
       ...overrides,
     };
-    relayer = createRelayer(config, settings, node, {
+    const created = await createRelayer(config, settings, node, {
       l1Client,
       keyStoreManager: new KeystoreManager(keyStore),
       blockSource: new MockL2BlockSource(),
@@ -115,8 +117,9 @@ describe('relayer deployment', () => {
       telemetry: metrics,
       log,
     });
-    relayer.start();
-    return relayer;
+    relayer = created;
+    created.start();
+    return created;
   };
 
   const waitForState = (relayer: RelayerService, state: RelayerState, timeoutS = 10) =>
@@ -131,7 +134,7 @@ describe('relayer deployment', () => {
 
   it('runs with a vault that belongs to the deployment of the node', async () => {
     l1.setContract(vault, bindings);
-    const status = await waitForState(startRelayer(), 'running');
+    const status = await waitForState(await startRelayer(), 'running');
     expect(status).toEqual({
       state: 'running',
       deployment: { l1ChainId: node.l1ChainId, rollupVersion: node.rollupVersion, ledger, vault },
@@ -142,7 +145,7 @@ describe('relayer deployment', () => {
 
   it('exports its name in all its metrics, what it does, and which of them are up to date', async () => {
     l1.setContract(vault, bindings);
-    await waitForState(startRelayer({ id: 'my-relayer' }), 'running');
+    await waitForState(await startRelayer({ id: 'my-relayer' }), 'running');
     const exported = Object.entries(await metrics.collect()).filter(([name]) => name.startsWith('aztec.relayer.'));
     const points = exported.flatMap(([, points]) => points);
     expect(new Set(points.map(({ attributes }) => attributes[Attributes.RELAYER_ID]))).toEqual(new Set(['my-relayer']));
@@ -159,7 +162,7 @@ describe('relayer deployment', () => {
 
   it('runs without executing requests', async () => {
     l1.setContract(vault, bindings);
-    await waitForState(startRelayer({ sender: undefined }), 'running');
+    await waitForState(await startRelayer({ sender: undefined }), 'running');
   });
 
   it('has a lasting identity for its private endpoint, whose gas refunds go to the payee', async () => {
@@ -170,7 +173,7 @@ describe('relayer deployment', () => {
       const route = { type: 'private' as const, url, fast: true, maxBlocks: 1, refunds: { recipient: payee } };
       for (let i = 0; i < 2; i++) {
         await relayer?.stop();
-        await waitForState(startRelayer({ sender: { route, minProfitWei: 0n } }), 'running');
+        await waitForState(await startRelayer({ sender: { route, minProfitWei: 0n } }), 'running');
         await retryFastUntil(() => endpoint.delegationRequests.length > i, 'the delegation of the gas refunds');
       }
       const key = (await readFile(join(dataDirectory, IDENTITY_KEY_FILE), 'utf-8')).trim();
@@ -185,7 +188,7 @@ describe('relayer deployment', () => {
   it('reports an L1 RPC that cannot simulate before there is any request, and recovers once it can', async () => {
     l1.setContract(vault, bindings);
     l1.canSimulate = false;
-    const status = await waitForState(startRelayer(), 'retrying');
+    const status = await waitForState(await startRelayer(), 'retrying');
     expect(status.lastError!.message).toMatch(/eth_simulateV1/);
 
     l1.canSimulate = true;
@@ -195,7 +198,7 @@ describe('relayer deployment', () => {
   it('does not simulate if it does not execute requests', async () => {
     l1.setContract(vault, bindings);
     l1.canSimulate = false;
-    await waitForState(startRelayer({ sender: undefined }), 'running');
+    await waitForState(await startRelayer({ sender: undefined }), 'running');
     await expect(waitForState(relayer!, 'retrying', 2)).rejects.toThrow();
   });
 
@@ -205,7 +208,7 @@ describe('relayer deployment', () => {
     try {
       const denylist = new Set([EthAddress.random().toString()]);
       const screening = { maxAddresses: 10, denylist, tracer: { rpcUrls: [debugRpc.url] } };
-      const status = await waitForState(startRelayer({ screening }), 'retrying');
+      const status = await waitForState(await startRelayer({ screening }), 'retrying');
       expect(status.lastError!.message).toMatch(/Cannot screen calls/);
       expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
     } finally {
@@ -213,23 +216,23 @@ describe('relayer deployment', () => {
     }
   });
 
-  it.each([
-    ['journal of L1 attempts', 'attempt', 'publisher-pool'],
-    ['store of requests', 'relayer-requests', 'request-tracker'],
-  ])('does not run with a %s that it cannot read, and recovers once it can', async (_, directory, component) => {
+  it('does not run with requests that it cannot read, and recovers once it can', async () => {
     l1.setContract(vault, bindings);
-    await waitForState(startRelayer(), 'running');
+    const { deployment } = await waitForState(await startRelayer(), 'running');
     await relayer!.stop();
-    const storeDirectory = (await readdir(dataDirectory)).find(name => name.includes(directory))!;
-    const versionFile = join(dataDirectory, storeDirectory, DATABASE_VERSION_FILE_NAME);
-    const version = await readFile(versionFile);
+    const edit = async (change: (proofs: AztecAsyncMap<string, unknown[]>) => Promise<unknown>) => {
+      const database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 1024 });
+      await change(database.openMap(`${computeRelayDomain(deployment!)}_committed_proofs`));
+      await database.close();
+    };
 
-    await writeFile(versionFile, 'not a version');
-    const status = await waitForState(startRelayer(), 'retrying');
-    expect(status.lastError!.message).toMatch(new RegExp(`${component}.*version file`));
+    await edit(proofs => proofs.set('bad', [1, 2, 'not an address']));
+    const status = await waitForState(await startRelayer(), 'retrying');
+    expect(status.lastError!.message).toMatch(/request-tracker/);
+    await relayer!.stop();
 
-    await writeFile(versionFile, version);
-    await waitForState(relayer!, 'running');
+    await edit(proofs => proofs.delete('bad'));
+    await waitForState(await startRelayer(), 'running');
   });
 
   it.each([
@@ -240,7 +243,7 @@ describe('relayer deployment', () => {
     ['fee asset', 'AZTEC'],
   ] as const)('reports a vault with another %s', async (name, binding) => {
     l1.setContract(vault, { ...bindings, [binding]: padHex('0x1234') });
-    const status = await waitForState(startRelayer(), 'misconfigured');
+    const status = await waitForState(await startRelayer(), 'misconfigured');
     expect(status.lastError!.message).toMatch(new RegExp(`its ${name} is .*RELAYER_VAULT_ADDRESS`));
     expect(status.deployment).toBeUndefined();
   });
@@ -250,7 +253,7 @@ describe('relayer deployment', () => {
     l1.setContract(vault, { ...bindings, GOVERNANCE: padHex(governance.toString()) });
     using warn = jest.spyOn(log, 'warn');
 
-    const status = await waitForState(startRelayer(), 'running');
+    const status = await waitForState(await startRelayer(), 'running');
     expect(status.deployment).toEqual({
       l1ChainId: node.l1ChainId,
       rollupVersion: node.rollupVersion,
@@ -290,13 +293,13 @@ describe('relayer deployment', () => {
 
   it('reports a contract without a governance, which is not a vault', async () => {
     l1.setContract(vault, { ...bindings, GOVERNANCE: undefined });
-    const status = await waitForState(startRelayer(), 'misconfigured');
+    const status = await waitForState(await startRelayer(), 'misconfigured');
     expect(status.lastError!.message).toMatch(/does not answer like a relay vault/);
   });
 
   it('does not check again a vault that belongs to another deployment', async () => {
     l1.setContract(vault, { ...bindings, ROLLUP: padHex('0x1234') });
-    await waitForState(startRelayer(), 'misconfigured');
+    await waitForState(await startRelayer(), 'misconfigured');
     await expect(l1.nextRequest(1500)).resolves.toBe(false);
   });
 
@@ -305,12 +308,12 @@ describe('relayer deployment', () => {
     ['out of the field', `0x${'f'.repeat(64)}`],
   ] as const)('reports a vault with a ledger that is %s', async (_, value) => {
     l1.setContract(vault, { ...bindings, LEDGER: value });
-    const status = await waitForState(startRelayer(), 'misconfigured');
+    const status = await waitForState(await startRelayer(), 'misconfigured');
     expect(status.lastError!.message).toMatch(/ledger/);
   });
 
   it('reports a vault without code, and runs once it is deployed', async () => {
-    const relayer = startRelayer();
+    const relayer = await startRelayer();
     const status = await waitForState(relayer, 'misconfigured');
     expect(status.lastError!.message).toMatch(/no contract at .*RELAYER_VAULT_ADDRESS/);
 
@@ -323,14 +326,14 @@ describe('relayer deployment', () => {
     ['reverts', 'revert'],
   ] as const)('reports a contract that is not a vault and %s', async (_, value) => {
     l1.setContract(vault, { ...bindings, INBOX: value });
-    const status = await waitForState(startRelayer(), 'misconfigured');
+    const status = await waitForState(await startRelayer(), 'misconfigured');
     expect(status.lastError!.message).toMatch(/does not answer like a relay vault.*RELAYER_VAULT_ADDRESS/);
   });
 
   it('runs once L1 recovers, without showing the RPC URL in the meantime', async () => {
     l1.setContract(vault, bindings);
     l1.failing = true;
-    const relayer = startRelayer();
+    const relayer = await startRelayer();
     const status = await waitForState(relayer, 'retrying');
     expect(status.lastError!.message).toBeTruthy();
     expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
@@ -342,7 +345,7 @@ describe('relayer deployment', () => {
   it('runs once the remote signer has its accounts', async () => {
     l1.setContract(vault, bindings);
     signer.accounts = [];
-    const relayer = startRelayer();
+    const relayer = await startRelayer();
     const status = await waitForState(relayer, 'retrying');
     expect(status.lastError!.message).toContain(publisher.toString());
 
@@ -353,7 +356,7 @@ describe('relayer deployment', () => {
   it('does not show the URL of a remote signer that is down', async () => {
     l1.setContract(vault, bindings);
     await signer.stop();
-    const status = await waitForState(startRelayer(), 'retrying');
+    const status = await waitForState(await startRelayer(), 'retrying');
     expect(status.lastError!.message).toMatch(/Unable to connect to web3signer/);
     expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
   });
@@ -361,14 +364,14 @@ describe('relayer deployment', () => {
   it('does not show what a remote signer answers with an error, which can mention its URL', async () => {
     l1.setContract(vault, bindings);
     signer.failing = true;
-    const status = await waitForState(startRelayer(), 'retrying');
+    const status = await waitForState(await startRelayer(), 'retrying');
     expect(status.lastError!.message).toMatch(/remote signer.*503/i);
     expect(JSON.stringify(status)).not.toContain(FakeRpcServer.API_KEY);
   });
 
   it('stops while L1 does not answer', async () => {
     l1.hanging = true;
-    const relayer = startRelayer();
+    const relayer = await startRelayer();
     await expect(l1.nextRequest(5000)).resolves.toBe(true);
     await relayer.stop();
     await expect(relayer.getStatus()).resolves.toMatchObject({ state: 'stopped', lastError: undefined });

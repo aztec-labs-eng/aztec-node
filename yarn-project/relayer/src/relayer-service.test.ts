@@ -52,6 +52,7 @@ describe('RelayerService', () => {
       checkKeyStore: () => {},
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
+      stores: new AsyncDisposableStack(),
       claimRecorder: { recordProof: () => Promise.resolve(), countPublished: () => {} },
       collector: {
         getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
@@ -81,6 +82,26 @@ describe('RelayerService', () => {
       const status = await service.getStatus();
       return status.state === state ? status : undefined;
     }, `relayer ${state}`);
+
+  it('closes its stores after its components stop for good, and not before each new attempt', async () => {
+    const stores = new AsyncDisposableStack();
+    stores.defer(() => {
+      events.push('close stores');
+    });
+    let isDown = true;
+    const start = () => {
+      events.push('start b');
+      return isDown ? Promise.reject(new Error('down')) : Promise.resolve();
+    };
+    const service = makeService({ components: [makeComponent('a'), makeComponent('b', { start })], stores });
+    service.start();
+    await waitForState(service, 'retrying');
+    isDown = false;
+    await waitForState(service, 'running');
+    expect(events).not.toContain('close stores');
+    await service.stop();
+    expect(events.slice(-3)).toEqual(['stop b', 'stop a', 'close stores']);
+  });
 
   it('starts components in order once the deployment is verified, and stops them in reverse', async () => {
     const verification = promiseWithResolvers<RelayDeployment>();

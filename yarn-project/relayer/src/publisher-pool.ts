@@ -35,8 +35,8 @@ export type RelayPublisherPoolDeps = {
   signers: EthSigner[];
   payee: EthAddress;
   config: Partial<L1TxUtilsConfig> & { ethereumSlotDuration: number };
-  /** Opens the store of the journal. Has to throw if there is one that cannot be read. */
-  openAttemptStore: () => Promise<IL1AttemptStore>;
+  /** The store of the journal. Stays open when the pool stops. */
+  attemptStore: IL1AttemptStore;
   openTxStore: () => Promise<IL1TxStore>;
   metrics?: IL1TxMetrics;
   balanceMetrics?: IPublisherManagerMetrics;
@@ -96,7 +96,7 @@ export class RelayPublisherPool implements RelayerComponent {
   public async stop(): Promise<void> {
     this.isStopping = true;
     this.pool = undefined;
-    // Closing the stores while it still opens them would leave some open.
+    // What it opens has to be closed too.
     await this.starting?.catch(() => {});
     this.pool = undefined;
     await this.resources.disposeAsync();
@@ -188,11 +188,9 @@ export class RelayPublisherPool implements RelayerComponent {
   }
 
   private async open(deployment: RelayDeployment): Promise<void> {
-    const { client, signers, payee, config, metrics, balanceMetrics, dateProvider, log } = this.deps;
+    const { client, signers, payee, config, attemptStore, metrics, balanceMetrics, dateProvider, log } = this.deps;
     const { resources } = this;
 
-    const attemptStore = await this.deps.openAttemptStore();
-    resources.defer(() => attemptStore.close());
     const journal = await L1AttemptJournal.open({
       client,
       store: attemptStore,

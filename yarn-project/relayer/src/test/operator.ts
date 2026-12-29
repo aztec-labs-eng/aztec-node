@@ -38,7 +38,7 @@ import { EarlyLookups } from '../early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
 import { RelayExitPlanner } from '../exit-planner.js';
 import { createScreening } from '../factory.js';
-import { openInFlightDatabase } from '../in-flight-ledger.js';
+import { openInFlightLedger } from '../in-flight-ledger.js';
 import { InFlightTracker } from '../in-flight-tracker.js';
 import { L1RelaySender } from '../l1-relay-sender.js';
 import { CanonicalL1State, L1BlockView } from '../l1-state.js';
@@ -139,6 +139,8 @@ type RunningRelayer = {
   partialProofs: PartialProofs | undefined;
   accounting: AccountingTracker;
   components: RelayerComponent[];
+  /** Closes what the components use. */
+  stores: AsyncDisposableStack;
 };
 
 /**
@@ -262,7 +264,7 @@ export class TestOperator {
   /** Starts the relayer with what it has on disk, and lets it read the L2 chain. */
   public async start(): Promise<void> {
     const { l1 } = this.network;
-    const relayer = this.createRelayer();
+    const relayer = await this.createRelayer();
     for (const component of relayer.components) {
       await component.start(l1.deployment);
     }
@@ -272,11 +274,12 @@ export class TestOperator {
   }
 
   public async stop(): Promise<void> {
-    const components = this.relayer?.components ?? [];
+    const { components = [], stores } = this.relayer ?? {};
     this.relayer = undefined;
     for (const component of components.toReversed()) {
       await component.stop();
     }
+    await stores?.disposeAsync();
   }
 
   public async restart(): Promise<void> {
@@ -337,7 +340,7 @@ export class TestOperator {
     return this.relayer;
   }
 
-  private createRelayer(): RunningRelayer {
+  private async createRelayer(): Promise<RunningRelayer> {
     const { l1, dateProvider, blockSource, chain, oxideChain, txs, connect } = this.network;
     const { name, payee, accounts, settlement, provingJobs, partialProofs: partial, isExecuting = true } = this.options;
     const settlementConfig: RelaySettlementConfig = {
@@ -357,6 +360,16 @@ export class TestOperator {
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: accounts } });
     const { signers } = keyStore.createRelayerSigners()!;
     const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
+    const { maxInFlightWei } = this.options;
+
+    const stores = new AsyncDisposableStack();
+    const attemptStore = await createL1AttemptStore(storeConfig);
+    stores.defer(() => attemptStore.close());
+    const ledgerOptions = { limit: maxInFlightWei, l1ChainId, now: dateProvider.now() };
+    const ledger = await openInFlightLedger(storeConfig, ledgerOptions);
+    stores.defer(() => ledger.close());
+    const database = await openRelayRequestDatabase(storeConfig);
+    stores.defer(() => database.close());
 
     const publishers = signers.map(({ address }) => address);
     const sentTransactions = new SentTransactions(publishers, log);
@@ -368,7 +381,7 @@ export class TestOperator {
       signers,
       payee,
       config: { ethereumSlotDuration: SLOT_S },
-      openAttemptStore: async () => sentTransactions.observe(await createL1AttemptStore(storeConfig)),
+      attemptStore: sentTransactions.observe(attemptStore),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       balanceMetrics: senderMetrics,
       dateProvider,
@@ -382,7 +395,7 @@ export class TestOperator {
       },
       payee,
       proverIds: settlementConfig.proverIds,
-      openDatabase: () => openRelayRequestDatabase(storeConfig),
+      database,
       limits: this.options.requestLimits ?? getRelayRequestLimits(storeConfig),
       onChange: changes => {
         worker?.onRequestsChanged(changes);
@@ -412,9 +425,8 @@ export class TestOperator {
     const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
     const reservations = new RequestReservations(tracker, pool);
     const claims = new AccountClaims();
-    const { maxInFlightWei } = this.options;
     const inFlight: InFlightTracker = new InFlightTracker({
-      openDatabase: () => openInFlightDatabase(storeConfig),
+      ledger,
       limit: maxInFlightWei,
       reservations,
       pool,
@@ -622,6 +634,7 @@ export class TestOperator {
       partialProofs,
       accounting,
       components,
+      stores,
     };
   }
 }

@@ -168,19 +168,11 @@ export class PrivateProofAttempts {
   }
 
   /**
-   * Reads what was pending, and ties it to its accounts. Has to end before anything is published. Never throws: if the
-   * journals cannot be read there are no attempts, since proofs matter more than what an old transaction can cost.
+   * Reads what was pending, and ties it to its accounts. Has to end before anything is published. Throws if the journals
+   * cannot be read, but not if L1 cannot.
    */
   public async start(): Promise<void> {
-    try {
-      this.journals = await this.openJournals();
-    } catch (err) {
-      this.log.error(
-        `Neither making nor following private attempts of proofs, since their journals cannot be read`,
-        err,
-      );
-      return;
-    }
+    this.journals = await this.openJournals();
     this.tieAccounts();
     const lost = this.getUnusedAttempts().filter(({ sender }) => !this.deps.findAccount(sender));
     for (const { id, sender, nonce } of lost) {
@@ -282,14 +274,11 @@ export class PrivateProofAttempts {
 
   /**
    * Returns what to do with a discretionary proof that already had its attempt, in this run or in an earlier one, whatever
-   * became of it, or undefined if it had none. Never sends one again if that is not known, since the journals cannot be read.
+   * became of it, or undefined if it had none.
    */
   public getFallback(
     proof: Pick<EpochProofSubmission, 'epochNumber' | 'toCheckpoint' | 'publicInputs'>,
   ): DiscretionaryFallback | undefined {
-    if (!this.journals) {
-      return 'hold';
-    }
     const attempt = this.findAttemptFor(toObligation(proof, true));
     return attempt && (attempt.fallback ?? 'hold');
   }
@@ -332,7 +321,7 @@ export class PrivateProofAttempts {
     const { epochNumber: epoch, deadline, discretionary } = submission;
     const { offers } = this.deps;
     const hasTransport = offers?.alone !== undefined || this.getJointTransport() !== undefined;
-    if (!offers || !hasTransport || !this.journals || !this.head || !deadline || this.isAttempting) {
+    if (!offers || !hasTransport || !this.head || !deadline || this.isAttempting) {
       return false;
     }
     if (this.findAttemptFor(toObligation(submission, discretionary !== undefined))) {

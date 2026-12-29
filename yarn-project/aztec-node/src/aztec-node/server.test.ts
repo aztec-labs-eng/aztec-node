@@ -1525,6 +1525,7 @@ describe('aztec node', () => {
           { name: 'working', start: () => Promise.resolve(), stop: recordStop('relayer') },
           { name: 'hanging', start: () => Promise.resolve(), stop: () => new Promise(() => {}) },
         ],
+        stores: new AsyncDisposableStack(),
         claimRecorder: { recordProof: () => Promise.resolve(), countPublished: () => {} },
         collector: {
           getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
@@ -1646,7 +1647,7 @@ describe('aztec node', () => {
             }),
           );
 
-        const enableRelayer = () => {
+        const enableRelayer = async () => {
           const vault = EthAddress.random();
           const config = {
             relayerEnabled: true,
@@ -1655,7 +1656,7 @@ describe('aztec node', () => {
             dataDirectory: keyStoreDir,
             dataStoreMapSizeKb: 1024,
           };
-          const service = createRelayer(
+          const service = await createRelayer(
             config,
             {
               vault,
@@ -1681,21 +1682,21 @@ describe('aztec node', () => {
         };
 
         it('rejects a keystore where a validator sends from an account of the relayer', async () => {
-          enableRelayer();
+          await enableRelayer();
           writeKeyStore(relayerKey, relayer);
           await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
           expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
         });
 
         it('rejects a keystore without the accounts of the relayer', async () => {
-          enableRelayer();
+          await enableRelayer();
           writeKeyStore(generatePrivateKey() as Hex<32>);
           await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
           expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
         });
 
         it('accepts a keystore where the relayer has its own accounts', async () => {
-          enableRelayer();
+          await enableRelayer();
           writeKeyStore(generatePrivateKey() as Hex<32>, relayer);
           await nodeWithValidator.reloadKeystore();
           expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);

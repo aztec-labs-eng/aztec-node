@@ -1,4 +1,3 @@
-import type { IL1AttemptStore } from '@aztec-labs/ethereum/l1-attempts';
 import {
   type IL1TxStore,
   type L1TxUtilsConfig,
@@ -36,7 +35,7 @@ import { type NodeDeployment, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { RelayExitPlanner } from './exit-planner.js';
-import { openInFlightDatabase } from './in-flight-ledger.js';
+import { openInFlightLedger } from './in-flight-ledger.js';
 import { InFlightTracker } from './in-flight-tracker.js';
 import { L1RelaySender } from './l1-relay-sender.js';
 import { CanonicalL1State, L1BlockView } from './l1-state.js';
@@ -107,8 +106,6 @@ export type RelayerDeps = {
   telemetry?: TelemetryClient;
   dateProvider?: DateProvider;
   log?: Logger;
-  /** Opens the store of the L1 attempt journal. Defaults to one in the data directory. */
-  openAttemptStore?: () => Promise<IL1AttemptStore>;
   /** Opens the store of the ordinary L1 transactions. Defaults to one in the data directory. */
   openTxStore?: () => Promise<IL1TxStore>;
   /**
@@ -120,15 +117,17 @@ export type RelayerDeps = {
 };
 
 /**
- * Creates the relayer of a node. Does not read L1, open its stores or contact remote signers until the relayer starts.
+ * Creates the relayer of a node, over what it has in the data directory. Does not read L1 or contact remote signers until
+ * the relayer starts, and those can fail without any effect on the node.
  * @param settings - What `resolveRelayerSettings` returned for `config`.
+ * @throws If it cannot read what it signed before, what that can cost, or its requests.
  */
-export function createRelayer(
+export async function createRelayer(
   config: RelayerAccountsConfig & RelayerAccountSourceConfig & Omit<DataStoreConfig, 'rollupAddress'> & L1TxUtilsConfig,
   settings: RelayerSettings,
   node: NodeDeployment,
   deps: RelayerDeps,
-): RelayerService {
+): Promise<RelayerService> {
   const {
     l1Client,
     keyStoreManager,
@@ -143,21 +142,25 @@ export function createRelayer(
     telemetry: nodeTelemetry = getTelemetryClient(),
     dateProvider = new DateProvider(),
     log = createLogger('relayer'),
-    openAttemptStore: openJournalStore = () => createL1AttemptStore(config, log.getBindings()),
     openTxStore = () => createRelayerL1TxStore(config, log.createChild('l1-tx-utils')),
   } = deps;
   const publisherConfig = getPublisherConfig(config);
+  const { maxInFlightWei } = settings;
   const { proverIds, maxGasPrice } = settings.settlement;
   const id = settings.id ?? computeRelayerId(node, { ...settings, proverIds });
   const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
-
   const sentTransactions =
     settings.accounting &&
     (deps.sentTransactions ?? new SentTransactions(settings.accounting.accounts, log.createChild('sent-transactions')));
-  const openAttemptStore = async () => {
-    const store = await openJournalStore();
-    return sentTransactions?.observe(store) ?? store;
-  };
+
+  await using stores = new AsyncDisposableStack();
+  const attemptStore = await createL1AttemptStore(config, log.getBindings());
+  stores.defer(() => attemptStore.close());
+  const ledgerOptions = { limit: maxInFlightWei, l1ChainId: node.l1ChainId, now: dateProvider.now() };
+  const ledger = await openInFlightLedger(config, ledgerOptions, log.getBindings());
+  stores.defer(() => ledger.close());
+  const database = await openRelayRequestDatabase(config, log.getBindings());
+  stores.defer(() => database.close());
 
   const senderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(publisherPool));
   const publisherPool: RelayPublisherPool = new RelayPublisherPool({
@@ -165,7 +168,7 @@ export function createRelayer(
     signers: keyStoreManager.createRelayerSigners()?.signers ?? [],
     payee: settings.payee,
     config: publisherConfig,
-    openAttemptStore,
+    attemptStore: sentTransactions?.observe(attemptStore) ?? attemptStore,
     openTxStore,
     metrics: new L1TxMetrics(nodeTelemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),
     balanceMetrics: senderMetrics,
@@ -175,7 +178,7 @@ export function createRelayer(
   const requestTracker = new RelayRequestTracker({
     blockSource,
     txSource,
-    openDatabase: () => openRelayRequestDatabase(config, log.getBindings()),
+    database,
     limits: getRelayRequestLimits(config),
     payee: settings.payee,
     proverIds,
@@ -222,12 +225,11 @@ export function createRelayer(
   const claims = new AccountClaims();
   const baseFees = new BaseFeeHistory({ client: l1Client, dateProvider, log: log.createChild('base-fees') });
   const { timing } = settings.worker;
-  const { maxInFlightWei } = settings;
   if (timing === 'mempool' && !(pendingTxSource && maxInFlightWei !== undefined)) {
     throw new Error('The relayer needs the mempool of the node and a limit to execute requests from it');
   }
   const inFlight: InFlightTracker = new InFlightTracker({
-    openDatabase: () => openInFlightDatabase(config, log.getBindings()),
+    ledger,
     limit: maxInFlightWei,
     reservations,
     pool: publisherPool,
@@ -479,6 +481,7 @@ export function createRelayer(
     checkKeyStore,
     verifyDeployment,
     components,
+    stores: stores.move(),
     claimRecorder: requestTracker,
     collector: settlementWorker,
     exitPlanner: execution?.exitPlanner,

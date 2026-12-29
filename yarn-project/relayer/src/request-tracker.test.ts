@@ -6,6 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import {
   RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1,
   type RelayCore,
@@ -42,6 +43,7 @@ describe('RelayRequestTracker', () => {
   type RelayTx = { tx: Tx; effects: TxEffect };
 
   let dataDirectory: string;
+  let database: AztecAsyncKVStore;
   let blockSource: MockL2BlockSource;
   let pool: Map<string, Tx>;
   let txSource: RelayRequestTrackerDeps['txSource'];
@@ -53,7 +55,7 @@ describe('RelayRequestTracker', () => {
     new RelayRequestTracker({
       blockSource,
       txSource,
-      openDatabase: () => openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 }),
+      database,
       limits: { maxRequests: 10_000, maxPayloadBytes: 50_000_000 },
       payee: EthAddress.fromNumber(1),
       proverIds: [],
@@ -73,6 +75,7 @@ describe('RelayRequestTracker', () => {
 
   beforeEach(async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), 'relay-request-tracker-test-'));
+    database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
     blockSource = new MockL2BlockSource();
     await blockSource.setInitialHeader(BlockHeader.empty());
     pool = new Map();
@@ -87,6 +90,7 @@ describe('RelayRequestTracker', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await tracker.stop();
+    await database.close();
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
@@ -631,20 +635,20 @@ describe('RelayRequestTracker', () => {
     await expect(toArray(tracker.requests.getRequests('executable'))).resolves.toHaveLength(4);
   });
 
-  it('can stop while it opens its store', async () => {
-    const opening = promiseWithResolvers<void>();
-    tracker = makeTracker({
-      openDatabase: async () => {
-        await opening.promise;
-        return openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 100_000 });
-      },
+  it('can stop while it starts, and start again', async () => {
+    const answer = promiseWithResolvers<void>();
+    const getL2Tips = blockSource.getL2Tips.bind(blockSource);
+    const mock = jest.spyOn(blockSource, 'getL2Tips').mockImplementation(async () => {
+      await answer.promise;
+      return getL2Tips();
     });
+    tracker = makeTracker();
     const starting = tracker.start(deployment);
     const stopping = tracker.stop();
-    opening.resolve();
+    answer.resolve();
     await Promise.all([starting, stopping]);
+    mock.mockRestore();
     expect(() => tracker.requests).toThrow('not tracking');
-    // It can only be opened again if it was closed.
     await start();
     await expect(getSavedBlock()).resolves.toEqual(0);
   });

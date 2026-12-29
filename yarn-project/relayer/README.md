@@ -70,7 +70,7 @@ A rollup can have several vaults, as each release of the relay contracts has its
 
 ## Failures
 
-A mistake that can be found by looking at the configuration alone stops the node before it starts anything, with an error that names the setting. Any other problem only affects the relayer:
+A mistake that can be found by looking at the configuration alone stops the node before it starts anything, with an error that names the setting. So do [stores that cannot be read](#stores-that-the-node-needs). Any other problem only affects the relayer:
 
 | State | Meaning |
 |---|---|
@@ -83,6 +83,18 @@ A mistake that can be found by looking at the configuration alone stops the node
 
 The `relayer_getStatus` method of the admin API returns the state, the last error, the verified deployment, the publishers and the payee. [Two others](#collecting-on-request) say what the vault owes, and collect it. The `aztec.relayer.state` metric is 1 for the current state in its `aztec.status` attribute, and 0 for the others. The health endpoint of the node does not include the relayer.
 
+### Stores that the node needs
+
+The relayer has to know what it signed before, so `createRelayer` opens its stores before the node goes on. **The node does not start if it cannot read one**, also if it has a sequencer, a validator or a prover. The cause can be the permissions, the disk, a bad record, or a store that another version wrote. A directory that does not exist is a first start.
+
+| Directory | What it has | What the node reads before it starts |
+|---|---|---|
+| `l1-attempt-journal` | The transactions that the relayer signed | All its records |
+| `relayer-exposure` | [What is in flight](#what-counts) | All its records, and that they are of the same L1 chain |
+| `relayer-requests` | The relay requests | Only that it can be opened. With a bad record, the relayer is `retrying` and signs nothing, and the rest of the node works |
+
+The error says which directory it is and what to do, and nothing in it changes. The stores stay open until the node stops, so one that breaks while the node runs needs a restart. With `RELAYER_ENABLED=false`, nothing looks at them.
+
 ## L1 accounts
 
 The relayer sends ordinary L1 transactions, and others through private endpoints that do not show them until they are mined. A signed transaction cannot be revoked, so no answer, error or timeout proves that it will not land. The `RelayPublisherPool` therefore records each transaction in a journal before it is sent, and decides from the L1 chain alone when an account can be used again. The journal is the `L1AttemptJournal` of `@aztec-labs/ethereum`. It has the hashes of the transactions, and never the signed bytes.
@@ -90,7 +102,7 @@ The relayer sends ordinary L1 transactions, and others through private endpoints
 - When the relayer starts, it first finds out what became of the recorded transactions. Until then it does not lease accounts or replace earlier transactions.
 - An account is not used while a transaction that it signed can land in its target block. After that, its nonce can be used again, even for other work, because at most one of the transactions can be mined.
 - Work that was attempted stays tied to its account and nonce until another transaction uses the nonce in a finalized block. Otherwise it could be done twice.
-- If L1 cannot be read, the relayer keeps what it knows and tries again on the next head. If the journal cannot be read, the relayer does not run, and its status says why. The rest of the node is not affected.
+- If L1 cannot be read, the relayer keeps what it knows and tries again on the next head. If the journal cannot be read, [the node does not start](#stores-that-the-node-needs).
 
 **Do not delete the `l1-attempt-journal` and `relayer-l1-tx-utils` directories**, and do not use the accounts for anything else, not even from another node. If a transaction that the relayer does not know uses a nonce that it had signed for, it logs an error with the account and stops using it for good, since it cannot tell what that transaction did. The executions that it had attempted at that nonce stay blocked too, while settlements go on with another account. Set another account in its place.
 

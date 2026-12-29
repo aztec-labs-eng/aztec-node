@@ -6,14 +6,13 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import { RelayCodecError, type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayCodecError, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { RelayCall } from './call-assembler.js';
 import { describeError } from './errors.js';
 import {
-  InFlightLedger,
+  type InFlightLedger,
   type InFlightReservation,
   type NewReservation,
   type ProvenRoot,
@@ -43,7 +42,8 @@ const MAX_LOOKUPS_PER_PASS = 20;
 const MAX_COMPARISON_AGE_MS = 60_000;
 
 export type InFlightTrackerDeps = {
-  openDatabase: () => Promise<AztecAsyncKVStore>;
+  /** Stays open when the tracker stops. */
+  ledger: InFlightLedger;
   /** Most that can be committed at once, in wei. Unset if there is no limit. Everything is recorded in any case. */
   limit?: bigint;
   reservations: Pick<RequestReservations, 'getAttemptsById' | 'isReserved'>;
@@ -97,6 +97,7 @@ type Evidence = {
 export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   public readonly name = 'in-flight-tracker';
 
+  /** Set while it runs. */
   private ledger: InFlightLedger | undefined;
   private running: RunningPromise | undefined;
   /** Keeps comparisons from interleaving with each other and with what the journal forgets. */
@@ -115,21 +116,14 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
 
   constructor(private readonly deps: InFlightTrackerDeps) {}
 
-  public async start({ l1ChainId }: Pick<RelayDeployment, 'l1ChainId'>): Promise<void> {
-    const { openDatabase, limit, dateProvider, log, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
+  public async start(): Promise<void> {
+    const { ledger, limit, log, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
     this.compared = undefined;
     this.isOverLimit = false;
     this.isFailing = false;
-    const database = await openDatabase();
-    try {
-      const ledger = await InFlightLedger.open(database, { limit, l1ChainId, now: dateProvider.now() });
-      await this.adoptAttempts(ledger);
-      this.ledger = ledger;
-      log.info('Opened the record of what the relayer has in flight', { ...ledger.getTotals(), limit });
-    } catch (err) {
-      await database.close();
-      throw err;
-    }
+    await this.adoptAttempts(ledger);
+    this.ledger = ledger;
+    log.info('Following what the relayer has in flight', { ...ledger.getTotals(), limit });
     this.queue = new SerialQueue();
     this.queue.start();
     this.running = new RunningPromise(
@@ -145,10 +139,8 @@ export class InFlightTracker implements RelayerComponent, RelaySpendLimit {
   public async stop(): Promise<void> {
     await this.running?.stop();
     await this.queue.end();
-    const { ledger } = this;
     this.ledger = undefined;
     this.compared = undefined;
-    await ledger?.close();
   }
 
   public getHealth(): RelayerComponentHealth {

@@ -32,6 +32,19 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### A node does not start if its relayer or its prover cannot read what it signed before
+
+A signed L1 transaction can be mined much later, so a relayer or a prover that forgets it can pay twice. If one of these directories of `DATA_DIRECTORY` exists and cannot be read, the node now stops with an error that says which one it is and what to do. **That includes a node with a sequencer or a validator, which does not start either.** Run those in another node if they must not depend on this.
+
+| Role | Directories |
+|---|---|
+| Relayer, with `RELAYER_ENABLED` | `l1-attempt-journal`, `relayer-exposure`, `relayer-requests` |
+| Prover node | `private-proof-attempts` and `l1-bundle-journal`, also after you turn off the private routes and the bundles |
+
+The cause can be the permissions, the disk, a bad record, or a directory that another version wrote. The node changes nothing in it. Fix the cause, or restore a backup, and start the node again. **Do not delete the directory to make the node start**, since that is what makes it forget. A directory that does not exist is a first start. Problems with the L1 RPC, the private endpoints or the screening still do not stop the node, and neither does the `relayer-l1-tx-utils` directory. Without that one, only the relayer does not run.
+
+**Migration**: none, if the user of the node can read and write `DATA_DIRECTORY`.
+
 ### `RELAYER_ALLOWED_HTTP_HOSTS` limits the servers of apps that a relayer sends requests to
 
 With `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED`, a relayer sends HTTPS requests to URLs that apps and L1 contracts choose. An operator can now list the hosts that those requests can go to. Another host does not even get a DNS query. Without the list, all the hosts on the public Internet are allowed, as before.
@@ -258,7 +271,7 @@ With `KEY_STORE_DIRECTORY`, set the accounts in the new `relayer` field of the k
 { "schemaVersion": 1, "relayer": { "payee": "0x...", "publisher": ["0x..."] } }
 ```
 
-The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories, and the file `relayer-private-rpc-key`, when you move or resync the node. If the relayer cannot read those directories, it does not run, and the rest of the node does.
+The relayer also needs `DATA_DIRECTORY`: it records there the L1 transactions that it sends, so that it does not repeat them after a restart, and the relay requests. The node does not start without it if the relayer is enabled. Keep the `l1-attempt-journal`, `relayer-l1-tx-utils` and `relayer-requests` directories, and the file `relayer-private-rpc-key`, when you move or resync the node. If the relayer cannot read the `l1-attempt-journal` or `relayer-requests` directory, [the node does not start](#a-node-does-not-start-if-its-relayer-or-its-prover-cannot-read-what-it-signed-before).
 
 The L1 RPC has to support `eth_simulateV1` with overrides of the time and the base fee, since the relayer only signs what works and earns enough in a simulation on the last L1 block. It pays at most `L1_GAS_PRICE_MAX` per gas. It can execute a request whose L2 block is never proven, and then it is not paid. It also pays for transactions that revert because someone else executed the request first.
 

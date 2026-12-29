@@ -82,7 +82,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
   let dataDirectory: string;
   let pool: RelayPublisherPool;
   let bundles: L1BundleJournal;
-  let closeBundles: () => Promise<void>;
+  let closeStores: () => Promise<void>;
   let transport: PrivateTransport;
   /** What the prover node would have in its own journal, on disk. */
   let proofJournal: Set<string>;
@@ -129,12 +129,13 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
       schemaVersion: 1,
       relayer: { payee: EthAddress.random(), publisher: [relayerKey as EthPrivateKey] },
     });
+    const attemptStore = await createL1AttemptStore(storeConfig);
     pool = new RelayPublisherPool({
       client: getClient(),
       signers: keyStore.createRelayerSigners()!.signers,
       payee: EthAddress.random(),
       config: { ethereumSlotDuration: 12 },
-      openAttemptStore: () => createL1AttemptStore(storeConfig),
+      attemptStore,
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       dateProvider: new DateProvider(),
       log,
@@ -142,7 +143,8 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
     await pool.start(deployment);
     const store = await createL1BundleStore(storeConfig);
     bundles = await L1BundleJournal.open({ client: getClient(), store, l1ChainId: foundry.id });
-    closeBundles = async () => {
+    closeStores = async () => {
+      await attemptStore.close();
       await bundles.stop();
       await store.close();
     };
@@ -157,7 +159,7 @@ describeWithAnvil('private bundles of a proof and an exit', () => {
 
   const stop = async () => {
     await pool.stop();
-    await closeBundles();
+    await closeStores();
   };
 
   const restart = async () => {

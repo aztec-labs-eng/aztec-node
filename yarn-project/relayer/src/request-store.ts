@@ -163,6 +163,7 @@ export function openRelayRequestDatabase(
     REQUEST_STORE_SCHEMA_VERSION,
     'The store of relay requests',
     config,
+    store => store,
     bindings,
   );
 }
@@ -301,11 +302,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   /** Whether the store can keep a request that is executed, as of the last change. */
   public hasRoomToExecute(request: Pick<RelayRequest, 'attempted' | 'tipProver'>): boolean {
     return this.hasRoomFor(request, this.lastTotals);
-  }
-
-  /** Closes the database. A change in progress is not saved. */
-  public async close(): Promise<void> {
-    await this.store.close();
   }
 
   // Following the chain

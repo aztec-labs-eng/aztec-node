@@ -1,4 +1,5 @@
 import type { LoggerBindings } from '@aztec-labs/foundation/log';
+import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { createDurableStore, hasDurableStore } from '@aztec-labs/node-lib/factories';
 import { JsonRecords } from '@aztec-labs/node-lib/stores';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
@@ -7,15 +8,13 @@ import { type IPrivateProofAttemptStore, type PrivateProofAttempt, PrivateProofA
 
 const STORE_NAME = 'private-proof-attempts';
 
-type DurableStore = Awaited<ReturnType<typeof createDurableStore>>;
-
 /** Keeps the private attempts of a prover node in a key-value store. */
 export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
   public static readonly SCHEMA_VERSION = 2;
 
   private readonly attempts: JsonRecords<PrivateProofAttempt>;
 
-  constructor(private readonly store: DurableStore) {
+  constructor(private readonly store: AztecAsyncKVStore) {
     this.attempts = new JsonRecords(
       store,
       'private_proof_attempts',
@@ -43,18 +42,22 @@ export class PrivateProofAttemptStore implements IPrivateProofAttemptStore {
 }
 
 /** Opens the store in the data directory. Throws, and leaves the data as it is, if it cannot be read. */
-export async function createPrivateProofAttemptStore(
+export function createPrivateProofAttemptStore(
   config: Omit<DataStoreConfig, 'rollupAddress'>,
   bindings?: LoggerBindings,
 ): Promise<PrivateProofAttemptStore> {
-  const store = await createDurableStore(
+  return createDurableStore(
     STORE_NAME,
     PrivateProofAttemptStore.SCHEMA_VERSION,
     'The journal of private proof attempts',
     config,
+    async kvStore => {
+      const store = new PrivateProofAttemptStore(kvStore);
+      await store.load();
+      return store;
+    },
     bindings,
   );
-  return new PrivateProofAttemptStore(store);
 }
 
 /** Returns whether the data directory has the store. */

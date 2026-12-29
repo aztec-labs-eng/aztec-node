@@ -69,6 +69,7 @@ describeWithAnvil('RelayPublisherPool', () => {
   let privateClient: ViemPublicClient;
   let cheatCodes: EthCheatCodes;
   let dataDirectory: string;
+  let attemptStore: IL1AttemptStore;
   let pool: RelayPublisherPool;
   /** Runs before the journal writes. */
   let beforeSave: ((attempts: L1Attempt[]) => void) | undefined;
@@ -100,12 +101,14 @@ describeWithAnvil('RelayPublisherPool', () => {
     await cheatCodes.setAutomine(false);
     await cheatCodes.mine(3);
     dataDirectory = await mkdtemp(join(tmpdir(), 'publisher-pool-test-'));
+    attemptStore = await createL1AttemptStore({ dataDirectory, dataStoreMapSizeKb: 1024 });
     pool = await startPool();
   });
 
   afterEach(async () => {
     isRpcDown = false;
     await pool.stop();
+    await attemptStore.close();
     await rpc.close();
     await anvil.stop();
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
@@ -113,7 +116,6 @@ describeWithAnvil('RelayPublisherPool', () => {
 
   const makePool = (overrides: Partial<RelayPublisherPoolDeps> = {}, accounts = 1) => {
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee, publisher: keys.slice(0, accounts) } });
-    const storeConfig = { dataDirectory, dataStoreMapSizeKb: 1024 };
     return new RelayPublisherPool({
       client: getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: foundry.id, viemPollingIntervalMS: 50 }),
       signers: keyStore.createRelayerSigners()!.signers,
@@ -125,7 +127,7 @@ describeWithAnvil('RelayPublisherPool', () => {
         txTimeoutMs: TIMEOUT_MS,
         cancelTxOnTimeout: false,
       },
-      openAttemptStore: async () => hookSaves(await createL1AttemptStore(storeConfig)),
+      attemptStore: hookSaves(attemptStore),
       openTxStore: () => openHookedTxStore((_state, save) => save()),
       dateProvider: new DateProvider(),
       log,
@@ -642,10 +644,9 @@ describeWithAnvil('RelayPublisherPool', () => {
 
     let isUnreadable = true;
     pool = makePool({
-      openAttemptStore: async () => {
-        const store = await createL1AttemptStore({ dataDirectory, dataStoreMapSizeKb: 1024 });
-        const loadAttempts = () => (isUnreadable ? Promise.reject(new Error('unreadable')) : store.loadAttempts());
-        return { ...hookSaves(store), loadAttempts };
+      attemptStore: {
+        ...hookSaves(attemptStore),
+        loadAttempts: () => (isUnreadable ? Promise.reject(new Error('unreadable')) : attemptStore.loadAttempts()),
       },
     });
     await expect(pool.start(deployment)).rejects.toThrow('unreadable');

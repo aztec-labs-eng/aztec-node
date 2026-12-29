@@ -131,18 +131,20 @@ const LegacyReservationSchema = z
   });
 
 /**
- * Opens the database of what is in flight in the data directory. Throws if there is one that cannot be read, since an
+ * Opens the record of what is in flight in the data directory. Throws if there is one that cannot be read, since an
  * empty one would allow to commit the whole limit again.
  */
-export function openInFlightDatabase(
+export function openInFlightLedger(
   config: Omit<DataStoreConfig, 'rollupAddress'>,
+  opts: Parameters<typeof InFlightLedger.open>[1],
   bindings?: LoggerBindings,
-): Promise<AztecAsyncKVStore> {
+): Promise<InFlightLedger> {
   return createDurableStore(
     IN_FLIGHT_STORE_NAME,
     IN_FLIGHT_STORE_SCHEMA_VERSION,
     'The record of what the relayer has in flight',
     config,
+    store => InFlightLedger.open(store, opts),
     bindings,
   );
 }

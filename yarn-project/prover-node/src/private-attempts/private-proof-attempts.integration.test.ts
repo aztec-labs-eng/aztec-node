@@ -699,9 +699,15 @@ describe('private attempts of proofs', () => {
       await expect(getProven()).resolves.toEqual(CHECKPOINTS);
     });
 
-    it('sends the proof if the stores cannot be read', async () => {
-      await startNode({ openBundleStore: () => Promise.reject(new Error('Wrong version')) });
-      await expectOrdinary();
+    it('does not start if a store cannot be read, and closes the other', async () => {
+      const store = await createPrivateProofAttemptStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+      const close = jest.spyOn(store, 'close');
+      const starting = startNode({
+        openAttemptStore: () => Promise.resolve(store),
+        openBundleStore: () => Promise.reject(new Error('Wrong version')),
+      });
+      await expect(starting).rejects.toThrow('Wrong version');
+      expect(close).toHaveBeenCalled();
     });
 
     it('sends the proof from any account if the bundle cannot be recorded, also after a restart', async () => {

@@ -57,7 +57,8 @@ export interface FullTxSource {
 export type RelayRequestTrackerDeps = {
   blockSource: L2BlockSource;
   txSource: FullTxSource;
-  openDatabase: () => Promise<AztecAsyncKVStore>;
+  /** Stays open when the tracker stops. */
+  database: AztecAsyncKVStore;
   limits: RelayRequestLimits;
   /** Who gets what the relayer and the prover of the operator earn. Remembered, since it can change before they do. */
   payee: EthAddress;
@@ -130,7 +131,7 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
 
   public async stop(): Promise<void> {
     this.isStopping = true;
-    // Closing the store while it is still being opened would leave it open.
+    // What it opens has to be closed too.
     await this.starting?.catch(() => {});
     this.open = undefined;
     await this.resources.disposeAsync();
@@ -206,9 +207,9 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   }
 
   private async openTracker(deployment: RelayDeployment): Promise<void> {
-    const { blockSource, openDatabase, limits, payee, proverIds, onChange } = this.deps;
+    const { blockSource, database, limits, payee, proverIds, onChange } = this.deps;
     const { pollIntervalMs = DEFAULT_POLL_INTERVAL_MS } = this.deps;
-    const store = new RelayRequestStore(await openDatabase(), {
+    const store = new RelayRequestStore(database, {
       deployment,
       initialBlockHash: blockSource.getGenesisBlockHash(),
       limits,
@@ -218,7 +219,6 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       },
       log: this.log.createChild('store'),
     });
-    this.resources.defer(() => store.close());
     // Before anything is signed for them.
     await store.addPayee(payee);
     for (const proverId of proverIds) {

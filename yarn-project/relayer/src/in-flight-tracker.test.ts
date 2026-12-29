@@ -8,6 +8,7 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
+import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
@@ -17,7 +18,7 @@ import { join } from 'path';
 import { type Hex, numberToHex, parseEther } from 'viem';
 
 import type { RelayCall } from './call-assembler.js';
-import { type ReleaseReason, openInFlightDatabase } from './in-flight-ledger.js';
+import { InFlightLedger, type ReleaseReason, openInFlightLedger } from './in-flight-ledger.js';
 import { InFlightTracker } from './in-flight-tracker.js';
 import type { L1BlockId } from './l1-state.js';
 import { InFlightMetrics } from './metrics.js';
@@ -45,10 +46,10 @@ describe('InFlightTracker', () => {
   let dataDirectory: string;
   let tracker: InFlightTracker;
   let limit: bigint | undefined;
-  let l1ChainId: number;
   let metrics: InMemoryMetrics;
   /** Why reservations stopped counting, in order, also before restarts. */
   let releases: ReleaseReason[];
+  let ledger: InFlightLedger;
   let openDatabase: () => Promise<AztecAsyncKVStore>;
   let dateProvider: ManualDateProvider;
 
@@ -83,9 +84,8 @@ describe('InFlightTracker', () => {
 
   beforeEach(async () => {
     dataDirectory = await mkdtemp(join(tmpdir(), 'relay-in-flight-test-'));
-    openDatabase = () => openInFlightDatabase({ dataDirectory, dataStoreMapSizeKb: 10_000 });
+    openDatabase = () => createStore('relayer-exposure', 1, { dataDirectory, dataStoreMapSizeKb: 10_000 });
     limit = LIMIT;
-    l1ChainId = deployment.l1ChainId;
     releases = [];
     unpayable = new Set();
     dateProvider = new ManualDateProvider();
@@ -111,7 +111,7 @@ describe('InFlightTracker', () => {
   });
 
   afterEach(async () => {
-    await tracker.stop();
+    await stop();
     await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
   });
 
@@ -120,8 +120,10 @@ describe('InFlightTracker', () => {
     const readRoot = <T>(value: T) => (areRootsDown ? Promise.reject(new Error('No roots')) : readL1(value));
     metrics = new InMemoryMetrics();
     const inFlightMetrics: InFlightMetrics = new InFlightMetrics(metrics, () => created.getStatus());
+    const { l1ChainId } = deployment;
+    ledger = await InFlightLedger.open(await openDatabase(), { limit, l1ChainId, now: dateProvider.now() });
     const created: InFlightTracker = new InFlightTracker({
-      openDatabase,
+      ledger,
       limit,
       reservations: { isReserved: id => reserved.has(id.toString()), getAttemptsById: () => getExecutions() },
       pool: {
@@ -182,11 +184,16 @@ describe('InFlightTracker', () => {
       pollIntervalMs: 3_600_000,
     });
     tracker = created;
-    await tracker.start({ ...deployment, l1ChainId });
+    await tracker.start();
+  };
+
+  const stop = async () => {
+    await tracker.stop();
+    await ledger.close();
   };
 
   const restart = async () => {
-    await tracker.stop();
+    await stop();
     await start();
   };
 
@@ -563,7 +570,7 @@ describe('InFlightTracker', () => {
       setStates(mined());
       prove();
       await tracker.sync();
-      await tracker.stop();
+      await stop();
       nonce++;
       setStates(live);
       isL1Down = true;
@@ -702,7 +709,7 @@ describe('InFlightTracker', () => {
       await database.close();
     };
 
-    beforeEach(() => tracker.stop());
+    beforeEach(() => stop());
 
     it('counts a reservation with a transaction that can be mined', async () => {
       await writeOld(request, { at: 0, amount: RESERVED, outcome: 'unknown' });
@@ -746,7 +753,7 @@ describe('InFlightTracker', () => {
   });
 
   it('reserves what the journal has signed if there is no record of it', async () => {
-    await tracker.stop();
+    await stop();
     const other = makeIncludedRequest(deployment);
     sign({ maxSpend: 70n });
     sign({ of: other, from: EthAddress.fromNumber(0xa2), maxSpend: 50n });
@@ -760,10 +767,9 @@ describe('InFlightTracker', () => {
   it('does not start with the record of another L1 chain, and does not change it', async () => {
     await reserve(RESERVED);
     sign();
-    await tracker.stop();
-    l1ChainId = 5;
-    await expect(start()).rejects.toThrow(/L1 chain 1\b.*L1 chain 5\b.*DATA_DIRECTORY/s);
-    l1ChainId = 1;
+    await stop();
+    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5, now: 0 });
+    await expect(opening).rejects.toThrow(/L1 chain 1\b.*L1 chain 5\b.*DATA_DIRECTORY/s);
     await start();
     expect(getCommitted()).toEqual(RESERVED);
   });

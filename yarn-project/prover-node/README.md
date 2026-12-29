@@ -452,8 +452,7 @@ chooses with `PROVER_NODE_DISCRETIONARY_FALLBACK`:
 
 The choice is saved with each attempt. So it holds for that proof after a restart, also if the route or the setting changes,
 and a change only affects later attempts. A node whose route is `ordinary` again makes no new attempts, but still follows the
-earlier ones. If it cannot read its journals, it counts every discretionary proof as one that had its
-attempt.
+earlier ones.
 
 ### A longer proof after a miss
 
@@ -565,9 +564,9 @@ its nonces were used in final blocks.
 - **Attempts are turned off while one is pending.** The node makes no new ones, but it still opens the stores if they exist,
   before it publishes anything. So the rules of the account and the nonce, reorgs and abandoned attempts work the same. A
   node that never had attempts has no stores, and creates none.
-- **The stores cannot be read when the node starts.** The node logs an error, makes no attempts, and sends all proofs the
-  ordinary way. It knows nothing about the earlier attempts then, as if someone had deleted the stores. So a private
-  transaction that is mined late can make an ordinary one revert once.
+- **A store cannot be read when the node starts.** The node does not start, also if attempts are off now. The error says
+  which store it is and what to do, and nothing in the store changes. If L1 cannot be read, the node does start, and tries
+  again.
 
 ## Proving blocks before their checkpoint lands
 

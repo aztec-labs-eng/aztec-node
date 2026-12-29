@@ -213,7 +213,7 @@ describe('RelayRequestStore', () => {
     const adding = store.addBlock(block, [other]);
     const failure = expect(adding).rejects.toThrow();
     await writing.promise;
-    const closing = store.close();
+    const closing = database.close();
     closed.resolve();
     await Promise.all([closing, failure]);
 

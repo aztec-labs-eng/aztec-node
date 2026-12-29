@@ -260,12 +260,13 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         return hasOldBlocks ? await store.completeBlock(block, [request], by) : undefined;
       },
     };
+    const attemptStore = await createL1AttemptStore(storeConfig);
     const pool = new RelayPublisherPool({
       client,
       signers: keyStore.createRelayerSigners()!.signers,
       payee: options.payee,
       config: { ethereumSlotDuration: SLOT_S, ...(options.maxGwei ? { maxGwei: options.maxGwei } : {}) },
-      openAttemptStore: async () => recordSaves(await createL1AttemptStore(storeConfig)),
+      attemptStore: recordSaves(attemptStore),
       openTxStore: () => createRelayerL1TxStore(storeConfig, log),
       dateProvider,
       log,
@@ -320,6 +321,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const stop = async () => {
       await worker.stop();
       await pool.stop();
+      await attemptStore.close();
       await database.close();
     };
     return { database, store, pool, worker, stop };

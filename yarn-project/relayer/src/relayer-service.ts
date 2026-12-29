@@ -57,6 +57,8 @@ export type RelayerServiceDeps = {
   verifyDeployment: () => Promise<RelayDeployment>;
   /** Started in order after the deployment is verified, and stopped in reverse. */
   components: RelayerComponent[];
+  /** What the components use while the service exists. Closed after they stop for good. */
+  stores: AsyncDisposable;
   /** One of the components, for the prover of the node. */
   claimRecorder: ProofClaimRecorder;
   /** One of the components, which knows what the operator is owed. */
@@ -84,6 +86,7 @@ export class RelayerService implements RelayerApi {
   private readonly collector: RelayerServiceDeps['collector'];
   private readonly settings: RelayerAccounts;
   private readonly components: RelayerComponent[];
+  private readonly stores: AsyncDisposable;
   private readonly checkKeyStore: RelayerServiceDeps['checkKeyStore'];
   private readonly verifyDeployment: () => Promise<RelayDeployment>;
   private readonly dateProvider: DateProvider;
@@ -106,6 +109,7 @@ export class RelayerService implements RelayerApi {
   constructor(deps: RelayerServiceDeps) {
     this.settings = deps.settings;
     this.components = deps.components;
+    this.stores = deps.stores;
     this.claimRecorder = deps.claimRecorder;
     this.collector = deps.collector;
     this.exitPlanner = deps.exitPlanner;
@@ -242,6 +246,8 @@ export class RelayerService implements RelayerApi {
       await this.settles(this.runPromise, 'its startup', this.stopTimeoutMs / 2);
     }
     await this.stopComponents(this.stopTimeoutMs - timer.ms());
+    const closing = Promise.resolve(this.stores[Symbol.asyncDispose]());
+    await this.settles(closing, 'the stores', Math.max(0, this.stopTimeoutMs - timer.ms()));
     this.state = 'stopped';
     this.log.info('Relayer stopped');
   }

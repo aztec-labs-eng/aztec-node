@@ -8,19 +8,23 @@ const L1_ATTEMPT_STORE_NAME = 'l1-attempt-journal';
 
 /**
  * Opens the store of an L1 attempt journal in the data directory. Throws, and leaves the data as it is, if the store has
- * another schema version or its version cannot be read. An empty journal would allow to use accounts that still have
+ * another schema version or cannot be read in full. An empty journal would allow to use accounts that still have
  * transactions on their way. This includes transactions sent for an earlier rollup, which use the same nonces.
  */
-export async function createL1AttemptStore(
+export function createL1AttemptStore(
   config: Omit<DataStoreConfig, 'rollupAddress'>,
   bindings?: LoggerBindings,
 ): Promise<L1AttemptStore> {
-  const store = await createDurableStore(
+  return createDurableStore(
     L1_ATTEMPT_STORE_NAME,
     L1AttemptStore.SCHEMA_VERSION,
     'The L1 attempt journal',
     config,
+    async kvStore => {
+      const store = new L1AttemptStore(kvStore);
+      await store.loadAttempts();
+      return store;
+    },
     bindings,
   );
-  return new L1AttemptStore(store);
 }
