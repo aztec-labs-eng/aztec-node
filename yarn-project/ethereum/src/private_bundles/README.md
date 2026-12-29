@@ -73,6 +73,8 @@ It does not store the signed transactions, so a bundle cannot be sent after a re
 
 The journal keeps the whole bundle until the nonce of each of its transactions is used in a final block. `forget` rejects a bundle before that. An RPC can lack the receipt of a transaction for a while, which looks the same as another transaction with its nonce. So `replaced` is only irreversible once the block where the journal first saw it is final, and changes to `mined` if the receipt shows up.
 
+There can be many bundles with the same accounts and nonces, one for each block that a proof missed. For each block, `reconcile` reads the nonce of an account once for each nonce in the bundles, however many have it. It only reads receipts of a nonce that was used, and none once it knows which transaction used it. If it was none of them, it looks for all the receipts once, and then for those of the last 20 transactions and of 20 older ones, in turns.
+
 ## Builders
 
 The operator lists the builders that the node can use, and what each can get. The prover and the relayer share the list, which sends nothing by itself.

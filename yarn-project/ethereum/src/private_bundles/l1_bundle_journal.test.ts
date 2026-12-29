@@ -416,6 +416,81 @@ describe('L1BundleJournal', () => {
     });
   });
 
+  describe('after a proof misses its block many times', () => {
+    /** Offers the proof and the exit again for each block, with other fees, and returns what it signed. */
+    const missBlocks = async (count: number) => {
+      const offers: { proof: Signed; exit: Signed }[] = [];
+      for (let i = 0; i < count; i++) {
+        const gas = BigInt(100_000 + i);
+        const newProof = await signBundleTransaction(prover, { data: TEST_PROOF_DATA, nonce: 5, gas });
+        const newExit = await signBundleTransaction(relayer, { data: TEST_EXIT_DATA, nonce: 8, gas });
+        await journal.record(makeBundle(`${i}`, { proof: newProof, exits: [newExit] }));
+        offers.push({ proof: newProof, exit: newExit });
+        l1.mine();
+        await reconcile();
+      }
+      return offers;
+    };
+    const mineProof = ({ hash }: Signed) => l1.mine({ hash, sender: proverAddress, nonce: 5 });
+    const readRequests = async () => {
+      l1.requests.length = 0;
+      await reconcile();
+      return [...l1.requests].sort();
+    };
+    const getProofStates = () => journal.getBundles().map(({ transactions: [{ state }] }) => state);
+
+    it('reads as much of L1 for each block as after a few misses', async () => {
+      await missBlocks(3);
+      l1.mine();
+      const requests = await readRequests();
+      await journal.stop();
+      store = new MemoryStore();
+      journal = await open();
+      await reconcile();
+      await missBlocks(50);
+      l1.mine();
+      await expect(readRequests()).resolves.toEqual(requests);
+    });
+
+    it('reads no receipts once it knows which one was mined, until a reorg takes it back', async () => {
+      const offers = await missBlocks(50);
+      mineProof(offers[7].proof);
+      await reconcile();
+      const expected = offers.map((_, i) => (i === 7 ? 'mined' : 'replaced'));
+      expect(getProofStates().map(({ type }) => type)).toEqual(expected);
+      l1.mine();
+      expect(await readRequests()).not.toContain('eth_getTransactionReceipt');
+      expect(getProofStates().map(({ type }) => type)).toEqual(expected);
+
+      l1.reorgTo(l1.head.number - 2n);
+      mineProof(offers[30].proof);
+      l1.mine();
+      await reconcile();
+      expect(getProofStates().map(({ type }) => type)).toEqual(offers.map((_, i) => (i === 30 ? 'mined' : 'replaced')));
+      l1.finalize();
+      await reconcile();
+      expect(getProofStates().every(state => state.type !== 'pending' && state.irreversible)).toBe(true);
+    });
+
+    it.each([0, 25, 49])('finds the one of offer %i if its receipt shows up late, with few reads', async i => {
+      const offers = await missBlocks(50);
+      l1.hiddenReceipts.add(offers[i].proof.hash);
+      mineProof(offers[i].proof);
+      await reconcile();
+      expect(getProofStates().every(({ type }) => type === 'replaced')).toBe(true);
+      l1.mine();
+      const receipts = (await readRequests()).filter(method => method === 'eth_getTransactionReceipt');
+      expect(receipts.length).toBeLessThan(offers.length);
+
+      l1.hiddenReceipts.clear();
+      for (let n = 0; n < 5; n++) {
+        l1.mine();
+        await reconcile();
+      }
+      expect(getProofStates()[i]).toMatchObject({ type: 'mined', status: 'success' });
+    });
+  });
+
   it('does not open if a bundle cannot be read', async () => {
     await journal.record(makeBundle('a'));
     store.corrupt();

@@ -1,5 +1,5 @@
 import { maxBigint } from '@aztec-labs/foundation/bigint';
-import { compactArray, pick, unique } from '@aztec-labs/foundation/collection';
+import { chunk, compactArray, pick, unique, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -19,7 +19,7 @@ import {
   recoverSignedTransactionAddress,
 } from '../blob_tx.js';
 import { SUBMIT_PROOF_SELECTORS } from '../contracts/guarded_proof.js';
-import { toL1AttemptOutcome } from '../l1_attempts/attempt.js';
+import { type L1AttemptOutcome, toL1AttemptOutcome } from '../l1_attempts/attempt.js';
 import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from '../l1_attempts/canonical_view.js';
 import {
   type BundledProposal,
@@ -33,6 +33,9 @@ import type { IL1BundleStore } from './store.js';
 
 /** Most exits that a bundle can have. */
 export const MAX_BUNDLE_EXITS = 8;
+
+/** Receipts to ask L1 for at the same time, for the transactions at one nonce. */
+const MAX_RECEIPTS_AT_ONCE = 20;
 
 /** A signed transaction to put in a bundle. */
 export type SignedBundleTransaction = {
@@ -98,6 +101,8 @@ export class L1BundleJournal {
   private lastBlock: L1BlockRef | undefined;
   /** Whether the last block given to reconcile was before one seen earlier. */
   private behind = false;
+  /** Says which of the older receipts are next, for a nonce that was used by none of the known transactions. */
+  private receiptTurn = 0;
   /** Keeps reconciliations and writes from interleaving, since each decides based on what the previous one left. */
   private readonly queue = new SerialQueue();
 
@@ -230,17 +235,11 @@ export class L1BundleJournal {
 
       const view = new CanonicalL1View(this.client, block, this.log);
       const finalizedBlockNumber = await view.getFinalizedBlockNumber();
-      const updated = await Promise.all(
-        this.getBundles().map(async bundle => ({
-          ...bundle,
-          transactions: await Promise.all(
-            bundle.transactions.map(async tx => ({
-              ...tx,
-              state: await this.resolveState(tx, view, finalizedBlockNumber),
-            })),
-          ),
-        })),
-      );
+      const states = await this.resolveStates(view, finalizedBlockNumber);
+      const updated = this.getBundles().map(bundle => ({
+        ...bundle,
+        transactions: bundle.transactions.map(tx => ({ ...tx, state: states.get(tx)! })),
+      }));
       await view.assertCanonical();
 
       const changed = updated.filter(bundle => jsonStringify(bundle) !== jsonStringify(this.bundles.get(bundle.id)!));
@@ -252,32 +251,94 @@ export class L1BundleJournal {
     });
   }
 
-  private async resolveState(
-    { hash, sender, nonce, state }: BundledTransaction,
+  /**
+   * Returns the state of every transaction as of the block of the view. A proof that keeps missing its block leaves many
+   * with the same nonce, so what it reads depends on the nonces, and not on how many there are.
+   */
+  private async resolveStates(
     view: CanonicalL1View,
     finalizedBlockNumber = -1n,
-  ): Promise<BundledTransactionState> {
-    if (state.type === 'mined' && state.irreversible) {
-      return state;
-    }
-    const isUsedForGood = state.type === 'replaced' && state.irreversible;
+  ): Promise<Map<BundledTransaction, BundledTransactionState>> {
+    this.receiptTurn++;
+    const groups = groupByNonce(this.getBundles());
+    const states = await Promise.all(groups.map(group => this.resolveNonce(group, view, finalizedBlockNumber)));
+    return new Map(states.flat());
+  }
+
+  /** Returns the states of the transactions of an account with one nonce, of which L1 can have one at most. */
+  private async resolveNonce(
+    group: BundledTransactionInBundle[],
+    view: CanonicalL1View,
+    finalizedBlockNumber: bigint,
+  ): Promise<[BundledTransaction, BundledTransactionState][]> {
+    const { sender, nonce } = group[0].tx;
+    const isUsedForGood = group.some(({ tx: { state } }) => state.type !== 'pending' && state.irreversible);
     if (!isUsedForGood && (await view.getTransactionCount(sender)) <= nonce) {
-      return { type: 'pending' };
+      return group.map(({ tx }) => [tx, { type: 'pending' }]);
     }
-    const receipt = await view.getReceipt(hash);
-    if (receipt) {
-      const irreversible = receipt.blockNumber <= finalizedBlockNumber;
-      return { type: 'mined', irreversible, ...toL1AttemptOutcome(receipt) };
+    const winner = await this.findWinner(group, view);
+    if (winner) {
+      const { hash, outcome } = winner;
+      const { blockNumber, blockHash } = outcome;
+      const irreversible = blockNumber <= finalizedBlockNumber || winner.irreversible;
+      return group.map(({ tx }) => [
+        tx,
+        tx.hash === hash
+          ? { type: 'mined', irreversible, ...outcome }
+          : { type: 'replaced', irreversible, blockNumber, blockHash },
+      ]);
     }
-    if (isUsedForGood) {
-      return state;
-    }
+    return await Promise.all(
+      group.map(async ({ tx }): Promise<[BundledTransaction, BundledTransactionState]> => {
+        const { state } = tx;
+        if (state.type === 'replaced') {
+          if (state.irreversible) {
+            return [tx, state];
+          }
+          if ((await view.getBlockHash(state.blockNumber)) === state.blockHash) {
+            return [tx, { ...state, irreversible: state.blockNumber <= finalizedBlockNumber }];
+          }
+        }
+        const { number: blockNumber, hash: blockHash } = view.block;
+        return [tx, { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash }];
+      }),
+    );
+  }
+
+  /** Finds which of the transactions with a nonce that was used is in the chain, if it is one of them. */
+  private async findWinner(
+    group: BundledTransactionInBundle[],
+    view: CanonicalL1View,
+  ): Promise<{ hash: Hex; outcome: L1AttemptOutcome; irreversible: boolean } | undefined> {
     // An RPC can lack a receipt for a while, so a transaction that was mined still is while the chain has its block.
-    if (state.type !== 'pending' && (await view.getBlockHash(state.blockNumber)) === state.blockHash) {
-      return { ...state, irreversible: state.blockNumber <= finalizedBlockNumber };
+    for (const { tx } of group) {
+      const { hash, state } = tx;
+      if (
+        state.type === 'mined' &&
+        (state.irreversible || (await view.getBlockHash(state.blockNumber)) === state.blockHash)
+      ) {
+        const { blockNumber, blockHash, status, cost, irreversible } = state;
+        return { hash, irreversible, outcome: { blockNumber, blockHash, status, cost } };
+      }
     }
-    const { number: blockNumber, hash: blockHash } = view.block;
-    return { type: 'replaced', irreversible: blockNumber <= finalizedBlockNumber, blockNumber, blockHash };
+    // Most likely the last one was mined.
+    const newestFirst = uniqueBy(
+      [...group].sort((a, b) => Number(b.targetBlockNumber - a.targetBlockNumber)),
+      ({ tx }) => tx.hash,
+    );
+    const [newest, ...older] = chunk(newestFirst, MAX_RECEIPTS_AT_ONCE);
+    // Once L1 had none of them, a receipt can still show up later, but reading all of them for each block is too much.
+    const wasSearched = group.every(({ tx }) => tx.state.type === 'replaced');
+    const toRead = wasSearched ? compactArray([newest, older[this.receiptTurn % older.length]]) : [newest, ...older];
+    for (const transactions of toRead) {
+      const receipts = await Promise.all(transactions.map(({ tx }) => view.getReceipt(tx.hash)));
+      const index = receipts.findIndex(receipt => receipt !== undefined);
+      if (index !== -1) {
+        const outcome = toL1AttemptOutcome(receipts[index]!);
+        return { hash: transactions[index].tx.hash, irreversible: false, outcome };
+      }
+    }
+    return undefined;
   }
 
   /** Reads a transaction from its signed bytes, so that the journal does not depend on what the caller says about it. */
@@ -387,6 +448,22 @@ export class L1BundleJournal {
     await this.store.saveBundles(bundles);
     bundles.forEach(bundle => this.bundles.set(bundle.id, bundle));
   }
+}
+
+/** A transaction of the node, and the block that its bundle was for. */
+type BundledTransactionInBundle = { tx: BundledTransaction; targetBlockNumber: bigint };
+
+function groupByNonce(bundles: L1Bundle[]): BundledTransactionInBundle[][] {
+  const groups = new Map<string, BundledTransactionInBundle[]>();
+  for (const { targetBlockNumber, transactions } of bundles) {
+    for (const tx of transactions) {
+      const key = `${tx.sender}-${tx.nonce}`;
+      const group = groups.get(key) ?? [];
+      group.push({ tx, targetBlockNumber });
+      groups.set(key, group);
+    }
+  }
+  return [...groups.values()];
 }
 
 async function tryDecode(serializedTransaction: Hex) {

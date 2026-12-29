@@ -36,6 +36,9 @@ export class FakeL1 {
   /** Answers the reads of transaction counts. */
   public transactionCountNode: FakeL1 | undefined;
 
+  /** Methods of the requests that it got, in order. */
+  public readonly requests: string[] = [];
+
   private blocks: FakeBlock[] = [];
   private finalizedHash: Hex | undefined;
   private blockCount = 0;
@@ -76,6 +79,7 @@ export class FakeL1 {
   }
 
   private async respond(method: string, params: unknown[]): Promise<unknown> {
+    this.requests.push(method);
     const [param, blockParam] = params;
     if (method === 'eth_getBlockByNumber') {
       if (param === 'finalized') {

@@ -10,8 +10,8 @@ import { type L1AttemptOutcome, L1HashSchema, l1AttemptOutcomeFields } from '../
  * - `pending`: nothing used its nonce. It can still be mined, in the target of the bundle or in any later block.
  * - `mined`: it used the nonce, whether or not it reverted.
  * - `replaced`: the nonce was used, and L1 has no receipt of this transaction, so another one used it. An RPC can lack a
- *   receipt for a while, so it has the first block where this was seen, and is only irreversible once that block is final.
- *   It still becomes `mined` if the receipt shows up.
+ *   receipt for a while. It has the block of the other one, if that is in a bundle too, or the first block where this was
+ *   seen. It is only irreversible once that block is final, and still becomes `mined` if the receipt shows up.
  *
  * The last two can be undone by an L1 reorg until they are irreversible.
  */
