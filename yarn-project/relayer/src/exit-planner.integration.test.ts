@@ -9,7 +9,7 @@ import {
 import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
 import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, sum, times } from '@aztec-labs/foundation/collection';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -405,12 +405,12 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
 
     it('signs no exit whose screening expired while another one was screened', async () => {
       let slowMs = 2000;
-      let expiring: Fr | undefined;
+      let expiring = Fr.ZERO;
       const accepted = promiseWithResolvers<void>();
       const screener: RelayCallScreener = {
         maxSimulatedAddresses: 100,
         screen: async ({ request }) => {
-          if (request.id.equals(expiring!)) {
+          if (request.id.equals(expiring)) {
             accepted.resolve();
             return { status: 'accepted', expiresAtMs: network.dateProvider.now() + 1000 };
           }
