@@ -27,11 +27,11 @@ A profile says which operator executes, and how. `PROFILE` chooses it.
 
 Private executions go through Flashbots Protect in its Fast mode, which shows each call to Flashbots, all the builders that it has registered and the searchers in its secure enclaves. The refunds of Flashbots go to the payee. This is also what the node does by default on mainnet and Sepolia, but the files of `independent`, `combined` and `bundled` set the route, the endpoint, the mode, the number of blocks and the refunds, and those of `rehearsal` set the route `ordinary`. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
 
-**Each private execution can be mined in any of the next three L1 blocks**, with `RELAYER_PRIVATE_RPC_MAX_BLOCKS=3`, and its account is busy until the last one. If none of them has it, the relayer makes another one with the same account and nonce. Set it to `"1"` in the `operator-*-execution.yaml` for executions that are only for the next block. Bundles, proofs and settlements are always for one block, and so are the executions of `rehearsal`.
+**Each private execution can be mined in any of the next three L1 blocks**, with `RELAYER_PRIVATE_RPC_MAX_BLOCKS=3`, and its account is busy until the last one. If none of them has it, the relayer makes another one with the same account and nonce. The blocks are only what the relayer asks for: whoever has the transaction can have it mined for as long as its nonce is free. Set it to `"1"` in the `operator-*-execution.yaml` for executions that are only for the next block. Bundles, proofs and settlements are always for one block, and so are the executions of `rehearsal`.
 
-In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
+In `bundled`, the bundles go to one builder, with the ID `BUILDERNET`, and only those: neither a proof nor an exit alone goes to it. `L1_BUILDER_IDS` has to say so, since without it the node sends bundles to all of its default builders. Its URL and its key come from the Secret `proof-bundles`, and the rest is in `operator-b-bundles.yaml`.
 
-**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE=ordinary`. In `bundled`, that is also what happens to a proof whose bundle misses its block, if it still pays, with `PROVER_NODE_DISCRETIONARY_FALLBACK=ordinary`. The default of the node is to never send it.
+**B sends its proofs through the L1 RPC in all the profiles**, with `PROVER_NODE_PROOF_ROUTE=ordinary`. In `bundled`, that is also what happens to a proof whose bundle misses its block, if it still pays, with `PROVER_NODE_DISCRETIONARY_FALLBACK=ordinary`. The default of the node is `hold`, which never sends it again. `PROVER_NODE_SAME_BLOCK_PUBLISH` stays at its default, `off`, in all the profiles, and the checks below do not look at it.
 
 `modules/relayers/profiles.json` lists the values files of each profile, where the last one wins. The ones in `environment/` are those of `environments/<name>/values`.
 
@@ -83,4 +83,4 @@ A proof that is running then is lost, with its tip, and nothing else is: the nod
 
 ## Data
 
-The volumes have the only record of what each relayer sent and is owed. The namespace has `prevent_destroy`, and the volumes stay if a release is removed. Do not delete them before the end of the runbook.
+The volumes have the only record of what each relayer and the prover signed, and of what they are owed. A node does not start if it cannot read what it signed. Do not delete that to make it start, since it could then pay twice. The namespace has `prevent_destroy`, and the volumes stay if a release is removed. Do not delete them before the end of the runbook.

@@ -90,9 +90,9 @@ Nothing here is live, other than creating the secrets.
    | Each proof on L1 | Gas of recent proofs of that rollup, plus 410,000 for the forwarder, which includes its check that the proof adds enough checkpoints. If another prover was first, the transaction fails before it verifies the proof, and only pays for that check |
    | Tips and deposits | Number of requests times the tip. Most of it comes back to our own payees |
    | Agents | Number of agents times hours times the price of a machine with 16 cores and 64 GB |
-   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost in the last of its blocks, and less than what a publisher holds. It limits what is committed at once, **not what can be lost over time** |
+   | In flight, `RELAYER_MAX_IN_FLIGHT_WEI` | More than one execution can cost in the last of its blocks, with room for all those whose requests L1 has no proof of yet, and less than what a publisher holds. It is for each operator that executes, and **both environments need it**. It limits what is committed at once, **not what can be lost over time**, and it does not count proofs, settlements or collections |
 
-   What limits the total is the balance of the publishers, so do not fund them with more than the budget.
+   What limits the total is the balance of the publishers, with any limit of what is in flight, so do not fund them with more than the budget.
 
    The requester needs more than what it spends. Each of its L1 transactions can pay 4 times the base fee, with 15% more gas than in the simulation, and `aztec relay-test` counts all of that until the block is final. So **`--max-eth` and the ETH of the requester have to be about 4.6 times the ETH that you expect it to spend**. `--max-aztec` is the sum of all the deposits. Both are for everything that the directory has ever sent. **The tool has no limit for Fee Juice**, so the only one is what you bridge.
 
@@ -160,7 +160,7 @@ In `$DIR`, on a branch, and have somebody else review it:
 - `relay-manifest.json`: the manifest, after `deploy-forwarder`.
 - `values/network.yaml`: the version of the rollup.
 - `values/operator-a.yaml` and `values/operator-b.yaml`: the vault, the payees and the lists of apps.
-- `values/operator-a-execution.yaml` and `values/operator-b-execution.yaml`: the limit of what is in flight, from the approval.
+- `values/operator-a-execution.yaml` and `values/operator-b-execution.yaml`: the limit of what is in flight, from the approval, in both files and in both environments. Those of mainnet are empty, and the checks fail until they have one. Those of Sepolia have 0.2 ETH, so change it if the approval says something else.
 - `values/relay-testing.yaml`: the addresses of all the accounts.
 
 The apps in each list:
@@ -185,7 +185,7 @@ spartan/scripts/check_relayers.sh --environment $ENV --profile <profile> --image
 spartan/scripts/check_relayers.sh --environment $ENV --profile retiring --image $IMAGE --stop-time <time>
 ```
 
-Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`.
+Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limit are in the environment of `operator-a` and `operator-b-node`. In `bundled`, also see that `operator-b-node` has `L1_BUILDER_IDS` with `BUILDERNET` and nothing else, since without a list the node uses its default builders. In all the profiles, see that nothing sets `PROVER_NODE_SAME_BLOCK_PUBLISH`, which is off by default. **The checks do not look at that one.**
 
 ## 4. Deploy the nodes
 
@@ -205,6 +205,8 @@ Read what it wrote to `/tmp/relayers`. The lists of apps, the route and the limi
    ```
 
    On mainnet, `proof-bundles` has an error until its secrets exist, which only matters for `bundled`. A node whose accounts are not the declared ones does not start, and its log says `not those of the declared accounts`. Fix the secret or the declared addresses, whichever is wrong.
+
+   After a restart, a node does not start either if it cannot read the record of what it signed, and its log says which directory it is. **Never delete one of those to make it start**, since the node could then pay twice. Stop, and ask.
 4. **READ:** ask each relayer for its state. The admin port is only inside of the cluster.
 
    ```bash
@@ -263,7 +265,7 @@ export RELAY_TEST_L1_PRIVATE_KEY=$PRIVATE_KEY RELAY_TEST_L2_SIGNING_KEY=$L2_SIGN
 ./spartan/bootstrap.sh single_test relayers-sepolia relayer/<refusals|calls|exits|restart>.test.ts
 ```
 
-One scenario at a time, and wait until it is settled before the next. If a command stops, run it again with the same options and the same directory. It goes on with the same request, or makes its report again. **Never send a request again because an answer was lost**: only `--new` does that, and it pays for another one. The tests always make a new request, so go on by hand with one that they left halfway, with `status` and `withdraw`.
+One scenario at a time, and wait until it is settled before the next. If a command stops, run it again with the same options and the same directory. It goes on with the same request, or makes its report again. **Never send a request again because an answer was lost**: only `--new` does that, and it pays for another one. For another measurement of the same scenario you do need `--new`. Without it, the command goes on with the last run and prints its report again. The tests always make a new request, so go on by hand with one that they left halfway, with `status` and `withdraw`.
 
 **Stop sending requests at least two hours before `STOP_TIME`.** An epoch takes 38 minutes, and its proof and the transactions after it come on top.
 
@@ -313,15 +315,52 @@ If the old one gets into a block instead, run the command again, and it goes on.
 In this order: `independent`, `combined`, `bundled`. Each one is a separate **LIVE** approval.
 
 1. Before the first one, repeat 1 to 4 of Sepolia, with the smallest amounts that work.
-2. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others. Do not change the number of blocks of the private executions between them. For each execution, write down in which of its blocks it was mined.
-3. Change the profile only when nothing is in flight, which for a private execution is three L1 blocks after it was sent, with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators).
-4. In `bundled`, B offers each proof with its exit once, to a single builder, `BUILDERNET`, which gets nothing else. For each request, write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and private fallback. **The same block does not prove that it was our bundle.**
+2. **Start each measurement with `--new`**, above all the first one of `bundled`, which has the same app as `combined`. Without it, the command says `Going on with run <id>`, and its report is of the run with the earlier profile. Leave it out only to go on with a measurement that stopped, and check then that the ID is of that one.
+3. Use the same app behavior, target gas, amounts and tips in the three, at similar hours, and the same number of requests. Use the split app with `independent`, and the combined app with the others. Do not change the number of blocks of the private executions between them. For each execution, write down in which of its blocks it was mined.
+4. Change the profile only when [nothing is open](#check-that-nothing-is-open), with a plan and an apply. **That restarts both nodes**, so check them again as in [step 5](#5-before-you-fund-the-operators). The journals and the volumes always stay.
+5. In `bundled`, B offers each proof once, in a bundle with the exits that are ready, to a single builder, `BUILDERNET`, which gets nothing else. Each exit goes from an account of its own, so B can have two in a bundle, and with one request at a time there is one. If no exit is ready, there is no bundle, and the proof goes through the L1 RPC. For each request, write down the target block, the hashes of the proof and of the exit, their blocks and their order. The outcomes are: both in the target block in order, same block but builder not known, exit dropped, bundle missed, another prover won, and fallback, which is the proof and the exit each on its own. **The same block does not prove that it was our bundle.**
 
    After a miss, B sends the proof through its L1 RPC, if it still pays, with the same account and nonce. Then it executes the exit, alone and for any of three blocks, while the bundle was only for one.
 
-   **If nobody needs the proof any more after a miss, such as because another prover won, B loses the use of one account.** It does not replace that proof, and the account sends no other until something uses the nonce. A restart changes nothing. B needs two free accounts for each proof, and has three. So it goes on after the first such miss, and **stops sending proofs after a second one**. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof.
+   **If the proof does not pay any more after a miss, such as because another prover won, B loses the use of one account.** It does not replace that proof, and the account sends no proof of another epoch until something uses the nonce. One of the same epoch can use it, but it goes through the L1 RPC and never in a bundle, so it does not measure one. A restart changes nothing. B needs two free accounts for each proof, and has three. So it goes on after the first such miss, and **stops sending proofs after a second one**. Its log then says `the prover has no publisher account to spare` the next time that a tip could pay for a proof.
 
-   To free an account, send a transaction with no value from that prover publisher to itself, with that nonce, which is **LIVE (network, budget)**. Do it after the first such miss, so that the next one does not stop B. If B has stopped, send no requests until it is done.
+   [Free the account by hand](#free-a-prover-account-by-hand) after the first such miss, so that the next one does not stop B. If B has stopped, send no requests until it is done.
+
+### Check that nothing is open
+
+**READ.** A private transaction asks for some blocks, but its signature is good for as long as its nonce is free, and nothing takes it back. So the blocks that passed say nothing. Look at these, after the last request is settled:
+
+1. **No proof is running**, as in step 2 of [the drain](#7-drain-recover-the-funds-and-shut-down).
+2. **No execution is open.** In the metrics of both relayers, at the same time:
+
+   ```
+   aztec_relayer_in_flight_committed_eth                         # 0
+   aztec_relayer_snapshot_valid{aztec_source="in_flight"}        # 1
+   ```
+
+   The log of each node says its `aztec_relayer_id`, after `The metrics of the relayer have the name`. A metric that stops goes on with its last value, so a 0 is only good if the other is 1, and if `aztec.relayer.exported_at` is of the last minutes. The admin API does not have this. An execution counts until its nonce is used and its request is proven on L1, so this can take an epoch or more.
+3. **No proof has its nonce free.** The metric does not count proofs. For each prover publisher of B:
+
+   ```bash
+   for block in finalized latest pending; do cast nonce <address> --block $block --rpc-url <url>; done
+   ```
+
+   `pending` has to be the same as `latest`, or a transaction is on its way. For `bundled`, look also at each `Offered the proof of epoch` in the log of B, which has the `sender` and the `nonce`: the number for `finalized` has to be higher than that nonce.
+
+If an execution stays open, the relayer uses its nonce for the next transaction that it sends from that account. **Do not send one by hand from a relayer publisher**: the relayer would not know what used the nonce, and would not use that account any more. If a proof stays open, [free its account](#free-a-prover-account-by-hand). If something is still open after that, do not change the profile, and ask.
+
+### Free a prover account by hand
+
+**LIVE (network, budget).** For an account of B whose nonce nothing is going to use:
+
+1. Wait until B has no request on the way, and no proof running.
+2. **Stop B, so that it sends nothing from that account meanwhile**: `kubectl -n $NS scale statefulset/operator-b-node --replicas=0`. Nothing stops only one account. Its volume stays. Wait until the pod is gone.
+3. Get the nonce from the log of B, in `Offered the proof of epoch`. Check that `latest` of the account is that same number, and `pending` too, as in [nothing is open](#check-that-nothing-is-open), and that an explorer shows no pending transaction of the account. If `latest` is higher, the nonce is used already, so send nothing. If `pending` is higher, a replacement or a cancellation is on its way: wait for it instead.
+4. From that prover publisher, send a transaction to itself with no value and that nonce, which pays enough for the next blocks.
+5. **Wait until its block is final**, about 15 minutes, and `finalized` of the account is higher than the nonce. The account does not count as recovered before that. Check in an explorer which transaction used the nonce. If it was the proof, write that down with what it cost.
+6. Start B again, with `--replicas=1`, and check it as in [step 5](#5-before-you-fund-the-operators) before the next request.
+
+B does not know what that transaction was for, so its metrics of what it earned and paid in the last 7 and 30 days say that they are incomplete. Use the balances.
 
 ### Stop at once if
 
@@ -331,7 +370,7 @@ In this order: `independent`, `combined`, `bundled`. Each one is a separate **LI
 - A relayer restarts again and again, or its state is not `running` for more than a few minutes.
 - The network itself has trouble. This is an experiment, so it goes last.
 
-To stop: send no more requests, scale the agents to zero with `kubectl -n $NS scale deployment/operator-b-agent --replicas=0`, and apply `retiring`. The person with the approval can do this without asking again. A private execution that was already sent can still be mined in the next three L1 blocks, and nothing takes it back. Then go on with the next section.
+To stop: send no more requests, scale the agents to zero with `kubectl -n $NS scale deployment/operator-b-agent --replicas=0`, and apply `retiring`. The person with the approval can do this without asking again. Do not wait for open transactions first. One that was already sent can still be mined until something uses its nonce, and nothing takes it back, so [check what is open](#check-that-nothing-is-open) afterwards. Then go on with the next section.
 
 ## 7. Drain, recover the funds, and shut down
 
@@ -339,7 +378,7 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
 
 1. **Stop sending requests.** Wait until each one is executed, expired or refunded.
 2. **Wait until no proof runs, and stop the agents.** `admin prover_getJobs`, on the admin port of B, has no job with `isDiscretionary` in a state other than `completed`, `superseded`, `failed`, `stopped`, `cancelled` or `timed-out`. Then **LIVE:** plan and apply with the same profile and `AGENTS=0`. If the stop time comes first, the job does it, and the tip of a proof that was running is lost.
-3. **Retire the relayers. LIVE:** plan and apply with `PROFILE=retiring`. It restarts both nodes, which execute and prove nothing more, and still settle and collect.
+3. **Retire the relayers. LIVE:** plan and apply with `PROFILE=retiring`. It restarts both nodes, which start no more executions or proofs, and still settle and collect. What they sent before can still be mined, so [check what is open](#check-that-nothing-is-open) before and after.
 4. **Collect, in each operator**, with the admin API of its relayer. Nothing else collects for it. `admin` is the function of [step 4](#4-deploy-the-nodes), with a `port-forward` to `svc/operator-a-admin` first and then to `svc/operator-b-node-admin`.
 
    ```bash
@@ -357,6 +396,8 @@ Only the first two steps depend on the stop time. The rest has no hurry, and the
    2. From a relayer publisher of each operator, send ETH for one token transfer and one ETH transfer to its payee. From a prover publisher of B, to the prover ID.
    3. From both payees, the prover ID and the requester, send all the AZTEC.
    4. From every account, the ETH that is left: the deployer, the requester, the seven publishers, both payees and the prover ID. On mainnet, also the signer of the bundles, if it got refunds.
+
+   Wait until all of these are final. Until then, a transaction that a node signed before and that was not mined can still take the place of one of them.
 
    The Fee Juice that is left on L2 cannot come back, so bridge little.
 9. **Stop the nodes. LIVE:** `kubectl -n $NS scale statefulset/operator-a statefulset/operator-b-node statefulset/operator-b-broker --replicas=0`. The volumes stay. To start them again, scale them to 1.
