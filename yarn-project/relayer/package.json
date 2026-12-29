@@ -73,6 +73,7 @@
   },
   "devDependencies": {
     "@aztec-labs/archiver": "workspace:^",
+    "@aztec-labs/cli": "workspace:^",
     "@aztec-labs/l1-contracts.js": "workspace:^",
     "@aztec-labs/prover-node": "workspace:^",
     "@aztec-labs/relay-client": "workspace:^",
@@ -81,6 +82,7 @@
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",
     "@typescript/native-preview": "7.0.0-dev.20260113.1",
+    "commander": "^12.1.0",
     "jest": "^30.0.0",
     "jest-mock-extended": "^4.0.0",
     "ts-node": "^10.9.1",

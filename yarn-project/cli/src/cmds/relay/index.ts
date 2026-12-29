@@ -3,7 +3,7 @@ import type { LogFn, Logger } from '@aztec-labs/foundation/log';
 import type { RelayFactoryKind } from '@aztec-labs/relay-lib';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type Command, InvalidArgumentError, Option } from 'commander';
-import { isAddress } from 'viem';
+import { type Hex, isAddress, isHash, parseEther } from 'viem';
 
 import {
   LOCALHOST,
@@ -111,28 +111,19 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
       await deployForwarder({ ...options, log, debugLogger });
     });
 
-  group
-    .command('deploy-ledger')
-    .description('Deploys the ledger of a manifest on L2, once its L1 contracts are final and pass every check.')
-    .addOption(l1RpcUrlsOption)
-    .addOption(makeNodeOption(true))
-    .addOption(registryOption)
-    .addOption(manifestOption)
-    .addOption(
-      new Option(
-        '-sk, --secret-key <string>',
-        'Secret key of the L2 account that pays, which does not have to be deployed. The deployment is the same with any ' +
-          'account. Without a key, only prints whether the ledger can be deployed',
-      ).env('SECRET_KEY'),
-    )
-    .option(
-      '--sponsored-fpc',
-      'Pay with the sponsored FPC, on networks that have it, instead of with the Fee Juice of the account',
-    )
-    .action(async options => {
-      const { deployLedger } = await import('./deploy_ledger.js');
-      await deployLedger({ ...options, registry: options.registryAddress, log });
-    });
+  addL2SignerOptions(
+    group
+      .command('deploy-ledger')
+      .description('Deploys the ledger of a manifest on L2, once its L1 contracts are final and pass every check.')
+      .addOption(l1RpcUrlsOption)
+      .addOption(makeNodeOption(true))
+      .addOption(registryOption)
+      .addOption(manifestOption),
+    'The deployment is the same with any account. Without a key, only prints whether the ledger can be deployed',
+  ).action(async options => {
+    const { deployLedger } = await import('./deploy_ledger.js');
+    await deployLedger({ ...options, registry: options.registryAddress, log });
+  });
 
   group
     .command('verify')
@@ -162,6 +153,7 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
     });
 
   injectWithdrawalCommands(program, log);
+  injectAppCommands(program, log);
   return program;
 }
 
@@ -261,6 +253,194 @@ function addWithdrawalOptions(command: Command): Command {
         'transaction. By default, the one of the manifest',
       parseBigint,
     );
+}
+
+const APPS_HELP = `
+The balance of an app is in one deployment, which --manifest or --vault name. A file of a request or a deposit has its own,
+so they are only needed with it if this release does not know that deployment. Each command says which one it uses.
+
+Amounts in options are in AZTEC, such as 1000 or 1.5. The output has both AZTEC and base units, and only base units with
+--json. "relay-withdrawals" takes base units.
+
+What each command needs, besides an L1 RPC and an L2 node:
+  balance, status  nothing: they only read
+  fund             an L1 account with ETH and the AZTEC, and an L2 account to deliver the deposit
+  settle           an L1 account with ETH
+  recover-credits  an L1 account with ETH if the vault owes something, and an L2 account to deliver
+  recover-funds    an L1 account with ETH, and an L2 account to deliver
+With --dry-run they need no account, and send nothing. Any account can settle, send and deliver for any app.
+
+All of them can be run again after any failure. The exception is "fund --app", which makes another deposit each time: go on
+with the file that it saves, or with the hash of its transaction. Whoever has that file can send that deposit.
+
+Exit codes:
+  0  done, or nothing to do. For "balance", "status" and with --dry-run, that all is known
+  1  the command failed, or some request could not be settled
+  2  something has to wait: a message, a block, a proof, a deadline, or an account that was not given
+  3  there is no such deposit or request: its transaction failed, or another one took its place
+  4  something is not known: an RPC failed, is behind, or does not have old data`;
+
+/** Adds the commands with which the team of an app takes care of its balance. */
+function injectAppCommands(program: Command, log: LogFn): void {
+  const group = program
+    .command('relay')
+    .description('Funds the balance with which an app pays relayers, and recovers what its requests did not use.')
+    .addHelpText('after', APPS_HELP);
+
+  addL2SignerOptions(
+    addSignerOptions(
+      addAppOptions(
+        group
+          .command('fund')
+          .description('Deposits AZTEC for an app, and delivers it to its balance on L2. Nobody can take it back.'),
+      ),
+      'the account that has the AZTEC, and pays the gas in ETH',
+    ),
+    'It delivers the deposit, for which any account works. Without a key, this stops once the deposit is on L1',
+  )
+    .option('--app <address>', 'L2 contract that makes the requests', parseAztecAddress)
+    .option('--amount <decimal>', 'Amount to deposit, in AZTEC', parseAztecAmount)
+    .option('--save <path>', 'New file for the record of the deposit. By default, one in the current directory')
+    .addOption(
+      new Option('--resume <path>', 'File of a deposit to go on with, instead of making one').conflicts([
+        'app',
+        'amount',
+        'depositTx',
+        'dryRun',
+      ]),
+    )
+    .addOption(
+      new Option('--deposit-tx <hash>', 'L1 transaction of a deposit to go on with, instead of making one')
+        .argParser(parseL1TxHash)
+        .conflicts(['app', 'amount', 'dryRun']),
+    )
+    .addOption(timeoutOption())
+    .option('--dry-run', 'Only print what would be deposited')
+    .action(async options => {
+      const { fund } = await import('./apps.js');
+      await fund({ ...options, log });
+    });
+
+  addAppOptions(group.command('balance').description('Tells where the AZTEC of an app is. Only reads.'))
+    .requiredOption('--app <address>', 'L2 contract that makes the requests', parseAztecAddress)
+    .option('--requests <directory>', 'Directory with files of its requests, to tell what they hold')
+    .addOption(fromBlockOption())
+    .action(async options => {
+      const { printAppBalance } = await import('./apps.js');
+      await printAppBalance({ ...options, log });
+    });
+
+  addAppOptions(group.command('status').description('Tells how each part of a request is. Only reads.'))
+    .option('--request <path>', 'File of the request')
+    .addOption(
+      new Option('--tx-hash <hash>', 'L2 transaction, to tell how all its requests are')
+        .argParser(parseWholeTxHash)
+        .conflicts('request'),
+    )
+    .action(async options => {
+      const { printRequestStatus } = await import('./apps.js');
+      await printRequestStatus({ ...options, log });
+    });
+
+  addRecoveryOptions(
+    group
+      .command('recover-credits')
+      .description('Sends to an app what the vault owes it, and delivers all that the vault sent it.'),
+  )
+    .requiredOption('--app <address>', 'L2 contract that makes the requests', parseAztecAddress)
+    .action(async options => {
+      const { recoverCredits } = await import('./apps.js');
+      await recoverCredits({ ...options, log });
+    });
+
+  addSignerOptions(
+    addAppOptions(
+      group
+        .command('settle')
+        .description('Settles requests, after which the vault owes the app what they did not use.'),
+    ),
+    'any account with ETH, which pays the gas',
+  )
+    .requiredOption('--request <paths...>', 'Files of the requests')
+    .option('--dry-run', 'Only print which ones can be settled')
+    .action(async options => {
+      const { settle } = await import('./apps.js');
+      await settle({ ...options, log });
+    });
+
+  addRecoveryOptions(
+    group
+      .command('recover-funds')
+      .description('Settles the requests of an app, and brings to its balance all that they did not use.'),
+  )
+    .requiredOption('--app <address>', 'L2 contract that made the requests', parseAztecAddress)
+    .requiredOption('--requests <directory>', 'Directory whose .json files are all of requests')
+    .action(async options => {
+      const { recoverFunds } = await import('./apps.js');
+      await recoverFunds({ ...options, log });
+    });
+}
+
+function addAppOptions(command: Command): Command {
+  return command
+    .addOption(l1RpcUrlsOption)
+    .addOption(makeNodeOption(true))
+    .addOption(new Option('--manifest <path>', 'File with the manifest of the deployment').conflicts('vault'))
+    .addOption(
+      new Option('--vault <address>', 'Vault of the deployment, if this release knows it').argParser(parseL1Address),
+    )
+    .option('--json', 'Output only the result, in JSON format');
+}
+
+function addRecoveryOptions(command: Command): Command {
+  return addL2SignerOptions(
+    addSignerOptions(addAppOptions(command), 'any account with ETH, which pays the gas'),
+    'It delivers the credits, for which any account works. Without a key, they stay on their way',
+  )
+    .addOption(fromBlockOption())
+    .addOption(timeoutOption())
+    .option('--dry-run', 'Only print what there is to recover');
+}
+
+const fromBlockOption = () =>
+  new Option(
+    '--from-block <number>',
+    'L1 block from before the first credit that can be missing. By default, the one of the deployment',
+  ).argParser(parseBigint);
+
+const timeoutOption = () =>
+  new Option('--timeout <seconds>', 'How long to wait for the messages from L1. Then run this again to go on')
+    .default(900)
+    .argParser(value => parseOptionalInteger(value, 0));
+
+/** The account with which a command sends transactions on L2. */
+function addL2SignerOptions(command: Command, purpose: string): Command {
+  return command
+    .addOption(
+      new Option(
+        '-sk, --secret-key <string>',
+        `Secret key of the L2 account that pays, which does not have to be deployed. ${purpose}`,
+      ).env('SECRET_KEY'),
+    )
+    .option(
+      '--sponsored-fpc',
+      'Pay with the sponsored FPC, on networks that have it, instead of with the Fee Juice of the account',
+    );
+}
+
+/** Reads an amount of AZTEC with decimals, and returns it in base units. */
+function parseAztecAmount(value: string): bigint {
+  if (!/^\d+(\.\d{1,18})?$/.test(value) || parseEther(value) === 0n) {
+    throw new InvalidArgumentError('It is not an amount of AZTEC, such as 1000 or 1.5, with 18 decimals at most.');
+  }
+  return parseEther(value);
+}
+
+function parseL1TxHash(value: string): Hex {
+  if (!isHash(value)) {
+    throw new InvalidArgumentError('It does not have 32 bytes in hexadecimal, after 0x.');
+  }
+  return value;
 }
 
 /** Rejects anything but digits, since an amount with a decimal point would be in other units. */

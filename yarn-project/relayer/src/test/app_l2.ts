@@ -84,15 +84,18 @@ export class TestAppL2 {
       const globalVariables = GlobalVariables.empty({ timestamp: await this.getTimestamp() });
       return data && { ...data, header: BlockHeader.empty({ globalVariables }) };
     });
-    node.getBlock.mockImplementation((query => {
+    node.getBlock.mockImplementation((async query => {
       const { hash } = query as { hash: BlockHash };
-      for (let number = 1; number <= chain.length; number++) {
+      const block = await chain.getBlockData({ hash });
+      if (!block) {
+        return undefined;
+      }
+      for (let number = BlockNumber(1); ; number++) {
         const { data, l2BlockHash } = chain.getTx(BlockNumber(number));
         if (l2BlockHash.equals(hash)) {
-          return Promise.resolve({ body: new Body([data]) });
+          return { ...block, hash, number: BlockNumber(number), body: new Body([data]) };
         }
       }
-      return Promise.resolve(undefined);
     }) as AztecNode['getBlock']);
     node.getL2ToL1MembershipWitness.mockImplementation((...args) => chain.getL2ToL1MembershipWitness(...args));
     node.getL1ToL2MessageMembershipWitness.mockImplementation(() =>

@@ -43,6 +43,9 @@
       "path": "../archiver"
     },
     {
+      "path": "../cli"
+    },
+    {
       "path": "../l1-contracts.js"
     },
     {
