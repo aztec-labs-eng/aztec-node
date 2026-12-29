@@ -63,7 +63,7 @@ pub unconstrained fn get_ovsk_app(ovpk_m_hash: Field) -> Field {
 // Returns all public keys for a given account, applying proper constraints to the context. We read all keys at once
 // since the constraints for reading them all are actually fewer than if we read them one at a time - any read keys
 // that are not required by the caller can simply be discarded.
-// Fails if the public keys are not registered
+// Fails if the public keys are not registered or the account is not in the execution's scopes.
 pub fn get_public_keys(account: AztecAddress) -> PublicKeys {
     // Safety: Public keys are constrained by showing their inclusion in the address's preimage.
     let (public_keys, partial_address) = unsafe { get_public_keys_and_partial_address(account) };
@@ -72,7 +72,9 @@ pub fn get_public_keys(account: AztecAddress) -> PublicKeys {
     public_keys
 }
 
-/// Returns all public keys for a given account, or `None` if the public keys are not registered in the PXE.
+/// Returns all public keys for a given account.
+///
+/// Returns `None` if the public keys are not registered in the PXE or the account is not in the execution's scopes.
 pub unconstrained fn try_get_public_keys(account: AztecAddress) -> Option<PublicKeys> {
     try_get_public_keys_and_partial_address(account).map(|(public_keys, _)| public_keys)
 }

@@ -1,7 +1,6 @@
 import { PRIVATE_CONTEXT_INPUTS_LENGTH } from '@aztec-labs/constants';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { KeyStore } from '@aztec-labs/key-store';
 import { NestedUtilityContractArtifact } from '@aztec-labs/noir-test-contracts.js/NestedUtility';
 import { OracleVersionCheckContractArtifact } from '@aztec-labs/noir-test-contracts.js/OracleVersionCheck';
 import { type ACIRCallback, WASMSimulator, toACVMWitness } from '@aztec-labs/simulator/client';
@@ -14,11 +13,11 @@ import { mock } from 'jest-mock-extended';
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import type { EventService } from '../../events/event_service.js';
+import type { KeyService } from '../../keys/key_service.js';
 import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import { NoteService } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR } from '../../oracle_version.js';
-import type { AddressStore } from '../../storage/address_store/address_store.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { ContractStore } from '../../storage/contract_store/contract_store.js';
 import type { FactService } from '../../storage/fact_store/index.js';
@@ -36,8 +35,6 @@ describe('Oracle Version Check test suite', () => {
   let contractStore: ReturnType<typeof mock<ContractStore>>;
   let contractClassService: ReturnType<typeof mock<ContractClassService>>;
   let noteStore: ReturnType<typeof mock<NoteStore>>;
-  let keyStore: ReturnType<typeof mock<KeyStore>>;
-  let addressStore: ReturnType<typeof mock<AddressStore>>;
   let aztecNode: ReturnType<typeof mock<AztecNode>>;
   let contractSyncService: ReturnType<typeof mock<ContractSyncService>>;
   let txResolver: ReturnType<typeof mock<TxResolverService>>;
@@ -47,8 +44,6 @@ describe('Oracle Version Check test suite', () => {
   beforeEach(async () => {
     contractStore = mock<ContractStore>();
     noteStore = mock<NoteStore>();
-    keyStore = mock<KeyStore>();
-    addressStore = mock<AddressStore>();
     aztecNode = mock<AztecNode>();
     contractSyncService = mock<ContractSyncService>();
     txResolver = mock<TxResolverService>();
@@ -152,8 +147,7 @@ describe('Oracle Version Check test suite', () => {
         capsules: [],
         anchorBlockHeader,
         anchoredContractData: new AnchoredContractData(contractStore, contractClassService, anchorBlockHeader),
-        keyStore,
-        addressStore,
+        keyService: mock<KeyService>(),
         aztecNode,
         noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, [], 'test'),
         capsuleService: mock<CapsuleService>(),

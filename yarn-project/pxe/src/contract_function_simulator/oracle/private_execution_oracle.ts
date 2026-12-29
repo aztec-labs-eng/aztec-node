@@ -21,9 +21,7 @@ import {
   MessagingSecret,
   OnchainDeliveryMode,
   type TaggingIndexRange,
-  computeAddressDerivedPreMessagingSecret,
   computeArbitrarySecretPreMessagingSecret,
-  computeRecipientTskPreMessagingSecret,
 } from '@aztec-labs/stdlib/logs';
 import { Note } from '@aztec-labs/stdlib/note';
 import {
@@ -44,7 +42,7 @@ import {
   isMessagingSecretStrategyAvailable,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
 import type { PxeCaches } from '../../pxe_caches.js';
-import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
+import { isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { getNextTaggingIndex } from '../../tagging/index.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
@@ -256,7 +254,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       recipient,
       deliveryMode,
       existingHandshake: existingHandshake.value,
-      recipientTskAvailable: isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient)),
+      recipientTskAvailable: await this.keyService.hasAccountKeys(recipient),
       recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
     });
     return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient);
@@ -349,18 +347,11 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         }
         return { type: 'address-derived', preMessagingSecret };
       }
-      case 'recipient-tsk': {
-        assertAllowedScope(recipient, this.scopes);
-        const recipientTsk = await this.keyStore.getMasterTaggingSecretKey(recipient);
+      case 'recipient-tsk':
         return {
           type: 'recipient-tsk',
-          preMessagingSecret: await computeRecipientTskPreMessagingSecret(
-            recipientTsk,
-            this.contractAddress,
-            recipient,
-          ),
+          preMessagingSecret: await this.keyService.getRecipientTskPreMessagingSecret(recipient, this.contractAddress),
         };
-      }
       case 'arbitrary-secret':
         // App-silo the raw arbitrary secret point here so wallets never replicate the derivation.
         return {
@@ -410,17 +401,13 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     sender: AztecAddress,
     recipient: AztecAddress,
   ): Promise<Fr | undefined> {
-    assertAllowedScope(sender, this.scopes);
-
-    const senderCompleteAddress = await this.getCompleteAddressOrFail(sender);
-    const senderIvsk = await this.keyStore.getMasterIncomingViewingSecretKey(sender);
-    return computeAddressDerivedPreMessagingSecret({
-      localAddress: senderCompleteAddress,
-      localIvsk: senderIvsk,
-      externalAddress: recipient,
-      app: this.contractAddress,
+    const [secret] = await this.keyService.getAddressDerivedPreMessagingSecrets(
+      sender,
+      [recipient],
       recipient,
-    });
+      this.contractAddress,
+    );
+    return secret;
   }
 
   /**
@@ -665,8 +652,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       noteCache: this.noteCache,
       taggingIndexCache: this.taggingIndexCache,
       anchoredContractData: this.anchoredContractData,
-      keyStore: this.keyStore,
-      addressStore: this.addressStore,
+      keyService: this.keyService,
       aztecNode: this.aztecNode,
       senderTaggingStore: this.senderTaggingStore,
       caches: this.caches,

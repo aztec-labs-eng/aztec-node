@@ -39,6 +39,7 @@ import {
   type ResolveMessagingSecretStrategy,
   defaultMessagingSecretStrategy,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
+import { KeyService } from '../../keys/key_service.js';
 import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService } from '../../notes/note_service.js';
@@ -110,6 +111,16 @@ describe('PrivateExecutionOracle', () => {
 
       await expect(oracle.getAddressDerivedPreMessagingSecret(outOfScopeSender, recipient)).rejects.toThrow(
         'is not in the allowed scopes list',
+      );
+    });
+
+    it('rejects a sender inside the execution scopes whose keys are not held', async () => {
+      const sender = await AztecAddress.random();
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({ scopes: [sender], keyStore: await makeEmptyKeyStore() });
+
+      await expect(oracle.getAddressDerivedPreMessagingSecret(sender, recipient)).rejects.toThrow(
+        `keys of account ${sender}, which are not held`,
       );
     });
 
@@ -574,7 +585,7 @@ describe('PrivateExecutionOracle', () => {
     }: {
       strategy: MessagingSecretStrategy;
       contractClassId?: Fr;
-    } & Partial<PrivateExecutionOracleArgs>) => {
+    } & OracleOverrides) => {
       const requests: MessagingSecretStrategyRequest[] = [];
       const resolveMessagingSecretStrategy: ResolveMessagingSecretStrategy = request => {
         requests.push(request);
@@ -742,6 +753,8 @@ describe('PrivateExecutionOracle', () => {
 
   type Account = Awaited<ReturnType<typeof makeAccount>>;
 
+  type OracleOverrides = Partial<PrivateExecutionOracleArgs> & { keyStore?: KeyStore; addressStore?: AddressStore };
+
   /** An account with its keys in the stores of `oracleArgs`, which also put it in the execution scopes. */
   const makeAccount = async () => {
     const keys = await deriveKeys(Fr.random());
@@ -768,7 +781,12 @@ describe('PrivateExecutionOracle', () => {
     return anchoredContractData;
   };
 
-  const makeOracle = (overrides: Partial<PrivateExecutionOracleArgs> = {}): PrivateExecutionOracle => {
+  const makeOracle = ({
+    keyStore = mock<KeyStore>(),
+    addressStore = mock<AddressStore>(),
+    scopes = [],
+    ...overrides
+  }: OracleOverrides = {}): PrivateExecutionOracle => {
     return new PrivateExecutionOracle({
       argsHash: Fr.ZERO,
       txContext,
@@ -782,8 +800,7 @@ describe('PrivateExecutionOracle', () => {
       noteCache: new ExecutionNoteCache(Fr.ZERO),
       taggingIndexCache: new ExecutionTaggingIndexCache(),
       anchoredContractData: makeAnchoredContractData(Fr.random()),
-      keyStore: mock<KeyStore>(),
-      addressStore: mock<AddressStore>(),
+      keyService: new KeyService(keyStore, addressStore, scopes),
       aztecNode: mock<AztecNode>(),
       senderTaggingStore: mock<SenderTaggingStore>(),
       caches: createPxeCaches(),
@@ -796,7 +813,7 @@ describe('PrivateExecutionOracle', () => {
       contractSyncService: mock<ContractSyncService>(),
       l2TipsStore: mock<L2TipsProvider>(),
       changeSetId: 'test',
-      scopes: [],
+      scopes,
       simulator: new WASMSimulator(),
       transientArrayService: new TransientArrayService(),
       ephemeralArrayService: new EphemeralArrayService(),

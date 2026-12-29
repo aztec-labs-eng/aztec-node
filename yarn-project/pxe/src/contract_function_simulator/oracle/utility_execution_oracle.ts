@@ -9,11 +9,10 @@ import { chunk, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { Aes128 } from '@aztec-labs/foundation/crypto/aes128';
 import { Aes256 } from '@aztec-labs/foundation/crypto/aes256';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { type GrumpkinScalar, Point } from '@aztec-labs/foundation/curves/grumpkin';
+import { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import { LogLevels, type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
-import type { KeyStore } from '@aztec-labs/key-store';
 import {
   type CircuitSimulator,
   ExecutionError,
@@ -27,7 +26,7 @@ import { type FunctionCall, FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash, type BlockParameter } from '@aztec-labs/stdlib/block';
-import type { CompleteAddress, ContractInstancePreimageWithAddress, PartialAddress } from '@aztec-labs/stdlib/contract';
+import type { ContractInstancePreimageWithAddress, PartialAddress } from '@aztec-labs/stdlib/contract';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { type AztecNode, MAX_RPC_LEN } from '@aztec-labs/stdlib/interfaces/client';
 import type { KeyValidationRequest } from '@aztec-labs/stdlib/kernel';
@@ -36,22 +35,10 @@ import {
   KemPublicKey,
   P521PublicKey,
   PublicKeys,
-  computeAddressSecret,
-  deriveP521SharedSecret,
-  derivePostQuantumKeyPair,
-  hashPublicKey,
-  mlKemDecapsulate,
   mlKemEncapsulate,
   p521Ecdh,
 } from '@aztec-labs/stdlib/keys';
-import {
-  FlatPublicLogs,
-  MessagingSecret,
-  type MessagingSecretKind,
-  appSiloEcdhSharedSecret,
-  computeAppSiloedHybridSharedSecret,
-  computeHybridSharedSecret,
-} from '@aztec-labs/stdlib/logs';
+import { FlatPublicLogs, MessagingSecret, type MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 import {
   type UnsiloedMessageNullifier,
   getL1ToL2MessageWitness,
@@ -75,12 +62,12 @@ import { createContractLogger, logContractMessage, stripAztecnrLogPrefix } from 
 import type { EventService, EventValidationTxData } from '../../events/event_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
 import type { ExecutionHooks } from '../../hooks/index.js';
+import type { KeyService } from '../../keys/key_service.js';
 import type { LogService, RetrievedTaggedLog, RetrievedTaggedLogWithMessagingSecret } from '../../logs/log_service.js';
 import { type TxOnchainContext, TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService, NoteValidationTxData } from '../../notes/note_service.js';
 import { ORACLE_VERSION_MAJOR, ORACLE_VERSION_MINOR, isOracleVersionAtLeast } from '../../oracle_version.js';
-import type { AddressStore } from '../../storage/address_store/address_store.js';
-import { assertAllowedScope } from '../../storage/allowed_scopes.js';
+import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import { FactCollectionKey, FactCollectionTypeKey } from '../../storage/fact_store/index.js';
 import type { BlockReference, FactScope, FactService } from '../../storage/fact_store/index.js';
@@ -135,8 +122,7 @@ export type UtilityExecutionOracleArgs = {
   capsules: Capsule[]; // TODO(#12425): Rename to transientCapsules
   anchorBlockHeader: BlockHeader;
   anchoredContractData: AnchoredContractData;
-  keyStore: KeyStore;
-  addressStore: AddressStore;
+  keyService: KeyService;
   aztecNode: AztecNode;
   noteService: NoteService;
   capsuleService: CapsuleService;
@@ -192,8 +178,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly capsules: Capsule[];
   protected readonly anchorBlockHeader: BlockHeader;
   protected readonly anchoredContractData: AnchoredContractData;
-  protected readonly keyStore: KeyStore;
-  protected readonly addressStore: AddressStore;
+  protected readonly keyService: KeyService;
   protected readonly aztecNode: AztecNode;
   protected readonly noteService: NoteService;
   protected readonly capsuleService: CapsuleService;
@@ -216,8 +201,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.capsules = args.capsules;
     this.anchorBlockHeader = args.anchorBlockHeader;
     this.anchoredContractData = args.anchoredContractData;
-    this.keyStore = args.keyStore;
-    this.addressStore = args.addressStore;
+    this.keyService = args.keyService;
     this.aztecNode = args.aztecNode;
     this.noteService = args.noteService;
     this.capsuleService = args.capsuleService;
@@ -283,16 +267,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
    * @returns The key validation request, or none if no account in scope has a key with this hash.
    */
   public async getKeyValidationRequestV2(pkMHash: Fr, _keyIndex: Fr): Promise<Option<KeyValidationRequest>> {
-    let hasAccess = false;
-    for (let i = 0; i < this.scopes.length && !hasAccess; i++) {
-      if (await this.keyStore.accountHasKey(this.scopes[i], pkMHash)) {
-        hasAccess = true;
-      }
-    }
-    if (!hasAccess) {
-      return Option.none();
-    }
-    return Option.some(await this.keyStore.getKeyValidationRequest(pkMHash, this.contractAddress));
+    const request = await this.keyService.getKeyValidationRequest(pkMHash, this.contractAddress);
+    return request ? Option.some(request) : Option.none();
   }
 
   /**
@@ -442,40 +418,43 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   /**
    * Retrieve the public keys and partial address associated to a given address.
    * @param account - The account address.
-   * @returns The public keys and partial address, or `undefined` if the account is not registered.
+   * @returns The public keys and partial address, or none if the account is not registered or not in scope.
    */
   public async getPublicKeysAndPartialAddress(
     account: AztecAddress,
   ): Promise<Option<{ publicKeys: PublicKeys; partialAddress: PartialAddress }>> {
-    const completeAddress = await this.addressStore.getCompleteAddress(account);
+    const completeAddress = await this.keyService.getCompleteAddress(account);
     if (!completeAddress) {
       return Option.none();
     }
     return Option.some({ publicKeys: completeAddress.publicKeys, partialAddress: completeAddress.partialAddress });
   }
 
-  protected async getCompleteAddressOrFail(account: AztecAddress): Promise<CompleteAddress> {
-    const completeAddress = await this.addressStore.getCompleteAddress(account);
-    if (!completeAddress) {
-      throw new Error(
-        `No public key registered for address ${account}.
-        Register it by calling wallet.registerSender(...).\nSee docs for context: https://docs.aztec.network/errors/14`,
-      );
-    }
-    return completeAddress;
-  }
-
   /**
-   * Returns a contract instance associated with an address or throws if not found.
+   * Returns a contract instance associated with an address or throws if not found, or if it is the instance of another
+   * account that is not in scope, since instances hold public keys.
    * @param address - Address.
    * @returns A contract instance.
    */
   public async getContractInstance(address: AztecAddress): Promise<ContractInstancePreimageWithAddress> {
-    const instance = await this.anchoredContractData.getContractInstance(address);
+    const instance = (await this.#isOtherAccountOutsideScopes(address))
+      ? undefined
+      : await this.anchoredContractData.getContractInstance(address);
     if (!instance) {
-      throw new Error(`No contract instance found for address ${address.toString()}`);
+      throw new Error(
+        `No contract instance found for address ${address}, or it is an account that is not in the execution's scopes`,
+      );
     }
     return instance;
+  }
+
+  async #isOtherAccountOutsideScopes(address: AztecAddress): Promise<boolean> {
+    // An account contract can run without its account being in scope, e.g. to check an authwit, and it needs its own
+    // instance for its initialization checks.
+    if (address.equals(this.contractAddress) || isAllowedScope(address, this.scopes)) {
+      return false;
+    }
+    return (await this.keyService.getAccounts()).some(account => account.equals(address));
   }
 
   /**
@@ -1154,8 +1133,9 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   ): Promise<EphemeralArray<Fr>> {
     this.#assertOwnContract(contractAddress);
 
-    const addressSecret = await this.#getAddressSecret(address);
-    if (!addressSecret) {
+    assertAllowedScope(address, this.scopes);
+
+    if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
         `Computing shared secrets for address ${address} whose keys are not held - returning no secrets`,
         {
@@ -1166,9 +1146,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       return EphemeralArray.fromValues<Fr>(this.ephemeralArrayService, []);
     }
 
-    const ephPkPoints = ephPks.readAll(this.ephemeralArrayService);
-    const secrets = await allToCompletion(
-      ephPkPoints.map(({ x, y }) => appSiloEcdhSharedSecret(addressSecret, new Point(x, y), this.contractAddress)),
+    const secrets = await this.keyService.getSharedSecrets(
+      address,
+      ephPks.readAll(this.ephemeralArrayService).map(({ x, y }) => new Point(x, y)),
+      this.contractAddress,
     );
 
     return EphemeralArray.fromValues(this.ephemeralArrayService, secrets);
@@ -1234,9 +1215,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     contractAddress: AztecAddress,
   ): Promise<Option<Fr>> {
     this.#assertOwnContract(contractAddress);
+
     assertAllowedScope(address, this.scopes);
 
-    if (!(await this.keyStore.hasAccount(address))) {
+    if (!(await this.keyService.hasAccountKeys(address))) {
       this.logger.warn(
         `Computing a hybrid shared secret for address ${address} whose keys are not held - returning no secret`,
         {
@@ -1256,39 +1238,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       return Option.none();
     }
 
-    const { publicKey, kemSecretKey, p521SecretKey } = derivePostQuantumKeyPair(
-      await this.keyStore.getMasterTaggingSecretKey(address),
-    );
-    const p521SharedSecret = deriveP521SharedSecret(p521SecretKey, ephPublicKey);
-    if (!p521SharedSecret) {
-      return Option.none();
-    }
-
-    const hybridSharedSecret = await computeHybridSharedSecret(
-      mlKemDecapsulate(ciphertext, kemSecretKey),
-      p521SharedSecret,
-      ephPublicKey,
-      publicKey.p521PublicKey,
-    );
-
-    return Option.some(await computeAppSiloedHybridSharedSecret(hybridSharedSecret, this.contractAddress));
-  }
-
-  /**
-   * Returns the secret key of the address point of `address`, or undefined when the PXE does not hold its keys. An
-   * address can be in scope without them, e.g. when syncing a registered but non-owned account.
-   * @throws If `address` is not in the execution's allowed scopes.
-   */
-  async #getAddressSecret(address: AztecAddress): Promise<GrumpkinScalar | undefined> {
-    assertAllowedScope(address, this.scopes);
-
-    const completeAddress = await this.addressStore.getCompleteAddress(address);
-    if (!completeAddress) {
-      return undefined;
-    }
-    const ivskM = await this.keyStore.getMasterSecretKey(await hashPublicKey(completeAddress.publicKeys.ivpkM));
-
-    return computeAddressSecret(await completeAddress.getPreaddress(), ivskM);
+    const secret = await this.keyService.getHybridSharedSecret(address, ephPublicKey, ciphertext, this.contractAddress);
+    return secret ? Option.some(secret) : Option.none();
   }
 
   public pushEphemeral(slot: Fr, elements: Fr[]): number {
@@ -1438,8 +1389,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       capsules: this.capsules,
       anchorBlockHeader: this.anchorBlockHeader,
       anchoredContractData: this.anchoredContractData,
-      keyStore: this.keyStore,
-      addressStore: this.addressStore,
+      keyService: this.keyService,
       aztecNode: this.aztecNode,
       noteService: this.noteService,
       capsuleService: this.capsuleService,

@@ -479,7 +479,7 @@ unconstrained fn recipient_tsk_secret_derivation_fails_for_a_recipient_whose_key
 }
 
 // The environment holds the recipient's keys, but only the sender is in the call's scopes.
-#[test(should_fail_with = "Key validation request denied")]
+#[test(should_fail_with = "Public keys not registered")]
 unconstrained fn recipient_tsk_secret_derivation_fails_for_a_recipient_outside_the_scopes() {
     let (env, _, test_address, sender, recipient) = setup();
     let test_contract = OnchainDeliveryTest::at(test_address);
