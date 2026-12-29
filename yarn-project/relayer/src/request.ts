@@ -76,12 +76,12 @@ export type RelayRequest = {
   /** Whether the relayer may have signed an execution of it. Then nobody drops it, nor its payload. */
   attempted: boolean;
   /**
-   * The prover of the operator that won its latency tip, or that may have, since it committed to a proof of its
-   * checkpoint. Then nobody drops it. Says nothing about its execution, which others can still do.
+   * Whether its latency tip justified a proof that the prover did not have to make. Then nobody drops it, until a final
+   * L1 block says that the operator did not win it. Says nothing about its execution, which others can still do.
    */
+  isTipSelected: boolean;
+  /** The prover of the operator that won its latency tip, as of a final L1 block. */
   tipProver?: EthAddress;
-  /** Whether the store had no room for its latency tip, and only remembers its L2 block. `tipProver` is unset then. */
-  isTipDeferred?: boolean;
   /** Whether all its deadlines are before the last final L2 block. */
   expired: boolean;
 };
@@ -126,9 +126,9 @@ export function mayBeExecutedByRelayer({ core, attempted }: Pick<RelayRequest, '
   return attempted && !core.payloadHash.isZero();
 }
 
-/** Whether a request may owe something to the operator, so that it cannot be dropped. */
-export function isProtected({ attempted, tipProver }: Pick<RelayRequest, 'attempted' | 'tipProver'>): boolean {
-  return attempted || tipProver !== undefined;
+/** Whether the operator spent something, or may have, for what a request pays, so that it cannot be dropped. */
+export function isProtected({ attempted, isTipSelected }: Pick<RelayRequest, 'attempted' | 'isTipSelected'>): boolean {
+  return attempted || isTipSelected;
 }
 
 /** Returns whether the L2 chain has the request. */
@@ -160,23 +160,26 @@ const inclusionSchema: ZodFor<RelayRequestInclusion> = z.object({
 });
 
 /** Reads a request, except for its ID, from what {@link toStoredRequest} returns. */
-export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z.object({
-  core: z.array(schemas.Fr).transform(relayCoreFromFields),
-  messageHash: schemas.Fr,
-  txHash: TxHash.schema,
-  inclusion: optional(inclusionSchema),
-  anchorTimestamp: optional(schemas.BigInt),
-  payload: payloadStateSchema,
-  attempted: z.boolean(),
-  tipProver: optional(schemas.EthAddress),
-  isTipDeferred: optional(z.boolean()),
-  expired: z.boolean(),
-});
+export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z
+  .object({
+    core: z.array(schemas.Fr).transform(relayCoreFromFields),
+    messageHash: schemas.Fr,
+    txHash: TxHash.schema,
+    inclusion: optional(inclusionSchema),
+    anchorTimestamp: optional(schemas.BigInt),
+    payload: payloadStateSchema,
+    attempted: z.boolean(),
+    isTipSelected: optional(z.boolean()),
+    tipProver: optional(schemas.EthAddress),
+    expired: z.boolean(),
+  })
+  // Earlier versions kept all the tips with a prover, and do not say which ones justified a proof.
+  .transform(request => ({ ...request, isTipSelected: request.isTipSelected ?? request.tipProver !== undefined }));
 
 /** Converts a request to what is serialized under its ID. Its fields always have the same order. */
 export function toStoredRequest(request: RelayRequest) {
   const { core, messageHash, txHash, inclusion, anchorTimestamp, payload, attempted, expired } = request;
-  const { tipProver, isTipDeferred } = request;
+  const { isTipSelected, tipProver } = request;
   return {
     core: relayCoreToFields(core),
     messageHash,
@@ -185,8 +188,8 @@ export function toStoredRequest(request: RelayRequest) {
     anchorTimestamp,
     payload,
     attempted,
+    isTipSelected,
     tipProver,
-    isTipDeferred,
     expired,
   };
 }

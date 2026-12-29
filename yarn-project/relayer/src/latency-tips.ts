@@ -3,6 +3,7 @@ import { pick } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { isDeepStrictEqual } from 'util';
 
 import type { AllowedApps } from './allowed-apps.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
@@ -46,6 +47,7 @@ export class LatencyTips {
   /** Requests that changed in the store since the last update. */
   private readonly changed = new Map<string, Fr>();
   private isLoaded = false;
+  private version = 0;
   /** Ends once nothing is reading the store. Never rejects. */
   private reading: Promise<void> = Promise.resolve();
 
@@ -62,8 +64,9 @@ export class LatencyTips {
     [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
   }
 
-  public get hasChanges(): boolean {
-    return !this.isLoaded || this.changed.size > 0;
+  /** Changes when any tip does. The store also reports changes to the rest of what a request has. */
+  public getVersion(): number {
+    return this.version;
   }
 
   /** Reads what changed in the store, also what another call is still reading. */
@@ -110,11 +113,16 @@ export class LatencyTips {
   }
 
   private track(id: Fr, request: RelayRequest | undefined): void {
+    const key = id.toString();
     const tip = request && this.getTip(request);
+    if (isDeepStrictEqual(tip, this.tips.get(key))) {
+      return;
+    }
+    this.version++;
     if (tip) {
-      this.tips.set(id.toString(), tip);
+      this.tips.set(key, tip);
     } else {
-      this.tips.delete(id.toString());
+      this.tips.delete(key);
     }
   }
 

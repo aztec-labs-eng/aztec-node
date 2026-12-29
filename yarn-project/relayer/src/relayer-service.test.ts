@@ -55,7 +55,7 @@ describe('RelayerService', () => {
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
       stores: new AsyncDisposableStack(),
-      claimRecorder: { recordProof: () => Promise.resolve(), countPublished: () => {} },
+      publishedProofCounter: { countPublished: () => {} },
       collector: {
         getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
         collectPending: () => Promise.reject(new Error('Not running')),

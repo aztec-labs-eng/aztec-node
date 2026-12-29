@@ -1,6 +1,5 @@
 import { type CheckpointNumber, CheckpointNumberSchema, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createSafeJsonRpcClient, defaultFetch } from '@aztec-labs/foundation/json-rpc/client';
 import { z } from 'zod';
 
@@ -177,22 +176,9 @@ export type ProofTransactionPurpose = (typeof ProofTransactionPurposes)[number];
 
 export const ProofTransactionPurposes = ['discretionary_proof', 'mandatory_proof'] as const;
 
-/** Keeps what it takes to get paid what a proof can earn, such as the tips for a fast one. */
-export interface ProofClaimRecorder {
-  /**
-   * Saves that a prover is about to publish a proof. Has to be called before anything of the proof leaves the node.
-   * Doing it again for the same proof changes nothing.
-   * @throws If it cannot be saved, or if the proof is discretionary and there is no room to keep what it can earn. Then
-   * a discretionary proof must not be published. A mandatory one has to be, in any case.
-   */
-  recordProof(proof: {
-    proverId: EthAddress;
-    fromCheckpoint: CheckpointNumber;
-    toCheckpoint: CheckpointNumber;
-    isDiscretionary: boolean;
-  }): Promise<void>;
-
-  /** Counts a proof that L1 accepted, by whether the vault knows about it. Never throws. */
+/** Counts the proofs of a prover that L1 accepted. */
+export interface PublishedProofCounter {
+  /** Counts one, by whether the vault knows about it. Never throws. */
   countPublished(status: ProofRecordingStatus): void;
 }
 

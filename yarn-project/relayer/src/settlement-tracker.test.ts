@@ -11,7 +11,6 @@ import { decodeFunctionData, numberToHex } from 'viem';
 import type { CanonicalL1State, SimulatedCall, SimulatedTransaction } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import type { ExecutionHistory } from './request-reservations.js';
-import type { DeferredBlock } from './request-store.js';
 import type { RelayRequest } from './request.js';
 import { SettlementTracker } from './settlement-tracker.js';
 import { TestL2Chain } from './test/l2_chain.js';
@@ -48,8 +47,6 @@ describe('SettlementTracker', () => {
   let settledByOthers: Fr[];
   /** First L1 blocks from which the settlements were read. */
   let settledFrom: bigint[];
-  /** L2 blocks of latency tips that the store has no room for. */
-  let deferred: DeferredBlock[];
   let tracker: SettlementTracker;
 
   beforeEach(() => {
@@ -62,7 +59,6 @@ describe('SettlementTracker', () => {
     isVaultOpen = true;
     settledByOthers = [];
     settledFrom = [];
-    deferred = [];
     lookups = { l1: 0, node: 0 };
     chain = new TestL2Chain({ getRoots: () => Promise.resolve(roots) });
     const witnessFinder = new MessageWitnessFinder(chain);
@@ -74,21 +70,10 @@ describe('SettlementTracker', () => {
           },
           get: id => Promise.resolve(requests.get(id.toString())),
           getL2Tips: () => Promise.reject(new Error('Not needed without provers')),
-          getCommittedProofs: () => Promise.resolve([]),
           getFinalTimestamp: () => Promise.resolve(0n),
           setTipProver: () => Promise.resolve(),
-          getIncompleteBlocks: () => Promise.resolve([]),
-          dismissBlock: () => Promise.resolve(),
-          markTips: () => Promise.resolve(),
-          get hasRoomForTips() {
-            return deferred.length === 0;
-          },
-          setMissingBlock: () => Promise.resolve(),
-          getDeferredBlocks: () => Promise.resolve(deferred),
-          countDeferredBlocks: () => Promise.resolve({ available: deferred.length, missing: 0 }),
           forget: () => Promise.resolve(),
         },
-        restoreTips: () => Promise.resolve([]),
       },
       reservations: { getHistories: () => histories },
       witnessFinder: {
@@ -191,19 +176,6 @@ describe('SettlementTracker', () => {
     await mine();
     prove();
     expect(await mine()).toEqual([id.toString()]);
-  });
-
-  it('does not settle executions to make room for latency tips, since they do not take it', async () => {
-    addExecuted();
-    prove();
-    expect(await mine()).toHaveLength(1);
-    deferred = [{ blockNumber: BlockNumber(1), checkpoint: CheckpointNumber(1), prover: payee }];
-    await expect(tracker.restoreDeferred(BlockNumber(1), new AbortController().signal)).resolves.toEqual({
-      isAnyRead: false,
-      left: 1,
-      errors: [],
-      toSettle: [],
-    });
   });
 
   it('does not offer what others settled, however many at once', async () => {

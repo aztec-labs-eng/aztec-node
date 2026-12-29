@@ -8,7 +8,6 @@ import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { AztecAsyncMap } from '@aztec-labs/kv-store';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
-import { computeRelayDomain } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { RelayerState, RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
@@ -257,20 +256,20 @@ describe('relayer deployment', () => {
 
   it('does not run with requests that it cannot read, and recovers once it can', async () => {
     l1.setContract(vault, bindings);
-    const { deployment } = await waitForState(await startRelayer(), 'running');
+    await waitForState(await startRelayer(), 'running');
     await relayer!.stop();
-    const edit = async (change: (proofs: AztecAsyncMap<string, unknown[]>) => Promise<unknown>) => {
+    const edit = async (change: (deployments: AztecAsyncMap<string, string>) => Promise<unknown>) => {
       const database = await openRelayRequestDatabase({ dataDirectory, dataStoreMapSizeKb: 1024 });
-      await change(database.openMap(`${computeRelayDomain(deployment!)}_committed_proofs`));
+      await change(database.openMap('deployments'));
       await database.close();
     };
 
-    await edit(proofs => proofs.set('bad', [1, 2, 'not an address']));
+    await edit(deployments => deployments.set('bad', 'not JSON'));
     const status = await waitForState(await startRelayer(), 'retrying');
     expect(status.lastError!.message).toMatch(/request-tracker/);
     await relayer!.stop();
 
-    await edit(proofs => proofs.delete('bad'));
+    await edit(deployments => deployments.delete('bad'));
     await waitForState(await startRelayer(), 'running');
   });
 

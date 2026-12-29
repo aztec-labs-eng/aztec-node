@@ -21,8 +21,6 @@ export type CollectionFacts = {
   balances: VaultBalance[];
   /** Balances that the vault has on the last final L1 block. Only needed if nothing else is owed. */
   finalBalances?: VaultBalance[];
-  /** L2 blocks with won latency tips that the store has no room for, by whether the node had them the last time. */
-  deferredBlocks: { available: number; missing: number };
   /** Why something can be missing. */
   problems: string[];
   /** Why no transaction can be sent. */
@@ -50,7 +48,7 @@ export function makeUnknownCollection(problems: string[]): CollectionSummary {
  * that has to take it from here. It works with exact amounts of AZTEC, and only converts their sum to ETH.
  */
 export function summarizeCollection(facts: CollectionFacts, conditions: CollectionConditions): CollectionSummary {
-  const { state, readAt, claims, balances, finalBalances = [], deferredBlocks, problems, obstacle } = facts;
+  const { state, readAt, claims, balances, finalBalances = [], problems, obstacle } = facts;
   const { getSettlementObstacle, getCollectionObstacle, isOurs } = conditions;
   const waiting = new Map<CollectionWaitReason, WaitingAmount>();
   const addWaiting = (reason: CollectionWaitReason, { amount, estimate }: { amount?: bigint; estimate?: bigint }) => {
@@ -63,14 +61,6 @@ export function summarizeCollection(facts: CollectionFacts, conditions: Collecti
       unknownCount: entry.unknownCount + (amount === undefined && estimate === undefined ? 1 : 0),
     });
   };
-
-  const addDeferred = (reason: CollectionWaitReason, count: number) => {
-    if (count > 0) {
-      waiting.set(reason, { reason, count, amount: 0n, estimate: 0n, unknownCount: count });
-    }
-  };
-  addDeferred('deferred', deferredBlocks.available);
-  addDeferred('block-missing', deferredBlocks.missing);
 
   const settleable: ReadySettlement[] = [];
   for (const { ready, waitsFor, estimate } of claims) {

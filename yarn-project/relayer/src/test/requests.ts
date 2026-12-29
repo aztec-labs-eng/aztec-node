@@ -152,6 +152,7 @@ export function makeIncludedRequest(
     },
     payload: { status: 'available', size: 1 },
     attempted: false,
+    isTipSelected: false,
     expired: false,
   };
 }

@@ -94,13 +94,6 @@ export const CollectionWaitReasons = [
   'gas-price-limit',
   /** No account of the relayer has enough ETH for a transaction. */
   'no-funds',
-  /**
-   * Latency tips that a prover of the operator won, but that the store has no room for. Counts their L2 blocks, which
-   * `collectPending` reads again.
-   */
-  'deferred',
-  /** The same, but the node does not have the L2 block any more, or could not read it. */
-  'block-missing',
   /** It is paid or owes nothing, but an L1 reorg can still change that. */
   'not-final',
 ] as const;
@@ -114,7 +107,7 @@ export type CollectibleAmount = { count: number; amount: bigint };
 /** What waits for the same reason. All amounts are in AZTEC base units. */
 export type WaitingAmount = {
   reason: CollectionWaitReason;
-  /** Requests or balances, or L2 blocks for latency tips that the store has no room for. */
+  /** Requests or balances. */
   count: number;
   /** What the vault would pay for those of which that is known. */
   amount: bigint;
@@ -142,10 +135,7 @@ export type CollectionRun = {
   /** As Unix timestamps in milliseconds. */
   startedAt: number;
   endedAt?: number;
-  /**
-   * Requests that could be settled when it started or that it found again since, and those of them that still can. Unset
-   * until it knows them.
-   */
+  /** Requests that could be settled when it started, and those of them that still can. Unset until it knows them. */
   requests?: { found: number; left: number };
   /** Those that it sent. One that is `included` can still be undone by an L1 reorg until it is `isFinal`. */
   transactions: {
@@ -164,7 +154,8 @@ export type CollectionRun = {
  */
 export type PendingCollection = {
   /**
-   * `done` if nothing is owed or may be owed for what the relayer tracks, and no L1 reorg can change that. `unknown` if
+   * `done` if nothing is owed or may be owed for what the relayer tracks, and no L1 reorg can change that. It does not
+   * track the latency tips that it gave up because its store was full, unless it asked for a proof for them. `unknown` if
    * the relayer could not find out, which is never the same as `done`.
    */
   completion: 'done' | 'pending' | 'unknown';

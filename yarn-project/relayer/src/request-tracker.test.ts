@@ -1,5 +1,5 @@
 import { MockL2BlockSource } from '@aztec-labs/archiver/test';
-import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
+import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times, timesAsync } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -14,6 +14,7 @@ import {
   type RelayDeployment,
   RelayPayloadType,
   computeLedgerMessageLeaf,
+  computeRelayDomain,
   computeRelayRequestId,
   computeWithdrawalId,
   encodeExecutionPayload,
@@ -158,72 +159,53 @@ describe('RelayRequestTracker', () => {
     });
   });
 
-  it('finds again the latency tips that it had no room for, and keeps them after a restart', async () => {
-    const prover = EthAddress.random();
+  it('keeps the latency tips of the blocks that an earlier version had no room for, once it can read them', async () => {
     const tips = [1n, 2n].map(latencyTip => ({ core: makeRelayCore(undefined, { latencyTip }) }));
-    const call = makeCall();
-    const block = await addBlock(await makeTx([tips[0], call]), await makeTx([tips[1]]));
-    await addBlock(await makeTx([{ core: makeRelayCore(undefined, { latencyTip: 1000n }) }]));
+    const payload = makeExecutionPayload();
+    const withTip = {
+      core: makeRelayCore(payload, { latencyTip: 3n }),
+      payloadFields: encodeExecutionPayload(payload),
+    };
+    const withoutTip = makeCall();
+    const block = await addBlock(await makeTx([tips[0], withTip]), await makeTx([tips[1], withoutTip]));
+    await addBlock();
     const limits = { maxRequests: 1, maxPayloadBytes: 1_000_000 };
-    await start({ limits, proverIds: [prover] });
-    await expect(getRequest(tips[0].core)).resolves.toBeUndefined();
+    await start({ limits });
+    const blocks = database.openMap<number, number>(`${computeRelayDomain(deployment)}_incomplete_blocks`);
+    await blocks.set(block.number, block.checkpointNumber);
 
-    const [incomplete] = await tracker.requests.getIncompleteBlocks();
-    expect(incomplete).toEqual({ blockNumber: block.number, checkpoint: block.checkpointNumber });
-    // It has room for one at a time, and the highest goes first.
-    for (const txIndexInBlock of [1, 0]) {
-      const { core } = tips[txIndexInBlock];
-      await expect(tracker.restoreTips(incomplete, prover)).resolves.toEqual([getId(core)]);
-      await expect(tracker.requests.countDeferredBlocks()).resolves.toEqual({ available: txIndexInBlock, missing: 0 });
-      await start({ limits, proverIds: [] });
-      await expect(getRequest(core)).resolves.toMatchObject({
-        core,
-        tipProver: prover,
-        inclusion: { blockNumber: block.number, txIndexInBlock, messageIndexInTx: 0 },
-      });
-      await expect(tracker.requests.getProvers()).resolves.toEqual([prover]);
-      await tracker.requests.forget([getId(core)]);
-    }
-    await expect(tracker.requests.getIncompleteBlocks()).resolves.toMatchObject([{ blockNumber: 2 }]);
-    await expect(getRequest(call.core)).resolves.toBeUndefined();
+    const getBlock = jest.spyOn(blockSource, 'getBlock').mockResolvedValue(undefined);
+    await start({ limits });
+    await expect(tracker.requests.getEarlierBlocks()).resolves.toEqual([block.number]);
+    getBlock.mockRestore();
+
+    dateProvider.advanceTime(3600);
+    await tracker.sync();
+    await expect(tracker.requests.getEarlierBlocks()).resolves.toEqual([]);
+    const isKept = async (core: RelayCore) => (await getRequest(core))?.isTipSelected ?? false;
+    const all = [...tips, withTip, withoutTip];
+    await expect(Promise.all(all.map(({ core }) => isKept(core)))).resolves.toEqual([true, true, true, false]);
+    await expect(getRequest(tips[1].core)).resolves.toMatchObject({
+      core: tips[1].core,
+      inclusion: { blockNumber: block.number, txIndexInBlock: 1, messageIndexInTx: 0 },
+    });
   });
 
-  it('starts again from the same block if it stops after it saved a proof and before any block', async () => {
-    const prover = EthAddress.random();
+  it('starts again from the same block if it stops before it saves any', async () => {
     const tip = { core: makeRelayCore(undefined) };
     const first = await addBlock();
     const finalizeAt = ({ number }: { number: number }) => blockSource.setFinalizedBlockNumber(number);
     finalizeAt(first);
-    tracker = makeTracker({ proverIds: [prover] });
+    tracker = makeTracker();
     jest.spyOn(blockSource, 'getBlocks').mockRejectedValue(new Error('the node is busy'));
     await tracker.start(deployment);
-    await tracker.recordProof({
-      proverId: prover,
-      fromCheckpoint: CheckpointNumber(1),
-      toCheckpoint: CheckpointNumber(2),
-      isDiscretionary: false,
-    });
     await tracker.stop();
     jest.restoreAllMocks();
 
     await addBlock(await makeTx([tip]));
     finalizeAt(await addBlock());
-    await start({ proverIds: [prover] });
+    await start();
     await expect(getRequest(tip.core)).resolves.toMatchObject({ core: tip.core });
-  });
-
-  it('only keeps the tips of proofs of a prover of the operator', async () => {
-    const [prover, stranger] = [EthAddress.random(), EthAddress.random()];
-    const tip = { core: makeRelayCore(undefined) };
-    await addBlock(await makeTx([tip]));
-    await start({ proverIds: [prover] });
-    const proof = { fromCheckpoint: CheckpointNumber(1), toCheckpoint: CheckpointNumber(1), isDiscretionary: false };
-    await tracker.recordProof({ ...proof, proverId: stranger });
-    await tracker.requests.markTips();
-    expect((await getRequest(tip.core))!.tipProver).toBeUndefined();
-    await tracker.recordProof({ ...proof, proverId: prover });
-    await tracker.requests.markTips();
-    await expect(getRequest(tip.core)).resolves.toMatchObject({ tipProver: prover });
   });
 
   it('warns with both vaults when it starts, if another one may still owe something', async () => {

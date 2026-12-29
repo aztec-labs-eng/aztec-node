@@ -139,6 +139,7 @@ describe('LatencyTips', () => {
   it('follows the changes of the store, also after it fails', async () => {
     const [moved, removed] = [put('proof-only', 3), put('proof-only', 4)];
     await update();
+    const version = tips.getVersion();
     store.set(moved.id.toString(), {
       ...moved,
       inclusion: { ...moved.inclusion!, checkpointNumber: CheckpointNumber(6) },
@@ -147,9 +148,19 @@ describe('LatencyTips', () => {
     tips.onRequestsChanged({ updated: [moved.id], removed: [removed.id] });
     isBroken = true;
     await expect(update()).rejects.toThrow('Closed');
-    expect(tips.hasChanges).toBe(true);
+    expect(tips.getVersion()).toBe(version);
     isBroken = false;
     expect(await update()).toEqual([[6, 5n]]);
-    expect(tips.hasChanges).toBe(false);
+    expect(tips.getVersion()).not.toBe(version);
+  });
+
+  it('is the same after a change to a request that makes no difference to its tip', async () => {
+    const request = put('proof-only', 3);
+    await update();
+    const version = tips.getVersion();
+    store.set(request.id.toString(), { ...request, isTipSelected: true });
+    tips.onRequestsChanged({ updated: [request.id], removed: [] });
+    await update();
+    expect(tips.getVersion()).toBe(version);
   });
 });

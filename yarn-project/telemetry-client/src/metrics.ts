@@ -2300,8 +2300,8 @@ export const RELAYER_SETTLEMENT_COLLECTIBLE_AGE: MetricDefinition = {
 export const RELAYER_SETTLEMENT_TIP_COUNT: MetricDefinition = {
   name: 'aztec.relayer.settlement.tip_count',
   description:
-    'Latency tips whose amount is not in the other metrics, by status. Those that a prover of the operator may win, and ' +
-    'L2 blocks with tips that it won but that the store had no room for (won_deferred), or that the node lacks (won_missing)',
+    'Latency tips whose amount is not in the other metrics, by status: those that a prover of the operator may win, until ' +
+    'a final L1 block says who did (awaiting_finality)',
   valueType: ValueType.INT,
 };
 export const RELAYER_SETTLEMENT_MAX_GAS_PRICE: MetricDefinition = {

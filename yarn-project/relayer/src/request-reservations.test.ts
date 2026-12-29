@@ -28,7 +28,8 @@ describe('RequestReservations', () => {
   beforeEach(() => {
     const { core, messageHash, txHash, ...captured } = makeCapturedRequest(deployment);
     id = captured.id;
-    request = { id, core, messageHash, txHash, payload: { status: 'awaiting' }, attempted: false, expired: false };
+    const flags = { attempted: false, isTipSelected: false, expired: false };
+    request = { id, core, messageHash, txHash, payload: { status: 'awaiting' }, ...flags };
     attempts = [];
     isJournalOpen = true;
     const setRetained = (attempted: boolean) => {

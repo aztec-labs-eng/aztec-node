@@ -1,3 +1,4 @@
+import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { LruMap } from '@aztec-labs/foundation/collection';
 import {
   type MessageReference,
@@ -7,7 +8,7 @@ import {
   hasFlag,
   toOutboxWitness,
 } from '@aztec-labs/relay-lib';
-import type { L2BlockSource } from '@aztec-labs/stdlib/block';
+import type { BlockHash, L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { L2ToL1MembershipWitness } from '@aztec-labs/stdlib/messaging';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
@@ -38,6 +39,11 @@ export type RelayWitnesses = {
   requestWitness?: OutboxWitness;
   /** The roots that the witnesses are for, without repetitions. */
   roots: OutboxRoot[];
+};
+
+/** A message, and the block that has its transaction. */
+type ProvableMessage = ResolvedMessageReference & {
+  tx: { l2BlockNumber: BlockNumber; l2BlockHash: BlockHash | string };
 };
 
 /**
@@ -97,13 +103,16 @@ export class MessageWitnessFinder {
   }
 
   /**
-   * Returns the witness of the message with which the ledger issued a request, which is what settles it. Does not need the
-   * payload, nor the full transaction.
+   * Returns the witness of the message with which the ledger issued a request, which is what settles it. The request says
+   * where the message is, so this does not read its payload, its transaction or its block. If a reorg moved it since, the
+   * witness is still for the root that L1 has.
    * @throws RelayRejectedError if it is not proven yet.
    */
   public async findPaymentWitness(request: IncludedRelayRequest, state: RootSource): Promise<OutboxWitness> {
-    const requestTx = await this.locator.getRequestTx(request);
-    return this.findMessageWitness(await this.locator.locate(getPaymentMessage(request), requestTx), state);
+    const { messageHash, txHash, inclusion } = request;
+    const tx = { l2BlockNumber: inclusion.blockNumber, l2BlockHash: inclusion.blockHash };
+    const message = { hash: messageHash, index: inclusion.messageIndexInTx, txHash, tx };
+    return toOutboxWitness(await this.findWitness(message, state));
   }
 
   /**
@@ -115,7 +124,7 @@ export class MessageWitnessFinder {
   }
 
   private async findWitness(
-    { hash, index, txHash, tx }: LocatedMessage,
+    { hash, index, txHash, tx }: ProvableMessage,
     state: RootSource,
   ): Promise<L2ToL1MembershipWitness> {
     const key = `${tx.l2BlockHash}:${txHash}:${index}`;

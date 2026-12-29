@@ -96,7 +96,14 @@ export class TestL2Chain implements MessageSource, InclusionSource, ProjectionSo
       messageIndexInTx,
     };
     return {
-      request: { ...request, inclusion, payload: { status: 'available', size: 100 }, attempted: true, expired: false },
+      request: {
+        ...request,
+        inclusion,
+        payload: { status: 'available', size: 100 },
+        attempted: true,
+        isTipSelected: false,
+        expired: false,
+      },
       payload,
     };
   }

@@ -1,7 +1,5 @@
 import { type L1Attempt, isIrreversibleAttempt } from '@aztec-labs/ethereum/l1-attempts';
-import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { unique } from '@aztec-labs/foundation/collection';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { CollectionRun } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
@@ -26,9 +24,8 @@ type RunTransaction = CollectionRun['transactions'][number];
 
 /**
  * A collection that the operator asked for: what it includes, what it sent, and when it ends. First it settles the requests
- * that could be settled when it started, and the tips of the L2 blocks until then that the store had no room for. Once that
- * is done, or it gives up on it, it collects once from each beneficiary. All of that is limited when it starts, and it only
- * goes on while there is less of it left, so nobody can prolong it.
+ * that could be settled when it started. Once that is done, or it gives up on it, it collects once from each beneficiary.
+ * All of that is limited when it starts, and it only goes on while there is less of it left, so nobody can prolong it.
  */
 export class ManualCollection {
   public state: CollectionRun['state'];
@@ -43,8 +40,6 @@ export class ManualCollection {
   /** Requests to settle. Unset until all of them were checked. */
   private scope: Set<string> | undefined;
   private left = 0;
-  /** The least deferred L2 blocks that there were left. */
-  private leastDeferred = Infinity;
   /** What it could not do, and does not try again. */
   private readonly failures = new Set<string>();
   private isSettlingOver = false;
@@ -55,8 +50,6 @@ export class ManualCollection {
     saved: SavedCollectionRun,
     /** Transactions from before the run. */
     private readonly earlier: ReadonlySet<Hex>,
-    /** Last L2 block whose deferred tips it settles. */
-    public readonly untilBlock: BlockNumber,
   ) {
     this.startedAt = saved.startedAt;
     this.endedAt = saved.endedAt;
@@ -65,14 +58,14 @@ export class ManualCollection {
     this.lastProgressMs = saved.startedAt;
   }
 
-  public static start(now: number, attempts: L1Attempt[], untilBlock: BlockNumber): ManualCollection {
+  public static start(now: number, attempts: L1Attempt[]): ManualCollection {
     const saved: SavedCollectionRun = { startedAt: now, state: 'running' };
-    return new ManualCollection(saved, new Set(attempts.map(({ hash }) => hash)), untilBlock);
+    return new ManualCollection(saved, new Set(attempts.map(({ hash }) => hash)));
   }
 
   /** Takes one from the store. If it did not end, it was interrupted, and it does not go on. */
   public static load(saved: SavedCollectionRun, attempts: L1Attempt[]): ManualCollection {
-    const run = new ManualCollection(saved, new Set(attempts.map(({ hash }) => hash)), BlockNumber.ZERO);
+    const run = new ManualCollection(saved, new Set(attempts.map(({ hash }) => hash)));
     run.interrupt();
     return run;
   }
@@ -91,27 +84,9 @@ export class ManualCollection {
     this.left = this.scope.size;
   }
 
-  /** Adds requests that could not be settled when it started. */
-  public addToScope(ids: Fr[]): void {
-    ids.forEach(id => this.scope?.add(id.toString()));
-  }
-
   /** IDs of the requests to settle. */
   public get requestIds(): Iterable<string> {
     return this.scope ?? [];
-  }
-
-  /** Says how many deferred L2 blocks are left. It has more time if there were never so few. */
-  public recordDeferred(count: number, now: number): void {
-    if (count < this.leastDeferred) {
-      this.leastDeferred = count;
-      this.lastProgressMs = now;
-    }
-  }
-
-  /** Remembers something that it could not do, so that it says so when it ends. */
-  public recordFailure(reason: string): void {
-    this.failures.add(reason);
   }
 
   public get hasFailures(): boolean {

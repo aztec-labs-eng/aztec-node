@@ -1,7 +1,7 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { LruMap, compactArray, unique } from '@aztec-labs/foundation/collection';
-import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
@@ -90,7 +90,10 @@ type Failure = { block: bigint; outcome: PartialProofOutcome };
 
 export type PartialProofsDeps = {
   /** Has the store of requests that is open at each moment. */
-  tracker: { readonly requests: LatencyTipsDeps['tracker']['requests'] & Pick<RelayRequestStore, 'isFull'> };
+  tracker: {
+    readonly requests: LatencyTipsDeps['tracker']['requests'] &
+      Pick<RelayRequestStore, 'isFull' | 'selectTips' | 'unselectTips'>;
+  };
   executionAuthorityIds: number[];
   /** The jobs of the prover in the same process, and where to ask it for more. */
   provingJobs: EpochProvingJobSource;
@@ -139,6 +142,8 @@ export class PartialProofs implements RelayerComponent {
   private seen: PartialProofsL1State | undefined;
   /** The archive after the checkpoint that was going to be the next one on L1 the last time. */
   private seenNext: string | undefined;
+  /** The version of the tips the last time. */
+  private seenTips: number | undefined;
   /** What a transaction can cost, according to the last time that the prover knew. */
   private lastSubmission: ProofSubmissionCost | undefined;
   private hasWarnedAccounts = false;
@@ -211,11 +216,14 @@ export class PartialProofs implements RelayerComponent {
   private async runPass(): Promise<void> {
     try {
       const next = (await this.deps.checkpoints.getNext())?.archive.root.toString();
-      if (this.seen && next === this.seenNext && !this.tips.hasChanges && (await this.seen.isLatest())) {
+      await this.tips.update(this.stopping.signal);
+      const tipsVersion = this.tips.getVersion();
+      const isSame = next === this.seenNext && tipsVersion === this.seenTips;
+      if (this.seen && isSame && (await this.seen.isLatest())) {
         return;
       }
       this.seenNext = next;
-      await this.tips.update(this.stopping.signal);
+      this.seenTips = tipsVersion;
       const state = await this.deps.getL1State();
       // Before the rest, so that a job that changes meanwhile is looked at in the next pass.
       this.seen = state;
@@ -281,15 +289,12 @@ export class PartialProofs implements RelayerComponent {
     { gasLimit, maxFeePerGas }: ProofSubmissionCost,
     state: PartialProofsL1State,
   ): Promise<void> {
-    // Without room to keep the tips that it wins, a proof can wait.
-    if (this.deps.tracker.requests.isFull) {
-      return;
-    }
     const { minProfitWei } = this.deps.config;
     const margin = (gasLimit * maxFeePerGas * START_COST_MARGIN) / 100n;
     const landsAt = getLandingTime(state) + this.getProvingTime();
     const prefixes = await this.findPrefixes(market, state);
-    while (!this.stopping.signal.aborted) {
+    // Without room to keep the tips that justify it, a proof can wait.
+    while (!this.stopping.signal.aborted && !this.deps.tracker.requests.isFull) {
       const candidates = [...prefixes.values()]
         .filter(prefix => !this.wanted.has(prefix.key) && !this.isBehindHeld(prefix))
         .filter(({ key }) => this.failures.get(key)?.block !== state.block.number)
@@ -336,12 +341,24 @@ export class PartialProofs implements RelayerComponent {
   }
 
   private async startProof(prefix: EpochPrefix, offer: ProofOffer): Promise<void> {
-    const { prover, metrics } = this.deps;
+    const {
+      prover,
+      metrics,
+      tracker: { requests },
+    } = this.deps;
     const { key, epoch, toCheckpoint, endArchiveRoot } = prefix;
     const wanted: WantedProof = { ...prefix, startedAtMs: this.dateProvider.now(), offer };
     this.wanted.set(key, wanted);
     const context = { epoch, toCheckpoint, income: offer.income, cost: offer.cost };
     try {
+      const tips = offer.tips.map(({ id, checkpoint }) => ({ id: Fr.fromHexString(id), checkpoint }));
+      const selected = await requests.selectTips(tips);
+      if (!selected) {
+        this.wanted.delete(key);
+        // The store changed since the offer was made.
+        this.seen = undefined;
+        return;
+      }
       const result = await prover.requestDiscretionaryProof({
         epochNumber: epoch,
         toCheckpoint,
@@ -351,6 +368,8 @@ export class PartialProofs implements RelayerComponent {
       });
       if ('refusal' in result) {
         this.wanted.delete(key);
+        // Otherwise, a prover that is busy while the tips change would fill the store with requests that it has to keep.
+        await requests.unselectTips(selected.filter(id => !this.isTipInUse(id.toString())));
         if (result.refusal === 'checkpoints-not-ready' && this.seenNext === endArchiveRoot.toString()) {
           // The prover gets a proposed checkpoint a little later than the node, long before the next L1 block.
           this.seen = undefined;
@@ -371,6 +390,12 @@ export class PartialProofs implements RelayerComponent {
     metrics.recordStarted();
     const message = `Proving epoch ${epoch} up to checkpoint ${toCheckpoint}, since latency tips pay for it`;
     this.log[this.failures.has(key) ? 'verbose' : 'info'](message, context);
+  }
+
+  /** Whether a proof that the prover was asked for counts a tip. */
+  private isTipInUse(id: string): boolean {
+    const counts = (offer: ProofOffer | undefined) => !!offer?.tips.some(tip => tip.id === id);
+    return Array.from(this.wanted.values()).some(({ offer, signedOffer }) => counts(offer) || counts(signedOffer));
   }
 
   /** Forgets the proofs that are over, and gives up the ones whose checkpoints are not in the chain any more. */

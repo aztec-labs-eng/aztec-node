@@ -95,7 +95,19 @@ describe('MessageWitnessFinder', () => {
     expect(computeRoot(request.messageHash, witness)).toEqual(chain.getRoot());
 
     chain.prune(0);
+    nodeRoots[0] = Fr.ZERO;
     await expect(finder.findPaymentWitness(withoutPayload, state)).rejects.toThrow(RelayRejectedError);
+  });
+
+  it('finds the payment message of a request without its transaction, also if that is in another block by now', async () => {
+    const { request } = addRequest([], [randomMessage()]);
+    chain.addTx([randomMessage()]);
+    chain.reincludeTx(request.txHash);
+    prove(2);
+    const getTxEffect = jest.spyOn(chain, 'getTxEffect').mockResolvedValue(undefined);
+    const witness = await finder.findPaymentWitness(request, state);
+    expect(computeRoot(request.messageHash, witness)).toEqual(chain.getRoot());
+    getTxEffect.mockRestore();
   });
 
   it('does not ask the node to prove messages that wait for a proof', async () => {

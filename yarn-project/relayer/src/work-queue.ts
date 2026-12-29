@@ -1,7 +1,6 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { partition } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
@@ -39,7 +38,7 @@ export type WorkItem = {
   readonly relayTip: bigint;
   /** What makes the store keep it already, so that executing it takes less room. */
   attempted: boolean;
-  tipProver?: EthAddress;
+  isTipSelected: boolean;
   /** Last time at which it can be executed, in seconds. */
   readonly endsAt: bigint;
   wait?: Wait;
@@ -98,10 +97,10 @@ export class WorkQueue {
   public put(request: IncludedRelayRequest | PendingRelayRequest, tries = 0): void {
     const key = request.id.toString();
     const inclusionKey = getInclusionKey(request);
-    const { attempted, tipProver } = 'attempted' in request ? request : { attempted: false };
+    const { attempted, isTipSelected } = 'attempted' in request ? request : { attempted: false, isTipSelected: false };
     const current = this.items.get(key);
     if (current?.inclusionKey === inclusionKey) {
-      Object.assign(current, { attempted, tipProver });
+      Object.assign(current, { attempted, isTipSelected });
       return;
     }
     const { relayTip, deadline } = unpackRelayTerms(request.core);
@@ -114,7 +113,7 @@ export class WorkQueue {
       ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
       relayTip,
       attempted,
-      tipProver,
+      isTipSelected,
       endsAt: deadline < windowEnd ? deadline : windowEnd,
       tries,
       misses: 0,

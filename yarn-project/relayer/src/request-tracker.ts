@@ -17,7 +17,7 @@ import {
   type L2BlockStreamEventHandler,
   type L2BlockStreamLocalDataProvider,
 } from '@aztec-labs/stdlib/block';
-import type { ProofClaimRecorder, ProofRecordingStatus } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofRecordingStatus, PublishedProofCounter } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -28,7 +28,6 @@ import { findRequests, getPayloadWithoutTx, readPayload } from './request-captur
 import {
   type CapturedPayload,
   type CapturedRequest,
-  type IncompleteBlock,
   type RelayRequestChanges,
   type RelayRequestLimits,
   RelayRequestStore,
@@ -45,6 +44,8 @@ const DEFAULT_MAX_RETRIES_PER_PASS = 2000;
 const POOL_QUERY_SIZE = 200;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
+/** Each try reads whole blocks, and warns about each one that is not there. */
+const EARLIER_TIPS_RETRY_DELAY_MS = 600_000;
 
 /** Where to get full transactions from. They are only there until some time after their block is final. */
 export interface FullTxSource {
@@ -89,7 +90,7 @@ type OpenTracker = { store: RelayRequestStore; stream: EventDrivenL2BlockStream;
  * is left out, and one with a bad payload is saved without it. If it cannot save a block, it stays at the one before,
  * reports the error in its health, and tries again later. The rest of the node does not wait for it.
  */
-export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler, ProofClaimRecorder {
+export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler, PublishedProofCounter {
   public readonly name = 'request-tracker';
 
   private readonly dateProvider: DateProvider;
@@ -109,6 +110,8 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   private lastError: RelayerComponentHealth['lastError'];
   /** Block at which to continue looking for full transactions. */
   private nextRetryBlock: BlockNumber | undefined;
+  /** When to read again the blocks that an earlier version had no room for. */
+  private earlierTipsCheckAt = 0;
 
   constructor(private readonly deps: RelayRequestTrackerDeps) {
     this.dateProvider = deps.dateProvider ?? new DateProvider();
@@ -154,51 +157,8 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     await this.getOpen().stream.sync();
   }
 
-  /** Keeps the latency tips that a proof can win, if it is of a prover of the operator. */
-  public async recordProof({
-    proverId: prover,
-    fromCheckpoint,
-    toCheckpoint,
-    isDiscretionary,
-  }: Parameters<ProofClaimRecorder['recordProof']>[0]): Promise<void> {
-    if (this.deps.proverIds.some(id => id.equals(prover))) {
-      await this.requests.commitToProof({ prover, fromCheckpoint, toCheckpoint }, { needsRoom: isDiscretionary });
-    }
-  }
-
   public countPublished(status: ProofRecordingStatus): void {
     this.metrics.recordPublishedProof(status);
-  }
-
-  /**
-   * Reads again a block with latency tips that the store had no room for, now that a prover of the operator won them, and
-   * saves those that have room.
-   * @returns The requests that it saved, or undefined if the node does not have the block.
-   */
-  public async restoreTips(
-    { blockNumber }: Pick<IncompleteBlock, 'blockNumber'>,
-    prover: EthAddress,
-  ): Promise<Fr[] | undefined> {
-    const { store, deployment } = this.getOpen();
-    const block = await this.deps.blockSource.getBlock({ number: blockNumber });
-    if (!block) {
-      this.log.warn(`The node does not have L2 block ${blockNumber}, with latency tips that the operator won`, {
-        blockNumber,
-        prover,
-      });
-      return undefined;
-    }
-    const won: CapturedRequest[] = [];
-    for (const [txIndexInBlock, effects] of block.body.txEffects.entries()) {
-      const { requests } = await findRequests(effects, deployment, this.log);
-      for (const request of requests.filter(({ core }) => unpackRelayTerms(core).latencyTip > 0n)) {
-        won.push(toCapturedRequest(request, effects, txIndexInBlock, getPayloadWithoutTx(request)));
-      }
-    }
-    const saved = await store.completeBlock(block, won, prover);
-    const context = { blockNumber, prover, total: won.length };
-    this.log.info(`Found again ${saved.length} latency tips of L2 block ${blockNumber}`, context);
-    return saved;
   }
 
   /** Only for the block stream. */
@@ -255,6 +215,9 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
             // The stream does not repeat an event that failed after its block was saved.
             await this.retryMissingPayloads();
           }
+          if (this.dateProvider.now() >= this.earlierTipsCheckAt) {
+            await this.restoreEarlierTips(store, deployment);
+          }
           return store.getL2Tips();
         });
       },
@@ -271,6 +234,40 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     }
     this.open = { store, stream, deployment };
     stream.start();
+  }
+
+  /**
+   * Reads again the L2 blocks whose latency tips an earlier version had no room for, to keep those tips. A block that it
+   * cannot read stays in the store, which the relayer reports, and a later pass tries again.
+   */
+  private async restoreEarlierTips(store: RelayRequestStore, deployment: RelayDeployment): Promise<void> {
+    const blockNumbers = await store.getEarlierBlocks();
+    this.earlierTipsCheckAt = Infinity;
+    for (const blockNumber of blockNumbers) {
+      this.throwIfStopping();
+      try {
+        const block = await this.deps.blockSource.getBlock({ number: blockNumber });
+        if (!block) {
+          throw new Error('The node does not have it');
+        }
+        const tips: CapturedRequest[] = [];
+        for (const [txIndexInBlock, effects] of block.body.txEffects.entries()) {
+          const { requests } = await findRequests(effects, deployment, this.log);
+          for (const request of requests.filter(({ core }) => unpackRelayTerms(core).latencyTip > 0n)) {
+            tips.push(toCapturedRequest(request, effects, txIndexInBlock, getPayloadWithoutTx(request)));
+          }
+        }
+        await store.restoreEarlierBlock(block, tips);
+        this.log.info(`Found again the latency tips of L2 block ${blockNumber}`, { blockNumber, tips: tips.length });
+      } catch (err) {
+        this.earlierTipsCheckAt = this.dateProvider.now() + EARLIER_TIPS_RETRY_DELAY_MS;
+        const reason = describeError(err);
+        this.log.warn(`Cannot read again L2 block ${blockNumber}, with latency tips that the operator may have won`, {
+          blockNumber,
+          reason,
+        });
+      }
+    }
   }
 
   /** What another vault owes stays there, and nothing else would tell the operator to go back for it. */

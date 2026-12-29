@@ -861,7 +861,7 @@ export async function createAztecNodeService(
       if (relayer.exitPlanner) {
         proverNode?.setExitPlanner(relayer.exitPlanner);
       }
-      proverNode?.setClaimRecorder(relayer.claimRecorder);
+      proverNode?.setPublishedProofCounter(relayer.publishedProofCounter);
       relayer.start();
       started.push(relayer);
     }

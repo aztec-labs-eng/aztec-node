@@ -185,11 +185,11 @@ A payload can be missing, for example because the node never got the transaction
 Whoever uses the requests reports what the store cannot know:
 
 - **`retain`** before executing a request. It returns the request as it is at that moment, to check that it can still be executed, or nothing if the store [has no room](#a-store-full-of-requests-to-settle) for it. From then on, nothing but `forget` removes it. `release` undoes it.
-- **`commitToProof`** before a proof leaves the node, with its checkpoints. The prover node does it for every proof, through `ProofClaimRecorder`. `setTipProver` says later who won the tips.
+- **`selectTips`** before asking for a [proof of part of an epoch](#proofs-of-part-of-an-epoch), with the latency tips that pay for it. `unselectTips` undoes it if the prover refuses. `setTipProver` says later who won the tips.
 - **`closeExecution`** when nobody can execute a request any more, such as when someone else already did.
 - **`forget`** once a request is settled in a final L1 block.
 
-Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops an execution that may be owed to the operator, and of the latency tips it keeps [the highest ones](#more-latency-tips-than-the-store-has-room-for).
+Anyone can send many requests with large payloads for the fee of an L2 transaction, so the store has limits: 1 GiB of payloads and 100,000 requests, or less with a low `DATA_STORE_MAP_SIZE_KB`. When it is full, it first drops requests that are past all their deadlines or whose block was pruned, and then the ones with the lowest tips that can still be earned. If the payloads still do not fit, it drops the ones with the lowest relay tip for their size and keeps their requests. It never drops [what the operator may have spent something for](#what-may-be-owed), and it can drop [the other latency tips](#latency-tips-that-the-store-can-drop).
 
 #### What may be owed
 
@@ -198,27 +198,31 @@ Two marks keep a request in the store when it is full. They are apart, so that n
 | Mark | Says that | Set | Taken away |
 |---|---|---|---|
 | `attempted` | The relayer may have signed an execution. It also keeps the payload, above any limit | Before the signature | If nothing was signed |
-| `tipProver` | A prover of the operator won the [latency tip](#latency-tips), or committed to a proof that can win it. It does not keep the payload, nor stop an execution, and only holds for [as many requests as there is room for](#more-latency-tips-than-the-store-has-room-for) | Before the proof leaves the node, also in blocks that arrive later. For other proofs, once a final L1 block says who was first | Once a final L1 block says that another prover was first, or if the L2 block is pruned. If the request comes back within the checkpoints of the proof, so does the mark |
+| `isTipSelected` | The relayer asked the prover for a [proof that it does not have to make](#proofs-of-part-of-an-epoch), and the [latency tip](#latency-tips) was one of those that paid for it. It does not keep the payload, nor stop an execution | Before the prover is asked for the proof | If the prover refuses to start, except for the tips that another proof counts. Otherwise, once a final L1 block says that another prover was first |
 
-Neither depends on deadlines, on the price of gas, on [what is in flight](#what-the-relayer-has-in-flight) or on a restart. Other than that, a request with a mark is only [forgotten](#when-it-forgets-a-request) once a final L1 block says that nothing is owed for it.
+Neither depends on deadlines, on the price of gas, on [what is in flight](#what-the-relayer-has-in-flight), on a reorg or on a restart. Both are above any limit of the store. A request with a mark is only [forgotten](#when-it-forgets-a-request) once a final L1 block says that nothing is owed for it. What it needs for that is small: the relayer has where the payment message is, and asks the node only for the witness of that message. It reads neither the payload, nor the transaction, nor the L2 block.
 
-If the store drops a request with a latency tip that has no mark yet, it saves the number of its L2 block. If a prover of the operator turns out to be the first one, the relayer reads that block again from the node and saves the tips that have room.
+If the relayer gives up a proof, or stops, the marks stay, since a transaction that was signed before can still land.
 
-**A proof that the node has to send never waits for the store.** Before it goes out, the store only saves which checkpoints it has, which takes the same however many requests there are. The marks come right after that, and a tip that the store drops before it has its mark is remembered as above. If even that cannot be saved in 5 seconds, the prover logs an error and sends the proof, and the relayer finds the tips once the proof is final. A proof that is only [worth its cost](#proofs-of-part-of-an-epoch) is not sent without it.
+#### Latency tips that the store can drop
 
-#### More latency tips than the store has room for
+A proof can also win tips that did not pay for it. All the tips of the proofs that the node has to send are like that, and those that arrive after a proof starts. **They are extra: the relayer settles and collects them as the others while it has them, but a full store can drop them, also if the operator already won them.** Then the relayer gives them up. It writes how many to its log, but does not look for them again, and they do not count as owed. The vault still has them, and anyone can settle those requests. If someone does, the relayer collects the tip as usual.
 
-Anyone can make many requests with a latency tip that is worth less than its settlement. The relayer does not settle those by itself, so they would fill the store and stop it. **Requests that are only there for a latency tip take at most half of the store**, and the rest is always for executions and for the proofs that they need. Above that, the ones with the highest tips stay, by their amount of AZTEC, and a higher one that arrives later takes the place of the lowest. There is no minimum tip to set, and no price is needed.
+Those with the lowest tips go first, by their amount of AZTEC. A tip that was won does not count as past its deadline. Anyone can make many requests with a tip that is worth less than its settlement, so without this they would fill the store and stop the relayer.
 
-What has no room is not lost. The store **defers its L2 block**: it saves the number of the block, the prover that won it and which tip comes next, which takes the same space for one tip as for a thousand. The relayer does not read a deferred block again by itself, not even when there is room.
+**A proof that the node has to send does not depend on the store**, whether it is full or fails. The prover does not tell the relayer about it before it sends it.
 
-- `relayer_getPendingCollection` has them in `waiting` with the reason `deferred`. It counts blocks, since it does not know the amounts, and `completion` is never `done` while there is one.
-- [`relayer_collectPending`](#collecting-on-request) reads them again, 5 blocks at a time and the highest tips of each first, as long as there is room, and settles them to make room for the next ones. There is room once a final L1 block has the settlements, so each round takes about 15 minutes. It also settles the other tips that take the room, if they are from L2 blocks until the one in which it started. Later ones can take the room that it needs, and then it gives up. It collects what all of them paid once, at the end. It saves how far it got, so another call goes on from there.
-- The node may not have an old block any more. Then the reason is `block-missing`, as if it fails to read the block, and each new call tries again. One block does not hold back the others. **The vault still owes those tips**, but the relayer needs a node that has the block to settle them.
+The relayer finds out who won a tip that did not pay for a proof from L1, once L1 has the proof. So `completion` can be [`done`](#when-nothing-is-left) for some minutes while such a proof is on its way.
+
+#### After an update from an earlier version
+
+Builds from before this one saved other things, which the first start converts. It keeps all the tips that a prover of the operator had won or could win with a proof that was on its way, as if they had paid for it, above any limit. For such a proof, that includes the tips in blocks that the relayer reads later, until all the blocks of the proof are final. It also includes the tips that had no room, of which only the number of the L2 block was saved: the relayer reads those blocks from the node, once.
+
+If the node does not have one of those blocks, the relayer logs a warning with its number, and `relayer_getPendingCollection` has it in `problems`, with `unknown` as `completion`. It tries again every 10 minutes, and at each start. **The vault still owes those tips.** If the node never gets the block, start the relayer on a node that has it, with the same data directory.
 
 #### A store full of requests to settle
 
-**When what may be owed reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, and asks for no [proof of part of an epoch](#proofs-of-part-of-an-epoch), until some of it is settled in a final L1 block. Latency tips cannot do that by themselves, unless the limit is one request. A request that is there for its tip can still be executed. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on without an operator: executions that missed their block are tried again, and the relayer settles and collects as usual.
+**When what may be owed reaches one of the limits by itself, the relayer executes nothing new**, neither from blocks nor from the mempool, and asks for no [proof of part of an epoch](#proofs-of-part-of-an-epoch), until some of it is settled in a final L1 block. Latency tips that did not pay for a proof do not count. A request that is there for its tip can still be executed. Otherwise the store would grow without a limit, since it cannot drop those requests without losing what they pay. The rest goes on without an operator: executions that missed their block are tried again, and the relayer settles and collects as usual.
 
 The state of the relayer is `retrying` meanwhile, `lastError` says why, and there is a warning in the log. `aztec.relayer.request.store_retained_ratio` says how close it is. That can happen with many executions whose epochs are not proven, or if settlements have waited for long, such as for a lower gas price. The new requests that arrive meanwhile may be dropped, as in any store that is full.
 
@@ -1033,6 +1037,8 @@ Everything else counts as zero: the work of the prover, the reward of the rollup
 - The request has no execution, or names the executor with ID 0. Another executor could keep the vault from paying.
 - It is one of the 50 highest that the proof can win. The rest would only add to the profit.
 
+Before it asks for the proof, the relayer saves which tips count for it, and [never drops them](#what-may-be-owed). If it cannot save that, or the store is [full](#a-store-full-of-requests-to-settle), it asks for nothing.
+
 A proof can also win tips that do not count, such as those of other apps. They never start it nor keep it going, and they are recorded, settled and collected as any other. The list does not change the proofs that the node has to make.
 
 #### Several proofs at once
@@ -1105,15 +1111,13 @@ A request is either in `settlements` or in `waiting`. When it is settled, its la
 | Reason | What it waits for |
 |---|---|
 | `not-proven` | A proof of its L2 block. The estimate is what its execution charged |
-| `tip-undecided` | The proof of a prover of the operator, or that proof to be final. **The operator may win nothing** |
+| `tip-undecided` | A proof that the relayer asked for because of the tip, or the proof of a prover of the operator to be final. **The operator may win nothing** |
 | `execution-pending` | The outcome of a transaction that executes it |
 | `refused` | The vault, for example until a deadline passes. It pays nothing for a request that nobody executed |
 | `screening` | The [screening](#screening-of-settlements), which does not accept the other payee, or did not answer yet |
 | `transaction-pending` | A transaction of the relayer that settles or collects it |
 | `gas-price-limit`, `no-funds` | Gas to cost less than `L1_GAS_PRICE_MAX`, or ETH in the accounts of the relayer |
 | `no-witness`, `not-in-chain`, `not-checked` | The node to prove its message, an L2 block to include it again, or the relayer to look at it |
-| `deferred` | A call to `relayer_collectPending`, to read again the L2 blocks of won tips that the store [has no room for](#more-latency-tips-than-the-store-has-room-for). `count` and `unknownCount` are blocks |
-| `block-missing` | The same, but the node did not have those L2 blocks the last time, or could not read them |
 | `not-final` | Nothing: it is paid or owes nothing, but an L1 reorg can still change that |
 
 #### `relayer_collectPending`
@@ -1124,26 +1128,26 @@ It answers at once with `accepted`, `already-running` or `nothing-to-collect`, a
 
 | `state` | Meaning |
 |---|---|
-| `running` | It settles the requests that could be settled when it started and those of the `deferred` blocks, in as many batches as needed, and then collects once for each payee and prover |
+| `running` | It settles the requests that could be settled when it started, in as many batches as needed, and then collects once for each payee and prover |
 | `finished` | Nothing of that is left. A balance that arrived after it collected waits for the usual conditions, or for another call |
 | `incomplete` | Something is left, and `blockers` says why. It stops settling after 30 minutes without progress or after 5 settlements that revert, and then collects what there is. It ends after an hour without progress, or after 5 collections that revert |
 | `interrupted` | The relayer stopped in the middle. It does not go on after a restart, but takes into account what it sent. Call it again |
 
-It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. What it has to do is fixed when it starts, and progress is only a transaction in a block or fewer `deferred` blocks than ever, so others cannot keep it going. A batch does not wait for the one before to be final, so after an L1 reorg one of them can revert and cost its gas.
+It ignores `RELAYER_SETTLEMENT_AMOUNT_WEI`, `RELAYER_SETTLEMENT_MAX_AGE_S`, `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` and the low base fee, so it does not need `eth_feeHistory` for a day of blocks. All the rest still applies: `L1_GAS_PRICE_MAX`, the simulation of each transaction, which has to pay the operator something, the screening, and the turns of the [accounts](#which-work-gets-an-account), where it counts as overdue. What it has to do is fixed when it starts, and progress is only a transaction in a block, so others cannot keep it going. A batch does not wait for the one before to be final, so after an L1 reorg one of them can revert and cost its gas.
 
-A request that is refused does not hold back the others. Neither does an L2 block that the node cannot read: the collection does the rest, and ends as `incomplete` with that reason. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
+A request that is refused does not hold back the others. Once it ends, the relayer goes back to [its usual conditions](#when-it-settles). An L1 reorg can undo what it did, and then `collectible` has it again.
 
 #### When nothing is left
 
 `completion` is `done` only if all of this is true, and `aztec.relayer.settlement.is_done` is 1 in the same cases:
 
 - The vault owes nothing for any request in the store, in a final L1 block. That includes tips that are worth less than their gas.
-- No L2 block is `deferred` or missing.
-- No prover of the operator committed to a proof that can still win a tip, nor won one that is not final.
+- No proof that the relayer asked for can still win a tip that paid for it, and no prover of the operator won one that is not final.
+- An earlier version left no L2 block [to read again](#after-an-update-from-an-earlier-version).
 - The vault has no balance for any payee or prover that the operator has had, not even one that is worth less than a wei, on the last L1 block and on the last final one.
 - The relayer read all of it a few minutes ago at most, and the node has all the L2 blocks that provers of the operator proved.
 
-If it cannot find out, it is `unknown`. **It only knows about the requests in its data directory**: with a new one, it says `done` although the vault may still owe for requests from before. It is also `unknown` from the moment in which something new is saved, such as a proof that a prover of the operator is about to send, until the relayer looks at it. A new request or an L1 reorg makes it `pending` again.
+If it cannot find out, it is `unknown`. **It only knows about the requests in its data directory**: with a new one, it says `done` although the vault may still owe for requests from before. It says nothing about [the tips that the store dropped](#latency-tips-that-the-store-can-drop), and can be `done` before L1 has a proof that wins others. It is also `unknown` from the moment in which something new is saved, such as a tip that pays for a proof, until the relayer looks at it. A new request or an L1 reorg makes it `pending` again.
 
 ### Settlement metrics
 
@@ -1156,7 +1160,7 @@ If it cannot find out, it is `unknown`. **It only knows about the requests in it
 | `aztec.relayer.settlement.ready_aztec` | AZTEC that the operator gets if it settles now everything that it can. Unlike `owed`, it includes the tips that are worth less than their gas, and it has no balances |
 | `aztec.relayer.settlement.claimable_aztec` | AZTEC that the vault already has as balances of the payees and provers of the operator |
 | `aztec.relayer.settlement.collectible_age` | Seconds since the vault has the oldest of those balances, or 0 if there is none |
-| `aztec.relayer.settlement.tip_count` | Latency tips that are in none of the amounts, by `aztec.status`: `awaiting_finality` if a prover of the operator may win them once a proof is final, `won_deferred` for L2 blocks whose tips the store [has no room for](#more-latency-tips-than-the-store-has-room-for), and `won_missing` for the same if the node does not have the block. Above 0, the operator may be owed more than the amounts say |
+| `aztec.relayer.settlement.tip_count` | Latency tips that are in none of the amounts, by `aztec.status`: `awaiting_finality` if a prover of the operator may win them once a proof is final. Above 0, the operator may be owed more than the amounts say. It does not have the ones that [the store dropped](#latency-tips-that-the-store-can-drop) |
 | `aztec.relayer.settlement.oldest_age` | Seconds since the L2 block of the oldest open request. An alert well above `RELAYER_SETTLEMENT_MAX_AGE_S` finds a request that is not proven or a relayer that cannot settle |
 | `aztec.relayer.settlement.outcome_count` | Final outcomes in `aztec.status`: `included`, `reverted` or `missed`, by what the transaction does in `aztec.l1.tx_type`: `settle` or `collect` |
 | `aztec.relayer.settlement.cost` | ETH paid in fees, by what the transaction does |
@@ -1170,7 +1174,7 @@ While the relayer cannot read L1 or the store, the gauges about what is owed kee
 ### How to retire a relayer
 
 1. Set `RELAYER_EXECUTION_ROUTE` to `none` and restart the node, so that it does not execute more requests. Remove the settings that only matter for executions, which it rejects then: `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST`, `RELAYER_PRIVATE_RPC_MAX_BLOCKS`, `RELAYER_PRIVATE_RPC_AUTH_KEY`, `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS`, `RELAYER_MAX_IN_FLIGHT_WEI` and `RELAYER_EXECUTION_TIMING`. If it collects the tips of a prover, stop that prover too.
-2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip only counts once the proof that won it is final on L1, which takes about 15 minutes.
+2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip that did not pay for its proof only counts once L1 has that proof, which can be some minutes after the prover stops, and any tip is only paid once that is final, about 15 minutes later.
 3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
 
 By itself, the relayer does not settle or collect what costs more gas than it is worth, nor what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. `relayer_collectPending` gets the first, at a loss. If you stop before that, you give up what `relayer_getPendingCollection` has in `collectible` and `waiting`.

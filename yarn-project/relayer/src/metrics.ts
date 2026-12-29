@@ -516,19 +516,9 @@ export type OwedSummary = {
   claimable: bigint;
   /** Seconds since the vault has the oldest of those balances, or 0 if there is none. */
   collectibleAge: number;
-  /** Latency tips that are not in any amount. */
-  tips: Record<TipStatus, number>;
+  /** Latency tips that a prover of the operator may win, and that no final L1 block has decided. They are in no amount. */
+  undecidedTips: number;
 };
-
-const TIP_STATUSES = ['awaiting_finality', 'won_deferred', 'won_missing'] as const;
-
-/**
- * Why a latency tip is not in the amounts that the vault owes:
- * - `awaiting_finality`: a prover of the operator may win it, and no final L1 block has decided that. It may win nothing.
- * - `won_deferred`: it won it, but the store has no room for it. Counts the L2 blocks with such tips.
- * - `won_missing`: the same, but the node does not have the L2 block.
- */
-export type TipStatus = (typeof TIP_STATUSES)[number];
 
 const DEFERRAL_REASONS = ['not-low', 'expensive', 'busy'] as const;
 
@@ -582,7 +572,7 @@ export class SettlementMetrics {
           observer.observe(ready, toAztec(owed.ready));
           observer.observe(claimable, toAztec(owed.claimable));
           observer.observe(collectibleAge, owed.collectibleAge);
-          TIP_STATUSES.forEach(status => observer.observe(tips, owed.tips[status], { [Attributes.STATUS]: status }));
+          observer.observe(tips, owed.undecidedTips, { [Attributes.STATUS]: 'awaiting_finality' });
         }
       },
       [isDone, open, pending, amount, oldestAge, ready, claimable, collectibleAge, tips, isValid],

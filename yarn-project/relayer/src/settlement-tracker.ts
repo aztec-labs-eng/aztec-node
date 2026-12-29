@@ -1,6 +1,6 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
 import { type BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { compactArray, partition, unique } from '@aztec-labs/foundation/collection';
+import { compactArray, partition } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -11,19 +11,16 @@ import type { CollectionWaitReason } from '@aztec-labs/stdlib/interfaces/server'
 
 import { computeNetRelayTip, computeNetTip } from './call-assembler.js';
 import { aztecToWei } from './call-price.js';
-import { describeError } from './errors.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { MessageWitnessFinder } from './message-witnesses.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RequestReservations } from './request-reservations.js';
-import type { IncompleteBlock, RelayRequestChanges, RelayRequestStore } from './request-store.js';
+import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 import { type RelayRequest, getLastInclusionTime, isIncluded } from './request.js';
 import { type ReadySettlement, sumIncome } from './settlement-batch.js';
 import { evaluateSettlements } from './settlement.js';
 import { VAULT_GAS } from './vault-costs.js';
 
-/** Deferred L2 blocks to read again in each pass of a collection on request. */
-const MAX_RESTORED_BLOCKS_PER_PASS = 5;
 /** Most requests to look at in a pass. The node reads a whole epoch to prove the message of a new one. */
 const MAX_CHECKS_PER_PASS = 50;
 
@@ -61,8 +58,8 @@ type TrackedRequest = {
   isClosed?: boolean;
   /** Set if it can be settled and pays something. */
   ready?: ReadySettlement;
-  /** The latency tip and its L2 block, if the operator can only earn that. */
-  readonly tip?: { amount: bigint; blockNumber: BlockNumber };
+  /** The latency tip, if the operator can only earn that. */
+  readonly tip?: bigint;
   /** Why it cannot be settled now, if it is not ready. */
   waitsFor: CollectionWaitReason;
   /** About what it will pay, or undefined if that is not known. */
@@ -73,8 +70,7 @@ type TrackedRequest = {
 
 /** Something that the vault owes to the operator, or that it may owe. */
 export type Claim = {
-  /** Unset for the latency tips of an L2 block that the store dropped. */
-  id?: Fr;
+  id: Fr;
   /** Set if it can be settled now. */
   ready?: ReadySettlement;
   /** Why it cannot, if it is not ready. */
@@ -87,10 +83,11 @@ export type Claim = {
 type UndecidedTip = {
   readonly id: Fr;
   readonly checkpoint: CheckpointNumber;
-  readonly blockNumber: BlockNumber;
   readonly amount: bigint;
   readonly createdAt: bigint;
   readonly latencyDeadline: bigint;
+  /** Whether the operator asked for a proof because of it. */
+  readonly isSelected: boolean;
   /** The prover of the operator that the store has for it. */
   readonly tipProver: EthAddress | undefined;
   /** What the operator gets if it wins it. */
@@ -102,23 +99,8 @@ export type SettlementTrackerDeps = {
   tracker: {
     readonly requests: Pick<
       RelayRequestStore,
-      | 'getAll'
-      | 'get'
-      | 'getL2Tips'
-      | 'getCommittedProofs'
-      | 'getFinalTimestamp'
-      | 'setTipProver'
-      | 'getIncompleteBlocks'
-      | 'dismissBlock'
-      | 'markTips'
-      | 'hasRoomForTips'
-      | 'setMissingBlock'
-      | 'getDeferredBlocks'
-      | 'countDeferredBlocks'
-      | 'forget'
+      'getAll' | 'get' | 'getL2Tips' | 'getFinalTimestamp' | 'setTipProver' | 'forget'
     >;
-    /** Saves again the latency tips of a block that the store dropped. Returns undefined if the node does not have it. */
-    restoreTips(block: Pick<IncompleteBlock, 'blockNumber'>, prover: EthAddress): Promise<Fr[] | undefined>;
   };
   /** Says which requests have transactions of the relayer. */
   reservations: Pick<RequestReservations, 'getHistories'>;
@@ -134,8 +116,7 @@ export type SettlementTrackerDeps = {
 
 /**
  * Knows which requests owe something to the operator, and what the vault would do with each. They are those that the
- * relayer marked before it executed them, and those with a latency tip that a prover of the operator won. The store
- * keeps both, and what it takes to find again the tips that it had no room for.
+ * relayer marked before it executed them, and those with a latency tip that a prover of the operator won.
  *
  * It asks the vault instead of following its rules, and learns nothing from a read of L1 that fails. A request whose L2
  * block is not proven waits for the proof, however long that takes, and nothing looks at it until then. A request
@@ -146,17 +127,13 @@ export class SettlementTracker {
   private readonly tips = new Map<string, UndecidedTip>();
   /** Requests that changed in the store since the last update. */
   private readonly changed = new Map<string, Fr>();
-  /** Whether a prover of the operator committed to a proof since the last update. */
-  private hasNewProof = false;
   private isLoaded = false;
   private beneficiaries = new Set<string>();
   private provers = new Set<string>();
-  /** Tips that nobody has won for good, but a prover of the operator may have. Those of dropped requests have no ID. */
-  private possibleTips: (UndecidedTip | undefined)[] = [];
+  /** Tips that nobody has won for good, but a prover of the operator may. */
+  private possibleTips: UndecidedTip[] = [];
   /** Requests that someone settled in the last L1 blocks. */
   private settled = new Set<string>();
-  /** Why the blocks of some dropped tips could not be read again in the last update. */
-  private unreadBlocks: string[] = [];
   /** Last L1 block whose settlements were read. */
   private settledUntil: bigint | undefined;
 
@@ -172,8 +149,6 @@ export class SettlementTracker {
     this.changed.clear();
     this.possibleTips = [];
     this.settled.clear();
-    this.unreadBlocks = [];
-    this.hasNewProof = false;
     this.settledUntil = undefined;
     this.isLoaded = false;
     this.beneficiaries = new Set([...payees, ...provers].map(String));
@@ -184,13 +159,12 @@ export class SettlementTracker {
   public readonly isOurs = (address: EthAddress): boolean => this.beneficiaries.has(address.toString());
 
   /** Has to be called after each change to the store of requests. */
-  public onRequestsChanged({ updated, removed, hasNewProof = false }: RelayRequestChanges): void {
-    this.hasNewProof ||= hasNewProof;
+  public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
     [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
   }
 
   public get hasChanges(): boolean {
-    return !this.isLoaded || this.hasNewProof || this.changed.size > 0;
+    return !this.isLoaded || this.changed.size > 0;
   }
 
   /** Whether it still has to look at any of some requests. */
@@ -202,14 +176,6 @@ export class SettlementTracker {
       }
     }
     return false;
-  }
-
-  /**
-   * Returns why the L2 blocks of some won tips that the store dropped could not be read again in the last update. The next
-   * ones try again.
-   */
-  public getUnreadBlocks(): string[] {
-    return this.unreadBlocks;
   }
 
   /**
@@ -238,9 +204,9 @@ export class SettlementTracker {
       ...open.map(({ id, ready, waitsFor, estimate }) => ({ id, ready, waitsFor, estimate })),
       ...this.possibleTips.map(tip =>
         // The vault already paid it to a balance.
-        tip && this.settled.has(tip.id.toString())
+        this.settled.has(tip.id.toString())
           ? { id: tip.id, waitsFor: 'not-final' as const }
-          : { id: tip?.id, estimate: tip?.estimate, waitsFor: 'tip-undecided' as const },
+          : { id: tip.id, estimate: tip.estimate, waitsFor: 'tip-undecided' as const },
       ),
     ];
   }
@@ -248,7 +214,7 @@ export class SettlementTracker {
   private getTracked(state?: CanonicalL1State): TrackedRequest[] {
     const minWei = state ? VAULT_GAS.settle.least * state.nextBlock.baseFee : 0n;
     return [...this.requests.values()].filter(
-      ({ tip }) => !state || tip === undefined || aztecToWei(tip.amount, state.ethPerFeeAsset) >= minWei,
+      ({ tip }) => !state || tip === undefined || aztecToWei(tip, state.ethPerFeeAsset) >= minWei,
     );
   }
 
@@ -276,15 +242,13 @@ export class SettlementTracker {
     getFinalState: () => Promise<CanonicalL1State>,
     signal: AbortSignal,
   ): Promise<boolean> {
-    // Before reading the proofs, so that another one in the meantime is not lost.
-    this.hasNewProof = false;
-    await this.readTips(signal);
+    await this.readChanges(signal);
     await this.decideTips(state, getFinalState);
     await this.recheckSettled(state);
     const due = await this.getDue(state);
     due.sort((a, b) => a.checkAtMs - b.checkAtMs);
     await this.check(due.slice(0, MAX_CHECKS_PER_PASS), state, getFinalState);
-    // What it learned can change the store, such as when it finds again a tip that it had dropped.
+    // What it learned can change the store.
     return due.length > MAX_CHECKS_PER_PASS || this.changed.size > 0;
   }
 
@@ -308,18 +272,20 @@ export class SettlementTracker {
       entry.estimate = request && (await this.estimate(request, state));
       entry.estimatedAt = number;
     }
-    for (const tip of compactArray(this.possibleTips)) {
+    for (const tip of this.possibleTips) {
       signal.throwIfAborted();
       tip.estimate ??= await computeNetTip(tip.amount, tip.latencyDeadline, state);
     }
   }
 
   private async estimate(
-    { id, core, attempted, tipProver }: RelayRequest,
+    { id, core, attempted, isTipSelected, inclusion }: RelayRequest,
     state: CanonicalL1State,
   ): Promise<bigint | undefined> {
     const terms = unpackRelayTerms(core);
-    const tip = tipProver ? await computeNetTip(terms.latencyTip, terms.latencyDeadline, state) : 0n;
+    const prover = inclusion && (await state.getFirstProver(inclusion.checkpointNumber));
+    const canWin = prover ? this.provers.has(prover.toString()) : isTipSelected;
+    const tip = canWin ? await computeNetTip(terms.latencyTip, terms.latencyDeadline, state) : 0n;
     if (!attempted) {
       return tip;
     }
@@ -332,8 +298,8 @@ export class SettlementTracker {
   }
 
   /**
-   * Whether the operator may win latency tips, or have won them, in blocks that the store does not have yet, because the
-   * node or the relayer are behind.
+   * Whether the operator may have won latency tips in blocks that the store does not have yet, because the node or the
+   * relayer are behind.
    */
   public async mayMissTips(state: CanonicalL1State): Promise<boolean> {
     if (this.provers.size === 0) {
@@ -341,14 +307,6 @@ export class SettlementTracker {
     }
     const { blockSource, tracker } = this.deps;
     const { proposed } = await tracker.requests.getL2Tips();
-    const proofs = await tracker.requests.getCommittedProofs();
-    if (proofs.length > 0) {
-      const checkpoint = (await blockSource.getBlockData({ number: proposed.number }))?.checkpointNumber ?? 0;
-      const hasAll = proposed.number >= (await blockSource.getBlockNumber());
-      if (proofs.some(({ toCheckpoint }) => toCheckpoint > checkpoint || (toCheckpoint === checkpoint && !hasAll))) {
-        return true;
-      }
-    }
     const provenBlock = await blockSource.getBlockNumber({ tag: 'proven' });
     if (!provenBlock) {
       // Nothing is proven for the node, so all the proofs of L1 are new.
@@ -406,7 +364,7 @@ export class SettlementTracker {
       this.recheckReady();
     }
     this.settled.clear();
-    if ([...this.requests.values()].some(({ ready }) => ready) || this.possibleTips.some(tip => tip)) {
+    if ([...this.requests.values()].some(({ ready }) => ready) || this.possibleTips.length > 0) {
       for (const id of await state.getSettledRequests(oldest)) {
         this.settled.add(id.toString());
         const request = this.requests.get(id.toString());
@@ -430,17 +388,6 @@ export class SettlementTracker {
       due.push(...waiting.filter(({ awaitedBlock }) => awaitedBlock! <= provenBlock));
     }
     return due;
-  }
-
-  /** Marks the tips that new proofs can win, and reads what changed with that and with anything else. */
-  private async readTips(signal: AbortSignal): Promise<void> {
-    try {
-      await this.deps.tracker.requests.markTips(signal);
-      await this.readChanges(signal);
-    } catch (err) {
-      this.hasNewProof = true;
-      throw err;
-    }
   }
 
   private async readChanges(signal: AbortSignal): Promise<void> {
@@ -471,36 +418,33 @@ export class SettlementTracker {
   }
 
   private track(request: RelayRequest): void {
-    const { id, core, attempted, tipProver, isTipDeferred } = request;
+    const { id, core, attempted, isTipSelected: isSelected, tipProver } = request;
     const key = id.toString();
     const { latencyTip: amount, latencyDeadline } = unpackRelayTerms(core);
     const createdAt = isIncluded(request) ? request.inclusion.blockTimestamp : undefined;
-    if (attempted) {
+    // One that no block has can only be forgotten, and only if it was kept for something.
+    if (attempted || (isSelected && !isIncluded(request))) {
       this.requests.set(key, { id, createdAt, checkAtMs: 0, tries: 0, waitsFor: 'not-checked' });
-    } else if (amount > 0n && isIncluded(request) && !isTipDeferred && this.provers.size > 0) {
-      const { checkpointNumber: checkpoint, blockNumber, blockTimestamp: createdAt } = request.inclusion;
-      this.tips.set(key, { id, amount, checkpoint, blockNumber, createdAt, latencyDeadline, tipProver });
+    } else if (amount > 0n && isIncluded(request) && this.provers.size > 0) {
+      const { checkpointNumber: checkpoint, blockTimestamp: createdAt } = request.inclusion;
+      this.tips.set(key, { id, amount, checkpoint, createdAt, latencyDeadline, isSelected, tipProver });
     }
   }
 
   /**
-   * Finds out who won the tips, also those that the store dropped. Only final blocks count, so the answer never changes.
-   * What it says is saved before anything relies on it, and what is not saved is tried again. A block that cannot be read
-   * again does not hold back the rest.
+   * Finds out who won the tips. Only final blocks count, so the answer never changes. What it says is saved before
+   * anything relies on it, and what is not saved is tried again.
    */
   private async decideTips(state: CanonicalL1State, getFinalState: () => Promise<CanonicalL1State>): Promise<void> {
     const { tracker } = this.deps;
     this.possibleTips = [];
-    this.unreadBlocks = [];
-    const blocks = await tracker.requests.getIncompleteBlocks();
     const tips = new Map<CheckpointNumber, UndecidedTip[]>();
     for (const tip of this.tips.values()) {
       const others = tips.get(tip.checkpoint);
       others ? others.push(tip) : tips.set(tip.checkpoint, [tip]);
     }
-    const checkpoints = unique([...tips.keys(), ...blocks.map(({ checkpoint }) => checkpoint)]).sort((a, b) => a - b);
     const undecided: CheckpointNumber[] = [];
-    for (const checkpoint of checkpoints) {
+    for (const checkpoint of [...tips.keys()].sort((a, b) => a - b)) {
       const finalState = undecided.length === 0 ? await getFinalState() : undefined;
       const prover = await finalState?.getFirstProver(checkpoint);
       if (!prover) {
@@ -508,95 +452,41 @@ export class SettlementTracker {
         continue;
       }
       const winner = this.provers.has(prover.toString()) ? prover : undefined;
-      const decided = tips.get(checkpoint) ?? [];
-      const changed = decided.filter(({ tipProver }) => tipProver?.toString() !== winner?.toString());
+      const decided = tips.get(checkpoint)!;
+      const changed = decided.filter(
+        ({ isSelected, tipProver }) => tipProver?.toString() !== winner?.toString() || (isSelected && !winner),
+      );
       await tracker.requests.setTipProver(
         changed.map(({ id }) => id),
         winner,
       );
-      for (const { id, amount, blockNumber, createdAt } of decided) {
+      for (const { id, amount: tip, createdAt } of decided) {
         this.tips.delete(id.toString());
         if (winner) {
-          const tip = { amount, blockNumber };
           const entry: TrackedRequest = { id, createdAt, checkAtMs: 0, tries: 0, tip, waitsFor: 'not-checked' };
           this.requests.set(id.toString(), entry);
         }
       }
-      for (const block of blocks.filter(block => block.checkpoint === checkpoint)) {
-        try {
-          await (winner ? this.restore(block, winner) : tracker.requests.dismissBlock(block));
-        } catch (err) {
-          this.unreadBlocks.push(describeUnread(block, err));
-        }
-      }
     }
-    this.possibleTips = await this.findPossibleTips(undecided, tips, blocks, state);
+    this.possibleTips = await this.findPossibleTips(undecided, tips, state);
   }
 
   /**
-   * Reads again some of the blocks of the latency tips that the store had no room for, while there is. Those that cannot be
-   * read are left for another collection.
-   * @param until - Last L2 block to read, and to take tips from.
-   * @returns Whether it read any, how many are left, why some could not be read, and the requests to settle: those that it
-   * found and, if there are blocks left without room, the tips that can be settled, since they take it.
-   */
-  public async restoreDeferred(
-    until: BlockNumber,
-    signal: AbortSignal,
-  ): Promise<{ isAnyRead: boolean; left: number; errors: string[]; toSettle: Fr[] }> {
-    const { requests } = this.deps.tracker;
-    const toSettle: Fr[] = [];
-    const errors: string[] = [];
-    let isAnyRead = false;
-    for (const block of await requests.getDeferredBlocks(MAX_RESTORED_BLOCKS_PER_PASS, until)) {
-      signal.throwIfAborted();
-      if (!requests.hasRoomForTips) {
-        const tips = this.getTracked().filter(({ tip }) => tip && tip.blockNumber <= until);
-        toSettle.push(...tips.flatMap(({ ready }) => ready?.id ?? []));
-        break;
-      }
-      isAnyRead = true;
-      try {
-        toSettle.push(...(await this.restore(block, block.prover)));
-      } catch (err) {
-        signal.throwIfAborted();
-        errors.push(describeUnread(block, err));
-        await requests.setMissingBlock(block, block.prover);
-      }
-    }
-    const { available: left } = await requests.countDeferredBlocks(until);
-    return { isAnyRead, left, errors, toSettle };
-  }
-
-  /** Reads again a block of won tips. The store keeps those that have room, and defers the rest. */
-  private async restore(block: Pick<IncompleteBlock, 'blockNumber' | 'checkpoint'>, winner: EthAddress): Promise<Fr[]> {
-    const { tracker } = this.deps;
-    const found = await tracker.restoreTips(block, winner);
-    if (!found) {
-      await tracker.requests.setMissingBlock(block, winner);
-    }
-    return found ?? [];
-  }
-
-  /**
-   * Returns the tips of some checkpoints that a prover of the operator committed to, or won on the last L1 block. There is
-   * an undefined one for each block that the store dropped tips from.
+   * Returns the tips of some checkpoints that the operator asked for a proof because of, or that a prover of it won on the
+   * last L1 block.
    */
   private async findPossibleTips(
     checkpoints: CheckpointNumber[],
     tips: Map<CheckpointNumber, UndecidedTip[]>,
-    blocks: IncompleteBlock[],
     state: CanonicalL1State,
-  ): Promise<(UndecidedTip | undefined)[]> {
-    const possible: (UndecidedTip | undefined)[] = [];
+  ): Promise<UndecidedTip[]> {
+    const possible: UndecidedTip[] = [];
     let isProven = true;
     for (const checkpoint of checkpoints) {
       const prover: EthAddress | undefined = isProven ? await state.getFirstProver(checkpoint) : undefined;
       isProven = prover !== undefined;
       const isWon = prover !== undefined && this.provers.has(prover.toString());
-      possible.push(...(tips.get(checkpoint) ?? []).filter(({ tipProver }) => isWon || tipProver));
-      const own = blocks.filter(block => block.checkpoint === checkpoint && (isWon || block.committedProver));
-      possible.push(...own.map(() => undefined));
+      possible.push(...tips.get(checkpoint)!.filter(({ isSelected }) => isWon || isSelected));
     }
     return possible;
   }
@@ -758,8 +648,4 @@ export class SettlementTracker {
     entry.tries++;
     entry.checkAtMs = Math.min(now + delay, ...deadlines);
   }
-}
-
-function describeUnread({ blockNumber }: Pick<IncompleteBlock, 'blockNumber'>, err: unknown): string {
-  return `Could not read again L2 block ${blockNumber}, with latency tips: ${describeError(err)}`;
 }

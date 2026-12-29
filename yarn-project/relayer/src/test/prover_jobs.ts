@@ -17,6 +17,8 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
   /** What a transaction with a proof can cost, or undefined if the prover has no account for it. */
   public cost: ProofSubmissionCost | undefined;
   public refusal: DiscretionaryProofRefusal | undefined;
+  /** Runs when somebody asks for a proof. If it throws, that is the answer. */
+  public beforeAnswer: (() => void | Promise<void>) | undefined;
   /** The proofs that it was asked for, whether or not somebody still wants them. */
   public readonly requests: (DiscretionaryProofRequest & { jobId: string; isReleased: boolean })[] = [];
   private readonly jobs = new Map<string, EpochProvingJob>();
@@ -39,11 +41,12 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
     return Promise.resolve(this.cost);
   }
 
-  public requestDiscretionaryProof(
+  public async requestDiscretionaryProof(
     request: DiscretionaryProofRequest,
   ): Promise<{ jobId: string; release: () => void } | { refusal: DiscretionaryProofRefusal }> {
+    await this.beforeAnswer?.();
     if (this.refusal) {
-      return Promise.resolve({ refusal: this.refusal });
+      return { refusal: this.refusal };
     }
     const { epochNumber, toCheckpoint, endArchiveRoot } = request;
     const jobId = this.prove(toCheckpoint, { epochNumber, endArchiveRoot, isDiscretionary: true });
@@ -55,7 +58,7 @@ export class TestProverJobs implements EpochProvingJobSource, DiscretionaryProof
         this.end(jobId, 'cancelled');
       }
     };
-    return Promise.resolve({ jobId, release });
+    return { jobId, release };
   }
 
   /** Starts to prove the first blocks of the epoch, as they are now. Returns the ID of the job. */

@@ -11,7 +11,7 @@ import type { FakeBundleBuilder } from '@aztec-labs/ethereum/test';
 import { BlockNumber, type CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import type { ProofClaimRecorder, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { ProofSubmissionCost, PublishedProofCounter } from '@aztec-labs/stdlib/interfaces/server';
 import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
@@ -48,7 +48,7 @@ export type TestProofPublisherOptions = {
   /** The relay vault that the node is configured with. */
   relayVault?: EthAddress;
   /** Keeps what the proofs can earn, as a relayer in the same node does. */
-  claimRecorder?: ProofClaimRecorder;
+  publishedProofCounter?: PublishedProofCounter;
   /** Is told of the transactions of the accounts. */
   l1TxObserver?: IL1TxObserver;
   /** Runs each time that a private transport gets an offer, before it does anything. */
@@ -82,7 +82,7 @@ export class TestProofPublisher {
     keys,
     dataDirectory,
     relayVault,
-    claimRecorder,
+    publishedProofCounter,
     l1TxObserver,
     beforeOffer,
     dateProvider = chain.dateProvider,
@@ -102,8 +102,8 @@ export class TestProofPublisher {
       publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: allowsInvalidStates }),
       relayVault,
     });
-    if (claimRecorder) {
-      factory.setClaimRecorder(claimRecorder);
+    if (publishedProofCounter) {
+      factory.setPublishedProofCounter(publishedProofCounter);
     }
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };

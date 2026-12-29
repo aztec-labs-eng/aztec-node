@@ -51,6 +51,8 @@ describe('PartialProofs', () => {
   let firstOfNextEpoch: number;
   /** Whether the store has no room for more tips. */
   let isStoreFull: boolean;
+  /** Whether the store cannot save anything. */
+  let isStoreBroken: boolean;
   let l1: {
     block: bigint;
     gasPrice: bigint;
@@ -69,6 +71,7 @@ describe('PartialProofs', () => {
     prover = new TestProverJobs(chain);
     metrics = new InMemoryMetrics();
     isStoreFull = false;
+    isStoreBroken = false;
     l1 = { block: 100n, gasPrice: GWEI, provers: [], isDown: false };
     setGasPrice(GWEI);
     const requests = {
@@ -79,6 +82,18 @@ describe('PartialProofs', () => {
       get isFull() {
         return isStoreFull;
       },
+      selectTips: (tips: { id: Fr }[]) => {
+        if (isStoreBroken) {
+          return Promise.reject(new Error('disk full'));
+        }
+        if (tips.some(({ id }) => !store.has(id.toString()))) {
+          return Promise.resolve(undefined);
+        }
+        const added = tips.map(({ id }) => id).filter(id => !store.get(id.toString())!.isTipSelected);
+        setSelected(added, true);
+        return Promise.resolve(added);
+      },
+      unselectTips: (ids: Fr[]) => Promise.resolve(setSelected(ids, false)),
     };
     const create = (allowedApps: AllowedApps, provesNextCheckpoint: boolean) =>
       new PartialProofs({
@@ -183,6 +198,12 @@ describe('PartialProofs', () => {
     store.set(id.toString(), { ...request, inclusion: { ...request.inclusion!, blockHash } });
     partialProofs.onRequestsChanged({ updated: [id], removed: [] });
   };
+  const setSelected = (ids: Fr[], isTipSelected: boolean) => {
+    ids.forEach(id => store.set(id.toString(), { ...store.get(id.toString())!, isTipSelected }));
+    partialProofs.onRequestsChanged({ updated: ids, removed: [] });
+  };
+  /** The requests that the store has to keep for their tips. */
+  const getSelected = () => [...store.values()].filter(({ isTipSelected }) => isTipSelected).map(({ id }) => id);
   /** Puts another block in the place of one, with another checkpoint. */
   const replaceBlock = (number: number) => chain.reincludeTx(chain.getTx(BlockNumber(number)).data.txHash);
   const removeTip = (id: Fr) => {
@@ -279,6 +300,82 @@ describe('PartialProofs', () => {
       isStoreFull = false;
       await mine();
       expect(getAsked()).toEqual([1]);
+    });
+
+    it('a proof only after it saves which tips justify it', async () => {
+      const [first, second, later] = [addTip(1, ETH), addTip(3, ETH), addTip(5, 1n)];
+      let selected: Fr[] = [];
+      prover.beforeAnswer = () => void (selected = getSelected());
+      isStoreBroken = true;
+      await mine();
+      expect(selected).toEqual([]);
+      expect(getAsked()).toEqual([]);
+      isStoreBroken = false;
+      await mine();
+      expect(getAsked()).toEqual([3]);
+      expect(selected).toEqual([first, second]);
+      expect(getSelected()).not.toContain(later);
+    });
+
+    it('nothing for a tip that the store dropped since it was read', async () => {
+      const tip = addTip(3, ETH);
+      const request = store.get(tip.toString())!;
+      const { getCheckpointsData } = chain;
+      chain.getCheckpointsData = query => {
+        store.delete(tip.toString());
+        return getCheckpointsData.call(chain, query);
+      };
+      await mine();
+      expect(getAsked()).toEqual([]);
+      chain.getCheckpointsData = getCheckpointsData;
+      store.set(tip.toString(), request);
+      await mine();
+      expect(getAsked()).toEqual([3]);
+    });
+
+    it('nothing if the prover refuses, and then keeps only the tips of the proofs that it did start', async () => {
+      const kept = addTip(1, ETH);
+      await mine();
+      expect(getAsked()).toEqual([1]);
+      prover.refusal = 'busy';
+      for (let i = 0; i < 5; i++) {
+        addTip(3, ETH * BigInt(i + 2));
+        await mine();
+      }
+      expect(getAsked()).toEqual([1]);
+      expect(getSelected()).toEqual([kept]);
+    });
+
+    it('one proof at a time, so that a refusal takes no mark that the next proof needs', async () => {
+      const shared = addTip(2, ETH);
+      addTip(5, ETH);
+      let asked = 0;
+      let passes: Promise<void> | undefined;
+      prover.beforeAnswer = async () => {
+        prover.refusal = ++asked === 1 ? 'busy' : undefined;
+        if (asked === 1) {
+          l1.block++;
+          passes = partialProofs.sync();
+          await new Promise(resolve => setImmediate(resolve));
+          expect(asked).toEqual(1);
+          expect(getSelected()).toContainEqual(shared);
+        }
+      };
+      l1.block++;
+      await partialProofs.sync();
+      await passes;
+      expect(getAsked()[0]).toEqual(2);
+      expect(getSelected()).toContainEqual(shared);
+    });
+
+    it('nothing if the prover fails, but keeps the tips, since it may have started', async () => {
+      const tip = addTip(3, ETH);
+      prover.beforeAnswer = () => {
+        throw new Error('The prover is down');
+      };
+      await mine();
+      expect(getAsked()).toEqual([]);
+      expect(getSelected()).toEqual([tip]);
     });
 
     it('nothing while the prover sends proofs straight to the rollup', async () => {
@@ -425,6 +522,8 @@ describe('PartialProofs', () => {
       await mine();
       expect(getWanted()).toEqual([]);
       expect(await getEnded()).toEqual({ gas: 1 });
+      // Another transaction with that proof may still land.
+      expect(getSelected()).toEqual([tip]);
     });
 
     it('nothing when L1 cannot be read, although it signs nothing meanwhile', async () => {
@@ -479,6 +578,23 @@ describe('PartialProofs', () => {
       const highest = (ETH - MIN_PROFIT - others) / PROOF_GAS;
       await expect(approve(highest)).resolves.toBeDefined();
       await expect(approve(highest + 1n)).resolves.toBeUndefined();
+    });
+
+    it('a transaction whose tips stay, although the prover then refuses another proof that counted them', async () => {
+      // As many as a proof counts, so that the next one needs a proof of its own.
+      const [first] = times(48, () => addTip(3, ETH / 2n));
+      const late = addTip(2, ETH / 4n);
+      prover.refusal = 'busy';
+      let isApproved = false;
+      prover.beforeAnswer = async () => {
+        prover.update(prover.requests[0].jobId, 'publishing-proof');
+        removeTip(first);
+        isApproved ||= (await approve()) !== undefined;
+      };
+      await mine();
+      expect(isApproved).toBe(true);
+      expect(getAsked()).toEqual([3]);
+      expect(getSelected()).toContainEqual(late);
     });
 
     it('nothing if the vault would not know about the proof', async () => {

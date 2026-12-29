@@ -513,7 +513,7 @@ export async function createRelayer(
     verifyDeployment,
     components,
     stores: stores.move(),
-    claimRecorder: requestTracker,
+    publishedProofCounter: requestTracker,
     collector: settlementWorker,
     exitPlanner: execution?.exitPlanner,
     telemetry,

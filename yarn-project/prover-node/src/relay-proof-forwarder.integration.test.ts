@@ -98,10 +98,7 @@ describe('relay proof forwarder', () => {
       relayProofForwarder: options.forwarder,
       relayVault: options.vault,
     });
-    factory.setClaimRecorder({
-      recordProof: () => Promise.resolve(),
-      countPublished: status => recordings.push(status),
-    });
+    factory.setPublishedProofCounter({ countPublished: status => recordings.push(status) });
     await factory.start();
   };
 

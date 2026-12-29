@@ -31,7 +31,6 @@ describe('collection summary', () => {
       claims: [],
       balances: zero,
       finalBalances: zero,
-      deferredBlocks: { available: 0, missing: 0 },
       problems: [],
     };
     conditions = {
@@ -124,25 +123,13 @@ describe('collection summary', () => {
   it('keeps what others may pay apart from what is known, and counts what nothing is known about', () => {
     facts.claims = [
       { id: Fr.random(), waitsFor: 'tip-undecided', estimate: AZTEC },
-      { waitsFor: 'tip-undecided' },
+      { id: Fr.random(), waitsFor: 'tip-undecided' },
       { id: Fr.random(), waitsFor: 'tip-undecided', estimate: 2n * AZTEC },
     ];
     expect(summarize()).toMatchObject({
       completion: 'pending',
       collectible: { amount: 0n },
       waiting: [{ reason: 'tip-undecided', count: 3, amount: 0n, estimate: 3n * AZTEC, unknownCount: 1 }],
-    });
-  });
-
-  it('is not done while there are blocks of tips to read again, about which it knows nothing', () => {
-    facts.deferredBlocks = { available: 2, missing: 1 };
-    expect(summarize()).toMatchObject({
-      completion: 'pending',
-      collectible: { amount: 0n },
-      waiting: [
-        { reason: 'deferred', count: 2, amount: 0n, estimate: 0n, unknownCount: 2 },
-        { reason: 'block-missing', count: 1, amount: 0n, estimate: 0n, unknownCount: 1 },
-      ],
     });
   });
 

@@ -8,7 +8,6 @@ import {
   type SignedBundleTransaction,
 } from '@aztec-labs/ethereum/private-bundles';
 import { RpcErrorAnswer, describeWithAnvil } from '@aztec-labs/ethereum/test';
-import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { chunk, sum, times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -519,18 +518,16 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       requestLimits: { maxRequests: 2, maxPayloadBytes: 1_000_000 },
     });
     const [withTip, other] = await addExits({ latencyTip: AZTEC, relayTip: 3000n * AZTEC }, { latencyTip: 0n });
-    const prover = EthAddress.random();
-    const lastCheckpoint = CheckpointNumber(network.chain.length);
-    await full.requests.commitToProof({ prover, fromCheckpoint: CheckpointNumber(1), toCheckpoint: lastCheckpoint });
-    await full.requests.markTips();
+    const { checkpointNumber: checkpoint } = (await full.requests.get(withTip.id))!.inclusion!;
+    await full.requests.selectTips([{ id: withTip.id, checkpoint }]);
     await full.requests.retain(other.id);
     await full.act();
     expect(full.requests.isFull).toBe(true);
-    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: false, tipProver: prover });
+    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: false, isTipSelected: true });
 
     await expect(full.planExits()).resolves.toHaveLength(2);
     expect(full.getAttempts().filter(isFor(withTip))).toHaveLength(1);
-    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: true, tipProver: prover });
+    await expect(full.requests.get(withTip.id)).resolves.toMatchObject({ attempted: true, isTipSelected: true });
   });
 
   it('skips the requests whose call fails', async () => {
