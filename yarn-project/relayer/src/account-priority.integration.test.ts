@@ -192,20 +192,21 @@ describeWithAnvil('the accounts of a relayer that always has requests to execute
     for (let i = 0; i < 5; i++) {
       await network.addBlock(times(5, () => network.makeRequest('execution')));
     }
-    // Every transaction misses a block before it is mined, also the last execution that goes before the settlement.
+    // A later settlement retry may replace an execution that is itself waiting for its retry delay.
+    // Check the nonce of the first settlement attempt, even if that transaction gets dropped.
     let blocks = 0;
-    const mine = async () => {
+    while ((await countActions(operator, 'settle')) === 0) {
+      expect(blocks).toBeLessThan(80);
       operator.dropsTransactions = blocks++ % 2 === 0;
       await network.mine();
-      return network.isSettled(old);
-    };
-    while (!(await mine())) {
-      expect(blocks).toBeLessThan(80);
     }
     const sent = await operator.getSent();
     const isRepeated = ({ nonce }: { nonce: number }, i: number) => sent.slice(0, i).some(tx => tx.nonce === nonce);
     const repeated = sent.filter(isRepeated).map(({ action }) => action);
     expect(repeated.length).toBeGreaterThan(5);
     expect(new Set(repeated)).toEqual(new Set(['execute']));
+
+    operator.dropsTransactions = false;
+    await network.mineUntil(() => network.isSettled(old), 'the settlement');
   });
 });
