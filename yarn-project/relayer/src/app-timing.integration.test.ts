@@ -66,6 +66,60 @@ describeWithAnvil('operators with a timing for each app', () => {
     await expect(countExecutions(alice)).resolves.toEqual(3);
   });
 
+  it('switches a running operator between checkpoint, mempool and block execution', async () => {
+    const alice = await network.addOperator('alice', { maxInFlightWei: LIMIT, timing: 'l1-checkpoint' });
+    const execution = alice.getExecution();
+    const original = execution.getConfig();
+    const first = await network.addPendingRequest('execution', {}, { app: early });
+    const second = await network.addPendingRequest('execution', {}, { app: inBlock });
+    await network.mine(2);
+    expect(network.simulatedTxs).toHaveLength(0);
+
+    execution.updateConfig({ relayerExecutionTimingByApp: [{ app: early, timing: 'mempool' }] });
+    await network.mine(3);
+    await expect(getExecuted([first, second])).resolves.toEqual([true, false]);
+    expect(network.simulatedTxs.some(hash => hash.equals(first.txHash))).toBe(true);
+    await network.includeTx(second.txHash);
+    await network.mine(2);
+    await expect(network.isExecuted(second)).resolves.toBe(false);
+
+    // Relax a checkpoint gate on a request already in the queue.
+    execution.updateConfig({ relayerExecutionTiming: 'l2-block' });
+    expect(execution.getConfig().relayerExecutionTimingByApp).toEqual([{ app: early, timing: 'mempool' }]);
+    await network.mine(3);
+    await expect(network.isExecuted(second)).resolves.toBe(true);
+
+    execution.updateConfig(original);
+    const third = await network.addPendingRequest('execution', {}, { app: early });
+    await network.mine(2);
+    expect(network.simulatedTxs.some(hash => hash.equals(third.txHash))).toBe(false);
+    await network.includeTx(third.txHash);
+    await network.mine(2);
+    await expect(network.isExecuted(third)).resolves.toBe(false);
+    await network.checkpoint();
+    await network.mine(3);
+    await expect(network.isExecuted(third)).resolves.toBe(true);
+    await expect(countExecutions(alice)).resolves.toBe(3);
+  });
+
+  it('withholds a pending execution when the operator tightens timing during signing', async () => {
+    const alice = await network.addOperator('alice', { maxInFlightWei: LIMIT, timing: 'mempool' });
+    const execution = alice.getExecution();
+    const request = await network.addPendingRequest('execution', {}, { app: early });
+    alice.beforeSigning = () => {
+      alice.beforeSigning = undefined;
+      execution.updateConfig({ relayerExecutionTiming: 'l1-checkpoint' });
+      return Promise.resolve();
+    };
+    await network.mine(3);
+    expect(execution.getConfig().relayerExecutionTiming).toBe('l1-checkpoint');
+    await network.includeTx(request.txHash);
+    await network.mine(2);
+    await expect(network.isExecuted(request)).resolves.toBe(false);
+    await network.checkpoint();
+    await network.mineUntil(() => network.isExecuted(request), 'the execution after its checkpoint');
+  });
+
   it('can make one wait for its checkpoint while the rest are executed from the mempool', async () => {
     await network.addOperator('alice', {
       maxInFlightWei: LIMIT,

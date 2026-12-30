@@ -136,7 +136,7 @@ export async function createRelayer(
   const guarded =
     settings.exitShare === undefined ? undefined : { guard: computeSubmissionGuardAddress(forwarder), forwarder };
   await using stores = new AsyncDisposableStack();
-  const { accounting, components, settlementWorker, exitPlanner, inFlight, getL1State } = await assembleRelayer(
+  const { accounting, components, settlementWorker, exitPlanner, inFlight, getL1State, worker } = await assembleRelayer(
     config,
     stores,
     settings,
@@ -217,6 +217,7 @@ export async function createRelayer(
     components,
     stores: stores.move(),
     collector: settlementWorker,
+    execution: worker,
     exitPlanner,
     proofSpendLimit: inFlight,
     telemetry,

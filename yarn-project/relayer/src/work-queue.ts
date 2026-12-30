@@ -118,11 +118,16 @@ export class WorkQueue {
     const { inclusion, txHash } = request;
     const startsAt = inclusion ? (request.anchorTimestamp ?? inclusion.blockTimestamp) : request.anchorTimestamp;
     const windowEnd = startsAt + BigInt(this.config.monitoringWindowS);
+    // Read the live policy without retaining the rest of the request or resetting retry state.
+    const { app } = request.core;
+    const { policy } = this;
     this.items.set(key, {
       id: request.id,
       inclusionKey,
       ...(inclusion ? { blockNumber: inclusion.blockNumber } : { pendingTx: txHash }),
-      waitsForCheckpoint: this.policy.getTiming(request.core.app) === 'l1-checkpoint',
+      get waitsForCheckpoint() {
+        return policy.getTiming(app) === 'l1-checkpoint';
+      },
       relayTip,
       attempted,
       isTipSelected,

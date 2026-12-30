@@ -287,20 +287,19 @@ export async function assembleRelayer(
       log: log.createChild('outbound'),
     });
     const assembler = new RelayCallAssembler(chain, settings.payee, node);
-    const pending: PendingRequests | undefined =
-      policy.usesMempool && pendingTxSource
-        ? new PendingRequests({
-            txSource: pendingTxSource,
-            blockSource,
-            executionAuthorityIds: workerConfig.executionAuthorityIds,
-            policy,
-            canExecuteNew: () => inFlight.hasRoom() && !requestTracker.requests.isFull,
-            isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
-            dateProvider,
-            log: log.createChild('pending-requests'),
-            pollIntervalMs,
-          })
-        : undefined;
+    const pending: PendingRequests | undefined = pendingTxSource
+      ? new PendingRequests({
+          txSource: pendingTxSource,
+          blockSource,
+          executionAuthorityIds: workerConfig.executionAuthorityIds,
+          policy,
+          canExecuteNew: () => inFlight.hasRoom() && !requestTracker.requests.isFull,
+          isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
+          dateProvider,
+          log: log.createChild('pending-requests'),
+          pollIntervalMs,
+        })
+      : undefined;
     const sender: L1RelaySender = new L1RelaySender({
       pool: publisherPool,
       claims,

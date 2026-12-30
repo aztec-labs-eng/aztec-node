@@ -265,6 +265,36 @@ Leave `RELAYER_ALLOWED_APPS` unset for this example. Setting it to A and B would
 
 All apps draw from the same in-flight budget. An early app can consume capacity other apps need. Timing rules affect new execution decisions. They cannot revoke signed transactions or cancel payment tracking.
 
+### Change timing on a running operator
+
+On a node in `execute` or `both` mode, use the authenticated admin endpoint. Save both timing fields from
+`aztecAdmin_getConfig` before making a change. The example below lets app A use the mempool while every other
+allowed app waits for a checkpoint. Replace the sample address with the full L2 address of your app.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "aztecAdmin_setConfig",
+  "params": [{
+    "relayerExecutionTiming": "l1-checkpoint",
+    "relayerExecutionTimingByApp": [
+      { "app": "0x000000000000000000000000000000000000000000000000000000000000000a", "timing": "mempool" }
+    ]
+  }]
+}
+```
+
+Omit a field to keep its current value. The array **replaces all overrides**. Include any entries you want to
+keep, and use `[]` to clear them. A timing override never adds an app to the allowlist. Check the result with
+`aztecAdmin_getConfig` and restore the saved fields with `aztecAdmin_setConfig` when done. A node restart restores
+the startup settings.
+
+Queued requests use the new timing. The node scans pending transactions only when an allowed app can use the
+mempool. An update cannot recall a transaction already sent. The log entry `Signed an L1 transaction for relay
+request` includes the request ID, delivery outcome and `executionStage`. This is the stage the worker observed
+when it began that attempt, which may precede signing and L1 inclusion. A proven block counts as `l1-checkpoint`.
+
 ## Control costs and losses
 
 For each of the last eight Ethereum blocks, the relayer asks `eth_feeHistory` for the 25th percentile of priority fees paid. It takes the median of those eight values, including zeros. If `eth_maxPriorityFeePerGas` suggests more, the relayer uses that higher tip. If history is missing or incomplete, it logs a warning and uses the RPC suggestion.

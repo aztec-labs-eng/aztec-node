@@ -4,13 +4,14 @@ import { isValidLogLevelSpec } from '@aztec-labs/foundation/log';
 import { z } from 'zod';
 
 import type { ApiSchemaFor } from '../schemas/schemas.js';
-import { optional } from '../schemas/schemas.js';
+import { optional, schemas } from '../schemas/schemas.js';
 import { type Offense, OffenseSchema } from '../slashing/index.js';
 import { type ComponentsVersions, getVersioningResponseHandler } from '../versioning/index.js';
 import { MAX_ADMIN_CONFIG_LIST_LEN } from './api_limit.js';
 import { type ArchiverSpecificConfig, ArchiverSpecificConfigSchema } from './archiver.js';
 import { type SequencerConfig, SequencerConfigSchema } from './configs.js';
 import { type ProverConfig, ProverConfigSchema } from './prover-client.js';
+import { RELAY_TIMINGS, type RelayerTimingConfig } from './relayer.js';
 import { type SlasherConfig, SlasherConfigSchema } from './slasher.js';
 import { type ValidatorClientFullConfig, ValidatorClientFullConfigSchema } from './validator.js';
 
@@ -107,6 +108,7 @@ export interface AztecNodeAdmin {
 
 // L1 contract addresses are pinned at startup and are not mutable via admin updates.
 export type AztecNodeAdminConfig = Omit<ValidatorClientFullConfig, keyof L1ContractAddresses> &
+  Partial<RelayerTimingConfig> &
   SequencerConfig &
   ProverConfig &
   SlasherConfig &
@@ -140,6 +142,11 @@ export const AztecNodeAdminConfigSchema = SequencerConfigSchema.merge(ProverConf
   .merge(
     z.object({
       maxPendingTxCount: z.number(),
+      relayerExecutionTiming: z.enum(RELAY_TIMINGS).optional(),
+      relayerExecutionTimingByApp: z
+        .array(z.strictObject({ app: schemas.AztecAddress, timing: z.enum(RELAY_TIMINGS) }))
+        .max(MAX_ADMIN_CONFIG_LIST_LEN)
+        .optional(),
       skipIncomingProposals: z.boolean().optional(),
       preferredPeers: z.array(z.string()).max(MAX_ADMIN_CONFIG_LIST_LEN).optional(),
       logLevel: z.string().refine(isValidLogLevelSpec, 'Invalid log level spec').optional(),

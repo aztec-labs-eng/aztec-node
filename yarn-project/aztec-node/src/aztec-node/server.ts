@@ -939,11 +939,39 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   }
 
   public getConfig(): Promise<AztecNodeAdminConfig> {
-    const keys = AztecNodeAdminConfigSchema.omit({ logLevel: true }).keyof().options;
-    return Promise.resolve({ ...pick(this.config, ...keys), logLevel: getLogLevel() });
+    const keys = AztecNodeAdminConfigSchema.omit({
+      logLevel: true,
+      relayerExecutionTiming: true,
+      relayerExecutionTimingByApp: true,
+    }).keyof().options;
+    return Promise.resolve({
+      ...pick(this.config, ...keys),
+      ...this.relayer?.execution?.getConfig(),
+      logLevel: getLogLevel(),
+    });
   }
 
-  public async setConfig({ logLevel, ...config }: Partial<AztecNodeAdminConfig>): Promise<void> {
+  public async setConfig({
+    logLevel,
+    relayerExecutionTiming,
+    relayerExecutionTimingByApp,
+    ...config
+  }: Partial<AztecNodeAdminConfig>): Promise<void> {
+    const timing =
+      relayerExecutionTiming !== undefined || relayerExecutionTimingByApp !== undefined
+        ? { relayerExecutionTiming, relayerExecutionTimingByApp }
+        : undefined;
+    const execution = this.relayer?.execution;
+    if (timing) {
+      if (!execution) {
+        throw new BadRequestError('This node does not execute relay requests');
+      }
+      try {
+        execution.validateConfig(timing);
+      } catch (err) {
+        throw new BadRequestError(err instanceof Error ? err.message : 'Invalid relay execution timing');
+      }
+    }
     if (logLevel !== undefined && !isValidLogLevelSpec(logLevel)) {
       throw new BadRequestError(`Invalid log level spec: ${logLevel}`);
     }
@@ -979,6 +1007,9 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
       }
     }
 
+    if (timing) {
+      execution?.updateConfig(timing);
+    }
     if (logLevel !== undefined) {
       setLogLevel(logLevel);
     }

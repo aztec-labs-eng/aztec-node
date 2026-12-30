@@ -200,6 +200,11 @@ export class TestOperator {
     this.options.maxInFlightWei = maxInFlightWei;
   }
 
+  /** The same execution controls that a running node gives its admin API. */
+  public getExecution() {
+    return this.getRelayer().worker!;
+  }
+
   /** Lets the relayer start with other rules about what to execute the next time. */
   public setRules(rules: TestRules): void {
     this.options.rules = rules;
@@ -392,7 +397,7 @@ export class TestOperator {
       minProfitWei = 0n,
       timing = 'l2-block',
       rules = {},
-      senderRules = rules,
+      senderRules,
     } = this.options;
     const policy = makeExecutionPolicy({ timing, ...rules });
     const { payloadTypes, hosts: allowedHosts } = policy.rules;
@@ -453,7 +458,7 @@ export class TestOperator {
         exitTelemetry,
         connect,
         signTimeoutMs,
-        senderPolicy: makeExecutionPolicy({ timing, ...senderRules }),
+        senderPolicy: senderRules && makeExecutionPolicy({ timing, ...senderRules }),
         baseFees: ANY_BASE_FEE,
         funder: this.options.funder,
         log,

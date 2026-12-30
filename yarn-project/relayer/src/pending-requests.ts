@@ -149,6 +149,13 @@ export class PendingRequests implements RelayerComponent {
     return { isWorking: !this.isFailing, lastError: this.lastError };
   }
 
+  /** Revisit even transactions previously ignored by the old rules. Keep the slot's work limits. */
+  public resetTiming(): void {
+    this.seen.clear();
+    this.transactions.clear();
+    this.isFailing = false;
+  }
+
   /** Looks at the mempool now, without waiting for the next poll. */
   public async sync(): Promise<void> {
     await this.running?.trigger();
@@ -197,7 +204,15 @@ export class PendingRequests implements RelayerComponent {
   }
 
   private async runPass(): Promise<void> {
+    const { policy } = this.deps;
+    if (!policy.usesMempool) {
+      return;
+    }
+    const { rules } = policy;
     const hashes = await this.deps.txSource.getPendingTxHashes();
+    if (rules !== policy.rules) {
+      return;
+    }
     const pending = new Map<string, TxHash>(hashes.map(hash => [hash.toString(), hash]));
     this.seen = new Set([...this.seen].filter(key => pending.has(key)));
     [...this.transactions.keys()].filter(key => !pending.has(key)).forEach(key => this.transactions.delete(key));
@@ -212,6 +227,10 @@ export class PendingRequests implements RelayerComponent {
       }
       const tx = await this.deps.txSource.getTxByHashFromPool(hash, { includeProof: false });
       const requests = tx ? await this.readRequests(tx) : [];
+      // A timing update invalidates this pass, including any partially filtered transaction.
+      if (rules !== policy.rules) {
+        return;
+      }
       this.seen.add(key);
       if (requests.length > 0) {
         this.add(hash, requests);

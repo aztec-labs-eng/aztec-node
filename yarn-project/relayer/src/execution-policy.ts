@@ -1,6 +1,7 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type ExecutionPayload, RelayPayloadType, decodeOxideWithdrawal } from '@aztec-labs/relay-lib';
-import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { RelayerTimingConfig } from '@aztec-labs/stdlib/interfaces/server';
 
 import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
@@ -47,7 +48,44 @@ export type PolicySubject = { app: AztecAddress; payload: Readonly<ExecutionPayl
  * request that it executed when the operator had other rules.
  */
 export class ExecutionPolicy {
-  constructor(public readonly rules: ExecutionRules) {}
+  constructor(private current: ExecutionRules) {}
+
+  public get rules(): ExecutionRules {
+    return this.current;
+  }
+
+  public getConfig(): RelayerTimingConfig {
+    const { timing, timingByApp } = this.rules;
+    return {
+      relayerExecutionTiming: timing,
+      relayerExecutionTimingByApp: Array.from(timingByApp ?? [], ([app, timing]) => ({
+        app: AztecAddress.fromStringUnsafe(app),
+        timing,
+      })),
+    };
+  }
+
+  /** Build the proposed rules before the node touches any settings in a mixed admin update. */
+  public validateConfig(
+    { relayerExecutionTiming, relayerExecutionTimingByApp: entries }: Partial<RelayerTimingConfig>,
+    hasPendingSource: boolean,
+  ): ExecutionRules {
+    const next = new ExecutionPolicy({
+      ...this.rules,
+      timing: relayerExecutionTiming ?? this.rules.timing,
+      timingByApp:
+        entries === undefined ? this.rules.timingByApp : resolveTimingByApp(entries.length ? entries : undefined),
+    });
+    if (next.usesMempool && !hasPendingSource) {
+      throw new RelayerConfigError('Cannot execute from the mempool without a pending transaction source.');
+    }
+    return next.rules;
+  }
+
+  /** Merge against the latest state in case a different update finished during node reconfiguration. */
+  public updateConfig(config: Partial<RelayerTimingConfig>, hasPendingSource: boolean): void {
+    this.current = this.validateConfig(config, hasPendingSource);
+  }
 
   /**
    * @throws RelayRejectedError if the operator does not execute a request.
@@ -132,6 +170,9 @@ function resolveTimingByApp(entries: AppTiming[] | undefined): ExecutionRules['t
   }
   const timings = new Map<string, RelayTiming>();
   for (const { app, timing } of entries ?? []) {
+    if (app.isZero() || app.equals(AztecAddress.NULL_MSG_SENDER)) {
+      throw new RelayerConfigError('RELAYER_EXECUTION_TIMING_BY_APP needs the address of an L2 app.');
+    }
     if (timings.has(app.toString())) {
       throw new RelayerConfigError(`RELAYER_EXECUTION_TIMING_BY_APP has the app ${app} more than once.`);
     }
