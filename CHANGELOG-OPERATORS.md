@@ -41,6 +41,46 @@ It is a method of the public API of every node, also without a relayer. It retur
 
 **Migration**: none.
 
+### `fundingAccount` works with several keystore files and tops up prover publishers
+
+**A `fundingAccount` in a `KEY_STORE_DIRECTORY` with several files was ignored, and now works.** So if `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, such a node starts to spend from that account. If two files have different funding accounts, the node does not start, and the error names both files.
+
+With both amounts set, the node tops up its prover publishers as well as its sequencer publishers.
+
+- One sender pays for all of them. Before, a node with a validator and a prover could use the same nonce twice, and any node could repeat a top-up that was not mined yet when it restarted. Now it waits for that one, or replaces it.
+- The node only sends top-ups that leave enough for their gas in the funding account. If it cannot pay for all, the lowest balances go first.
+- Top-ups are off, and the node logs an error, if only one of the amounts is set, if one is not more than 0, if there is no `fundingAccount`, or if that account is also a publisher of any role.
+- In the metrics of L1 transactions, those of the funding account have `funder` in `aztec.l1_tx.scope`, and not `sequencer` or `prover`.
+- `aztec.l1_publisher.funding_count` is new, with `success`, `failed` or `unaffordable` in `aztec.status`.
+
+**Migration**: look for `fundingAccount` in all the files of `KEY_STORE_DIRECTORY`. Leave only one, which no role uses to publish, or remove both amounts to have no top-ups. Update the dashboards that look for the transactions of the funding account by scope. Use each funding account in one node only.
+
+### A prover node logs a warning if it ignores keys in `PROVER_PUBLISHER_PRIVATE_KEYS`
+
+Without `PROVER_ID`, a prover node only uses the first key in `PROVER_PUBLISHER_PRIVATE_KEYS`: its address gets the rewards and sends all the proofs. That does not change, but the node said nothing about the other keys. It now logs a warning with how many it ignores.
+
+**Migration**: to use all the keys, set `PROVER_ID` to the address that gets the rewards. **To keep the one that gets them now, use the address of the first key.** Or remove the other keys.
+
+### A prover node follows a proof that its L1 RPC never answered to
+
+If none of the L1 RPCs of a prover node answers when it sends a proof, one of them can still have the transaction. The node now logs a warning that starts with `No L1 node answered to tx`, and follows that transaction, and replaces it if it does not land. Before, it counted as a failure, so the node could give up a proof that was on its way.
+
+**Migration**: none.
+
+### `prover_getJobs` returns the range of checkpoints that each job proves
+
+Each job in the answer of the `prover_getJobs` admin JSON-RPC method can now also have `kind`, which is `full` or `partial`, `fromCheckpoint`, `toCheckpoint` and `endArchiveRoot`, the root of the archive after the last of those checkpoints. They are optional, and `aztec prover get-jobs` prints them too.
+
+**Migration**: none. Clients of earlier versions ignore the new fields, and the new client accepts answers without them.
+
+### A prover node checks the receipt for the proof it submitted
+
+A successful transaction counts as published only when the rollup emitted `L2ProofVerified` for that proof. If the
+configured submission target reports success but the receipt lacks the proof, the prover logs an error that starts
+with `No proof in the rollup` and submits the proof to the rollup directly.
+
+**Migration**: if the error repeats, check `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`.
+
 ### The P2P client and the prover node no longer follow a forced rollback below the finalized block
 
 Calling the `rollbackTo` admin method with `force` and a block below the finalized one still rolls back the archiver and clears the world state. The P2P client and the prover node used to move back as well. They now stay at their latest block, and log `The source's proposed tip is below the local finalized tip` each time they poll the archiver, until it has synced past that finalized block again.
