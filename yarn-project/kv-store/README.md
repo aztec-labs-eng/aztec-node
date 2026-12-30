@@ -18,6 +18,8 @@ The backend is selected at import time, you import `createStore` (and friends) f
 - `@aztec-labs/kv-store/sqlite-opfs`: the recommended browser backend, encryption-at-rest capable, backed by SQLite over the Origin Private File System (OPFS).
 - `@aztec-labs/kv-store/deprecated/indexeddb`: **deprecated** browser backend, backed by IndexedDB. New browser code must use `@aztec-labs/kv-store/sqlite-opfs`, as this backend is on its way to being fully deprecated.
 
-In LMDB v2, array keys in maps, multimaps and sets must contain at least two elements. Scans return complete tuple keys, and range bounds can use shorter prefixes, including empty arrays. Previously stored one-element arrays share the same encoding as their scalar element, which can still be used to access the entry.
+In LMDB v2, array keys in maps, multimaps and sets must contain at least two elements. Scans return complete keys for ordinary string and number tuples. Range bounds can use shorter prefixes, including empty arrays. Previously stored one-element arrays share the same encoding as their scalar element, which can still be used to access the entry.
 
-A legacy empty array key can stop a forward scan. Read it with `getAsync(new Uint8Array(0))` and remove it with `delete(new Uint8Array(0))` before retrying the scan. Some byte keys share an encoding with tuples and can appear as tuples in scans. The codec can misread `-0` and treat embedded control characters such as NUL in long strings as tuple separators.
+A legacy empty array key can stop a forward scan. Open the collection with a key type that accepts `Uint8Array` and use `new Uint8Array(0)` as the key. Read a map value with `getAsync`, iterate `getValuesAsync` to recover all multimap values, or check set membership with `hasAsync`. Use `delete` with that key before retrying the scan.
+
+Some byte keys share an encoding with tuples and can appear as tuples in scans. The codec can misread `-0` and treat embedded control characters such as NUL in long strings as tuple separators.
