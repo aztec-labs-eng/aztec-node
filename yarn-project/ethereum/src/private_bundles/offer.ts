@@ -37,6 +37,16 @@ export function canBeLeftOut(
 }
 
 /**
+ * How far a recorded offer got during submission:
+ * - `untouched`: the signed transactions were never taken, so nothing was sent and the journal may still discard it.
+ * - `taken-not-sent`: the signed transactions were taken to prepare requests, but no endpoint write began on this
+ *   call. Nothing left the process here, though the bundle journal still forbids discarding after consumption.
+ * - `maybe-sent`: an endpoint write started, or the offer was already offered earlier, so an endpoint may have it even
+ *   after a refusal or timeout.
+ */
+export type OfferDeliveryStage = 'untouched' | 'taken-not-sent' | 'maybe-sent';
+
+/**
  * An offer that a journal has, and the only thing that a private transport accepts. It has the signed bytes, which are
  * never stored, so nothing can be offered again after a restart.
  */

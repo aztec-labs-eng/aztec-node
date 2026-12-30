@@ -1,5 +1,5 @@
 import { maxBigint } from '@aztec-labs/foundation/bigint';
-import { chunk, compactArray, pick, unique, uniqueBy } from '@aztec-labs/foundation/collection';
+import { chunk, compactArray, pick, unique } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
@@ -23,8 +23,13 @@ import {
   SUBMIT_GUARDED_PLAN_SELECTOR,
   SUBMIT_PROOF_SELECTORS,
 } from '../contracts/guarded_proof.js';
-import { type L1AttemptOutcome, toL1AttemptOutcome } from '../l1_attempts/attempt.js';
-import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from '../l1_attempts/canonical_view.js';
+import type { L1AttemptOutcome } from '../l1_attempts/attempt.js';
+import {
+  CanonicalL1View,
+  type L1AttemptClient,
+  type L1BlockRef,
+  MAX_RECEIPTS_AT_ONCE,
+} from '../l1_attempts/canonical_view.js';
 import {
   type BundledProposal,
   type BundledTransaction,
@@ -38,9 +43,6 @@ import type { IL1BundleStore } from './store.js';
 
 /** Most exits that a bundle can have. */
 export const MAX_BUNDLE_EXITS = 8;
-
-/** Receipts to ask L1 for at the same time, for the transactions at one nonce. */
-const MAX_RECEIPTS_AT_ONCE = 20;
 
 /** A signed transaction to put in a bundle. */
 export type SignedBundleTransaction = {
@@ -310,7 +312,7 @@ export class L1BundleJournal {
           if (state.irreversible) {
             return [hash, state];
           }
-          if ((await view.getBlockHash(state.blockNumber)) === state.blockHash) {
+          if (await view.isCanonicalBlock({ number: state.blockNumber, hash: state.blockHash })) {
             return [hash, { ...state, irreversible: state.blockNumber <= finalizedBlockNumber }];
           }
         }
@@ -330,30 +332,23 @@ export class L1BundleJournal {
       const { hash, state } = tx;
       if (
         state.type === 'mined' &&
-        (state.irreversible || (await view.getBlockHash(state.blockNumber)) === state.blockHash)
+        (state.irreversible || (await view.isCanonicalBlock({ number: state.blockNumber, hash: state.blockHash })))
       ) {
         const { blockNumber, blockHash, status, cost, irreversible } = state;
         return { hash, irreversible, outcome: { blockNumber, blockHash, status, cost } };
       }
     }
     // Most likely the last one was mined.
-    const newestFirst = uniqueBy(
-      [...group].sort((a, b) => Number(b.targetBlockNumber - a.targetBlockNumber)),
-      ({ tx }) => tx.hash,
+    const newestFirst = unique(
+      [...group].sort((a, b) => Number(b.targetBlockNumber - a.targetBlockNumber)).map(({ tx }) => tx.hash),
     );
-    const [newest, ...older] = chunk(newestFirst, MAX_RECEIPTS_AT_ONCE);
+    const batches = chunk(newestFirst, MAX_RECEIPTS_AT_ONCE);
+    const [newest, ...older] = batches;
     // Once L1 had none of them, a receipt can still show up later, but reading all of them for each block is too much.
     const wasSearched = group.every(({ tx }) => tx.state.type === 'replaced');
-    const toRead = wasSearched ? compactArray([newest, older[this.receiptTurn % older.length]]) : [newest, ...older];
-    for (const transactions of toRead) {
-      const receipts = await Promise.all(transactions.map(({ tx }) => view.getReceipt(tx.hash)));
-      const index = receipts.findIndex(receipt => receipt !== undefined);
-      if (index !== -1) {
-        const outcome = toL1AttemptOutcome(receipts[index]!);
-        return { hash: transactions[index].tx.hash, irreversible: false, outcome };
-      }
-    }
-    return undefined;
+    const toRead = wasSearched ? compactArray([newest, older[this.receiptTurn % older.length]]) : batches;
+    const found = await view.findFirstOutcome(toRead);
+    return found && { ...found, irreversible: false };
   }
 
   /** Reads a transaction from its signed bytes, so that the journal does not depend on what the caller says about it. */

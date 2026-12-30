@@ -73,8 +73,8 @@ describe('offers of an exit alone', () => {
 
     it('are sent once', async () => {
       const recorded = toExitOffer(attempt, signed.serializedTransaction);
-      await expect(transport.submit(recorded, {})).resolves.toMatchObject({ status: 'accepted' });
-      await expect(transport.submit(recorded, {})).resolves.toMatchObject({ status: 'unknown' });
+      await expect(transport.submit(recorded, {})).resolves.toMatchObject({ status: 'accepted', stage: 'maybe-sent' });
+      await expect(transport.submit(recorded, {})).resolves.toMatchObject({ status: 'unknown', stage: 'maybe-sent' });
       expect(server.requests).toHaveLength(1);
     });
 
@@ -98,7 +98,9 @@ describe('offers of an exit alone', () => {
       const recorded = toExitOffer(attempt, signed.serializedTransaction);
       const submitting = transport.submit(recorded, { targetTimeMs, signal: stopping.signal });
       change(targetTimeMs, stopping);
-      await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+      await expect(submitting).resolves.toMatchObject({ status: 'refused', stage: 'taken-not-sent', endpoints: [] });
+      expect(recorded.wasOffered).toBe(true);
+      await expect(transport.submit(recorded, {})).resolves.toMatchObject({ status: 'unknown', stage: 'maybe-sent' });
       expect(server.requests).toEqual([]);
     });
 
@@ -109,6 +111,7 @@ describe('offers of an exit alone', () => {
       const recorded = toExitOffer(attempt, signed.serializedTransaction);
       await expect(transport.submit(recorded, { targetTimeMs: clock.now() + 200 })).resolves.toMatchObject({
         status: 'refused',
+        stage: 'maybe-sent',
         endpoints: [{ cause: 'replacement-fee' }],
       });
     });
@@ -123,7 +126,10 @@ describe('offers of an exit alone', () => {
       ];
       for (const { offer, targetTimeMs } of refusals) {
         const recorded = new RecordedOffer(offer, [signed.serializedTransaction]);
-        await expect(transport.submit(recorded, { targetTimeMs })).resolves.toMatchObject({ status: 'refused' });
+        await expect(transport.submit(recorded, { targetTimeMs })).resolves.toMatchObject({
+          status: 'refused',
+          stage: 'untouched',
+        });
         expect(recorded.wasOffered).toBe(false);
       }
       expect(server.requests).toEqual([]);

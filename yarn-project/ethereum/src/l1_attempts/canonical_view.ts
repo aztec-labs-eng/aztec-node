@@ -9,6 +9,10 @@ import {
 } from 'viem';
 
 import type { ViemPublicClient } from '../types.js';
+import { type L1AttemptOutcome, toL1AttemptOutcome } from './attempt.js';
+
+/** Number of transaction receipts to read from L1 in parallel for one nonce. */
+export const MAX_RECEIPTS_AT_ONCE = 20;
 
 /** Number and hash of an L1 block. */
 export type L1BlockRef = { number: bigint; hash: Hex };
@@ -52,6 +56,11 @@ export class CanonicalL1View {
     return hash;
   }
 
+  /** Returns whether the given block is part of this canonical chain, up to the block of the view. */
+  public async isCanonicalBlock({ number, hash }: L1BlockRef): Promise<boolean> {
+    return number <= this.block.number && (await this.getBlockHash(number)) === hash;
+  }
+
   /** Returns the number of transactions that the account has sent as of the block. */
   public async getTransactionCount(account: EthAddress): Promise<number> {
     const address = account.toString();
@@ -86,16 +95,32 @@ export class CanonicalL1View {
       }
       throw err;
     }
-    const isCanonical =
-      receipt.blockNumber <= this.block.number && (await this.getBlockHash(receipt.blockNumber)) === receipt.blockHash;
+    const isCanonical = await this.isCanonicalBlock({ number: receipt.blockNumber, hash: receipt.blockHash });
     return isCanonical ? receipt : undefined;
+  }
+
+  /**
+   * Reads caller-selected batches of transaction hashes in order, in parallel within each batch, and returns the first
+   * hash with a canonical receipt and its outcome.
+   */
+  public async findFirstOutcome(
+    hashBatches: readonly (readonly Hex[])[],
+  ): Promise<{ hash: Hex; outcome: L1AttemptOutcome } | undefined> {
+    for (const batch of hashBatches) {
+      const receipts = await Promise.all(batch.map(hash => this.getReceipt(hash)));
+      const index = receipts.findIndex(receipt => receipt !== undefined);
+      if (index !== -1) {
+        return { hash: batch[index], outcome: toL1AttemptOutcome(receipts[index]!) };
+      }
+    }
+    return undefined;
   }
 
   /** Returns the number of the last finalized block, or undefined if it is not known to be part of this chain. */
   public async getFinalizedBlockNumber(): Promise<bigint | undefined> {
     try {
       const { number, hash } = await this.client.getBlock({ blockTag: 'finalized', includeTransactions: false });
-      return number <= this.block.number && (await this.getBlockHash(number)) === hash ? number : undefined;
+      return (await this.isCanonicalBlock({ number, hash })) ? number : undefined;
     } catch (err) {
       this.log.debug(`Could not read the finalized L1 block`, { err });
       return undefined;

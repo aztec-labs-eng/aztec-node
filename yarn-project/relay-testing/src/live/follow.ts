@@ -1,7 +1,13 @@
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { Timer } from '@aztec-labs/foundation/timer';
-import { createRelayRequestRecord, getRelayRequestState, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import {
+  type RelayRequestState,
+  createRelayRequestRecord,
+  getExecutionState,
+  getLatencyState,
+  unpackRelayTerms,
+} from '@aztec-labs/relay-lib';
 
 import { recoverCredits } from './actions.js';
 import { LiveTestError } from './errors.js';
@@ -12,21 +18,25 @@ import type { LiveRun } from './run.js';
 import type { LiveSession } from './session.js';
 
 /** Returns how each part of a run is, from what the chains say. */
-export function getRunState(run: LiveRun, facts: RunFacts) {
+export function getRunState(run: LiveRun, facts: RunFacts): Pick<RelayRequestState, 'execution' | 'latency'> {
+  const terms = unpackRelayTerms(run.core);
   const { settlement } = facts;
-  return getRelayRequestState(unpackRelayTerms(run.core), {
-    timestamp: facts.timestamp,
-    isExecuted: facts.executions.length > 0,
-    proofObservedAt: facts.observation && BigInt(facts.observation.observedAt),
-    settlement: settlement && {
-      gasPayment: BigInt(settlement.payee) === 0n ? undefined : settlement.gasPayment,
-      isLatencyTipEarned: settlement.latencyTip !== undefined,
-      credit: settlement.credit,
-      // The balances tell these, since one push sends the credits of several requests.
-      isCreditSent: false,
-      isCreditDelivered: false,
-    },
-  });
+  return {
+    execution: getExecutionState(terms, {
+      timestamp: facts.timestamp,
+      isExecuted: facts.executions.length > 0,
+      settlement: settlement && {
+        gasPayment: BigInt(settlement.payee) === 0n ? undefined : settlement.gasPayment,
+      },
+    }),
+    latency: getLatencyState(terms, {
+      timestamp: facts.timestamp,
+      proofObservedAt: facts.observation && BigInt(facts.observation.observedAt),
+      settlement: settlement && {
+        isLatencyTipEarned: settlement.latencyTip !== undefined,
+      },
+    }),
+  };
 }
 
 /** Says in one line how far a run is, for the person who waits for it. */

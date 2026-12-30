@@ -75,6 +75,7 @@ describe('BuildersTransport', () => {
     const times = { sentAtMs: NOW_MS, answeredAtMs: NOW_MS };
     expect(delivery).toEqual({
       status: 'accepted',
+      stage: 'maybe-sent',
       endpoints: [{ endpointId: 'TEST', status: 'accepted', bundleHash, ...times }],
     });
     expect(JSON.parse(builder.requests[0].body)).toEqual({
@@ -163,7 +164,7 @@ describe('BuildersTransport', () => {
     ['filters the bundle', error(-32603, 403)],
   ])('is refused if the endpoint %s', async (_name, answer) => {
     builder.answer = () => answer;
-    await expect(submit()).resolves.toMatchObject({ status: 'refused' });
+    await expect(submit()).resolves.toMatchObject({ status: 'refused', stage: 'maybe-sent' });
     expect(builder.requests).toHaveLength(1);
   });
 
@@ -221,9 +222,15 @@ describe('BuildersTransport', () => {
     it.each([0, -1])(
       'does not send the bundle if there are %i ms left once its request is signed',
       async timeLeftMs => {
-        const submitting = submit(800);
+        const offer = makeOffer();
+        const submitting = transport.submit(offer, { targetTimeMs: NOW_MS + 800 });
         clock.setTime(NOW_MS + 800 - timeLeftMs);
-        await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+        await expect(submitting).resolves.toMatchObject({ status: 'refused', stage: 'taken-not-sent', endpoints: [] });
+        expect(offer.wasOffered).toBe(true);
+        await expect(transport.submit(offer, { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
+          status: 'unknown',
+          stage: 'maybe-sent',
+        });
         expect(builder.requests).toEqual([]);
       },
     );
@@ -232,7 +239,7 @@ describe('BuildersTransport', () => {
       const stopping = new AbortController();
       const submitting = submit(200, stopping.signal);
       stopping.abort();
-      await expect(submitting).resolves.toMatchObject({ status: 'refused', endpoints: [] });
+      await expect(submitting).resolves.toMatchObject({ status: 'refused', stage: 'taken-not-sent', endpoints: [] });
       expect(builder.requests).toEqual([]);
     });
 
@@ -275,12 +282,13 @@ describe('BuildersTransport', () => {
   });
 
   it('does not send a bundle that is late, too large, or stopped', async () => {
-    await expect(submit(0)).resolves.toMatchObject({ status: 'refused' });
-    await expect(submit(NaN)).resolves.toMatchObject({ status: 'refused' });
-    await expect(submit(-1)).resolves.toMatchObject({ status: 'refused' });
-    await expect(submit(12_000, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused' });
+    await expect(submit(0)).resolves.toMatchObject({ status: 'refused', stage: 'untouched' });
+    await expect(submit(NaN)).resolves.toMatchObject({ status: 'refused', stage: 'untouched' });
+    await expect(submit(-1)).resolves.toMatchObject({ status: 'refused', stage: 'untouched' });
+    await expect(submit(12_000, AbortSignal.abort())).resolves.toMatchObject({ status: 'refused', stage: 'untouched' });
     await expect(transport.submit(makeOffer({}, 600_000), { targetTimeMs: NOW_MS + 12_000 })).resolves.toMatchObject({
       status: 'refused',
+      stage: 'taken-not-sent',
     });
     expect(builder.requests).toEqual([]);
   });
@@ -405,6 +413,7 @@ describe('BuildersTransport', () => {
       const offer = makeOffer({ endpointIds: ['A', 'B'] });
       await expect(offerToAll(offer)).resolves.toMatchObject({
         status: 'refused',
+        stage: 'untouched',
         endpoints: [{ status: 'skipped' }, { status: 'skipped' }],
       });
       expect(offer.wasOffered).toBe(false);

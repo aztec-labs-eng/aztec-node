@@ -117,19 +117,19 @@ export class BuildersTransport implements PrivateTransport {
     const requests = this.prepareRequests(recorded, builders);
     const maxBytes = getMaxRequestBytes(toShape(offer));
     if (requests.some(({ text }) => Buffer.byteLength(text) > maxBytes)) {
-      return notSent(`it is larger than ${maxBytes} bytes`, skipped);
+      return notSent(`it is larger than ${maxBytes} bytes`, skipped, 'taken-not-sent');
     }
     let headers: Record<string, string>[];
     try {
       headers = await Promise.all(builders.map(({ client }, i) => client.sign(requests[i].hash)));
     } catch {
       // Without the error, which could have the signed bytes.
-      return notSent('the requests could not be signed', skipped);
+      return notSent('the requests could not be signed', skipped, 'taken-not-sent');
     }
     const sentAtMs = this.dateProvider.now();
     const lateProblem = getSendProblem(opts, sentAtMs);
     if (lateProblem) {
-      return notSent(lateProblem, skipped);
+      return notSent(lateProblem, skipped, 'taken-not-sent');
     }
 
     const deliveries: EndpointDelivery[] = builders.map(({ client }) => ({

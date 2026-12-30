@@ -14,13 +14,9 @@ import {
   type L1AttemptState,
   type L1AttemptWork,
   isIrreversibleAttempt,
-  toL1AttemptOutcome,
 } from './attempt.js';
-import { CanonicalL1View, type L1AttemptClient, type L1BlockRef } from './canonical_view.js';
+import { CanonicalL1View, type L1AttemptClient, type L1BlockRef, MAX_RECEIPTS_AT_ONCE } from './canonical_view.js';
 import type { IL1AttemptStore } from './store.js';
-
-/** Receipts to ask L1 for at the same time, for the attempts at one nonce. */
-const MAX_RECEIPTS_AT_ONCE = 20;
 
 /** An attempt to record. Everything has to be final, since the transaction is already signed. */
 export type NewL1Attempt = Pick<
@@ -415,21 +411,19 @@ export class L1AttemptJournal {
     view: CanonicalL1View,
   ): Promise<{ hash: Hex; outcome: L1AttemptOutcome } | undefined> {
     for (const { hash, state } of group) {
-      if (state.type === 'mined' && (await view.getBlockHash(state.blockNumber)) === state.blockHash) {
+      if (
+        state.type === 'mined' &&
+        (await view.isCanonicalBlock({ number: state.blockNumber, hash: state.blockHash }))
+      ) {
         const { blockNumber, blockHash, status, cost } = state;
         return { hash, outcome: { blockNumber, blockHash, status, cost } };
       }
     }
     // There can be thousands, and most likely the last one was mined.
-    const newestFirst = [...group].sort((a, b) => Number(b.target.blockNumber - a.target.blockNumber));
-    for (const attempts of chunk(newestFirst, MAX_RECEIPTS_AT_ONCE)) {
-      const receipts = await Promise.all(attempts.map(({ hash }) => view.getReceipt(hash)));
-      const index = receipts.findIndex(receipt => receipt !== undefined);
-      if (index !== -1) {
-        return { hash: attempts[index].hash, outcome: toL1AttemptOutcome(receipts[index]!) };
-      }
-    }
-    return undefined;
+    const newestFirst = [...group]
+      .sort((a, b) => Number(b.target.blockNumber - a.target.blockNumber))
+      .map(({ hash }) => hash);
+    return await view.findFirstOutcome(chunk(newestFirst, MAX_RECEIPTS_AT_ONCE));
   }
 
   /** Checks that sending the attempt is safe, and returns what to record. */

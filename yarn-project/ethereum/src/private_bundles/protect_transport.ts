@@ -96,7 +96,7 @@ export class ProtectTransport implements PrivateTransport {
     const request = await this.createRequest(tx, targetBlockNumber);
     const lateProblem = getSendProblem({ targetTimeMs, signal }, this.dateProvider.now());
     if (lateProblem) {
-      return notSent(lateProblem);
+      return notSent(lateProblem, [], 'taken-not-sent');
     }
     const delivery = await this.send(request, signal);
     this.metrics?.recordAnswer(delivery.endpointId, delivery.status, delivery.cause);

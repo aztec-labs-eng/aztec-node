@@ -1,5 +1,10 @@
 import type { L1Attempt } from '@aztec-labs/ethereum/l1-attempts';
-import { PROTECT_ENDPOINT_ID, createPrivateBundleTransport } from '@aztec-labs/ethereum/private-bundles';
+import {
+  type OfferDelivery,
+  PROTECT_ENDPOINT_ID,
+  type PrivateTransport,
+  createPrivateBundleTransport,
+} from '@aztec-labs/ethereum/private-bundles';
 import {
   FakeBundleBuilder,
   FakePrivateEndpoint,
@@ -265,5 +270,30 @@ describe('the route to L1 builders', () => {
     const signed = await sign(transport);
     await expect(signed.deliver(AbortSignal.abort())).resolves.toMatchObject({ status: 'not-sent' });
     expect(builders.flatMap(({ requests }) => requests)).toEqual([]);
+  });
+});
+
+describe('PrivateRelayTransport delivery stages', () => {
+  const deliverWith = async (delivery: OfferDelivery) => {
+    const stub: PrivateTransport = {
+      getEndpointsFor: () => ['TEST'],
+      submit: () => Promise.resolve(delivery),
+    };
+    const transport = new PrivateRelayTransport(stub, () => Infinity);
+    return (await sign(transport)).deliver(signal);
+  };
+
+  it.each<[string, OfferDelivery, string]>([
+    ['bytes were untouched', { status: 'refused', stage: 'untouched', endpoints: [] }, 'not-sent'],
+    [
+      'bytes were taken without starting a write',
+      { status: 'refused', stage: 'taken-not-sent', endpoints: [] },
+      'not-sent',
+    ],
+    ['an endpoint refused after a write began', { status: 'refused', stage: 'maybe-sent', endpoints: [] }, 'refused'],
+    ['stage is omitted on a refusal', { status: 'refused', endpoints: [] }, 'refused'],
+    ['the offer was already offered', { status: 'unknown', stage: 'maybe-sent', endpoints: [] }, 'unknown'],
+  ])('maps delivery when %s', async (_, delivery, expected) => {
+    await expect(deliverWith(delivery)).resolves.toMatchObject({ status: expected });
   });
 });

@@ -1,6 +1,6 @@
 import type { Hex } from 'viem';
 
-import type { RecordedOffer } from './offer.js';
+import type { OfferDeliveryStage, RecordedOffer } from './offer.js';
 
 /**
  * What the error of an endpoint is about, as far as its message tells:
@@ -51,6 +51,11 @@ export type EndpointDelivery = {
  */
 export type OfferDelivery = {
   status: 'accepted' | 'refused' | 'unknown';
+  /**
+   * How far the submission got. Defaults to `maybe-sent` when omitted, so only an explicit not-sent stage (`untouched`
+   * or `taken-not-sent`) says that no endpoint write began.
+   */
+  stage?: OfferDeliveryStage;
   reason?: string;
   /** What was known of each endpoint by then. Those that had not answered yet are `unknown`. */
   endpoints: EndpointDelivery[];
@@ -105,24 +110,39 @@ export function getSendProblem(
   return targetTimeMs > nowMs ? undefined : 'the time of the target block has come';
 }
 
+/** Returns the explicit delivery stage of an offer, defaulting to `maybe-sent` when omitted. */
+export function getOfferDeliveryStage(delivery: Pick<OfferDelivery, 'stage'>): OfferDeliveryStage {
+  return delivery.stage ?? 'maybe-sent';
+}
+
 /** Returns the outcome of an offer that was not sent. */
-export function notSent(problem: string, endpoints: EndpointDelivery[] = []): OfferDelivery {
-  return { status: 'refused', reason: `not sent, since ${problem}`, endpoints };
+export function notSent(
+  problem: string,
+  endpoints: EndpointDelivery[] = [],
+  stage: 'untouched' | 'taken-not-sent' = 'untouched',
+): OfferDelivery {
+  return { status: 'refused', stage, reason: `not sent, since ${problem}`, endpoints };
 }
 
 /** Returns the outcome of an offer that something else sent before. */
 export function alreadyOffered(): OfferDelivery {
-  return { status: 'unknown', reason: 'not sent, since it was already offered once', endpoints: [] };
+  return {
+    status: 'unknown',
+    stage: 'maybe-sent',
+    reason: 'not sent, since it was already offered once',
+    endpoints: [],
+  };
 }
 
 /** Returns what the outcomes of the endpoints mean for the offer. */
 export function toOfferDelivery(endpoints: EndpointDelivery[]): OfferDelivery {
   if (endpoints.some(({ status }) => status === 'accepted')) {
-    return { status: 'accepted', endpoints };
+    return { status: 'accepted', stage: 'maybe-sent', endpoints };
   }
   const status = endpoints.some(({ status }) => status === 'unknown') ? 'unknown' : 'refused';
   return {
     status,
+    stage: 'maybe-sent',
     reason: endpoints.map(({ endpointId, reason }) => `${endpointId}: ${reason}`).join('; '),
     endpoints,
   };

@@ -4,6 +4,7 @@ import {
   type OfferDelivery,
   type PrivateTransport,
   ProtectTransport,
+  getOfferDeliveryStage,
   toExitOffer,
 } from '@aztec-labs/ethereum/private-bundles';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
@@ -134,12 +135,12 @@ export class PrivateRelayTransport implements RelayTransport {
     // Only one, since it gives the signed transaction once.
     const offer = toExitOffer(attempt, serializedTransaction);
     const deliver = async (signal: AbortSignal) => {
-      const { status, reason, endpoints } = await this.transport.submit(offer, {
+      const delivery = await this.transport.submit(offer, {
         targetTimeMs: this.getTargetTimeMs(nextBlock.timestamp),
         signal,
       });
-      const wasSent = status !== 'refused' || endpoints.some(({ sentAtMs }) => sentAtMs !== undefined);
-      return { status: wasSent ? status : ('not-sent' as const), reason };
+      const wasSent = delivery.status !== 'refused' || getOfferDeliveryStage(delivery) === 'maybe-sent';
+      return { status: wasSent ? delivery.status : ('not-sent' as const), reason: delivery.reason };
     };
     return { attempt, deliver };
   }

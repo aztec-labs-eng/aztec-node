@@ -107,11 +107,11 @@ export class RequestReservation {
   /**
    * Lets others reserve the request. Takes the mark away only if the journal has no transaction for it. If the journal
    * cannot be read, the mark stays, and whoever takes the request later finds out.
-   * @param wasSent - Keeps the mark in any case.
+   * @param wasRecorded - Keeps the mark in any case.
    */
-  public async end({ wasSent = false } = {}): Promise<void> {
+  public async end({ wasRecorded = false } = {}): Promise<void> {
     try {
-      if (this.isMarked && !wasSent && !this.getHistory()) {
+      if (this.isMarked && !wasRecorded && !this.getHistory()) {
         await this.tracker.requests.release(this.id);
       }
     } finally {
