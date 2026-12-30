@@ -1634,11 +1634,10 @@ describe('aztec node', () => {
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
           validatorClient,
-          keyStoreManager,
-          startupSenderSnapshot: keyStoreManager.createPublisherAccounts({
-            validators: true,
-            prover: !!opts.proverNode,
-          }).snapshot,
+          keystore: {
+            manager: keyStoreManager,
+            startup: keyStoreManager.createPublisherAccounts({ validators: true, prover: !!opts.proverNode }).snapshot,
+          },
         });
       }
 
@@ -1688,7 +1687,7 @@ describe('aztec node', () => {
         writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(changed));
 
         await expect(service.reloadKeystore()).rejects.toThrow(/FEE_RECIPIENT.*KEY_STORE_DIRECTORY/);
-        expect(service['keyStoreManager']!.getFeeRecipient(0)).toEqual(AztecAddress.ZERO);
+        expect(service['keystore']!.manager.getFeeRecipient(0)).toEqual(AztecAddress.ZERO);
       });
 
       it('identifies a duplicate attester by address on reload', async () => {
@@ -1727,7 +1726,7 @@ describe('aztec node', () => {
         }
         writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(updated));
         await expect(service.reloadKeystore()).rejects.toThrow(/funding.*restart/i);
-        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(validatorPrivateKey);
+        expect(service['keystore']!.manager.getValidator(0).attester).toEqual(validatorPrivateKey);
       });
 
       it('distinguishes invalid configuration from restart-required changes without leaking secrets', async () => {
@@ -1746,7 +1745,7 @@ describe('aztec node', () => {
         writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(conflicting));
 
         await expect(service.reloadKeystore()).rejects.toThrow(/conflicting funding accounts for publisher 0x/i);
-        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(validatorPrivateKey);
+        expect(service['keystore']!.manager.getValidator(0).attester).toEqual(validatorPrivateKey);
 
         // Incompatible remote signer config for an active sender requires restart and does not leak credentials.
         const remotePub = EthAddress.random();
@@ -1806,7 +1805,7 @@ describe('aztec node', () => {
           JSON.stringify(makeKeyStore({ attester: validatorPrivateKey as Hex<32>, publisher: pub1 })),
         );
         await service.reloadKeystore();
-        expect(service['keyStoreManager']!.getValidatorCount()).toBe(1);
+        expect(service['keystore']!.manager.getValidatorCount()).toBe(1);
 
         // Second reload re-adds a validator using pub2 (still present in the immutable startup clients).
         const att3 = ethPrivateKeySchema.parse(generatePrivateKey());
@@ -1820,7 +1819,7 @@ describe('aztec node', () => {
           ),
         );
         await service.reloadKeystore();
-        expect(service['keyStoreManager']!.getValidatorCount()).toBe(2);
+        expect(service['keystore']!.manager.getValidatorCount()).toBe(2);
       });
 
       it('rejects role conflicts on reload and requires a restart for a valid prover publisher change', async () => {
@@ -1850,7 +1849,7 @@ describe('aztec node', () => {
         updated.validators![0].fundingAccount = fundingAccount;
         writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(updated));
         await service.reloadKeystore();
-        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(attester);
+        expect(service['keystore']!.manager.getValidator(0).attester).toEqual(attester);
       });
 
       it('adds new validators to slasher dont-slash-self list on reload', async () => {
@@ -2001,37 +2000,7 @@ describe('aztec node', () => {
           publisher: [publisherKeyA as Hex<32>],
         });
 
-        // Recreate node with a truthy sequencer so the publisher validation path runs.
-        // Only truthiness matters: the code checks `if (this.keyStoreManager && this.sequencer)`
-        // and the validation logic uses keyStoreManager, not sequencer methods.
-        // The test expects rejection before sequencer.updatePublisherNodeKeyStore() is reached.
-        const nodeWithSequencer = new AztecNodeService({
-          config: { ...nodeConfig, keyStoreDirectory: keyStoreDir },
-          p2pClient: p2p,
-          blockSource: l2BlockSource,
-          logsSource: mock<L2LogsSource>(),
-          contractDataSource: mock<ContractDataSource>(),
-          l1ToL2MessageSource: mock<L1ToL2MessageSource>(),
-          worldStateSynchronizer: mock<WorldStateSynchronizer>({ getCommitted: () => merkleTreeOps }),
-          sequencer: {} as SequencerClient,
-          proverNode: undefined,
-          slasherClient,
-          validatorsSentinel: undefined,
-          stopStartedWatchers: async () => {},
-          l1ChainId: 12345,
-          version: rollupVersion.toNumber(),
-          globalVariableBuilder: globalVariablesBuilder,
-          rollupContract: undefined,
-          feeProvider,
-          nextBlockPredictor,
-          feeConfigProvider: new TestRollupFeeConfigProvider(),
-          epochCache,
-          packageVersion: getPackageVersion(),
-          peerProofVerifier: new TestCircuitVerifier(),
-          rpcProofVerifier: new TestCircuitVerifier(),
-          validatorClient,
-          keyStoreManager: new KeystoreManager(initialKeyStore),
-        });
+        const nodeWithSequencer = createValidatorNode(initialKeyStore, { sequencer: mock<SequencerClient>() });
 
         // Write new keystore: new validator uses publisherKeyB (not in the L1 signers)
         const newValidatorKey = generatePrivateKey();
@@ -2045,7 +2014,9 @@ describe('aztec node', () => {
           ),
         );
 
-        await expect(nodeWithSequencer.reloadKeystore()).rejects.toThrow(BadRequestError);
+        await expect(nodeWithSequencer.reloadKeystore()).rejects.toThrow(
+          /none match the L1 signers initialized at startup/,
+        );
 
         // reload rejected before mutation
         expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
