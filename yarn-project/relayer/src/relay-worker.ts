@@ -7,22 +7,24 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
-import { type AssembledRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
+import type { AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { checkRequestPayment } from './call-price.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { RelayWorkerMetrics } from './metrics.js';
+import { PendingRequestIds } from './pending-request-ids.js';
 import type { PendingRequests } from './pending-requests.js';
 import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
+import type { RelaySendQuote, RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
 import type { CapturedPendingRequest, RelayRequestChanges, RelayRequestStore } from './request-store.js';
@@ -32,9 +34,12 @@ import {
   type RelayCandidate,
   type RelayRequest,
   isIncluded,
+  isIncludedInChain,
+  isMarkedRequestExecutable,
   needsProofOfOwnBlock,
+  readCurrentCandidate,
 } from './request.js';
-import { type L2View, type WorkItem, WorkQueue, getInclusionKey } from './work-queue.js';
+import { type L2View, type ProofWaitingItem, type WorkItem, WorkQueue } from './work-queue.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -93,7 +98,7 @@ export class RelayWorker implements RelayerComponent {
 
   private queue: WorkQueue;
   /** Requests that changed in the store since the queue was updated. */
-  private readonly changed = new Map<string, Fr>();
+  private readonly changed = new PendingRequestIds();
   private isLoaded = false;
   private running: RunningPromise | undefined;
   private stopping = new AbortController();
@@ -241,7 +246,7 @@ export class RelayWorker implements RelayerComponent {
    * @param opts.withNextCheckpoint - Whether to add those that also wait for their checkpoint to be on L1. Some of them may
    *   not need a proof.
    */
-  public getWaitingForProof({ withNextCheckpoint = false } = {}): Readonly<WorkItem>[] {
+  public getWaitingForProof({ withNextCheckpoint = false } = {}): ProofWaitingItem[] {
     if (!this.l2) {
       return [];
     }
@@ -252,8 +257,8 @@ export class RelayWorker implements RelayerComponent {
   }
 
   /** Has to be called after each change to the store of requests. */
-  public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
-    [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
+  public onRequestsChanged(changes: RelayRequestChanges): void {
+    this.changed.mark(changes);
   }
 
   /** Does the work that is due now, without waiting for the next poll, and waits until its calls are sent. */
@@ -354,25 +359,19 @@ export class RelayWorker implements RelayerComponent {
       }
       this.isLoaded = true;
     }
-    const histories = this.changed.size > 0 ? this.deps.reservations.getHistories() : new Map();
-    for (const [key, id] of this.changed) {
-      if (this.isStopping) {
-        return;
-      }
-      // Before reading it, so that another change in the meantime is not lost.
-      this.changed.delete(key);
-      try {
-        const request = await requests.get(id);
-        if (request && isIncluded(request) && request.payload.status === 'available') {
-          await this.addToQueue(request, histories);
-        } else {
-          this.queue.deleteIncluded(id);
-        }
-      } catch (err) {
-        this.changed.set(key, id);
-        throw err;
-      }
+    if (this.changed.size === 0) {
+      return;
     }
+    const histories = this.deps.reservations.getHistories();
+    await this.changed.drain(async id => {
+      this.stopping.signal.throwIfAborted();
+      const request = await requests.get(id);
+      if (request && isIncluded(request) && request.payload.status === 'available') {
+        await this.addToQueue(request, histories);
+      } else {
+        this.queue.deleteIncluded(id);
+      }
+    });
   }
 
   /** Updates the queue with the requests that are in the mempool now. */
@@ -556,8 +555,8 @@ export class RelayWorker implements RelayerComponent {
     if (item.pendingTx) {
       return this.preparePending(item, item.pendingTx, state, history);
     }
-    const candidate = await tracker.requests.getExecutable(item.id);
-    if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
+    const candidate = await readCurrentCandidate(tracker.requests, item.id, item.inclusionKey);
+    if (!candidate) {
       // The store has reported a change that is not in the queue yet.
       queue.delete(item.id);
       return undefined;
@@ -578,7 +577,7 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
 
-    if (!(await this.isInChain(request))) {
+    if (!(await isIncludedInChain(request, this.deps.blockSource))) {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
@@ -634,7 +633,10 @@ export class RelayWorker implements RelayerComponent {
         return false;
       }
     }
-    const payment = await this.checkPayment(unpackRelayTerms(request.core), state, history?.account);
+    const payment = await checkRequestPayment(this.deps.sender, unpackRelayTerms(request.core), state, {
+      account: history?.account,
+      onBeforeFeeRead: () => this.work.done++,
+    });
     if (payment.status === 'rejected') {
       await this.handleRejection(item, payment.rejection, state);
       return false;
@@ -749,39 +751,18 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
-  /**
-   * Rejects a request that pays too little. Its author loses almost nothing, so it must not use up the work of the others.
-   * If it is rejected, it only counts as work when the fee of the protocol made the difference, since that is read from L1.
-   */
-  private async checkPayment(
-    terms: RelayTerms,
-    state: CanonicalL1State,
-    account: EthAddress | undefined,
-  ): Promise<RelayResult<void>> {
-    const { sender } = this.deps;
-    const result = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip }, account);
-    if (result.status === 'rejected') {
-      return result;
-    }
-    this.work.done++;
-    const netRelayTip = await toRelayResult(() => computeNetRelayTip(terms, state));
-    return netRelayTip.status === 'ok'
-      ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value }, account)
-      : netRelayTip;
-  }
-
   /** Simulates a call and gives it to the sender. Never throws. */
   private async execute(
     item: WorkItem,
     { call, slot }: { call: AssembledRelayCall; slot: RelaySendSlot },
     reservation: RequestReservation,
   ): Promise<void> {
-    let wasSent = false;
+    let wasRecorded = false;
     try {
       using _ = slot;
       const attempts = reservation.getHistory()?.attempts ?? 0;
       const result = await this.simulateAndSend(item, call, slot, reservation);
-      wasSent = result?.status === 'sent';
+      wasRecorded = result?.status === 'recorded';
       if (result?.status === 'rejected') {
         await this.handleRejection(item, result.rejection, call.state);
       } else if (result && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
@@ -807,7 +788,7 @@ export class RelayWorker implements RelayerComponent {
     } catch (err) {
       this.recordFailure(err);
     } finally {
-      await reservation.end({ wasSent }).catch(err => this.recordFailure(err));
+      await reservation.end({ wasRecorded }).catch(err => this.recordFailure(err));
     }
   }
 
@@ -822,18 +803,20 @@ export class RelayWorker implements RelayerComponent {
     if (signal.aborted) {
       return undefined;
     }
-    const simulate = () =>
-      this.deps.simulator.simulate(call, slot.account, slot.fees, {
-        assertWorthIt: (price, call) => slot.assertWorthIt(price, call),
+    const simulate = (quote: RelaySendQuote) =>
+      this.deps.simulator.simulate(call, slot.account, quote.fees, {
+        checkPrice: price => quote.checkPrice(price),
         signal,
       });
-    let simulated = await simulate();
-    // Each time has fewer blocks than the last, so it ends.
-    while (simulated.status === 'rejected' && !signal.aborted && slot.tryShorten()) {
+    let quote = slot.quote;
+    let simulated = await simulate(quote);
+    // Each shorter quote has fewer blocks than the last, so it ends.
+    while (simulated.status === 'reprice' && !signal.aborted) {
       this.work.done++;
-      simulated = await simulate();
+      quote = simulated.quote;
+      simulated = await simulate(quote);
     }
-    if (signal.aborted) {
+    if (signal.aborted || simulated.status === 'reprice') {
       return undefined;
     }
     if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
@@ -848,9 +831,7 @@ export class RelayWorker implements RelayerComponent {
 
     const pending = item.pendingTx && this.getCaptured(item.id, item.pendingTx);
     const request = item.pendingTx && !pending ? undefined : await reservation.mark(pending);
-    const canExecute =
-      request && request.payload.status === 'available' && getInclusionKey(request) === item.inclusionKey;
-    if (!canExecute || (isIncluded(request) && !(await this.isInChain(request)))) {
+    if (!(await isMarkedRequestExecutable(request, item.inclusionKey, this.deps.blockSource))) {
       const message = 'The request changed during its simulation, or it is already being executed';
       return { status: 'rejected', rejection: { code: 'stale', retry: 'new-state', message } };
     }
@@ -858,7 +839,7 @@ export class RelayWorker implements RelayerComponent {
       return undefined;
     }
     try {
-      return await slot.send(simulated.value, signal);
+      return await quote.send(simulated.value, signal);
     } catch (err) {
       // It may have been sent or not. The journal knows, and the request is not tried while it could be mined.
       this.log.warn(`Error sending the execution of relay request ${item.id}`, {
@@ -961,11 +942,5 @@ export class RelayWorker implements RelayerComponent {
     } else {
       this.queue.waitForProof(item, blockNumber);
     }
-  }
-
-  /** Asks the node itself, since the tracker can be behind, such as after a restart. */
-  private async isInChain({ inclusion }: IncludedRelayRequest): Promise<boolean> {
-    const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
-    return block?.blockHash.toString() === inclusion.blockHash;
   }
 }

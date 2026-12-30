@@ -57,9 +57,9 @@ export interface RelayCallScreener {
   ): Promise<ScreeningVerdict>;
 }
 
-export type SimulateOptions = {
-  /** Throws a RelayRejectedError if the call earns too little. Called before the screener, which can cost more. */
-  assertWorthIt?: (price: RelayPrice, call: AssembledRelayCall) => void;
+export type SimulateOptions<Retry = never> = {
+  /** Returns a retry before screening if the call needs to be simulated again with shorter-window fees. */
+  checkPrice?: (price: RelayPrice) => Retry | undefined;
   /** Stops the screener. */
   signal?: AbortSignal;
 };
@@ -117,13 +117,24 @@ export class RelayCallSimulator {
    * Simulates a call in the next L1 block, with all that its transaction will have except for the nonce. Never throws.
    * @param sender - The account that will sign it.
    */
-  public simulate(
+  public async simulate<Retry = never>(
     call: AssembledRelayCall,
     sender: EthAddress,
     fees: L1Fees,
-    options: SimulateOptions = {},
-  ): Promise<RelayResult<PreparedRelayCall>> {
-    return toRelayResult(() => this.trySimulate(call, sender, fees, options));
+    { checkPrice, signal }: SimulateOptions<Retry> = {},
+  ): Promise<RelayResult<PreparedRelayCall> | Retry> {
+    const result = await toRelayResult(async () => {
+      const tx = makeTransaction(call, sender, fees);
+      const execution = await this.run(call.state, [tx], ([result]) => this.readExecution(call, result));
+      const price = await this.priceExecution(call, tx, fees, execution);
+      const retry = checkPrice?.(price);
+      if (retry !== undefined) {
+        return retry;
+      }
+      const screenedUntilMs = await this.screenExecution(call, tx, execution.participants, signal);
+      return { status: 'ok' as const, value: new PreparedRelayCall(call, tx, price, screenedUntilMs) };
+    });
+    return result.status === 'ok' ? result.value : result;
   }
 
   /**
@@ -227,41 +238,44 @@ export class RelayCallSimulator {
     );
   }
 
-  private async trySimulate(
-    call: AssembledRelayCall,
-    sender: EthAddress,
-    fees: L1Fees,
-    { assertWorthIt, signal }: SimulateOptions,
-  ): Promise<PreparedRelayCall> {
-    const tx = makeTransaction(call, sender, fees);
-    const execution = await this.run(call.state, [tx], ([result]) => this.readExecution(call, result));
-    const { price, screenedUntilMs } = await this.priceAndScreen(call, tx, fees, execution, {
-      assertWorthIt: price => assertWorthIt?.(price, call),
-      signal,
-    });
-    return new PreparedRelayCall(call, tx, price, screenedUntilMs);
-  }
-
   /** Prices and screens a call that succeeded. Throws a RelayRejectedError if it cannot be sent. */
   private async priceAndScreen(
     call: RelayCall,
     tx: RelayTransaction,
     fees: L1Fees,
-    { participants, ...execution }: Execution,
+    execution: Execution,
     { assertWorthIt, signal }: { assertWorthIt: (price: RelayPrice) => void; signal?: AbortSignal },
   ): Promise<{ price: RelayPrice; screenedUntilMs?: number }> {
+    const price = await this.priceExecution(call, tx, fees, execution);
+    assertWorthIt(price);
+    const screenedUntilMs = await this.screenExecution(call, tx, execution.participants, signal);
+    return { price, screenedUntilMs };
+  }
+
+  private async priceExecution(
+    call: RelayCall,
+    tx: RelayTransaction,
+    fees: L1Fees,
+    execution: Execution,
+  ): Promise<RelayPrice> {
     // Not all clients check this in a simulation. Last, because the simulation is what notices a reorg.
     if ((await call.state.getBalance(tx.sender)) < tx.gasLimit * tx.maxFeePerGas) {
       throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
     }
-    const price = priceRelayCall(call, fees, execution);
-    assertWorthIt(price);
+    return priceRelayCall(call, fees, execution);
+  }
 
+  private async screenExecution(
+    call: RelayCall,
+    tx: RelayTransaction,
+    participants: CallParticipants | undefined,
+    signal?: AbortSignal,
+  ): Promise<number | undefined> {
     const verdict = await this.screen(call, tx, participants, signal);
     if (verdict?.status === 'refused') {
       throw new RelayRejectedError('screened-out', verdict.isFinal ? 'never' : 'new-state', verdict.reason);
     }
-    return { price, screenedUntilMs: verdict?.expiresAtMs };
+    return verdict?.expiresAtMs;
   }
 
   private async screen(...params: Parameters<RelayCallScreener['screen']>): Promise<ScreeningVerdict | undefined> {

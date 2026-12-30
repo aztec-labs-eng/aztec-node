@@ -6,9 +6,17 @@ import { type Hex, numberToHex, parseGwei } from 'viem';
 
 import type { AssembledRelayCall } from '../call-assembler.js';
 import type { RelayPayment } from '../call-price.js';
+import type { L1Fees } from '../l1-state.js';
 import type { PreparedRelayCall } from '../prepared-call.js';
 import type { RelayRejection } from '../rejection.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender, ReserveOptions, SendOutcome } from '../relay-sender.js';
+import type {
+  RelaySendQuote,
+  RelaySendResult,
+  RelaySendSlot,
+  RelaySender,
+  ReserveOptions,
+  SendOutcome,
+} from '../relay-sender.js';
 import { getExecutionWorkKey } from '../request-reservations.js';
 import type { RelayRequestStore } from '../request-store.js';
 import type { FakeL1 } from './fake_l1.js';
@@ -41,6 +49,8 @@ export class FakeSender implements RelaySender {
   public minTip = 0n;
   /** Rejects calls before simulating them. */
   public rejection: RelayRejection | undefined;
+  /** Fees that require a second simulation on the same account. */
+  public shorterFees?: L1Fees;
   /** Calls that it was asked to send, whatever became of them. */
   public readonly calls: { id: string; account: EthAddress; hash?: Hex }[] = [];
   /** What it says about the transactions that it sends. */
@@ -112,12 +122,20 @@ export class FakeSender implements RelaySender {
       return Promise.resolve({ status: 'busy' });
     }
     this.leased.add(account.toString());
+    const quote: RelaySendQuote = {
+      fees: FEES,
+      checkPrice: () => undefined,
+      send: (call, signal) => this.send(call, account, signal),
+    };
+    const { shorterFees } = this;
     const slot: RelaySendSlot = {
       account,
-      fees: FEES,
-      assertWorthIt: () => {},
-      tryShorten: () => false,
-      send: (call, signal) => this.send(call, account, signal),
+      quote: shorterFees
+        ? {
+            ...quote,
+            checkPrice: () => ({ status: 'reprice', quote: { ...quote, fees: shorterFees } }),
+          }
+        : quote,
       [Symbol.dispose]: () => this.leased.delete(account.toString()),
     };
     return Promise.resolve({ status: 'ok', value: slot });
@@ -131,7 +149,7 @@ export class FakeSender implements RelaySender {
     if (behavior === 'fails-before-signing') {
       throw new Error('The signer is down');
     } else if (behavior === 'forgets-to-record') {
-      return { status: 'sent', outcome: this.outcome, lastBlock: prepared.call.state.nextBlock.number };
+      return { status: 'recorded', outcome: this.outcome, lastBlock: prepared.call.state.nextBlock.number };
     } else if (behavior === 'hangs-before-signing') {
       await this.hang();
       signal.throwIfAborted();
@@ -176,6 +194,6 @@ export class FakeSender implements RelaySender {
     } else if (behavior === 'hangs-after-signing') {
       await this.hang();
     }
-    return { status: 'sent', outcome: this.outcome, lastBlock: target.blockNumber };
+    return { status: 'recorded', outcome: this.outcome, lastBlock: target.blockNumber };
   }
 }

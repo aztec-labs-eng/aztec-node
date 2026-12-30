@@ -77,7 +77,7 @@ import { AccountClaims } from './account-claims.js';
 import { AllowedHosts } from './allowed-hosts.js';
 import { ArgsLookups } from './args-lookups.js';
 import { RelayCallAssembler } from './call-assembler.js';
-import { RelayCallSimulator, type SimulateOptions } from './call-simulator.js';
+import { RelayCallSimulator } from './call-simulator.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { createScreening } from './factory.js';
 import { HttpHandler } from './http-handler.js';
@@ -467,10 +467,15 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         lookups: new ArgsLookups(handlers, policy, dateProvider),
         simulator: {
           check: (...args) => simulator.check(...args),
-          simulate: async (call, sender, fees, { assertWorthIt, ...opts }: SimulateOptions = {}) => {
+          simulate: async (call, sender, fees, { checkPrice, ...options } = {}) => {
             const result = await simulator.simulate(call, sender, fees, {
-              ...opts,
-              assertWorthIt: (price, call) => assertWorthIt?.({ ...price, gasUsed: price.gasUsed + extraGas }, call),
+              ...options,
+              checkPrice: price =>
+                checkPrice?.({
+                  ...price,
+                  gasUsed: price.gasUsed + extraGas,
+                  cost: price.cost + extraGas * price.gasPrice,
+                }),
             });
             onSimulated?.();
             return result;
@@ -2030,6 +2035,54 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
             expect(gas! * raise(maxFeePerGas!)).toBeGreaterThan(balance);
             await l1.cheatCodes.rpcCall('anvil_setBalance', [from, numberToHex(100n * AZTEC)]);
             setBehavior('includes');
+            await expectFinished(request);
+          });
+
+          it('leases a clean account for the next block even when it can only fund a shorter window', async () => {
+            options.accounts = 2;
+            options.maxBlocks = 25;
+            await restart();
+            const [dirty, clean] = stack.pool.getFreeAccounts();
+            const lease = await stack.pool.tryAcquireLease({
+              requirement: { gasLimit: 100_000n, blobCount: 0 },
+              expiresInMs: HOUR_S * 1000,
+              filter: address => address.equals(dirty),
+            });
+            const { number } = await l1.publicClient.getBlock();
+            const { attempt, serializedTransaction } = await lease!.signForMempool({
+              to: l1.contracts.vault.toString(),
+              data: '0x',
+              gasLimit: 100_000n,
+              maxFeePerGas: 10n ** 11n,
+              maxPriorityFeePerGas: 1n,
+              target: { blockNumber: number + 1n },
+              role: 'vault',
+              work: [{ key: SETTLEMENT_TASK }],
+            });
+            lease![Symbol.dispose]();
+            await mine(2);
+
+            await setNextBaseFee(parseGwei('20'));
+            await mineOnly();
+            const { fees } = await stack.pool.getFeeMarket();
+            // Enough for the next block and a shorter window, but not for the 25 blocks that the dirty account can fund.
+            const balance = fees.maxFeePerGas * BigInt(DEFAULT_GAS_LIMIT) * 2n;
+            await l1.cheatCodes.rpcCall('anvil_setBalance', [clean.toString(), numberToHex(balance)]);
+            const request = await addRequest();
+            const [blocks] = await getTargetsOf(0);
+            const [{ from }] = await getSentCalls();
+            expect(from.toLowerCase()).toEqual(clean.toString());
+            expect(blocks).toBeGreaterThan(1);
+            expect(blocks).toBeLessThan(25);
+            await l1.cheatCodes.rpcCall('anvil_setBalance', [clean.toString(), numberToHex(100n * AZTEC)]);
+            // The fixture owns this signed vault attempt. Resolve its nonce before asking the journal to forget it.
+            await l1.publicClient.sendRawTransaction({ serializedTransaction });
+            await mine(3);
+            expect(getAttempts().find(({ hash }) => hash === attempt.hash)?.state).toMatchObject({
+              type: 'mined',
+              irreversible: true,
+            });
+            await stack.pool.attempts.forget([attempt.hash]);
             await expectFinished(request);
           });
         });

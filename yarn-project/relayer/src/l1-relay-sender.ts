@@ -1,8 +1,6 @@
 import type { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import type { PlannedBundle, PlannedProof, SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import type { SharedPublisherReads } from '@aztec-labs/ethereum/publisher-manager';
-import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
-import { times } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -12,15 +10,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
-import {
-  type RelayPayment,
-  type RelayPrice,
-  computeMaxBaseFee,
-  computeProfit,
-  estimateRelayPrice,
-  repriceRelayCall,
-  withBaseFee,
-} from './call-price.js';
+import type { RelayPayment, RelayPrice } from './call-price.js';
 import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State, L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
@@ -29,14 +19,28 @@ import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js'
 import type { RelayPublisherLease } from './publisher-lease.js';
 import type { L1FeeMarket, RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
-import {
-  computeFeesAfterProof,
-  computeHighestBaseFee,
-  computeRelayFees,
-  getReplaceableAttempts,
-} from './relay-fees.js';
-import type { RelaySendResult, RelaySendSlot, RelaySender, ReserveOptions, SendOutcome } from './relay-sender.js';
+import { computeFeesAfterProof, computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
+import type {
+  RelaySendQuote,
+  RelaySendResult,
+  RelaySendSlot,
+  RelaySender,
+  ReserveOptions,
+  SendOutcome,
+} from './relay-sender.js';
 import type { Delivery, RelayTransport } from './relay-transport.js';
+import {
+  type ExecutionWindow,
+  type ExecutionWindowPricing,
+  type PrivateWindowConfig,
+  assertCanEarnEnough,
+  assertRelayProfit,
+  assertWindowCanEarnEnough,
+  assertWindowWorthIt,
+  countWindowBlocks,
+  selectExecutionWindow,
+  shortenExecutionWindow,
+} from './relay-window.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayRequestInclusion } from './request.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
@@ -98,28 +102,10 @@ export interface RelayBundleSlot extends Disposable {
 
 type BundleReserveOptions = { account?: EthAddress; plannedSpend?: bigint; reads?: SharedPublisherReads };
 
+export type { PrivateWindowConfig } from './relay-window.js';
+
 /** What an execution costs in the next L1 block, and what its settlement will cost later. */
 type ExecutionCosts = { fees: L1Fees; settlement: SettlementCost };
-
-/** Consecutive L1 blocks that an execution can be in, from the next one on. */
-type ExecutionWindow = {
-  blocks: number;
-  /** Enough for all of them. */
-  fees: L1Fees;
-  /** The highest base fee that the last one can have. */
-  highestBaseFee: bigint;
-};
-
-/** What an execution costs in its window, and what its settlement will cost later. */
-type WindowCosts = { window: ExecutionWindow; settlement: SettlementCost };
-
-/** How long a private endpoint is asked to try to include an execution. */
-export type PrivateWindowConfig = {
-  /** Most consecutive L1 blocks. */
-  maxBlocks: number;
-  /** Least time between two of them, in seconds. */
-  slotDurationS: number;
-};
 
 export type L1RelaySenderDeps = {
   pool: Pick<RelayPublisherPool, 'attempts' | 'getFreeAccounts' | 'getFeeMarket' | 'tryAcquireLease'>;
@@ -183,10 +169,9 @@ export class L1RelaySender implements RelaySender {
     return this.deps.claims.canExecuteWith(account, [...others, account]);
   }
 
-  public checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>> {
-    return toRelayResult(async () => {
-      unwrapRelayResult(await this.estimateProfit(payment, account));
-    });
+  public async checkPayment(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<void>> {
+    const result = await this.estimateProfit(payment, account);
+    return result.status === 'ok' ? { status: 'ok', value: undefined } : result;
   }
 
   /**
@@ -244,7 +229,7 @@ export class L1RelaySender implements RelaySender {
     const market = await this.getMarket(block.hash);
     const getFees = (sender: EthAddress) =>
       computeFeesAfterProof(market, nextBlock.baseFee, proof, this.getReplaced(sender, block.number));
-    const lease = await this.tryLease(call, [getFees], { account, reads });
+    const lease = await this.tryLease(call, getFees, { account, reads });
     if (!lease) {
       return undefined;
     }
@@ -319,47 +304,43 @@ export class L1RelaySender implements RelaySender {
       return undefined;
     }
     const market = await this.getMarket(call.state.block.hash);
-    const maxBlocks = this.countBlocksUntil(endsAt, call, this.deps.privateWindow?.maxBlocks ?? 1);
-    const getWindow = (sender: EthAddress, blocks: number) => this.getWindow(market, call.state, sender, blocks);
-    // From the longest window to the next block alone.
-    const options = times(maxBlocks, i => (sender: EthAddress) => getWindow(sender, maxBlocks - i).fees);
-    const lease = await this.tryLease(call, options, { account, givesWay });
+    const maxBlocks = countWindowBlocks(
+      call,
+      this.deps.privateWindow?.maxBlocks ?? 1,
+      this.deps.privateWindow,
+      this.deps.dateProvider.now(),
+      endsAt,
+    );
+    const getOneBlockFees = (sender: EthAddress) =>
+      computeRelayFees(market, call.state.nextBlock.baseFee, this.getReplaced(sender, call.state.block.number));
+    const lease = await this.tryLease(call, getOneBlockFees, { account, givesWay });
     if (!lease) {
       return undefined;
     }
     try {
-      const settlement = this.estimateSettlement(market, call.state.nextBlock.baseFee);
-      let window = await this.findWindow(call, lease.address, maxBlocks, settlement, blocks =>
-        getWindow(lease.address, blocks),
+      const pricing: ExecutionWindowPricing = {
+        market,
+        state: call.state,
+        replaced: this.getReplaced(lease.address, call.state.block.number),
+        settlement: this.estimateSettlement(market, call.state.nextBlock.baseFee),
+        minProfitWei: this.deps.minProfitWei,
+      };
+      // The simulator checks the balance for a single block.
+      const balance = maxBlocks > 1 ? await call.state.getBalance(lease.address.toString()) : undefined;
+      const initialWindow = selectExecutionWindow(call, maxBlocks, pricing, balance, fees =>
+        this.checkSpend(call, lease.address, fees),
       );
-      let shorter: ExecutionWindow | undefined;
+      const createQuote = (window: ExecutionWindow): RelaySendQuote => ({
+        fees: window.fees,
+        checkPrice: price => {
+          const shorter = shortenExecutionWindow(price, call, window, pricing);
+          return shorter && { status: 'reprice', quote: createQuote(shorter) };
+        },
+        send: (prepared, signal) => this.send(lease, prepared, window, pricing, endsAt, signal),
+      });
       return {
         account: lease.address,
-        get fees() {
-          return window.fees;
-        },
-        assertWorthIt: (price, call) => {
-          shorter = undefined;
-          this.assertProfit(price, call.state, settlement);
-          try {
-            this.assertWorthItUntilTheEnd(price, call, { window, settlement });
-          } catch (err) {
-            // The next block alone is always worth it here, as the first check says.
-            shorter = times(window.blocks - 1, i => getWindow(lease.address, window.blocks - 1 - i)).find(window =>
-              this.isWorthItUntilTheEnd(price, call, { window, settlement }),
-            );
-            throw err;
-          }
-        },
-        tryShorten: () => {
-          if (!shorter) {
-            return false;
-          }
-          window = shorter;
-          shorter = undefined;
-          return true;
-        },
-        send: (prepared, signal) => this.send(lease, prepared, { window, settlement }, endsAt, signal),
+        quote: createQuote(initialWindow),
         [Symbol.dispose]: () => lease[Symbol.dispose](),
       };
     } catch (err) {
@@ -369,85 +350,16 @@ export class L1RelaySender implements RelaySender {
   }
 
   /**
-   * Returns what an execution has to pay to be in any of some consecutive L1 blocks.
-   * @throws RelayRejectedError if the operator does not accept it. For more than one block, also if it would have to give up
-   *   priority in the last one.
-   */
-  private getWindow(
-    market: L1FeeMarket,
-    { block, nextBlock }: RelayPayment['state'],
-    sender: EthAddress,
-    blocks: number,
-  ): ExecutionWindow {
-    const highestBaseFee = computeHighestBaseFee(nextBlock.baseFee, blocks - 1);
-    const fees = computeRelayFees(market, highestBaseFee, this.getReplaced(sender, block.number));
-    if (blocks > 1 && fees.maxFeePerGas < highestBaseFee + fees.maxPriorityFeePerGas) {
-      throw new RelayRejectedError(
-        'fee-cap-too-low',
-        'new-state',
-        `In ${blocks} blocks the base fee can be ${highestBaseFee} wei, which leaves no room for the priority fee`,
-      );
-    }
-    return { blocks, fees, highestBaseFee };
-  }
-
-  /**
-   * Finds the longest window in which an account can execute a call, as far as it is known without a simulation.
-   * @throws RelayRejectedError if it cannot even be in the next block.
-   */
-  private async findWindow(
-    call: AssembledRelayCall,
-    sender: EthAddress,
-    maxBlocks: number,
-    settlement: SettlementCost,
-    getWindow: (blocks: number) => ExecutionWindow,
-  ): Promise<ExecutionWindow> {
-    // The balance for the next block alone is checked later, once it is known that the call works.
-    const balance = maxBlocks > 1 ? await call.state.getBalance(sender.toString()) : 0n;
-    for (let blocks = maxBlocks; blocks > 1; blocks--) {
-      const window = await toRelayResult(() => {
-        const window = getWindow(blocks);
-        this.assertCanEarnEnoughUntilTheEnd(call, { window, settlement });
-        this.checkSpend(call, sender, window.fees);
-        return Promise.resolve(window);
-      });
-      if (window.status === 'ok' && call.gasLimit * window.value.fees.maxFeePerGas <= balance) {
-        return window.value;
-      }
-    }
-    const window = getWindow(1);
-    this.assertCanEarnEnough(call, window.fees, settlement);
-    this.checkSpend(call, sender, window.fees);
-    return window;
-  }
-
-  /**
-   * Returns how many of some consecutive L1 blocks, from the next one on, are expected before some time and before the
-   * deadline of the request. At least one, since the next block has its own checks. The blocks can be later if slots are
-   * missed, but not earlier.
-   */
-  private countBlocksUntil(endsAt: bigint | undefined, { terms, state }: RelayCall, maxBlocks: number): number {
-    const { privateWindow, dateProvider } = this.deps;
-    if (!privateWindow || maxBlocks === 1) {
-      return 1;
-    }
-    const lastTime = endsAt === undefined ? terms.deadline : minBigint(endsAt, terms.deadline);
-    // After a missed slot, the next block is later than what the last one says.
-    const nextTime = maxBigint(state.nextBlock.timestamp, BigInt(Math.floor(dateProvider.now() / 1000)));
-    const later = (lastTime - nextTime) / BigInt(privateWindow.slotDurationS);
-    return Number(maxBigint(1n, minBigint(BigInt(maxBlocks), lastTime < nextTime ? 1n : later + 1n)));
-  }
-
-  /**
-   * Leases an account. If possible, one whose nonce has nothing in the mempool that could be mined instead of the
-   * execution. But if only the limit of what is in flight allows it, one that replaces something that already counts.
-   * @param options - Each returns what an account has to pay per gas, or throws if it cannot. The first ones are better.
+   * Leases an account for the next block. If possible, one whose nonce has nothing in the mempool that could be mined
+   * instead of the execution. But if only the limit of what is in flight allows it, one that replaces something that
+   * already counts.
+   * @param getFees - Returns what an account has to pay per gas for the next block, or throws if it cannot.
    * @param opts.account - The only one to use, which no other work can take unless the call gives way.
    * @param opts.reads - The balances and fees that other calls right before this one read, to use them here too.
    */
   private async tryLease(
     call: RelayCall,
-    options: ((sender: EthAddress) => L1Fees)[],
+    getFees: (sender: EthAddress) => L1Fees,
     {
       account,
       givesWay = false,
@@ -468,7 +380,7 @@ export class L1RelaySender implements RelaySender {
     }
     const isUnclaimed = (address: EthAddress) => this.canUseAccount(address);
     const isClean = (address: EthAddress) => this.getReplaced(address, call.state.block.number).length === 0;
-    const hasRoom = (address: EthAddress, getFees: (sender: EthAddress) => L1Fees) => {
+    const hasRoom = (address: EthAddress) => {
       try {
         return spendLimit.hasRoomFor(call, this.getRisk(call, address, getFees(address)));
       } catch {
@@ -476,13 +388,9 @@ export class L1RelaySender implements RelaySender {
       }
     };
     for (const isPreferred of [isClean, () => true]) {
-      for (const getFees of options) {
-        const lease = await tryAcquire(
-          address => isUnclaimed(address) && isPreferred(address) && hasRoom(address, getFees),
-        );
-        if (lease) {
-          return lease;
-        }
+      const lease = await tryAcquire(address => isUnclaimed(address) && isPreferred(address) && hasRoom(address));
+      if (lease) {
+        return lease;
       }
     }
     // None of these can execute it. The checks that follow say why.
@@ -527,64 +435,26 @@ export class L1RelaySender implements RelaySender {
     }
   }
 
-  /**
-   * Rejects a call that does not earn enough if it uses all the gas that its request pays for, whatever its simulation
-   * says. Its target decides how much it uses, and can use more in the block than in the simulation. The request never
-   * pays more for some gas than what it costs, so with less gas the call earns the same or more.
-   */
   private assertCanEarnEnough(payment: RelayPayment, fees: L1Fees, settlement: SettlementCost): bigint {
-    return this.assertProfit(estimateRelayPrice(payment, fees), payment.state, settlement);
-  }
-
-  /** Checks the same in the last block of a window too, where the base fee can be higher than in the next one. */
-  private assertCanEarnEnoughUntilTheEnd(payment: RelayPayment, { window, settlement }: WindowCosts): void {
-    const { fees, highestBaseFee } = window;
-    this.assertCanEarnEnough(payment, fees, settlement);
-    this.assertCanEarnEnough(withBaseFee(payment, highestBaseFee), fees, settlement);
-  }
-
-  /** Rejects a simulated call that does not earn enough at the highest base fee that the last block of a window can have. */
-  private assertWorthItUntilTheEnd(price: RelayPrice, call: RelayPayment, { window, settlement }: WindowCosts): void {
-    const { fees, highestBaseFee } = window;
-    const last = withBaseFee(call, highestBaseFee);
-    this.assertProfit(repriceRelayCall(price, call, fees, highestBaseFee), last.state, settlement);
-  }
-
-  private isWorthItUntilTheEnd(...params: Parameters<L1RelaySender['assertWorthItUntilTheEnd']>): boolean {
-    try {
-      this.assertWorthItUntilTheEnd(...params);
-      return true;
-    } catch {
-      return false;
-    }
+    return assertCanEarnEnough(payment, fees, settlement, this.deps.minProfitWei);
   }
 
   /** Returns the profit of a call, in wei. */
-  private assertProfit(price: RelayPrice, { nextBlock }: RelayPayment['state'], settlement: SettlementCost): bigint {
-    const { minProfitWei } = this.deps;
-    const profit = computeProfit(price, settlement);
-    if (profit < minProfitWei) {
-      const missing = minProfitWei - profit;
-      throw new RelayRejectedError(
-        'unprofitable',
-        'new-state',
-        `With ${price.gasUsed} gas it would earn ${profit} wei once it is settled, ${missing} below the minimum`,
-        { maxBaseFee: computeMaxBaseFee(nextBlock.baseFee, missing, price.gasUsed, settlement) },
-      );
-    }
-    return profit;
+  private assertProfit(price: RelayPrice, state: RelayPayment['state'], settlement: SettlementCost): bigint {
+    return assertRelayProfit(price, state, settlement, this.deps.minProfitWei);
   }
 
   private async send(
     lease: RelayPublisherLease,
     prepared: PreparedRelayCall,
-    costs: WindowCosts,
+    window: ExecutionWindow,
+    pricing: ExecutionWindowPricing,
     endsAt: bigint | undefined,
     signal: AbortSignal,
   ): Promise<RelaySendResult> {
     const { metrics, claims } = this.deps;
     const { id } = prepared.call.request;
-    const tx = await toRelayResult(() => this.getTransactionToSign(lease, prepared, costs, endsAt));
+    const tx = await toRelayResult(() => this.getTransactionToSign(lease, prepared, window, pricing, endsAt));
     if (tx.status === 'rejected') {
       return tx;
     }
@@ -599,10 +469,10 @@ export class L1RelaySender implements RelaySender {
     );
     claims.recordExecution();
     if (!delivery || delivery.status === 'not-sent') {
-      return { status: 'sent', outcome: 'not-sent', lastBlock: prepared.call.state.nextBlock.number };
+      return { status: 'recorded', outcome: 'not-sent', lastBlock: prepared.call.state.nextBlock.number };
     }
     metrics.recordSent(delivery.status);
-    return { status: 'sent', outcome: this.toOutcome(delivery.status), lastBlock: tx.value.target.blockNumber };
+    return { status: 'recorded', outcome: this.toOutcome(delivery.status), lastBlock: tx.value.target.blockNumber };
   }
 
   private toOutcome(status: Exclude<Delivery['status'], 'not-sent'>): SendOutcome {
@@ -616,21 +486,26 @@ export class L1RelaySender implements RelaySender {
   private async getTransactionToSign(
     lease: RelayPublisherLease,
     prepared: PreparedRelayCall,
-    costs: WindowCosts,
+    window: ExecutionWindow,
+    pricing: ExecutionWindowPricing,
     endsAt: bigint | undefined,
   ) {
     const { call, price, maxSpend, screenedUntilMs } = prepared;
     // Can take a while, so it goes before the rest.
     await this.confirmRequest(call);
     this.checkBeforeSigning(call);
-    this.assertCanEarnEnoughUntilTheEnd(call, costs);
-    this.assertProfit(price, call.state, costs.settlement);
-    this.assertWorthItUntilTheEnd(price, call, costs);
+    assertWindowCanEarnEnough(call, window, pricing);
+    assertRelayProfit(price, call.state, pricing.settlement, pricing.minProfitWei);
+    assertWindowWorthIt(price, call, window, pricing);
     // The answers of the screener can be old, and time has passed since the window was chosen.
     const screenedUntil = screenedUntilMs === undefined ? undefined : BigInt(Math.floor(screenedUntilMs / 1000));
-    const blocks = [endsAt, screenedUntil].reduce(
-      (blocks, time) => this.countBlocksUntil(time, call, blocks),
-      costs.window.blocks,
+    const blocks = countWindowBlocks(
+      call,
+      window.blocks,
+      this.deps.privateWindow,
+      this.deps.dateProvider.now(),
+      endsAt,
+      screenedUntil,
     );
     // Reads L1, so that the prices above are still those of the last block.
     const { requests } = this.deps.tracker;

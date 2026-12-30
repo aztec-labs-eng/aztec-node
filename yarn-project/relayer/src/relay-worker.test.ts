@@ -34,7 +34,7 @@ import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { setImmediate } from 'timers/promises';
-import type { Hex } from 'viem';
+import { type Hex, parseGwei } from 'viem';
 
 import { AllowedApps } from './allowed-apps.js';
 import { AllowedHosts } from './allowed-hosts.js';
@@ -934,6 +934,54 @@ describe('RelayWorker', () => {
       await reservation.end();
       await mine();
       expect(getSends(request)).toHaveLength(1);
+    });
+
+    it('simulates again with a shorter quote, skips screening on the first one, and counts retry work', async () => {
+      const screenedFees: bigint[] = [];
+      screen = (_call, tx) => {
+        screenedFees.push(tx.maxFeePerGas);
+        return Promise.resolve({ status: 'accepted' });
+      };
+      await start({ maxWorkPerL1Block: 2 }, [accountA, accountB]);
+      const shorterFees = { maxFeePerGas: parseGwei('5'), maxPriorityFeePerGas: parseGwei('1') };
+      sender.shorterFees = shorterFees;
+      const first = await addRequest({ relayTip: 1000n });
+      await mine();
+      expect(l1.simulatedTargets).toHaveLength(2);
+      expect(screenedFees).toEqual([shorterFees.maxFeePerGas]);
+      expect(journal.getAttempts().map(({ maxFeePerGas }) => maxFeePerGas)).toEqual([shorterFees.maxFeePerGas]);
+      expect(getSends(first)).toHaveLength(1);
+
+      // The first request used one unit for net-tip pricing and one for the shorter retry, leaving none for this block.
+      sender.shorterFees = undefined;
+      const second = await addRequest({ relayTip: 500n });
+      await worker.sync();
+      expect(getSends(second)).toEqual([]);
+
+      await mine(2);
+      expect(getSends(second)).toHaveLength(1);
+      expectExecutedOnce(first);
+      expectExecutedOnce(second);
+    });
+
+    it('does not simulate a shorter quote after stopping', async () => {
+      const started = promiseWithResolvers<void>();
+      const gate = promiseWithResolvers<void>();
+      l1.onSimulate = () => {
+        started.resolve();
+        return gate.promise;
+      };
+      sender.shorterFees = { maxFeePerGas: parseGwei('5'), maxPriorityFeePerGas: parseGwei('1') };
+      const request = await addRequest();
+      l1.mine();
+      dateProvider.advanceTime(SLOT_S);
+      const sync = worker.sync();
+      await started.promise;
+      const stopping = worker.stop();
+      gate.resolve();
+      await Promise.all([stopping, sync]);
+      expect(l1.simulatedTargets).toHaveLength(1);
+      expect(getSends(request)).toEqual([]);
     });
   });
 

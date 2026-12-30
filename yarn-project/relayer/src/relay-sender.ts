@@ -8,12 +8,12 @@ import type { RelayRejection, RelayResult } from './rejection.js';
 
 /**
  * What a sender did with a call:
- * - `sent`: it recorded a signed transaction in the journal, and may have sent it. That is no promise that it lands.
+ * - `recorded`: it recorded a signed transaction in the journal, and may have sent it. That is no promise that it lands.
  *   `lastBlock` is the last L1 block that it can be in.
  * - `rejected`: it did not sign anything.
  */
 export type RelaySendResult =
-  | { status: 'sent'; outcome: SendOutcome; lastBlock: bigint }
+  | { status: 'recorded'; outcome: SendOutcome; lastBlock: bigint }
   | { status: 'rejected'; rejection: RelayRejection };
 
 /**
@@ -26,25 +26,22 @@ export type RelaySendResult =
  */
 export type SendOutcome = 'accepted-privately' | 'public' | 'uncertain' | 'not-sent';
 
-/** An L1 account that is reserved to send one call. If it was not used, the account is free again when this is disposed. */
-export interface RelaySendSlot extends Disposable {
-  readonly account: EthAddress;
-  /** What the transaction has to pay per gas. The call is simulated with these fees. {@link tryShorten} changes them. */
-  readonly fees: L1Fees;
+/** Outcome of checking a simulated call against a {@link RelaySendQuote}. */
+export type RelayQuoteCheck = { status: 'reprice'; quote: RelaySendQuote };
+
+/**
+ * Immutable fee quote for one execution window on a reserved {@link RelaySendSlot}. If a simulation shows only a
+ * shorter window pays, {@link checkPrice} returns a new quote for that window instead of mutating this one.
+ */
+export interface RelaySendQuote {
+  /** What the transaction has to pay per gas. The call is simulated with these fees. */
+  readonly fees: Readonly<L1Fees>;
 
   /**
-   * Called with what the simulation of the call says, before it is screened, since that can cost more. Does not replace
-   * the checks of `send`.
-   * @throws RelayRejectedError if the call is not worth it.
+   * Checks what the simulation of the call says, before it is screened, since that can cost more. Does not replace the
+   * checks of {@link send}.
    */
-  assertWorthIt(price: RelayPrice, call: AssembledRelayCall): void;
-
-  /**
-   * If the last call was only refused for the base fee that a later block can have, leaves out the blocks that are too
-   * expensive. Then the call needs another simulation with the new fees. Returns false if there is nothing to leave out, so
-   * it can be repeated until then.
-   */
-  tryShorten(): boolean;
+  checkPrice(price: RelayPrice): RelayQuoteCheck | undefined;
 
   /**
    * Decides whether a call is worth it, and signs and sends its transaction if so. The store holds the request by then.
@@ -55,6 +52,13 @@ export interface RelaySendSlot extends Disposable {
    * @param signal - Aborted when the relayer stops. Nothing can be signed after that.
    */
   send(call: PreparedRelayCall, signal: AbortSignal): Promise<RelaySendResult>;
+}
+
+/** An L1 account that is reserved to send one call. If it was not used, the account is free again when this is disposed. */
+export interface RelaySendSlot extends Disposable {
+  readonly account: EthAddress;
+  /** Initial immutable fee quote for the call. */
+  readonly quote: RelaySendQuote;
 }
 
 /** How to reserve an account for a call. */
