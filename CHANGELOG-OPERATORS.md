@@ -32,12 +32,6 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### Block sync retries when the chain changes during a download
-
-If a reorg replaces a block during sync, the node now rejects a batch that no longer follows the last block it accepted and retries on the next pass. Previously the transaction pool could keep a transaction marked as mined after its block was replaced.
-
-**Migration**: none.
-
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
