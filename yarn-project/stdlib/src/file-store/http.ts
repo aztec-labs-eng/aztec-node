@@ -4,6 +4,7 @@ import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse 
 import { Buffer } from 'buffer';
 import { createWriteStream } from 'fs';
 import { mkdir } from 'fs/promises';
+import { buffer as readBuffer } from 'node:stream/consumers';
 import { dirname } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -20,7 +21,7 @@ export interface HttpFileStoreOptions {
 
 export class HttpFileStore implements ReadOnlyFileStore {
   private readonly axiosInstance: AxiosInstance;
-  private readonly fetch: <T>(config: AxiosRequestConfig, signal?: AbortSignal) => Promise<AxiosResponse<T>>;
+  private readonly retryBackoff: number[];
 
   constructor(
     private readonly baseUrl: string,
@@ -31,23 +32,7 @@ export class HttpFileStore implements ReadOnlyFileStore {
       ...(options?.timeoutMs !== undefined && { timeout: options.timeoutMs }),
     });
 
-    const retryBackoff = options?.retryBackoff ?? [1, 1, 3];
-    if (retryBackoff.length > 0) {
-      this.fetch = async <T>(config: AxiosRequestConfig, signal?: AbortSignal) => {
-        return await retry(
-          () => this.axiosInstance.request<T>({ ...config, signal }),
-          `Fetching ${config.url}`,
-          makeBackoff(retryBackoff),
-          this.log,
-          /*failSilently=*/ true,
-          signal,
-        );
-      };
-    } else {
-      this.fetch = async <T>(config: AxiosRequestConfig, signal?: AbortSignal) => {
-        return await this.axiosInstance.request<T>({ ...config, signal });
-      };
-    }
+    this.retryBackoff = options?.retryBackoff ?? [1, 1, 3];
   }
 
   public async read(pathOrUrl: string): Promise<Buffer> {
@@ -68,11 +53,29 @@ export class HttpFileStore implements ReadOnlyFileStore {
     if (head.status === 404) {
       return undefined;
     }
-    const response = await this.fetch<ArrayBuffer>(
-      { url, method: 'GET', responseType: 'arraybuffer', validateStatus },
+    return await this.withRetries(
+      url,
+      async () => {
+        let body: Readable | undefined;
+        try {
+          const response = await this.axiosInstance.get<Readable>(url, {
+            responseType: 'stream',
+            validateStatus,
+            signal,
+          });
+          body = response.data;
+          return response.status === 404 ? undefined : await readBuffer(body);
+        } catch (error) {
+          if (axios.isAxiosError<Readable>(error)) {
+            error.response?.data?.destroy();
+          }
+          throw error;
+        } finally {
+          body?.destroy();
+        }
+      },
       signal,
     );
-    return response.status === 404 ? undefined : Buffer.from(response.data);
   }
 
   public async download(pathOrUrl: string, destPath: string): Promise<void> {
@@ -97,6 +100,27 @@ export class HttpFileStore implements ReadOnlyFileStore {
     } catch {
       return false;
     }
+  }
+
+  private async fetch<T>(
+    config: AxiosRequestConfig & { url: string },
+    signal?: AbortSignal,
+  ): Promise<AxiosResponse<T>> {
+    return await this.withRetries(config.url, () => this.axiosInstance.request<T>({ ...config, signal }), signal);
+  }
+
+  private async withRetries<T>(url: string, attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (this.retryBackoff.length === 0) {
+      return await attempt();
+    }
+    return await retry(
+      attempt,
+      `Fetching ${url}`,
+      makeBackoff(this.retryBackoff),
+      this.log,
+      /*failSilently=*/ true,
+      signal,
+    );
   }
 
   private getUrl(path: string): string {
