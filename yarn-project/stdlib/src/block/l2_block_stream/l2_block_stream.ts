@@ -1,4 +1,5 @@
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { AbortError } from '@aztec-labs/foundation/error';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
@@ -128,7 +129,7 @@ export class L2BlockStream {
           // different genesisTimestamp/prefilled state). Fail loudly rather than underflow into negative heights.
           this.log.error(`Genesis block hash mismatch between local store and source`, {
             localBlockHash: await this.localData.getL2BlockHash(BlockNumber.ZERO),
-            sourceBlockHash: sourceCache.get(0) ?? (await this.getBlockHashFromSource(BlockNumber.ZERO)),
+            sourceBlockHash: await this.getBlockHashFromSource(BlockNumber.ZERO, sourceCache),
           });
           throw new Error(
             'Genesis block hash mismatch between local store and source: refusing to walk past block 0. ' +
@@ -143,8 +144,7 @@ export class L2BlockStream {
             blockNumber: latestBlockNumber,
             finalizedBlockNumber: walkFloor,
             localBlockHash: await this.localData.getL2BlockHash(latestBlockNumber),
-            sourceBlockHash:
-              sourceCache.get(latestBlockNumber) ?? (await this.getBlockHashFromSource(latestBlockNumber)),
+            sourceBlockHash: await this.getBlockHashFromSource(latestBlockNumber, sourceCache),
           });
           break;
         }
@@ -161,7 +161,7 @@ export class L2BlockStream {
         sourceCache.add(sourceTips.proposed);
 
         latestBlockNumber = BlockNumber(Math.min(latestBlockNumber, sourceTips.proposed.number)); // see #13471
-        const hash = sourceCache.get(latestBlockNumber) ?? (await this.getBlockHashFromSource(latestBlockNumber));
+        const hash = await this.getBlockHashFromSource(latestBlockNumber, sourceCache);
         if (latestBlockNumber !== 0 && !hash) {
           throw new Error(`Block hash not found in block source for block number ${latestBlockNumber}`);
         }
@@ -182,7 +182,7 @@ export class L2BlockStream {
       // Tips-only mode has no download plan (the snapshot is one atomic getL2Tips read), so it always reconciles.
       const deliveredProposedHeader = this.opts.tipsOnly
         ? undefined
-        : await this.downloadBlocks(latestBlockNumber, sourceTips);
+        : await this.downloadBlocks(latestBlockNumber, sourceTips, sourceCache.get(latestBlockNumber));
 
       // End-of-pass reconciliation: chain-proposed fires against the pre-pass baseline (a post-prune re-read would
       // equal the source tip and suppress it), then the tiers highest-to-lowest so the finalized <= proven <=
@@ -251,6 +251,7 @@ export class L2BlockStream {
   private async downloadBlocks(
     latestBlockNumber: BlockNumber,
     sourceTips: LocalL2Tips,
+    predecessor: CachedBlock | undefined,
   ): Promise<BlockHeader | undefined> {
     // The post-prune cursor: the highest block number both sides agree on. Block downloads resume from here.
     let nextBlockNumber = latestBlockNumber + 1;
@@ -272,6 +273,22 @@ export class L2BlockStream {
       this.hasStarted = true;
     }
 
+    const contiguous = nextBlockNumber === latestBlockNumber + 1;
+    let previousArchiveRoot = contiguous ? predecessor?.archiveRoot : undefined;
+    if (contiguous && !previousArchiveRoot && nextBlockNumber <= sourceTips.proposed.number) {
+      // The walk may have matched the snapshot tip by hash alone before the post-prune refresh advanced it.
+      const data =
+        predecessor && (await this.l2BlockSource.getBlockData({ hash: BlockHash.fromString(predecessor.hash) }));
+      if (!data || data.blockHash.toString() !== predecessor?.hash) {
+        this.log.warn(`Could not confirm the previous block after a prune, aborting this sync pass`, {
+          blockNumber: latestBlockNumber,
+          blockHash: predecessor?.hash,
+        });
+        throw new AbortError();
+      }
+      previousArchiveRoot = data.archive.root;
+    }
+
     let lastDeliveredBlock: L2Block | undefined;
 
     while (nextBlockNumber <= sourceTips.proposed.number) {
@@ -287,6 +304,23 @@ export class L2BlockStream {
           sourceProposed: sourceTips.proposed.number,
         });
         throw new AbortError();
+      }
+      // Once a consumer saves a new tip, the next walk stops there and cannot detect an orphan below it.
+      for (const [offset, block] of blocks.entries()) {
+        if (
+          offset >= limit ||
+          block.number !== nextBlockNumber + offset ||
+          (previousArchiveRoot && !previousArchiveRoot.equals(block.header.lastArchive.root))
+        ) {
+          this.log.warn(`Block does not extend the agreed chain; aborting this sync pass`, {
+            blockNumber: block.number,
+            expectedBlockNumber: nextBlockNumber + offset,
+            lastArchiveRoot: block.header.lastArchive.root,
+            expectedArchiveRoot: previousArchiveRoot,
+          });
+          throw new AbortError();
+        }
+        previousArchiveRoot = block.archive.root;
       }
       await this.emitEvent({ type: 'blocks-added', blocks });
       lastDeliveredBlock = blocks.at(-1)!;
@@ -340,11 +374,7 @@ export class L2BlockStream {
       return false;
     }
 
-    const sourceBlockHashFromCache = args.sourceCache.get(blockNumber);
-    const sourceBlockHash = args.sourceCache.get(blockNumber) ?? (await this.getBlockHashFromSource(blockNumber));
-    if (!sourceBlockHashFromCache && sourceBlockHash) {
-      args.sourceCache.add({ number: blockNumber, hash: sourceBlockHash });
-    }
+    const sourceBlockHash = await this.getBlockHashFromSource(blockNumber, args.sourceCache);
     if (!sourceBlockHash && blockNumber !== 0 && blockNumber <= args.sourceProposed) {
       // No source data at or below the source's own proposed tip: the source contradicts itself (mid-reorg unwind or
       // a transient read failure), so skip this pass.
@@ -359,11 +389,18 @@ export class L2BlockStream {
     return localBlockHash === sourceBlockHash;
   }
 
-  private getBlockHashFromSource(blockNumber: BlockNumber) {
-    return this.l2BlockSource
-      .getBlockData({ number: blockNumber })
-      .then(d => d?.header.hash())
-      .then(hash => hash?.toString());
+  private async getBlockHashFromSource(blockNumber: BlockNumber, sourceCache: BlockHashCache) {
+    const cached = sourceCache.get(blockNumber);
+    if (cached) {
+      return cached.hash;
+    }
+    const data = await this.l2BlockSource.getBlockData({ number: blockNumber });
+    if (!data) {
+      return undefined;
+    }
+    const hash = (await data.header.hash()).toString();
+    sourceCache.add({ number: blockNumber, hash, archiveRoot: data.archive.root });
+    return hash;
   }
 
   private getHeaderFromSource(hash: string): Promise<BlockHeader | undefined> {
@@ -396,8 +433,11 @@ export class L2BlockStream {
 /** A speculative proposed-tip header read, tagged with the hash it targets so a moved tip is detectable. */
 type ProposedHeaderPrefetch = { hash: string; header: Promise<BlockHeader | undefined> };
 
+/** The tip snapshot supplies only a hash. The walk also reads the archive root needed to check the next block. */
+type CachedBlock = L2BlockId & { archiveRoot?: Fr };
+
 class BlockHashCache {
-  private readonly cache: Map<number, string> = new Map();
+  private readonly cache = new Map<number, CachedBlock>();
 
   constructor(initial: L2BlockId[] = []) {
     for (const block of initial) {
@@ -405,9 +445,9 @@ class BlockHashCache {
     }
   }
 
-  public add(block: L2BlockId) {
+  public add(block: CachedBlock) {
     if (block.hash) {
-      this.cache.set(block.number, block.hash);
+      this.cache.set(block.number, block);
     }
   }
 

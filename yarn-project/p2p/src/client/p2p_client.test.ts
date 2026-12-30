@@ -79,6 +79,13 @@ describe('P2P Client', () => {
     );
   };
 
+  const proposeBlock = async (options: { slotNumber?: SlotNumber; txsPerBlock?: number } = {}) => {
+    const parent = (await blockSource.getBlock({ tag: 'proposed' }))!;
+    const block = await L2Block.random(BlockNumber(parent.number + 1), { ...options, lastArchive: parent.archive });
+    blockSource.addProposedBlocks([block]);
+    return block;
+  };
+
   const advanceToProvenBlock = async (blockNumber: BlockNumber) => {
     blockSource.setProvenBlockNumber(blockNumber);
     await retryFastUntil(async () => (await client.getSyncedProvenBlockNum()) >= blockNumber, 'synced');
@@ -281,12 +288,12 @@ describe('P2P Client', () => {
       await client.start();
 
       // Propose block 101 and sync it
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101))]);
+      await proposeBlock();
       await client.sync();
 
       // Replace block 101 with a different block and checkpoint it
       blockSource.removeBlocks(1);
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101))]);
+      await proposeBlock();
       blockSource.setCheckpointedBlockNumber(101);
       await client.sync();
 
@@ -380,7 +387,8 @@ describe('P2P Client', () => {
         finalized: { block: { number: BlockNumber(50), hash: expect.any(String) }, checkpoint: anyCheckpoint },
       });
 
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(91)), await L2Block.random(BlockNumber(92))]);
+      await proposeBlock();
+      await proposeBlock();
       blockSource.setCheckpointedBlockNumber(92);
 
       await client.sync();
@@ -423,7 +431,8 @@ describe('P2P Client', () => {
 
     it('syncs new blocks', async () => {
       await client.start();
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101)), await L2Block.random(BlockNumber(102))]);
+      await proposeBlock();
+      await proposeBlock();
       await client.sync();
       expect(await client.getSyncedLatestBlockNum()).toEqual(102);
     });
@@ -431,10 +440,8 @@ describe('P2P Client', () => {
     it('prepares the pool for the last synced block slot after marking txs mined', async () => {
       await client.start();
 
-      blockSource.addProposedBlocks([
-        await L2Block.random(BlockNumber(101), { slotNumber: SlotNumber(150) }),
-        await L2Block.random(BlockNumber(102), { slotNumber: SlotNumber(151) }),
-      ]);
+      await proposeBlock({ slotNumber: SlotNumber(150) });
+      await proposeBlock({ slotNumber: SlotNumber(151) });
       await client.sync();
 
       // Release is driven by the synced block slot, not the wall clock: prepareForSlot is ultimately
@@ -453,13 +460,13 @@ describe('P2P Client', () => {
     it('does not re-prepare for a slot that does not advance', async () => {
       await client.start();
 
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101), { slotNumber: SlotNumber(150) })]);
+      await proposeBlock({ slotNumber: SlotNumber(150) });
       await client.sync();
       const callsAfterFirst = txPool.prepareForSlot.mock.calls.length;
       expect(txPool.prepareForSlot).toHaveBeenLastCalledWith(SlotNumber(150));
 
       // A later block at an earlier slot must not advance the prepared-for slot
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(102), { slotNumber: SlotNumber(149) })]);
+      await proposeBlock({ slotNumber: SlotNumber(149) });
       await client.sync();
       expect(txPool.prepareForSlot.mock.calls.length).toBe(callsAfterFirst);
       expect(txPool.prepareForSlot).not.toHaveBeenCalledWith(SlotNumber(149));
@@ -486,7 +493,8 @@ describe('P2P Client', () => {
 
     it('stops tx collection for pruned blocks', async () => {
       await client.start();
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101)), await L2Block.random(BlockNumber(102))]);
+      await proposeBlock();
+      await proposeBlock();
       await client.sync();
 
       blockSource.removeBlocks(1);
@@ -496,7 +504,8 @@ describe('P2P Client', () => {
 
     it('stops tx collection for proven blocks', async () => {
       await client.start();
-      blockSource.addProposedBlocks([await L2Block.random(BlockNumber(101)), await L2Block.random(BlockNumber(102))]);
+      await proposeBlock();
+      await proposeBlock();
       await client.sync();
 
       await advanceToProvenBlock(BlockNumber(101));
@@ -509,13 +518,12 @@ describe('P2P Client', () => {
       // which may call startCollecting depending on timing.
       await client.sync();
 
-      const block = await L2Block.random(BlockNumber(101), { txsPerBlock: 3 });
+      txPool.hasTxs.mockResolvedValue([true, false, true]);
+      txCollection.collectFastForBlock.mockClear();
+      const block = await proposeBlock({ txsPerBlock: 3 });
       // Compute the block hash since it gets cached when the p2p client logs it
       await block.hash();
 
-      txPool.hasTxs.mockResolvedValue([true, false, true]);
-      blockSource.addProposedBlocks([block]);
-      txCollection.collectFastForBlock.mockClear();
       await client.sync();
 
       expect(txCollection.collectFastForBlock).toHaveBeenCalledTimes(1);

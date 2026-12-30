@@ -1,4 +1,9 @@
-import { BlockNumber, CheckpointNumber, IndexWithinCheckpoint } from '@aztec-labs/foundation/branded-types';
+import {
+  BlockNumber,
+  CheckpointNumber,
+  IndexWithinCheckpoint,
+  TreeLeafIndex,
+} from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -575,6 +580,11 @@ describe('L2BlockStream', () => {
 
     it('skips ahead to the latest finalized block', async () => {
       setRemoteTips(40, 0, 38, 35);
+      // Block 35 follows block 34, so its previous archive must not match the local tip at 5.
+      blockSource.getBlockData.mockResolvedValueOnce({
+        ...makeBlockData(5, 5),
+        archive: AppendOnlyTreeSnapshot.random(),
+      });
 
       localData.setProposed(5);
       localData.setProven(2);
@@ -1100,6 +1110,57 @@ describe('L2BlockStream', () => {
     });
   });
 
+  describe('block download continuity', () => {
+    it.each(['between batches', 'before the first batch', 'within a batch', 'after a prune'])(
+      'recovers from a fork swap %s without saving mixed history',
+      async timing => {
+        const store = new L2TipsMemoryStore(new BlockHash(Fr.ZERO));
+        const handler = new TestL2BlockStreamEventHandler(store);
+        const wholeBatch = timing === 'within a batch';
+        const blockStream = new TestL2BlockStream(blockSource, store, handler, undefined, {
+          batchSize: wholeBatch ? 2 : 1,
+        });
+        const a1 = makeForkedBlock(1);
+        a1.archive = new AppendOnlyTreeSnapshot(Fr.ONE, TreeLeafIndex(2));
+        const a1Id = { number: a1.number, hash: (await a1.hash()).toString() };
+        const a2 = L2Block.empty(makeHeader(2, forkedHashNumber(2), a1.archive));
+        const a2Id = { number: a2.number, hash: (await a2.hash()).toString() };
+        setRemoteTips(2);
+        const bTips = await blockSource.getL2Tips();
+        blockSource.getL2Tips.mockResolvedValueOnce({ ...bTips, proposed: timing === 'after a prune' ? a1Id : a2Id });
+
+        if (timing === 'after a prune') {
+          await store.handleBlockStreamEvent({ type: 'blocks-added', blocks: [a1, a2] });
+        } else if (timing === 'before the first batch') {
+          await store.handleBlockStreamEvent({ type: 'blocks-added', blocks: [a1] });
+          blockSource.getBlockData.mockResolvedValueOnce({
+            ...makeBlockData(1, 1, forkedHashNumber(1)),
+            archive: a1.archive,
+          });
+        } else if (timing === 'between batches') {
+          blockSource.getBlocks.mockResolvedValueOnce([a1]);
+        } else {
+          blockSource.getBlocks.mockResolvedValueOnce([a1, makeBlock(2)]);
+        }
+
+        await blockStream.work();
+
+        expect((await store.getL2Tips()).proposed).toEqual(wholeBatch ? makeBlockId(0) : a1Id);
+        expect(handler.events.flatMap(event => (event.type === 'blocks-added' ? event.blocks : []))).toEqual(
+          timing === 'between batches' ? [a1] : [],
+        );
+        handler.clearEvents();
+        await blockStream.work();
+
+        expect(handler.events.filter(event => event.type === 'chain-pruned').map(event => event.block)).toEqual(
+          wholeBatch ? [] : [makeBlockId(0)],
+        );
+        expect(await store.getL2BlockHash(BlockNumber(1))).toEqual(makeHash(1));
+        expect(await store.getL2BlockHash(BlockNumber(2))).toEqual(makeHash(2));
+      },
+    );
+  });
+
   describe('prune payload freshness', () => {
     // The walk-back detection uses live getBlockData reads; the prune event's clamp payload must come from a re-read
     // taken AFTER divergence is detected, not from the (now stale) pass snapshot.
@@ -1532,8 +1593,11 @@ function collapseConsecutive<T>(items: T[]): T[] {
 }
 
 /** An empty header for the given block, with its hash preset to `hashNumber` so tests can predict it. */
-function makeHeader(number: number, hashNumber = number): BlockHeader {
-  const header = BlockHeader.empty({ globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(number) }) });
+function makeHeader(number: number, hashNumber = number, lastArchive = AppendOnlyTreeSnapshot.empty()): BlockHeader {
+  const header = BlockHeader.empty({
+    lastArchive,
+    globalVariables: GlobalVariables.empty({ blockNumber: BlockNumber(number) }),
+  });
   header.setHash(new BlockHash(new Fr(hashNumber)));
   return header;
 }
