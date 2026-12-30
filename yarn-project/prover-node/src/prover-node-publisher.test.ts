@@ -9,6 +9,7 @@ import {
 } from '@aztec-labs/ethereum/contracts';
 import { randomL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import { L1TxNotApprovedError, type L1TxState, type L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
@@ -20,7 +21,11 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
 import { CommitteeAttestation, CommitteeAttestationsAndSigners } from '@aztec-labs/stdlib/block';
-import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  ProofCostApprovalContext,
+  ProofRecordingStatus,
+  ProofSubmissionCost,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
@@ -37,6 +42,7 @@ import {
 } from 'viem';
 
 import { type EpochProofSubmission, ProverNodePublisher } from './prover-node-publisher.js';
+import { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { TestSpendLimit } from './test/spend_limit.js';
 
 /**
@@ -553,7 +559,10 @@ describe('prover-node-publisher', () => {
       l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to }, gasConfig, _blobs, opts) => {
         const gasLimit = gasConfig!.gasLimit!;
         const cost = { gasLimit, feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } };
-        if (opts?.spendingControl && !(await opts.spendingControl.approve(cost))) {
+        if (
+          opts?.spendingControl &&
+          !(await opts.spendingControl.approve(cost, { phase: 'commit', attemptId: 'initial', nonce: 0 }))
+        ) {
           throw new L1TxNotApprovedError(false);
         }
         const status = to === forwarder.toString() ? 'reverted' : 'success';
@@ -678,12 +687,10 @@ describe('prover-node-publisher', () => {
       // Runs out of gas.
       l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to, data }, gasConfig, _blobs, opts) => {
         const gasLimit = gasConfig!.gasLimit!;
-        for (const maxFeePerGas of maxFeesPerGas) {
+        for (const [index, maxFeePerGas] of maxFeesPerGas.entries()) {
+          const cost = { gasLimit, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas: 1n } };
           if (
-            !(await opts!.spendingControl!.approve({
-              gasLimit,
-              feesPerGas: { maxFeePerGas, maxPriorityFeePerGas: 1n },
-            }))
+            !(await opts!.spendingControl!.approve(cost, { phase: 'commit', attemptId: `attempt-${index}`, nonce: 0 }))
           ) {
             throw new L1TxNotApprovedError(sent.length > 0);
           }
@@ -699,6 +706,43 @@ describe('prover-node-publisher', () => {
       expect(sent).toEqual([{ to: forwarder.toString(), minimumNew: 3n, gasLimit: cheap, maxFeePerGas: 5n }]);
       const cost = { gasLimit: cheap, maxFeePerGas: 5n, recordsProof: true };
       expect(costs).toEqual([cost, { ...cost, isPublic: true }]);
+    });
+
+    it('quotes route selection and forwards commit, revalidate and onNotSent through spending control', async () => {
+      const phases: ProofCostApprovalContext[] = [];
+      const notSent: string[] = [];
+      l1Utils.sendAndMonitorTransaction.mockImplementationOnce(async (_req, gasConfig, _blobs, opts) => {
+        const cost = { gasLimit: gasConfig!.gasLimit!, feesPerGas: { maxFeePerGas: 5n, maxPriorityFeePerGas: 1n } };
+        expect(await opts!.spendingControl!.approve(cost, { phase: 'commit', attemptId: 'pub-1', nonce: 0 })).toBe(
+          true,
+        );
+        expect(await opts!.spendingControl!.approve(cost, { phase: 'revalidate', attemptId: 'pub-1', nonce: 0 })).toBe(
+          true,
+        );
+        opts!.spendingControl!.onNotSent?.('pub-1');
+        throw new L1TxNotApprovedError(false);
+      });
+
+      await expect(
+        publisher.submitEpochProof({
+          ...args,
+          discretionary: {
+            approveCost: (_cost, ctx) => {
+              phases.push(ctx);
+              return Promise.resolve({ minimumNew: 3 });
+            },
+            onNotSent: id => notSent.push(id),
+            isAbandoned: () => false,
+          },
+        }),
+      ).rejects.toThrow(L1TxNotApprovedError);
+
+      expect(phases).toEqual([
+        { phase: 'quote' },
+        { phase: 'commit', attemptId: 'pub-1', minimumNew: 3 },
+        { phase: 'revalidate', attemptId: 'pub-1', minimumNew: 3 },
+      ]);
+      expect(notSent).toEqual(['pub-1']);
     });
 
     it('are told apart from the ones that it has to send', async () => {
@@ -1081,5 +1125,35 @@ describe('prover-node-publisher', () => {
     });
 
     expect(result).toBe('failed');
+  });
+
+  describe('published proof counting', () => {
+    it('counts each published proof once across publisher instances from the same factory', async () => {
+      const recorded: ProofRecordingStatus[] = [];
+      const publisherManager = mock<PublisherManager<L1TxUtils>>({
+        getAvailablePublisher: jest.fn<() => Promise<L1TxUtils>>().mockResolvedValue(l1Utils),
+      });
+      const factory = new ProverPublisherFactory(config, {
+        rollupContract: rollup,
+        publisherManager,
+        publishedProofCounter: { countPublished: status => recorded.push(status) },
+      });
+
+      const publishOne = async () => {
+        const args = setupPublishData(65, 32, 33, 64);
+        l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+        l1Utils.getTransactionStats.mockResolvedValue(undefined);
+        l1Utils.sendAndMonitorTransaction.mockResolvedValue({
+          state: mock<L1TxState>({ gasLimit: 1n }),
+          receipt: makeReceipt({ status: 'success', effectiveGasPrice: 1n, gasUsed: 1n }, [makeProofLog(args)]),
+        });
+        const created = await factory.create();
+        await expect(created.submitEpochProof(args)).resolves.toEqual('published');
+      };
+
+      await publishOne();
+      await publishOne();
+      expect(recorded).toEqual(['bypassed', 'bypassed']);
+    });
   });
 });

@@ -34,6 +34,7 @@ import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-clie
 import type {
   DiscretionaryProofRequest,
   NonceSpend,
+  ProofCostApprovalContext,
   ProofRecordingStatus,
   ProofSpendLimit,
   ProofSubmissionCost,
@@ -91,7 +92,7 @@ export type SubmitEpochProofResult = 'published' | 'already-submitted' | 'failed
 export type MinedProofOutcome = 'published' | 'failed' | 'without-proof';
 
 /** Decides on the L1 costs of a proof that the prover does not have to send. */
-export type DiscretionarySubmission = Pick<DiscretionaryProofRequest, 'approveCost'> & {
+export type DiscretionarySubmission = Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'> & {
   /** Whether to cancel what was sent, since nobody wants the proof any more. */
   isAbandoned(): boolean;
 };
@@ -200,13 +201,14 @@ export const FORWARDER_FEE_MARGIN_PERCENTAGE = 125n;
 export async function isApprovedOnTerms(
   { approveCost }: DiscretionarySubmission,
   cost: ProofSubmissionCost,
-  { minimumNew, needsExits = false }: Pick<PreparedEpochProof, 'minimumNew' | 'needsExits'>,
+  context: ProofCostApprovalContext & { minimumNew: number },
+  needsExits = false,
 ): Promise<boolean> {
-  const approval = await approveCost(cost);
+  const approval = await approveCost(cost, context);
   if (!approval || 'needsExits' in approval) {
     return approval !== undefined && needsExits;
   }
-  return !needsExits && minimumNew !== undefined && approval.minimumNew <= minimumNew;
+  return !needsExits && approval.minimumNew <= context.minimumNew;
 }
 
 /**
@@ -236,7 +238,7 @@ export class ProverNodePublisher {
 
   private readonly latestState: L1State;
 
-  private readonly getPublishedProofCounter: () => PublishedProofCounter | undefined;
+  private readonly publishedProofCounter?: PublishedProofCounter;
 
   private readonly onGasLimit: ((gasLimit: bigint, recordsProof: boolean) => void) | undefined;
 
@@ -248,8 +250,8 @@ export class ProverNodePublisher {
       proofSubmissionTarget?: EthAddress;
       /** Says which contract also records the proof in the relay vault, if one can be used. */
       relayProofForwarder?: Pick<RelayProofForwarderChecker, 'check'>;
-      /** Returns who counts the proofs that L1 accepts, if anybody does. */
-      getPublishedProofCounter?: () => PublishedProofCounter | undefined;
+      /** Counts the proofs that L1 accepts, if the node has a relayer. */
+      publishedProofCounter?: PublishedProofCounter;
       telemetry?: TelemetryClient;
       /** Called with the gas limit of each proof sent, and whether it went through the relay proof forwarder. */
       onGasLimit?: (gasLimit: bigint, recordsProof: boolean) => void;
@@ -258,7 +260,7 @@ export class ProverNodePublisher {
   ) {
     const telemetry = deps.telemetry ?? getTelemetryClient();
 
-    this.metrics = new ProverNodePublisherMetrics(telemetry, 'ProverNode');
+    this.metrics = new ProverNodePublisherMetrics(telemetry);
     this.log = createLogger('prover-node:l1-tx-publisher', bindings);
 
     this.rollupContract = deps.rollupContract;
@@ -270,7 +272,7 @@ export class ProverNodePublisher {
       estimateGas: request => this.l1TxUtils.estimateGas(this.getSenderAddress().toString(), request),
       getFeesPerGas: () => this.l1TxUtils.getInitialFeesPerGas(),
     };
-    this.getPublishedProofCounter = deps.getPublishedProofCounter ?? (() => undefined);
+    this.publishedProofCounter = deps.publishedProofCounter;
     this.onGasLimit = deps.onGasLimit;
   }
 
@@ -465,7 +467,7 @@ export class ProverNodePublisher {
       return 'without-proof';
     }
     const recording = this.getRecordingStatus(receipt, route);
-    this.getPublishedProofCounter()?.countPublished(recording);
+    this.publishedProofCounter?.countPublished(recording);
     // The proof counts even if the vault does not know about it, so there is nothing to send again.
     if (recording === 'failed') {
       this.log.warn(`The rollup accepted the epoch proof, but the relay vault did not record it`, {
@@ -739,12 +741,10 @@ export class ProverNodePublisher {
       throw refuse(route.problem);
     }
     const { maxFeePerGas } = await state.getFeesPerGas();
-    const approval = await approveCost({
-      gasLimit: route.gasLimit,
-      maxFeePerGas,
-      recordsProof: true,
-      feeAssetPriceModifier,
-    });
+    const approval = await approveCost(
+      { gasLimit: route.gasLimit, maxFeePerGas, recordsProof: true, feeAssetPriceModifier },
+      { phase: 'quote' },
+    );
     if (!approval) {
       throw refuse('its cost was not approved');
     }
@@ -861,10 +861,15 @@ export class ProverNodePublisher {
       return undefined;
     }
     return {
-      approve: ({ gasLimit, feesPerGas: { maxFeePerGas } }) =>
-        discretionary
-          ? isApprovedOnTerms(discretionary, { gasLimit, maxFeePerGas, recordsProof, isPublic: true }, { minimumNew })
-          : Promise.resolve(true),
+      approve: async ({ gasLimit, feesPerGas: { maxFeePerGas } }, { phase, attemptId }) =>
+        !discretionary ||
+        (minimumNew !== undefined &&
+          (await isApprovedOnTerms(
+            discretionary,
+            { gasLimit, maxFeePerGas, recordsProof, isPublic: true },
+            { phase, attemptId, minimumNew },
+          ))),
+      onNotSent: discretionary?.onNotSent,
       reserve:
         limit &&
         (({ gasLimit, feesPerGas: { maxFeePerGas }, nonce }) =>

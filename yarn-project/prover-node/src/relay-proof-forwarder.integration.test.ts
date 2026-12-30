@@ -97,8 +97,8 @@ describe('relay proof forwarder', () => {
       proofSubmissionTarget: options.target,
       relayProofForwarder: options.forwarder,
       relayVault: options.vault,
+      publishedProofCounter: { countPublished: status => recordings.push(status) },
     });
-    factory.setPublishedProofCounter({ countPublished: status => recordings.push(status) });
     await factory.start();
   };
 

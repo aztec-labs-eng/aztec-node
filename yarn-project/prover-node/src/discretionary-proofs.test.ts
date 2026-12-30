@@ -503,8 +503,13 @@ describe('Discretionary proofs', () => {
       attempts.getNextStep.mockResolvedValue('offer');
       attempts.wasPublished.mockImplementation(({ toCheckpoint }) => isPublished && toCheckpoint === 2);
       attempts.offer.mockImplementation(async ({ submission }) => {
-        const approval = await submission.discretionary!.approveCost(node.l1.cost);
-        if (!approval || submission.toCheckpoint !== 2) {
+        const { discretionary, toCheckpoint } = submission;
+        const attemptId = crypto.randomUUID();
+        const approval = await discretionary!.approveCost(node.l1.cost, { phase: 'commit', attemptId, minimumNew: 2 });
+        if (!approval || toCheckpoint !== 2) {
+          if (approval) {
+            discretionary!.onNotSent?.(attemptId);
+          }
           return { type: 'not-sent', reason: 'there is no exit for it' };
         }
         isPublished = true;
@@ -627,7 +632,14 @@ class FakeL1 {
         if (discretionary && this.failDiscretionary) {
           return 'failed';
         }
-        if (discretionary && !(await discretionary.approveCost(this.cost))) {
+        if (
+          discretionary &&
+          !(await discretionary.approveCost(this.cost, {
+            phase: 'commit',
+            attemptId: crypto.randomUUID(),
+            minimumNew: toCheckpoint,
+          }))
+        ) {
           this.refusals++;
           throw new L1TxNotApprovedError(false);
         }

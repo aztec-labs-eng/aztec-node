@@ -146,6 +146,27 @@ export interface ProofSpendLimit {
   adoptProofs(spends: NonceSpend[]): Promise<void>;
 }
 
+/**
+ * Stage of checking whether a discretionary proof pays:
+ * - `quote`: snapshot check while choosing a route or preparing a plan; reserves no income and writes no selection.
+ * - `commit`: fresh check right before signing a known attempt; persists newly relied-on tips.
+ * - `revalidate`: fresh check of the same committed attempt right before dispatch; persists newly relied-on tips.
+ */
+export type ProofCostApprovalContext = {
+  /** Aborted if the caller stops waiting or abandons the attempt. */
+  readonly signal?: AbortSignal;
+} & (
+  | { readonly phase: 'quote'; readonly minimumNew?: number }
+  | {
+      readonly phase: 'commit' | 'revalidate';
+      readonly attemptId: string;
+      /** Encoded minimum new checkpoints on this transaction. */
+      readonly minimumNew: number;
+      /** Identity of the plan whose guarded calls and signed exits are committed together. */
+      readonly guardedPlan?: object;
+    }
+);
+
 /** A proof from the start of an epoch to one of its checkpoints, wanted only while it pays. */
 export type DiscretionaryProofRequest = {
   readonly epochNumber: EpochNumber;
@@ -153,16 +174,19 @@ export type DiscretionaryProofRequest = {
   /** Root of the archive after the last checkpoint. The proof is given up if an L1 reorg changes the checkpoint. */
   readonly endArchiveRoot: Fr;
   /**
-   * Called before each signature of a transaction with the proof: the first one, its replacements, and any other after
-   * it. Nothing is signed unless it returns an approval within a few seconds, whose minimum the transaction has. If it does
-   * not, it is called again later, until the proof is sent or released.
+   * Called to quote route/plan terms and before each signature and dispatch of a transaction with the proof: the first
+   * one, its replacements, and any other after it. Nothing is signed unless a commit returns an approval within a few
+   * seconds, whose minimum the transaction has. If it does not, it is called again later, until the proof is sent or
+   * released.
    */
-  readonly approveCost: (cost: ProofSubmissionCost) => Promise<ProofCostApproval | undefined>;
+  readonly approveCost: (
+    cost: ProofSubmissionCost,
+    context: ProofCostApprovalContext,
+  ) => Promise<ProofCostApproval | undefined>;
   /**
-   * Called when the prover stops trying for now, although it may have had an approval. It asks again before it signs
-   * another transaction.
+   * Releases the reservation for an attempt that cannot land, without disturbing earlier attempts.
    */
-  readonly onNotSent?: () => void;
+  readonly onNotSent?: (attemptId: string) => void;
 };
 
 /** Why a prover node does not start a discretionary proof. */

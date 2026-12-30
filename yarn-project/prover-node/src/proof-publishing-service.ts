@@ -14,6 +14,7 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type {
   DiscretionaryProofRequest,
   ProofCostApproval,
+  ProofCostApprovalContext,
   ProofSpendLimit,
   ProofSubmissionCost,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -923,7 +924,6 @@ export class ProofPublishingService {
       this.scheduleDrain();
       return;
     }
-    candidate.discretionary?.onNotSent?.();
     if (run.lacksAccount) {
       this.discretionaryRetryTimer = setTimeout(() => {
         this.discretionaryRetryTimer = undefined;
@@ -944,7 +944,7 @@ export class ProofPublishingService {
     step: PrivateProofStep,
   ): Promise<PublishOutcome | 'offered' | undefined> {
     const { candidate } = run;
-    const { approveCost } = candidate.discretionary!;
+    const { approveCost, onNotSent } = candidate.discretionary!;
     const context = { candidateId: candidate.id, epoch: candidate.epoch, toCheckpoint: candidate.toCheckpoint };
     const { privateAttempts, publisherFactory } = this.deps;
     const pending = this.getPendingAttempts(candidate.epoch);
@@ -968,8 +968,9 @@ export class ProofPublishingService {
       const submission: EpochProofSubmission = {
         ...(await this.toLimitedSubmission(candidate)),
         discretionary: {
-          approveCost: cost => this.approve(run, approveCost, cost),
-          isAbandoned: () => run.abandonedAs !== undefined,
+          approveCost: (cost, approvalContext) => this.approve(run, approveCost, cost, approvalContext),
+          onNotSent,
+          isAbandoned: () => run.controller.signal.aborted,
         },
       };
       if (step === 'offer') {
@@ -1003,14 +1004,25 @@ export class ProofPublishingService {
     run: DiscretionaryRun,
     approveCost: DiscretionaryProofRequest['approveCost'],
     cost: ProofSubmissionCost,
+    context: ProofCostApprovalContext,
   ): Promise<ProofCostApproval | undefined> {
-    const isWanted = () => !this.stopped && run.abandonedAs === undefined;
-    if (!isWanted()) {
+    const signal = context.signal ? AbortSignal.any([run.controller.signal, context.signal]) : run.controller.signal;
+    if (signal.aborted) {
       return undefined;
     }
     try {
-      const approval = await executeTimeout(() => approveCost(cost), APPROVAL_TIMEOUT_MS, 'approval of a proof cost');
-      return isWanted() ? approval : undefined;
+      const approval = await executeTimeout(
+        timeout => approveCost(cost, { ...context, signal: AbortSignal.any([signal, timeout]) }),
+        APPROVAL_TIMEOUT_MS,
+        'approval of a proof cost',
+      );
+      if (signal.aborted) {
+        if (approval && context.phase === 'commit') {
+          run.candidate.discretionary?.onNotSent?.(context.attemptId);
+        }
+        return undefined;
+      }
+      return approval;
     } catch (err) {
       this.log.warn(`Not signing a discretionary proof, since the check of its cost failed`, {
         candidateId: run.candidate.id,
@@ -1302,7 +1314,11 @@ export class ProofPublishingService {
       // Stop the L1 tx retrying past the candidate's submission-window deadline.
       deadline: candidate.deadline,
       pendingProposal: candidate.pendingProposal,
-      discretionary: discretionary && { approveCost: discretionary.approveCost, isAbandoned: () => false },
+      discretionary: discretionary && {
+        approveCost: discretionary.approveCost,
+        onNotSent: discretionary.onNotSent,
+        isAbandoned: () => false,
+      },
     };
   }
 

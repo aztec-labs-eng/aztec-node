@@ -15,6 +15,7 @@ import {
   type PrivateTransport,
   type RecordedOffer,
   type SignedBundleTransaction,
+  getOfferDeliveryStage,
   isGuardedBundle,
   isSettledBundle,
 } from '@aztec-labs/ethereum/private-bundles';
@@ -28,7 +29,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { type DateProvider, Timer, execWithSignal, executeTimeout } from '@aztec-labs/foundation/timer';
-import type { HeldProofSpend, NonceSpend, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type { HeldProofSpend, NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type Block, type Hex, size } from 'viem';
 
@@ -216,8 +217,6 @@ type OfferDraft = {
   target: BundleTarget;
   nonce: number;
   fees: FeesPerGas;
-  /** Of the proof alone. */
-  cost: ProofSubmissionCost;
 };
 
 /** Where an offer goes. */
@@ -260,6 +259,12 @@ type Journals = {
 const HOW_TO_CLEAR_SPLITS =
   'Look at what happened to its transactions. To offer such proofs again, start the node once with ' +
   "RELAYER_PARTIAL_PROOFS_EXITS set to 'off' or 'measure', and then again with 'guarded'";
+type ProofRouteDecision = {
+  alone?: PrivateTransport;
+  joint?: PrivateTransport;
+  /** Only a proof that is allowed to go alone to the public pool may fall back to ordinary publication. */
+  fallback: 'ordinary' | 'wait';
+};
 
 /**
  * Offers proofs to private endpoints, alone or in bundles with exits, for one L1 block at a time, and follows their
@@ -513,16 +518,19 @@ export class PrivateProofAttempts {
 
   /** Returns what can be done now with a proof that is ready. */
   public async getNextStep(submission: EpochProofSubmission): Promise<PrivateProofStep> {
-    const { discretionary, pendingProposal } = submission;
+    const { discretionary } = submission;
     const wasPaidEnough = this.countSpentNonces(submission) >= getMaxSpentNonces(submission);
     if (!discretionary && wasPaidEnough) {
       return 'give-up';
     }
     // The transaction of an ordinary one replaces those of the epoch, so a mandatory proof does not wait for them.
     const isBlocked = discretionary ? wasPaidEnough || !this.findReplaceable(submission) : false;
-    const isOrdinary = !this.hasTransportFor(submission) || (!discretionary && (await this.isForPublic(submission)));
-    if (isOrdinary) {
-      return isBlocked || pendingProposal ? 'wait' : 'send';
+    const { alone, joint, fallback } = this.getRoute(submission);
+    if (!alone && !joint) {
+      return isBlocked || fallback === 'wait' ? 'wait' : 'send';
+    }
+    if (!discretionary && (await this.isForPublic(submission))) {
+      return submission.pendingProposal ? 'wait' : 'send';
     }
     const target = this.head && this.chooseTarget(this.head);
     const canOffer =
@@ -615,11 +623,17 @@ export class PrivateProofAttempts {
     return spent.size;
   }
 
-  private hasTransportFor(submission: EpochProofSubmission): boolean {
+  /** A proof behind a proposal must have an endpoint for both, even when it may also get exits. */
+  private getRoute(submission: EpochProofSubmission): ProofRouteDecision {
     const alone = this.getAloneTransport(submission);
-    return submission.pendingProposal
-      ? !!alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length
-      : alone !== undefined || this.getJointTransport() !== undefined;
+    if (submission.pendingProposal && !alone?.getEndpointsFor(PROOF_WITH_PROPOSAL).length) {
+      return { fallback: 'wait' };
+    }
+    return {
+      alone,
+      joint: this.getJointTransport(),
+      fallback: alone || submission.pendingProposal ? 'wait' : 'ordinary',
+    };
   }
 
   /**
@@ -757,104 +771,142 @@ export class PrivateProofAttempts {
     const { maxFeePerGas, maxPriorityFeePerGas } = feesPerGas;
     const { feeAssetPriceModifier } = pendingProposal?.proposal ?? {};
     const cost = { gasLimit, maxFeePerGas, recordsProof, feeAssetPriceModifier };
-    if (discretionary && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
-      return { type: 'not-sent', reason: 'its cost was not approved' };
+    const { signal } = request;
+    const needsExits = prepared.needsExits === true;
+    if (
+      discretionary &&
+      (minimumNew === undefined ||
+        !(await isApprovedOnTerms(discretionary, cost, { phase: 'quote', minimumNew, signal }, needsExits)))
+    ) {
+      return notSent('not-approved');
     }
 
     const id = crypto.randomUUID();
     const fees = { maxFeePerGas, maxPriorityFeePerGas };
-    const draft: OfferDraft = { id, request, prepared, target, nonce, fees, cost };
-    const guarded = prepared.needsExits ? await this.planGuarded(draft) : undefined;
-    if (guarded && 'type' in guarded) {
-      return guarded;
-    }
-    using plan = guarded?.plan;
-    // Before the ordinary exits are planned, so that those only get what this leaves.
-    const held = await getSpendLimit(submission, prepared)?.holdProofs(getSpends(draft, plan));
-    if (held && 'problem' in held) {
-      return { type: 'not-sent', reason: held.problem, lacksRoom: true };
-    }
-    using spend = held;
-    const signed = guarded ? await this.signGuarded(draft, guarded) : await this.signProof(draft);
-    if ('type' in signed) {
-      return signed;
-    }
-    const { exits, check, transport, endpointIds } = signed;
-    const { hash, serializedTransaction } = signed.proof;
-
-    const attempt: PrivateProofAttempt = {
-      id,
-      l1ChainId,
-      rollup,
-      obligation: toObligation(submission, discretionary !== undefined),
-      proofId: toProofId(submission),
-      epoch,
-      isDiscretionary: discretionary !== undefined,
-      hasProposal: pendingProposal && true,
-      minimumNew,
-      needsExits: prepared.needsExits,
-      toCheckpoint,
-      endBlock,
-      sender,
-      nonce,
-      hash,
-      ...fees,
-      targetBlockNumber: target.number,
-      deadlineMs: getDeadlineMs(submission),
-    };
-    await attemptStore.save(attempt);
-    this.attempts.set(id, attempt);
-
-    let recorded: RecordedOffer;
+    const draft: OfferDraft = { id, request, prepared, target, nonce, fees };
+    let releaseApproval = false;
     try {
-      recorded = await bundles.record({
-        id,
-        endpointIds,
-        targetBlockNumber: target.number,
-        parent: target.parent,
-        proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
-        exits,
-        check: check && {
-          serializedTransaction: check.serializedTransaction,
-          // It has no journal but this one, and goes with the proof or not at all.
-          isRecorded: ({ hash: _, ...expected }) => this.isRecorded({ ...expected, hash }),
-        },
-        proposal: pendingProposal?.proposal.serializedTransaction,
-      });
-    } catch (err) {
-      const reason = `its bundle was not recorded: ${describeErrorWithoutUrls(err)}`;
-      this.log.warn(`Not offering a private proof, since ${reason}`, { ...context, id });
-      return { type: 'not-sent', reason };
-    }
-    this.updateStates();
+      const guarded = needsExits ? await this.planGuarded(draft) : undefined;
+      if (guarded && 'type' in guarded) {
+        return guarded;
+      }
+      using plan = guarded?.plan;
+      const guardedPlan = plan ? {} : undefined;
+      const approve = async (phase: 'commit' | 'revalidate') => {
+        if (!discretionary) {
+          return true;
+        }
+        const accepted =
+          minimumNew !== undefined &&
+          (await isApprovedOnTerms(
+            discretionary,
+            cost,
+            { phase, attemptId: id, minimumNew, guardedPlan, signal },
+            needsExits,
+          ));
+        releaseApproval ||= phase === 'commit' && accepted;
+        return accepted;
+      };
 
-    // Signing and saving took time. Nobody has the transactions until this passes.
-    const problem = (await this.findProblem(draft, plan)) ?? (await this.recordSpend(spend, id));
-    if (problem) {
-      return (await this.tryDiscard(id, recorded)) ? notSent(problem) : { type: 'offered' };
+      // Before optional exits are planned, so that they only get what the proof leaves.
+      const held = await getSpendLimit(submission, prepared)?.holdProofs(getSpends(draft, plan));
+      if (held && 'problem' in held) {
+        return { type: 'not-sent', reason: held.problem, lacksRoom: true };
+      }
+      using spend = held;
+      const commit = () => approve('commit');
+      const signed = guarded ? await this.signGuarded(draft, guarded, commit) : await this.signProof(draft, commit);
+      if ('type' in signed) {
+        return signed;
+      }
+      const { exits, check, transport, endpointIds } = signed;
+      const { hash, serializedTransaction } = signed.proof;
+
+      const attempt: PrivateProofAttempt = {
+        id,
+        l1ChainId,
+        rollup,
+        obligation: toObligation(submission, discretionary !== undefined),
+        proofId: toProofId(submission),
+        epoch,
+        isDiscretionary: discretionary !== undefined,
+        hasProposal: pendingProposal && true,
+        minimumNew,
+        needsExits: prepared.needsExits,
+        toCheckpoint,
+        endBlock,
+        sender,
+        nonce,
+        hash,
+        ...fees,
+        targetBlockNumber: target.number,
+        deadlineMs: getDeadlineMs(submission),
+      };
+      await attemptStore.save(attempt);
+      this.attempts.set(id, attempt);
+
+      let recorded: RecordedOffer;
+      try {
+        recorded = await bundles.record({
+          id,
+          endpointIds,
+          targetBlockNumber: target.number,
+          parent: target.parent,
+          proof: { serializedTransaction, isRecorded: expected => this.isRecorded(expected) },
+          exits,
+          check: check && {
+            serializedTransaction: check.serializedTransaction,
+            // It has no journal but this one, and goes with the proof or not at all.
+            isRecorded: ({ hash: _, ...expected }) => this.isRecorded({ ...expected, hash }),
+          },
+          proposal: pendingProposal?.proposal.serializedTransaction,
+        });
+      } catch (err) {
+        const reason = `its bundle was not recorded: ${describeErrorWithoutUrls(err)}`;
+        this.log.warn(`Not offering a private proof, since ${reason}`, { ...context, id });
+        return { type: 'not-sent', reason };
+      }
+      this.updateStates();
+
+      // The journal must survive restart, and all checks and spend persistence must finish before dispatch.
+      const problem =
+        (await this.findProblem(draft, plan, () => approve('revalidate'))) ??
+        (await this.recordSpend(spend, id)) ??
+        (isAbandoned(request) ? 'unwanted' : this.isTooLate(draft) ? 'too-late' : undefined);
+      if (problem) {
+        if (await this.tryDiscard(id, recorded)) {
+          return notSent(problem);
+        }
+        releaseApproval = false;
+        return { type: 'offered' };
+      }
+      this.tieAccounts();
+      const channel = exits.length > 0 || pendingProposal ? 'bundle' : 'private';
+      const purpose = getProofPurpose(submission);
+      l1TxUtils.reportPrivate({ hash, nonce, channel, purpose });
+      if (check) {
+        l1TxUtils.reportPrivate({ hash: check.hash, nonce: nonce + 1, channel, purpose });
+      }
+      this.offers.set(id, {
+        attempt,
+        submission,
+        publisher,
+        prepared: { to, gasLimit, recordsProof },
+        timer,
+        context,
+        isRefused: false,
+        isMissed: false,
+      });
+      releaseApproval = false;
+      const delivery = this.deliver(attempt, recorded, transport, targetTimeMs, context);
+      this.deliveries.add(delivery);
+      void delivery.finally(() => this.deliveries.delete(delivery));
+      return { type: 'offered' };
+    } finally {
+      if (releaseApproval) {
+        discretionary?.onNotSent?.(id);
+      }
     }
-    this.tieAccounts();
-    const channel = exits.length > 0 || pendingProposal ? 'bundle' : 'private';
-    const purpose = getProofPurpose(submission);
-    l1TxUtils.reportPrivate({ hash, nonce, channel, purpose });
-    if (check) {
-      l1TxUtils.reportPrivate({ hash: check.hash, nonce: nonce + 1, channel, purpose });
-    }
-    this.offers.set(id, {
-      attempt,
-      submission,
-      publisher,
-      prepared: { to, gasLimit, recordsProof },
-      timer,
-      context,
-      isRefused: false,
-      isMissed: false,
-    });
-    // An endpoint that does not answer must not hide that its block has the proof, or that it was mined without it.
-    const delivery = this.deliver(attempt, recorded, transport, targetTimeMs, context);
-    this.deliveries.add(delivery);
-    void delivery.finally(() => this.deliveries.delete(delivery));
-    return { type: 'offered' };
   }
 
   /** Records what a bundle can cost, if it has to be. Never throws. */
@@ -868,26 +920,32 @@ export class PrivateProofAttempts {
     }
   }
 
-  /** Signs a proof, and waits for the exits that there are for it. */
-  private async signProof(draft: OfferDraft): Promise<SignedOffer | PrivateProofOfferResult> {
-    const { id, request, prepared, target, nonce, fees, cost } = draft;
+  /** Signs a proof and finds the exits that can join it. */
+  private async signProof(
+    draft: OfferDraft,
+    commit: () => Promise<boolean>,
+  ): Promise<SignedOffer | PrivateProofOfferResult> {
+    const { id, request, prepared, target, nonce, fees } = draft;
     const { submission, publisher } = request;
     const { discretionary, pendingProposal } = submission;
     const { l1TxUtils } = publisher;
     const { to, data, gasLimit } = prepared;
-    // Before anyone signs, so that nothing is signed that no endpoint can have.
-    const alone = this.getAloneTransport(submission);
-    const joint = this.getJointTransport();
+    const { alone, joint, fallback } = this.getRoute(submission);
+    const withoutOffer = (reason: string): PrivateProofOfferResult =>
+      fallback === 'ordinary' ? { type: 'ordinary' } : { type: 'not-sent', reason };
     const shape = { type: 'proof' as const, dataBytes: size(data), hasProposal: pendingProposal !== undefined };
     const aloneIds = alone?.getEndpointsFor(shape) ?? [];
     const jointIds = joint?.getEndpointsFor({ ...shape, hasExits: true }) ?? [];
     if (aloneIds.length === 0 && jointIds.length === 0) {
-      return alone ? { type: 'not-sent', reason: 'no endpoint can take it' } : { type: 'ordinary' };
+      return withoutOffer('no endpoint can take it');
     }
-    if (isAbandoned(request) || this.isTooLate(target)) {
+    if (isAbandoned(request) || this.isTooLate(draft)) {
       return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
     }
     const planUntilMs = await this.getPlanningDeadlineMs(submission, target);
+    if (isAbandoned(request) || this.isTooLate(draft)) {
+      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
+    }
     const planning =
       jointIds.length > 0
         ? this.startPlanning(
@@ -898,31 +956,24 @@ export class PrivateProofAttempts {
         : undefined;
     const sign = () => l1TxUtils.signWithoutSending({ to, data }, { nonce, gasLimit, ...fees });
     try {
-      // Nothing that happens during the wait changes what a mandatory proof costs, so its signer does not add to it.
+      // Mandatory proof costs do not depend on the optional exits.
       const signing = discretionary ? undefined : sign();
       await Promise.all([signing, planning?.wait(planUntilMs - this.deps.dateProvider.now())]);
-      if (discretionary && planning && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
-        return { type: 'not-sent', reason: 'its cost was not approved after the wait for exits' };
-      }
-      if (isAbandoned(request)) {
-        return notSent('unwanted');
-      }
-      if (pendingProposal && !(await pendingProposal.isPending())) {
-        return notSent('proposal-changed');
-      }
-      const proof = await (signing ?? sign());
-      const { hash: headHash } = await this.sync();
-      const isMoved = headHash !== target.parent.hash;
-      if (isAbandoned(request) || isMoved || this.isTooLate(target)) {
-        return notSent(isMoved ? 'l1-moved' : isAbandoned(request) ? 'unwanted' : 'too-late');
-      }
       const exits = (await planning?.finish()) ?? [];
       const transport = exits.length > 0 ? joint : alone;
       const endpointIds = exits.length > 0 ? jointIds : aloneIds;
-      if (!transport || endpointIds.length === 0) {
-        return alone ? { type: 'not-sent', reason: 'there is no exit for it' } : { type: 'ordinary' };
+      const problem = await this.findProblem(
+        draft,
+        undefined,
+        transport && endpointIds.length > 0 ? commit : undefined,
+      );
+      if (problem) {
+        return notSent(problem);
       }
-      return { proof, exits, transport, endpointIds };
+      if (!transport || endpointIds.length === 0) {
+        return withoutOffer('there is no exit for it');
+      }
+      return { proof: await (signing ?? sign()), exits, transport, endpointIds };
     } finally {
       planning?.stop();
     }
@@ -971,30 +1022,37 @@ export class PrivateProofAttempts {
   private async signGuarded(
     draft: OfferDraft,
     { plan, transport, endpointIds }: GuardedOfferPlan,
+    commit: () => Promise<boolean>,
   ): Promise<SignedOffer | PrivateProofOfferResult> {
-    const { request, target, nonce, fees } = draft;
+    const { request, nonce, fees } = draft;
     const { l1TxUtils } = request.publisher;
     const { proof, check, exits } = plan;
     if ((await l1TxUtils.getSenderBalance()) < (proof.gasLimit + check.gasLimit) * fees.maxFeePerGas) {
       return { type: 'not-sent', reason: 'the account cannot pay for it and for its check', lacksFunds: true };
     }
-    const problem = await this.findProblem(draft, plan);
+    const problem = await this.findProblem(draft, plan, commit);
     if (problem) {
       return notSent(problem);
     }
     const sign = ({ to, data, gasLimit }: PlannedCall, txNonce: number) =>
       l1TxUtils.signWithoutSending({ to, data }, { nonce: txNonce, gasLimit, ...fees });
     const signedProof = await sign(proof, nonce);
+    if (isAbandoned(request) || this.isTooLate(draft)) {
+      return notSent(isAbandoned(request) ? 'unwanted' : 'too-late');
+    }
     const signedCheck = await sign(check, nonce + 1);
     const now = this.deps.dateProvider.now();
-    if (this.isTooLate(target) || exits.some(({ validUntilMs = Infinity }) => validUntilMs <= now)) {
+    if (this.isTooLate(draft) || exits.some(({ validUntilMs = Infinity }) => validUntilMs <= now)) {
       return notSent('too-late');
     }
     return { proof: signedProof, exits, check: signedCheck, transport, endpointIds };
   }
 
-  private isTooLate({ timestamp }: BundleTarget): boolean {
-    return toMs(timestamp) <= this.deps.dateProvider.now();
+  private isTooLate({ target, request }: OfferDraft): boolean {
+    const deadline = getDeadlineMs(request.submission);
+    return (
+      Math.min(toMs(target.timestamp), deadline) <= this.deps.dateProvider.now() || toMs(target.timestamp) >= deadline
+    );
   }
 
   /** Returns until when an offer waits for its exits. */
@@ -1035,9 +1093,10 @@ export class PrivateProofAttempts {
     if (offer) {
       offer.isRefused = true;
     }
-    // The transport makes its own checks, and nobody has the transactions if those fail.
-    if (!recorded.wasOffered && (await this.tryDiscard(id, recorded))) {
+    // Only when the signed bytes were never taken can the bundle journal discard the offer.
+    if (getOfferDeliveryStage(delivery) === 'untouched' && (await this.tryDiscard(id, recorded))) {
       this.offers.delete(id);
+      offer?.submission.discretionary?.onNotSent?.(id);
       this.listener();
     }
   }
@@ -1047,15 +1106,17 @@ export class PrivateProofAttempts {
    * @param plan - The one of a proof that needs its exits.
    */
   private async findProblem(
-    { id, request, prepared, target, cost }: OfferDraft,
-    plan: GuardedProofPlan | undefined,
+    draft: OfferDraft,
+    plan?: GuardedProofPlan,
+    approve?: () => Promise<boolean>,
   ): Promise<OfferProblem | undefined> {
-    const { discretionary, pendingProposal } = request.submission;
+    const { id, request, target } = draft;
+    const { pendingProposal } = request.submission;
     try {
-      if (discretionary && !(await isApprovedOnTerms(discretionary, cost, prepared))) {
-        return 'not-approved';
+      if (isAbandoned(request)) {
+        return 'unwanted';
       }
-      if (plan && !(await plan.confirm())) {
+      if ((plan && !(await plan.confirm())) || (approve && !(await approve()))) {
         return 'not-approved';
       }
       if (pendingProposal && !(await pendingProposal.isPending())) {
@@ -1076,7 +1137,10 @@ export class PrivateProofAttempts {
     if (isAbandoned(request)) {
       return 'unwanted';
     }
-    return this.isTooLate(target) ? 'too-late' : undefined;
+    const now = this.deps.dateProvider.now();
+    return this.isTooLate(draft) || plan?.exits.some(({ validUntilMs = Infinity }) => validUntilMs <= now)
+      ? 'too-late'
+      : undefined;
   }
 
   /**
@@ -1342,6 +1406,10 @@ export class PrivateProofAttempts {
   private async countOutcomes(): Promise<void> {
     for (const [id, offer] of Array.from(this.offers)) {
       const state = this.getState(id);
+      if (state?.type === 'replaced' && state.irreversible) {
+        offer.submission.discretionary?.onNotSent?.(id);
+        this.offers.delete(id);
+      }
       if (state?.type === 'mined') {
         await this.countMined(id, offer, state.blockHash);
       } else if (!offer.isMissed && !this.isOpen(offer.attempt)) {
@@ -1389,9 +1457,12 @@ export class PrivateProofAttempts {
 
   /** Makes each account replace the transactions with its next nonce that can still be mined, if it has any. */
   private tieAccounts(): void {
-    const open = this.getOpenTransactions();
-    for (const { sender } of this.attempts.values()) {
-      const pending = open.filter(tx => tx.sender.equals(sender));
+    const open = Map.groupBy(this.getOpenTransactions(), ({ sender }) => sender.toString());
+    for (const sender of uniqueBy(
+      Array.from(this.attempts.values(), ({ sender }) => sender),
+      String,
+    )) {
+      const pending = open.get(sender.toString()) ?? [];
       const nonce = Math.min(...pending.map(tx => tx.nonce));
       const next = pending.filter(tx => tx.nonce === nonce);
       this.deps

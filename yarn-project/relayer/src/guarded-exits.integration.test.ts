@@ -175,7 +175,7 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
   const plan = async (signal = new AbortController().signal): Promise<GuardedProofPlan | undefined> => {
     const { jobId, approveCost } = jobs.requests.at(-1)!;
     jobs.update(jobId, 'publishing-proof');
-    await expect(approveCost(jobs.cost!)).resolves.toEqual({ needsExits: true });
+    await expect(approveCost(jobs.cost!, { phase: 'quote' })).resolves.toEqual({ needsExits: true });
     const { number, hash, timestamp } = await l1.publicClient.getBlock();
     const bundle: PlannedBundle = {
       id: 'bundle',

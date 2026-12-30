@@ -174,7 +174,9 @@ describeWithAnvil('operators with a list of apps', () => {
     const counted = await addTip(listed);
     expect(jobs.requests.map(({ toCheckpoint }) => toCheckpoint)).toEqual([2]);
     jobs.update(jobs.requests[0].jobId, 'publishing-proof');
-    await expect(jobs.requests[0].approveCost(jobs.cost)).resolves.toBeDefined();
+    await expect(
+      jobs.requests[0].approveCost(jobs.cost, { phase: 'commit', attemptId: 'attempt', minimumNew: 2 }),
+    ).resolves.toBeDefined();
 
     await network.proveWithForwarder(prover);
     jobs.end(jobs.requests[0].jobId);

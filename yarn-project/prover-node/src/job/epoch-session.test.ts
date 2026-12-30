@@ -720,7 +720,7 @@ describe('EpochSession', () => {
       const { session, done } = await start({ discretionary });
       await retryFastUntil(() => watched.length > 0, 'the watcher');
       watched[0].find(first);
-      offers[0].candidate.discretionary?.onNotSent?.();
+      offers[0].candidate.discretionary?.onNotSent?.('attempt');
       expect(notSent).toHaveLength(1);
       expect(session.isTerminal()).toBe(false);
       confirm();

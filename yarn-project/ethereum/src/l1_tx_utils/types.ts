@@ -50,20 +50,30 @@ export type SendAndMonitorOpts = {
 /** What a signed transaction can cost at most. */
 export type L1TxCost = { gasLimit: bigint; feesPerGas: FeesPerGas };
 
+/** Context for a spending-control check on a specific transaction attempt. */
+export type L1TxApprovalContext = {
+  readonly phase: 'commit' | 'revalidate';
+  /** Stable identifier of this signed transaction attempt (distinct for each replacement). */
+  readonly attemptId: string;
+  readonly nonce: number;
+};
+
 /** Decides whether a transaction that is only worth sending at some prices is signed, replaced and kept. */
 export interface L1TxSpendingControl {
   /**
-   * Awaited before each signature of the transaction. If it does not approve a replacement, it is asked again for the
-   * cost of the transaction that is pending, which is cancelled if that is not approved either. It must answer in a
-   * short time. Cancellations, which cost 21,000 gas, do not need approval.
+   * Awaited right before signing (`commit`) and again right before broadcast (`revalidate`) for each transaction
+   * attempt. If a replacement is not approved, it is asked again for the cost of the pending transaction, which is
+   * cancelled if that is not approved either. It must answer in a short time. Cancellations, which cost 21,000 gas, do
+   * not need approval.
    */
-  approve(cost: L1TxCost): Promise<boolean>;
-  /**
-   * Awaited after that approval and before the signature, once the nonce is known. Nothing is signed unless it returns
-   * true. If it does not for a replacement, that is the same as a replacement that is not approved, and is asked again
-   * later. It must answer in a short time. Cancellations do not need it either.
-   */
+  approve(cost: L1TxCost, context: L1TxApprovalContext): Promise<boolean>;
+  /** Records the nonce's spending bound after approval and before signing. Cancellations do not need it. */
   reserve?(cost: L1TxCost & { nonce: number }): Promise<boolean>;
+  /**
+   * Called if a committed attempt is not broadcast (e.g., signing failed, revalidation failed, or the RPC definitively
+   * rejected it). Never called for an earlier attempt that may still land, or for an ambiguous send.
+   */
+  onNotSent?(attemptId: string): void;
   /** Read while the transaction is pending. Once it returns true, the transaction is cancelled. */
   isAbandoned(): boolean;
 }

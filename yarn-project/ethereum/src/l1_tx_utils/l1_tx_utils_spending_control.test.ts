@@ -1,6 +1,7 @@
 import { createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
+import { jest } from '@jest/globals';
 import { type Hex, parseTransaction } from 'viem';
 import { type PrivateKeyAccount, privateKeyToAccount } from 'viem/accounts';
 import { foundry } from 'viem/chains';
@@ -15,7 +16,10 @@ import {
   startRecordingRpcServer,
 } from '../test/index.js';
 import {
+  type IL1TxGuard,
   type IL1TxStore,
+  type L1Broadcast,
+  type L1TxApprovalContext,
   type L1TxCost,
   L1TxNotApprovedError,
   type L1TxSpendingControl,
@@ -40,6 +44,12 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
   let store: MemoryStore;
   let control: FakeControl;
   let utils: L1TxUtils;
+  let broadcasts: L1Broadcast[];
+  const guard: IL1TxGuard = {
+    getNextNonce: () => 0,
+    beforeBroadcast: tx => Promise.resolve(void broadcasts.push(tx)),
+    findWinner: () => Promise.resolve(undefined),
+  };
   /** Runs before the RPC gets each transaction. */
   let beforeSend: () => Promise<unknown>;
 
@@ -61,6 +71,7 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     await cheatCodes.setAutomine(false);
     await cheatCodes.mine();
     store = new MemoryStore();
+    broadcasts = [];
     control = new FakeControl(() => getSent().length);
     utils = makeUtils();
   });
@@ -72,12 +83,21 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     await anvil.stop();
   });
 
-  const makeUtils = (config: L1TxUtilsConfig = {}) =>
-    createL1TxUtils(
-      createExtendedL1Client([rpc.url], account, foundry),
-      { logger, store },
+  const makeUtils = (config: L1TxUtilsConfig = {}, guard?: IL1TxGuard, beforeSigning?: () => Promise<void>) => {
+    const client = createExtendedL1Client([rpc.url], account, foundry);
+    if (beforeSigning) {
+      const sign = client.signTransaction.bind(client);
+      jest.spyOn(client, 'signTransaction').mockImplementation(async transaction => {
+        await beforeSigning();
+        return sign(transaction);
+      });
+    }
+    return createL1TxUtils(
+      client,
+      { logger, store, guard },
       { checkIntervalMs: 50, stallTimeMs: 12_000, txTimeoutMs: 600_000, cancelTxOnTimeout: true, ...config },
     );
+  };
 
   const getSent = () =>
     rpc.requests
@@ -113,7 +133,32 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     expect(getSent()).toEqual([]);
   });
 
-  it('asks before each signature, with what that signature can cost', async () => {
+  it('does not sign if the proof is abandoned during commit', async () => {
+    utils = makeUtils({}, undefined, () => Promise.reject(new Error('Unexpected signature')));
+    control.isApproved = () => {
+      control.isGivenUp = true;
+      return true;
+    };
+
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: false }),
+    );
+    expect(getSent()).toEqual([]);
+    expect(control.notSent).toEqual([control.asked[0].context.attemptId]);
+  });
+
+  it('does not journal or send an attempt whose relative timeout expired during signing', async () => {
+    utils = makeUtils({ txTimeoutMs: 1_000 }, guard, () => stall(2));
+
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: false }),
+    );
+    expect(broadcasts).toEqual([]);
+    expect(getSent()).toEqual([]);
+    expect(control.notSent).toEqual([control.asked[0].context.attemptId]);
+  });
+
+  it('commits before signing and revalidates before broadcast for each attempt', async () => {
     const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
     await retryFastUntil(() => getSent().length === 1, 'first send');
     await stall(20);
@@ -122,11 +167,23 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     await sending;
 
     expect(control.asked).toMatchObject(
-      getSent().map(({ gas, maxFeePerGas, maxPriorityFeePerGas }, sentBefore) => ({
-        cost: { gasLimit: gas, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas } },
-        sentBefore,
-      })),
+      getSent().flatMap(({ gas, maxFeePerGas, maxPriorityFeePerGas, nonce }, sentBefore) => [
+        {
+          cost: { gasLimit: gas, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas } },
+          context: { phase: 'commit', nonce },
+          sentBefore,
+        },
+        {
+          cost: { gasLimit: gas, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas } },
+          context: { phase: 'revalidate', nonce },
+          sentBefore,
+        },
+      ]),
     );
+    expect(control.asked[0].context.attemptId).toBe(control.asked[1].context.attemptId);
+    expect(control.asked[2].context.attemptId).toBe(control.asked[3].context.attemptId);
+    expect(control.asked[0].context.attemptId).not.toBe(control.asked[2].context.attemptId);
+    expect(control.notSent).toEqual([]);
   });
 
   it('leaves the pending transaction as it is if only its replacement costs too much', async () => {
@@ -135,11 +192,46 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     const paid = getSent()[0].maxFeePerGas!;
     control.isApproved = ({ feesPerGas }) => feesPerGas.maxFeePerGas <= paid;
     await stall(20);
-    await retryFastUntil(() => control.asked.length === 3, 'both costs to be asked for');
+    await retryFastUntil(() => control.asked.length === 4, 'both costs to be asked for');
     await cheatCodes.mine();
 
     expect((await sending).receipt.status).toBe('success');
     expect(getSent()).toHaveLength(1);
+    expect(control.asked[3].context).toEqual({
+      phase: 'revalidate',
+      attemptId: control.asked[0].context.attemptId,
+      nonce: 0,
+    });
+    expect(control.notSent).toEqual([]);
+  });
+
+  it('withholds broadcast before the guard and cleans up if terms change after signing', async () => {
+    utils = makeUtils({}, guard);
+    control.isApproved = (_cost, context) => context.phase === 'commit';
+
+    await expect(utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control })).rejects.toThrow(
+      expect.objectContaining({ name: 'L1TxNotApprovedError', wasSent: false }),
+    );
+    expect(broadcasts).toEqual([]);
+    expect(getSent()).toEqual([]);
+    expect(control.notSent).toEqual([control.asked[0].context.attemptId]);
+  });
+
+  it('withholds a replacement before the guard and preserves the older attempt if terms change after signing', async () => {
+    utils = makeUtils({}, guard);
+    const sending = utils.sendAndMonitorTransaction(request, {}, undefined, { spendingControl: control });
+    await retryFastUntil(() => getSent().length === 1, 'first send');
+    const firstAttemptId = control.asked[0].context.attemptId;
+    control.isApproved = (_cost, context) => context.phase === 'commit' || context.attemptId === firstAttemptId;
+
+    await stall(20);
+    await retryFastUntil(() => control.asked.length === 5, 'replacement revalidation and fallback');
+    await cheatCodes.mine();
+
+    expect((await sending).receipt.status).toBe('success');
+    expect(getSent()).toHaveLength(1);
+    expect(broadcasts).toHaveLength(1);
+    expect(control.notSent).toEqual([control.asked[2].context.attemptId]);
   });
 
   it('signs nothing that is not reserved, and leaves its nonce for the next one', async () => {
@@ -183,8 +275,8 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
     control.isReserved = () => false;
     await stall(20);
     // Whoever approves has to know that the pending one is still the one that can land.
-    await retryFastUntil(() => control.asked.length === 3, 'the pending one to be approved again');
-    expect(control.asked[2].cost.feesPerGas.maxFeePerGas).toEqual(getSent()[0].maxFeePerGas);
+    await retryFastUntil(() => control.asked.length === 4, 'the pending one to be approved again');
+    expect(control.asked[3].cost.feesPerGas.maxFeePerGas).toEqual(getSent()[0].maxFeePerGas);
     control.isReserved = () => true;
     await stall(20);
     await retryFastUntil(() => getSent().length === 2, 'replacement');
@@ -283,17 +375,22 @@ describeWithAnvil('L1TxUtils with a spending control', () => {
 });
 
 class FakeControl implements L1TxSpendingControl {
-  public readonly asked: { cost: L1TxCost; sentBefore: number }[] = [];
+  public readonly asked: { cost: L1TxCost; context: L1TxApprovalContext; sentBefore: number }[] = [];
+  public readonly notSent: string[] = [];
   public readonly reserved: (L1TxCost & { nonce: number; sentBefore: number })[] = [];
-  public isApproved: (cost: L1TxCost) => boolean = () => true;
   public isReserved: () => boolean = () => true;
+  public isApproved: (cost: L1TxCost, context: L1TxApprovalContext) => boolean = () => true;
   public isGivenUp = false;
 
   constructor(private readonly countSent: () => number) {}
 
-  public approve(cost: L1TxCost): Promise<boolean> {
-    this.asked.push({ cost, sentBefore: this.countSent() });
-    return Promise.resolve().then(() => this.isApproved(cost));
+  public approve(cost: L1TxCost, context: L1TxApprovalContext): Promise<boolean> {
+    this.asked.push({ cost, context, sentBefore: this.countSent() });
+    return Promise.resolve().then(() => this.isApproved(cost, context));
+  }
+
+  public onNotSent(attemptId: string): void {
+    this.notSent.push(attemptId);
   }
 
   public reserve(cost: L1TxCost & { nonce: number }): Promise<boolean> {

@@ -89,6 +89,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    */
   private insufficientFunds: { balance: bigint; atMs: number } | undefined;
   private privateTransaction: L1PrivateTransaction | undefined;
+  /** In-memory spending-control attempt ID of the most recently dispatched attempt for each monitored tx state. */
+  private readonly spendingAttemptIds = new WeakMap<L1TxState, string>();
 
   constructor(
     public override client: ViemClient,
@@ -451,6 +453,75 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     return hash;
   }
 
+  /** A replacement has its own reservation. A failed signature or dispatch leaves earlier attempts intact. */
+  private async signAndDispatch(
+    control: L1TxSpendingControl | undefined,
+    { gasLimit, feesPerGas, nonce }: Pick<L1TxState, 'gasLimit' | 'feesPerGas' | 'nonce'>,
+    txData: PrepareTransactionRequestRequest,
+    gasConfig: Pick<L1TxConfig, 'txTimeoutAt' | 'txTimeoutMs'>,
+    sentAt: Date,
+    observedAt: Date,
+    beforeSend: (signed: Hex, timeoutMs: number | undefined) => Promise<void>,
+    followUnansweredSend = false,
+  ): Promise<{ hash: Hex; attemptId?: string } | undefined> {
+    const attemptId = control && crypto.randomUUID();
+    const approve = (phase: 'commit' | 'revalidate') =>
+      control &&
+      !control.isAbandoned() &&
+      control.approve({ gasLimit, feesPerGas }, { phase, attemptId: attemptId!, nonce });
+    const isAbandoned = () => this.interrupted || control?.isAbandoned();
+    const timeLeft = async () =>
+      this.getRemainingTimeMs(gasConfig, sentAt, await this.checkInterruptedOrTimedOut(gasConfig));
+    if (control && !(await approve('commit'))) {
+      return undefined;
+    }
+    let mayLand = false;
+    try {
+      if (isAbandoned()) {
+        return undefined;
+      }
+      if (control?.reserve && !(await control.reserve({ gasLimit, feesPerGas, nonce }))) {
+        return undefined;
+      }
+      if (control && ((await timeLeft()) === 0 || isAbandoned())) {
+        return undefined;
+      }
+      const signed = await this.prepareSignedTransaction(txData);
+      if (control && !(await approve('revalidate'))) {
+        return undefined;
+      }
+      const timeoutMs = control ? await timeLeft() : this.getRemainingTimeMs(gasConfig, sentAt, observedAt);
+      if (control && (isAbandoned() || timeoutMs === 0)) {
+        return undefined;
+      }
+      await beforeSend(signed, timeoutMs);
+      if (control && ((this.guard && (await timeLeft()) === 0) || isAbandoned())) {
+        return undefined;
+      }
+      try {
+        const hash = await this.sendSignedTransaction(signed, nonce);
+        mayLand = true;
+        return { hash, attemptId };
+      } catch (err) {
+        mayLand = mayHaveReachedL1(err);
+        if (!followUnansweredSend || !mayLand) {
+          throw err;
+        }
+        const hash = computeSignedTransactionHash(signed);
+        this.logger.warn(`An L1 node did not answer to tx ${hash}, monitoring it since the node can have it`, {
+          txHash: hash,
+          nonce,
+          account: this.getSenderAddress(),
+        });
+        return { hash, attemptId };
+      }
+    } finally {
+      if (!mayLand && attemptId) {
+        control?.onNotSent?.(attemptId);
+      }
+    }
+  }
+
   protected async prepareSignedTransaction(txData: PrepareTransactionRequestRequest) {
     // Passing the chain id keeps viem from routing a fully specified request through eth_fillTransaction.
     const txRequest = await this.client.prepareTransactionRequest({ chainId: this.client.chain.id, ...txData });
@@ -596,15 +667,13 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           ? await this.findPrivateTransactionToReplace(account)
           : this.findSentTransaction(requestedNonce);
       const feesPerGas = await this.getInitialFees(gasConfig, !!blobInputs, replaced);
-      if (spendingControl && !(await spendingControl.approve({ gasLimit, feesPerGas }))) {
-        throw new L1TxNotApprovedError(false);
-      }
 
       const now = await this.checkInterruptedOrTimedOut(gasConfig);
 
       let txHash: Hex;
       let nonce: number;
       let baseState: Pick<L1TxState, 'request' | 'gasLimit' | 'blobInputs' | 'feesPerGas' | 'nonce'>;
+      let attemptId: string | undefined;
 
       await this.sendMutex.acquire();
       try {
@@ -612,29 +681,26 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           ? this.guard.getNextNonce()
           : (requestedNonce ?? replaced?.nonce ?? (await this.chooseNonce(account)));
 
-        if (spendingControl?.reserve && !(await spendingControl.reserve({ gasLimit, feesPerGas, nonce }))) {
-          throw new L1TxNotApprovedError(false);
-        }
         baseState = { request, gasLimit, blobInputs, feesPerGas, nonce };
         const txData = this.makeTxData(baseState, { isCancelTx: false });
 
-        const signedRequest = await this.prepareSignedTransaction(txData);
-        const timeoutMs = this.getRemainingTimeMs(gasConfig, now, now);
-        await this.awaitGuard(signedRequest, txData, nonce, { kind: 'initial', timeoutMs });
-        this.reportPublic(signedRequest, nonce, { purpose });
-        try {
-          txHash = await this.sendSignedTransaction(signedRequest, nonce);
-        } catch (err) {
-          if (!followUnansweredSend || !mayHaveReachedL1(err)) {
-            throw err;
-          }
-          txHash = computeSignedTransactionHash(signedRequest);
-          this.logger.warn(`An L1 node did not answer to tx ${txHash}, monitoring it since the node can have it`, {
-            txHash,
-            nonce,
-            account,
-          });
+        const attempt = await this.signAndDispatch(
+          spendingControl,
+          baseState,
+          txData,
+          gasConfig,
+          now,
+          now,
+          async (signed, timeoutMs) => {
+            await this.awaitGuard(signed, txData, nonce, { kind: 'initial', timeoutMs });
+            this.reportPublic(signed, nonce, { purpose });
+          },
+          followUnansweredSend,
+        );
+        if (!attempt) {
+          throw new L1TxNotApprovedError(false);
         }
+        ({ hash: txHash, attemptId } = attempt);
         this.lastSentNonce = nonce;
       } finally {
         this.sendMutex.release();
@@ -653,6 +719,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         feesPerGasHistory: [baseState.feesPerGas],
         ...(spendingControl && { hasSpendingControl: true }),
       };
+      if (attemptId) {
+        this.spendingAttemptIds.set(l1TxState, attemptId);
+      }
 
       // And persist it
       await this.updateState(l1TxState, stateChange);
@@ -994,20 +1063,6 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         ) {
           const newFeesPerGas = await this.getFeesPerGas(gasConfig, isBlobTx, attempts, state.feesPerGas);
 
-          const canReplace =
-            !spendingControl ||
-            ((await spendingControl.approve({ gasLimit, feesPerGas: newFeesPerGas })) &&
-              ((await spendingControl.reserve?.({ gasLimit, feesPerGas: newFeesPerGas, nonce })) ?? true));
-          if (!canReplace) {
-            // The last cost that is approved is then the one of the transaction that can still land.
-            if (!(await spendingControl.approve({ gasLimit, feesPerGas: state.feesPerGas }))) {
-              isGivenUp = true;
-              break;
-            }
-            keepUntil = l1Timestamp + stallTimeMs;
-            continue;
-          }
-
           this.logger.debug(
             `Tx ${currentTxHash} with nonce ${nonce} from ${account} appears stuck. ` +
               `Attempting speed-up ${attempts}/${maxSpeedUpAttempts} ` +
@@ -1024,17 +1079,45 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           // State keeps the pool tx's fees until this send succeeds, so a failed send cannot raise the next minimum bump.
           const txData = this.makeTxData({ ...state, feesPerGas: newFeesPerGas }, { isCancelTx });
 
-          const signedRequest = await this.prepareSignedTransaction(txData);
-          const guardedHash = await this.awaitGuard(signedRequest, txData, nonce, {
-            kind: isCancelTx ? 'cancellation' : 'speed-up',
-            replaces: currentTxHash,
-            timeoutMs: isCancelTx
-              ? gasConfig.txCancellationFinalTimeoutMs
-              : this.getRemainingTimeMs(gasConfig, state.sentAtL1Ts, new Date(l1Timestamp)),
-          });
-          guardedHashes.push(...compactArray([guardedHash]));
-          this.reportPublic(signedRequest, nonce, { replaces: currentTxHash });
-          const newHash = await this.sendSignedTransaction(signedRequest, nonce);
+          const replacement = await this.signAndDispatch(
+            spendingControl,
+            { gasLimit, feesPerGas: newFeesPerGas, nonce },
+            txData,
+            gasConfig,
+            state.sentAtL1Ts,
+            new Date(l1Timestamp),
+            async (signed, timeoutMs) => {
+              const guardedHash = await this.awaitGuard(signed, txData, nonce, {
+                kind: isCancelTx ? 'cancellation' : 'speed-up',
+                replaces: currentTxHash,
+                timeoutMs: isCancelTx ? gasConfig.txCancellationFinalTimeoutMs : timeoutMs,
+              });
+              guardedHashes.push(...compactArray([guardedHash]));
+              this.reportPublic(signed, nonce, { replaces: currentTxHash });
+            },
+            !!spendingControl,
+          );
+          if (!replacement) {
+            const current = this.spendingAttemptIds.get(state);
+            if (
+              !current ||
+              !spendingControl ||
+              spendingControl.isAbandoned() ||
+              !(await spendingControl.approve(
+                { gasLimit, feesPerGas: state.feesPerGas },
+                { phase: 'revalidate', attemptId: current, nonce },
+              ))
+            ) {
+              isGivenUp = true;
+              break;
+            }
+            keepUntil = l1Timestamp + stallTimeMs;
+            continue;
+          }
+          const { hash: newHash, attemptId } = replacement;
+          if (attemptId) {
+            this.spendingAttemptIds.set(state, attemptId);
+          }
           state.feesPerGas = newFeesPerGas;
           state.feesPerGasHistory?.push(newFeesPerGas);
 

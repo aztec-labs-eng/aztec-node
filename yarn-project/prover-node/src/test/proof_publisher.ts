@@ -111,10 +111,8 @@ export class TestProofPublisher {
       rollupContract: rollup,
       publisherManager: new PublisherManager(accounts, { publisherAllowInvalidStates: allowsInvalidStates }),
       relayVault,
+      publishedProofCounter,
     });
-    if (publishedProofCounter) {
-      factory.setPublishedProofCounter(publishedProofCounter);
-    }
     await factory.start();
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
     const l1Config = { l1ChainId: foundry.id, l1RpcUrls: [rpcUrl] };

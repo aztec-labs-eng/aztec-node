@@ -31,7 +31,11 @@ import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import { deployProofForwarder, deploySubmissionGuard } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE, deployRelayForTests } from '@aztec-labs/relay-deployment/test';
 import { RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
-import type { ProofCostApproval, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
+import type {
+  ProofCostApproval,
+  ProofCostApprovalContext,
+  ProofSubmissionCost,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { jest } from '@jest/globals';
 import { mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -2333,6 +2337,22 @@ describe('private attempts of proofs', () => {
       expect(planner.guardedCount).toBeGreaterThan(0);
     });
 
+    it('discards both guarded signatures when the committed plan is no longer approved', async () => {
+      const released: string[] = [];
+      await submit(1, {
+        id: 'guarded-revalidation',
+        discretionary: {
+          approveCost: (_cost, context) =>
+            Promise.resolve(context.phase === 'revalidate' ? undefined : { needsExits: true }),
+          onNotSent: id => released.push(id),
+        },
+      });
+      await retryFastUntil(() => released.length > 0, 'the guarded approval to be released');
+      expect(builder.requests).toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
+      expect(getPlannedAccount().getPrivateTransaction()).toBeUndefined();
+    });
+
     /** Runs something after each time that the bundles are on disk, before they go. */
     const restartWithHook = (afterSave: () => Promise<void> | void) =>
       restartNode({
@@ -2796,6 +2816,31 @@ describe('private attempts of proofs', () => {
       await mine();
       expect(planner.planned).toEqual([]);
       expect(builder.requests).toEqual([]);
+    });
+
+    it('withholds dispatch and reports onNotSent for the attempt if terms change after signing', async () => {
+      const phases: ProofCostApprovalContext[] = [];
+      const notSent: string[] = [];
+      await submit(1, {
+        id: 'discretionary',
+        discretionary: {
+          approveCost: async (cost, context) => {
+            phases.push(context);
+            if (context.phase === 'revalidate') {
+              return undefined;
+            }
+            return (await approveAll(cost)) ? { minimumNew: 1 } : undefined;
+          },
+          onNotSent: id => notSent.push(id),
+        },
+      });
+      await retryFastUntil(() => notSent.length === 1, 'onNotSent after failed revalidation');
+      const commit = phases.find(p => p.phase === 'commit');
+      const revalidate = phases.find(p => p.phase === 'revalidate');
+      expect(commit).toMatchObject({ attemptId: notSent[0] });
+      expect(revalidate).toMatchObject({ attemptId: notSent[0] });
+      expect(builder.requests).toEqual([]);
+      expect(node!.attempts.getPending()).toEqual([]);
     });
 
     it('offers one that fails if it adds less than what was approved, and keeps that minimum on disk', async () => {

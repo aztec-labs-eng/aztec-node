@@ -2,10 +2,12 @@ import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundati
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
+import type { ProofCostApprovalContext } from '@aztec-labs/stdlib/interfaces/server';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
 import { AllowedApps } from './allowed-apps.js';
@@ -31,6 +33,12 @@ const START_S = 1_800_000_000;
 const PROVING_TIME_S = 600;
 const MIN_PROFIT = ETH / 100n;
 const PROOF_GAS = 3_000_000n;
+const commit = (attemptId: string, signal?: AbortSignal): ProofCostApprovalContext => ({
+  phase: 'commit',
+  attemptId,
+  minimumNew: Number.MAX_SAFE_INTEGER,
+  signal,
+});
 /** The epoch of all the blocks of the chain. */
 const EPOCH = EpochNumber(3);
 
@@ -63,6 +71,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
   let isStoreFull: boolean;
   /** Whether the store cannot save anything. */
   let isStoreBroken: boolean;
+  let onSelectTips: (() => Promise<void>) | undefined;
   let l1: {
     block: bigint;
     gasPrice: bigint;
@@ -86,6 +95,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     isStoreFull = false;
     isStoreBroken = false;
     share = 1;
+    onSelectTips = undefined;
     l1 = { block: 100n, gasPrice: GWEI, provers: [], isDown: false };
     setGasPrice(GWEI);
     const requests = {
@@ -96,16 +106,17 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       get isFull() {
         return isStoreFull;
       },
-      selectTips: (tips: { id: Fr }[]) => {
+      selectTips: async (tips: { id: Fr }[]) => {
+        await onSelectTips?.();
         if (isStoreBroken) {
-          return Promise.reject(new Error('disk full'));
+          throw new Error('disk full');
         }
         if (tips.some(({ id }) => !store.has(id.toString()))) {
-          return Promise.resolve(undefined);
+          return undefined;
         }
         const added = tips.map(({ id }) => id).filter(id => !store.get(id.toString())!.isTipSelected);
         setSelected(added, true);
-        return Promise.resolve(added);
+        return added;
       },
       unselectTips: (ids: Fr[]) => Promise.resolve(setSelected(ids, false)),
     };
@@ -511,11 +522,11 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       await partialProofs.sync();
       expect(getAsked()).toEqual([NEXT]);
       expect(prover.requests[0]).toMatchObject({ epochNumber: EPOCH, endArchiveRoot: chain.getArchiveRoot(NEXT) });
-      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeDefined();
+      await expect(prover.requests[0].approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
       chain.hasProposedCheckpoint = false;
       await mineCheckpoint();
       expect(getWanted()).toEqual([NEXT]);
-      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeDefined();
+      await expect(prover.requests[0].approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
     });
 
     it.each([
@@ -531,7 +542,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       expect(getWanted()).toEqual([NEXT]);
       const [{ approveCost }] = prover.requests;
       change();
-      await expect(approveCost(prover.cost!)).resolves.toBeUndefined();
+      await expect(approveCost(prover.cost!, commit('attempt'))).resolves.toBeUndefined();
       await mine();
       expect(getWanted()).toEqual([]);
       expect(await getEnded()).toEqual({ replaced: 1 });
@@ -558,7 +569,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     ])(
       'after five blocks in a row in which it does not pay, since %s, and signs nothing meanwhile',
       async (_, stop, pay) => {
-        const approve = () => prover.requests[0].approveCost(prover.cost!);
+        const approve = () => prover.requests[0].approveCost(prover.cost!, { phase: 'quote' });
         stop();
         await mine(5);
         expect(getWanted()).toEqual([3]);
@@ -581,7 +592,10 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       const HIGH_PRICE = ETH / 2n / PROOF_GAS;
       const approve = (maxFeePerGas: bigint, isPublic: boolean) =>
         expect(
-          prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true, isPublic }),
+          prover.requests[0].approveCost(
+            { gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true, isPublic },
+            commit('public-review'),
+          ),
         ).resolves.toBeDefined();
 
       it.each<[string, () => void]>([
@@ -620,7 +634,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
           'it was cancelled or failed',
           async () => {
             await approve(GWEI, true);
-            prover.requests[0].onNotSent?.();
+            prover.requests[0].onNotSent?.('public-review');
           },
         ],
       ])('after five blocks if the tips go away and %s', async (_, prepare) => {
@@ -651,7 +665,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       addTip(3, ETH);
       await mine();
       expect(getAsked()).toEqual([3]);
-      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeUndefined();
+      await expect(prover.requests[0].approveCost(prover.cost!, { phase: 'quote' })).resolves.toBeUndefined();
     });
 
     it('at once if the checkpoint changes, and asks for the new one', async () => {
@@ -674,7 +688,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       l1.isDown = true;
       await mine(20);
       expect(getWanted()).toEqual([3]);
-      await expect(prover.requests[0].approveCost(prover.cost!)).rejects.toThrow('L1 is down');
+      await expect(prover.requests[0].approveCost(prover.cost!, commit('attempt'))).rejects.toThrow('L1 is down');
       l1.isDown = false;
       await mine();
       expect(getWanted()).toEqual([3]);
@@ -683,13 +697,16 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     it('when it stops', async () => {
       await partialProofs.stop();
       expect(getWanted()).toEqual([]);
-      await expect(prover.requests[0].approveCost(prover.cost!)).resolves.toBeUndefined();
+      await expect(prover.requests[0].approveCost(prover.cost!, commit('attempt'))).resolves.toBeUndefined();
     });
   });
 
   describe('approves', () => {
     const approve = (maxFeePerGas = GWEI, recordsProof = true, feeAssetPriceModifier?: bigint) =>
-      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof, feeAssetPriceModifier });
+      prover.requests[0].approveCost(
+        { gasLimit: PROOF_GAS, maxFeePerGas, recordsProof, feeAssetPriceModifier },
+        commit('attempt'),
+      );
 
     beforeEach(async () => {
       addTip(3, ETH / 2n);
@@ -747,6 +764,23 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       await expect(approve()).resolves.toBeDefined();
       await expect(approve()).resolves.toBeDefined();
       expect(getSelected()).toEqual([...before, late]);
+    });
+
+    it('quotes without persisting tips and revalidates only the committed terms', async () => {
+      const before = getSelected();
+      const late = addTip(2, ETH);
+      const cost = { gasLimit: PROOF_GAS, maxFeePerGas: GWEI, recordsProof: true };
+      const { approveCost } = prover.requests[0];
+      const attempt = { attemptId: 'a1', minimumNew: 1 };
+      const revalidate = { ...attempt, phase: 'revalidate' as const };
+      await expect(approveCost(cost, { phase: 'quote' })).resolves.toEqual({ minimumNew: 1 });
+      await expect(approveCost(cost, revalidate)).resolves.toBeUndefined();
+      expect(getSelected()).toEqual(before);
+      await expect(approveCost(cost, { ...attempt, phase: 'commit' })).resolves.toEqual({ minimumNew: 1 });
+      expect(getSelected()).toEqual([...before, late]);
+      await expect(approveCost({ ...cost, maxFeePerGas: cost.maxFeePerGas + 1n }, revalidate)).resolves.toBeUndefined();
+      await expect(approveCost(cost, { ...revalidate, minimumNew: 2 })).resolves.toBeUndefined();
+      await expect(approveCost(cost, revalidate)).resolves.toEqual({ minimumNew: 1 });
     });
 
     it('a transaction whose tips stay, although the prover then refuses another proof that counted them', async () => {
@@ -823,7 +857,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
   describe('with a list of apps', () => {
     const addListed = (checkpoint: number, tip: bigint) => addTip(checkpoint, tip, undefined, listedApp);
     const approve = (maxFeePerGas = GWEI) =>
-      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true });
+      prover.requests[0].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true }, commit('attempt'));
 
     beforeEach(() => restart(AllowedApps.fromSetting('PROVER_LATENCY_TIPS_ALLOWED_APPS', [listedApp])));
 
@@ -860,8 +894,8 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
   });
 
   describe('works on several proofs at once', () => {
-    const approve = (i: number, maxFeePerGas = GWEI) =>
-      prover.requests[i].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true });
+    const approve = (i: number, maxFeePerGas = GWEI, context = commit('attempt')) =>
+      prover.requests[i].approveCost({ gasLimit: PROOF_GAS, maxFeePerGas, recordsProof: true }, context);
     /** The highest price for gas at which a proof of some tips still pays. */
     const getHighestPrice = (income: bigint, tips = 1n) =>
       (income - MIN_PROFIT - (VAULT_GAS.collect.most + tips * VAULT_GAS.settle.marginal) * GWEI) / PROOF_GAS;
@@ -909,21 +943,50 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
         await expect(approve(1, highest + 1n)).resolves.toBeUndefined();
       });
 
-      it('signs nothing for the shorter one once the longer one is signed, unless that one stops paying', async () => {
+      it('does not block the shorter one for a quote on the longer one', async () => {
         [0, 1].forEach(makeReady);
-        await expect(approve(1)).resolves.toBeDefined();
-        await expect(approve(0)).resolves.toBeUndefined();
-        await expect(approve(1, ETH)).resolves.toBeUndefined();
-        await expect(approve(0, getHighestPrice(ETH))).resolves.toEqual({ minimumNew: 1 });
+        await expect(approve(1, GWEI, { phase: 'quote' })).resolves.toEqual({ minimumNew: 1 });
+        await expect(approve(0, GWEI, commit('short-1'))).resolves.toEqual({ minimumNew: 1 });
       });
 
-      it('signs the shorter one if the longer one was approved and could not be sent', async () => {
+      it('preserves an earlier committed attempt on a refused replacement or undispatched retry', async () => {
         [0, 1].forEach(makeReady);
-        await expect(approve(1)).resolves.toBeDefined();
-        await expect(approve(0)).resolves.toBeUndefined();
-        prover.requests[1].onNotSent?.();
-        await expect(approve(0)).resolves.toEqual({ minimumNew: 1 });
+        await expect(approve(1, GWEI, commit('long-1'))).resolves.toBeDefined();
+        await expect(approve(1, ETH, commit('long-bump'))).resolves.toBeUndefined();
+        await expect(approve(0, GWEI, commit('short-1'))).resolves.toBeUndefined();
+
+        await expect(approve(1, GWEI, commit('long-2'))).resolves.toBeDefined();
+        prover.requests[1].onNotSent?.('long-2');
+        await expect(approve(0, GWEI, commit('short-2'))).resolves.toBeUndefined();
+
+        prover.requests[1].onNotSent?.('long-1');
+        await expect(approve(0, GWEI, commit('short-3'))).resolves.toEqual({ minimumNew: 1 });
         expect(getWanted()).toEqual([7, 10]);
+      });
+
+      it.each([false, true])('does not reserve income for a timed-out commit (newer attempt: %s)', async retry => {
+        [0, 1].forEach(makeReady);
+        const delayed = promiseWithResolvers<void>();
+        const entered = promiseWithResolvers<void>();
+        onSelectTips = () => {
+          onSelectTips = undefined;
+          entered.resolve();
+          return delayed.promise;
+        };
+        const controller = new AbortController();
+        const stale = approve(1, GWEI, commit('stale', controller.signal));
+        await entered.promise;
+        controller.abort();
+        await expect(stale).resolves.toBeUndefined();
+
+        const fresh = retry ? approve(1, GWEI, commit('fresh')) : undefined;
+        delayed.resolve();
+        if (fresh) {
+          await expect(fresh).resolves.toBeDefined();
+          prover.requests[1].onNotSent?.('stale');
+        }
+        await new Promise(resolve => setImmediate(resolve));
+        await expect(approve(0, GWEI, { phase: 'quote' })).resolves.toEqual(retry ? undefined : { minimumNew: 1 });
       });
 
       it('gives up only the longer one if its checkpoints change', async () => {
@@ -990,7 +1053,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     await mine();
     const [{ jobId, approveCost }] = prover.requests;
     prover.update(jobId, 'publishing-proof');
-    await expect(approveCost(prover.cost!)).resolves.toBeDefined();
+    await expect(approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
     prover.end(jobId);
     await mine();
     expect(await getEnded()).toEqual({ published: 1 });
@@ -1014,9 +1077,9 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     addTip(5, ETH);
     await mine(3);
     expect(getWanted()).toEqual([5]);
-    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBeDefined();
+    await expect(prover.requests[1].approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
     l1.provers = [proverId, proverId, proverId];
-    await expect(prover.requests[1].approveCost(prover.cost!)).resolves.toBeDefined();
+    await expect(prover.requests[1].approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
   });
 
   it('does not count again the tips of the last proof while L1 does not show it yet', async () => {
@@ -1027,9 +1090,11 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
     await mine();
     expect(getWanted()).toEqual([5]);
     const { approveCost } = prover.requests[1];
-    await expect(approveCost(prover.cost!)).resolves.toBeDefined();
+    await expect(approveCost(prover.cost!, commit('attempt'))).resolves.toBeDefined();
     // Only the tips of both proofs together would pay for this.
-    await expect(approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS })).resolves.toBeUndefined();
+    await expect(
+      approveCost({ ...prover.cost!, maxFeePerGas: ETH / 10n / PROOF_GAS }, commit('replacement')),
+    ).resolves.toBeUndefined();
   });
 
   it('only asks again for a proof that was sent if L1 does not show it after a long time', async () => {
@@ -1075,7 +1140,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
 
     const finishProof = () => prover.update(prover.requests.at(-1)!.jobId, 'publishing-proof');
 
-    const approve = () => prover.requests.at(-1)!.approveCost(prover.cost!);
+    const approve = () => prover.requests.at(-1)!.approveCost(prover.cost!, { phase: 'quote' });
 
     it('starts a proof that only they pay for, which the prover can only send with them', async () => {
       addExit(3);
@@ -1084,6 +1149,16 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       finishProof();
       await expect(approve()).resolves.toEqual({ needsExits: true });
       await expect(getTerms()).resolves.toMatchObject({ provenBefore: 0, offer: { tips: [] } });
+      const { approveCost } = prover.requests.at(-1)!;
+      const guardedPlan = {};
+      const context = { phase: 'commit', attemptId: 'guarded', minimumNew: 3, guardedPlan } as const;
+      await expect(approveCost(prover.cost!, context)).resolves.toEqual({ needsExits: true });
+      await expect(
+        approveCost(prover.cost!, { ...context, phase: 'revalidate', guardedPlan: {} }),
+      ).resolves.toBeUndefined();
+      await expect(approveCost(prover.cost!, { ...context, phase: 'revalidate' })).resolves.toEqual({
+        needsExits: true,
+      });
       await mine(3);
       expect(getWanted()).toEqual([3]);
       prover.end(prover.requests[0].jobId);

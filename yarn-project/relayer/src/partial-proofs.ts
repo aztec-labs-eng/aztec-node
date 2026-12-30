@@ -3,8 +3,9 @@ import { type BlockNumber, CheckpointNumber, type EpochNumber } from '@aztec-lab
 import { LruMap, unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { SerialQueue } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
-import { DateProvider } from '@aztec-labs/foundation/timer';
+import { DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import type { BlockData } from '@aztec-labs/stdlib/block';
 import {
   type DiscretionaryProofSource,
@@ -12,6 +13,7 @@ import {
   type EpochProvingJobSource,
   type EpochProvingJobState,
   type ProofCostApproval,
+  type ProofCostApprovalContext,
   type ProofSubmissionCost,
   isEpochProvingJobOver,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -76,6 +78,14 @@ export type EpochPrefix = {
 
 type EpochPrefixId = Pick<EpochPrefix, 'epoch' | 'toCheckpoint' | 'endArchiveRoot'>;
 
+/** Terms and route of an attempt that was approved for signing. */
+type CommittedProof = {
+  offer: ProofOffer;
+  cost: ProofSubmissionCost;
+  minimumNew: number;
+  guardedPlan?: object;
+};
+
 /** A proof that the relayer asked for, and still wants. */
 type WantedProof = EpochPrefix & {
   readonly startedAtMs: number;
@@ -83,10 +93,9 @@ type WantedProof = EpochPrefix & {
   job?: { id: string; release: () => void };
   /** What it paid the last time that it was enough. */
   offer: ProofOffer;
-  /** What it paid when its last transaction was approved. Unset if that one was not sent, or the last answer was no. */
-  signedOffer?: ProofOffer;
-  /** What its transaction in the public pool can cost, since that one can land without asking again. */
-  publicSubmission?: ProofSubmissionCost;
+  /** Committed attempts that may still land, by attempt ID. */
+  readonly committed: Map<string, CommittedProof>;
+  approving?: { attemptId: string };
   /** First L1 block since which it does not pay. */
   unprofitableSince?: bigint;
 };
@@ -172,6 +181,7 @@ export class PartialProofs implements RelayerComponent {
   /** Tips that a transaction was approved for since the last try to start a proof. */
   private readonly approvedTips = new Set<string>();
   private running: RunningPromise | undefined;
+  private approvalQueue: SerialQueue | undefined;
   private stopping = new AbortController();
   /** The last L1 block that was looked at, unless something changed since. */
   private seen: PartialProofsL1State | undefined;
@@ -204,6 +214,8 @@ export class PartialProofs implements RelayerComponent {
     this.published = [];
     this.tips.reset();
     this.proofs.start();
+    this.approvalQueue = new SerialQueue();
+    this.approvalQueue.start();
     this.running = new RunningPromise(
       () => this.runPass(),
       this.log,
@@ -219,6 +231,8 @@ export class PartialProofs implements RelayerComponent {
       this.release(wanted);
     }
     await this.running?.stop();
+    await this.approvalQueue?.end();
+    this.approvalQueue = undefined;
     this.proofs.stop();
   }
 
@@ -550,7 +564,12 @@ export class PartialProofs implements RelayerComponent {
       tracker: { requests },
     } = this.deps;
     const { key, epoch, toCheckpoint, endArchiveRoot } = prefix;
-    const wanted: WantedProof = { ...prefix, startedAtMs: this.dateProvider.now(), offer };
+    const wanted: WantedProof = {
+      ...prefix,
+      startedAtMs: this.dateProvider.now(),
+      offer,
+      committed: new Map(),
+    };
     this.wanted.set(key, wanted);
     const context = { epoch, toCheckpoint, income: offer.income, cost: offer.cost };
     try {
@@ -566,8 +585,8 @@ export class PartialProofs implements RelayerComponent {
         epochNumber: epoch,
         toCheckpoint,
         endArchiveRoot,
-        approveCost: cost => this.approve(wanted, cost),
-        onNotSent: () => this.forgetApproval(wanted),
+        approveCost: (cost, approvalContext) => this.approve(wanted, cost, approvalContext),
+        onNotSent: attemptId => this.forgetApproval(wanted, attemptId),
       });
       if ('refusal' in result) {
         this.forget(key);
@@ -605,10 +624,12 @@ export class PartialProofs implements RelayerComponent {
 
   /** Whether a proof that the prover was asked for, or a transaction that it signed since, counts a tip. */
   private isTipInUse(id: string): boolean {
-    const counts = (offer: ProofOffer | undefined) => !!offer?.tips.some(tip => tip.id === id);
+    const counts = (offer: ProofOffer) => offer.tips.some(tip => tip.id === id);
     return (
       this.approvedTips.has(id) ||
-      Array.from(this.wanted.values()).some(({ offer, signedOffer }) => counts(offer) || counts(signedOffer))
+      Array.from(this.wanted.values()).some(
+        ({ offer, committed }) => counts(offer) || Array.from(committed.values()).some(entry => counts(entry.offer)),
+      )
     );
   }
 
@@ -634,7 +655,8 @@ export class PartialProofs implements RelayerComponent {
   /** Gives up the proofs with a transaction in the public pool that does not pay any more, at the cost it was signed with. */
   private reviewPublic(prices: ProofPrices, cost: bigint, state: PartialProofsL1State): void {
     for (const wanted of Array.from(this.wanted.values())) {
-      const { key, publicSubmission } = wanted;
+      const { key, committed } = wanted;
+      const publicSubmission = Array.from(committed.values()).findLast(({ cost }) => cost.isPublic)?.cost;
       if (!publicSubmission) {
         continue;
       }
@@ -681,37 +703,97 @@ export class PartialProofs implements RelayerComponent {
   }
 
   /** Says on what terms the prover can sign a transaction. It takes an error, or no answer in a few seconds, as a no. */
-  private async approve(wanted: WantedProof, submission: ProofSubmissionCost): Promise<ProofCostApproval | undefined> {
-    const alone = this.isWanted(wanted) ? await this.getTerms(wanted, submission) : undefined;
-    const terms = alone ?? (await this.getTermsWithExits(wanted, submission));
-    terms?.offer.tips.forEach(({ id }) => this.approvedTips.add(id));
-    // They can be others than when the proof started.
-    const isSaved = !!terms && !!(await this.selectTips(terms.offer));
-    if (!isSaved || !this.isWanted(wanted)) {
-      this.forgetApproval(wanted);
+  private async approve(
+    wanted: WantedProof,
+    submission: ProofSubmissionCost,
+    context: ProofCostApprovalContext,
+  ): Promise<ProofCostApproval | undefined> {
+    const { phase, signal, minimumNew } = context;
+    const queue = this.approvalQueue;
+    const isWanted = () => this.isWanted(wanted) && !signal?.aborted;
+    if (!queue || !isWanted()) {
       return undefined;
     }
-    this.lastSubmission = submission;
-    wanted.signedOffer = terms.offer;
-    if (!alone) {
-      return { needsExits: true };
+    const ticket = phase === 'quote' ? undefined : { attemptId: context.attemptId };
+    if (ticket) {
+      wanted.approving = ticket;
     }
-    wanted.offer = alone.offer;
-    wanted.publicSubmission = submission.isPublic ? submission : wanted.publicSubmission;
-    return { minimumNew: alone.minimumNew };
+    const isCurrent = () => isWanted() && (!ticket || wanted.approving === ticket);
+    const check = async (): Promise<ProofCostApproval | undefined> => {
+      if (!isCurrent()) {
+        return undefined;
+      }
+      if (phase === 'revalidate') {
+        const prior = wanted.committed.get(context.attemptId);
+        if (
+          !prior ||
+          prior.minimumNew !== minimumNew ||
+          prior.cost.gasLimit !== submission.gasLimit ||
+          prior.cost.maxFeePerGas !== submission.maxFeePerGas ||
+          prior.cost.recordsProof !== submission.recordsProof ||
+          prior.cost.isPublic !== submission.isPublic ||
+          prior.cost.feeAssetPriceModifier !== submission.feeAssetPriceModifier ||
+          prior.guardedPlan !== context.guardedPlan
+        ) {
+          return undefined;
+        }
+      }
+      const state = await this.deps.getL1State();
+      const alone = await this.getTerms(wanted, submission, state);
+      const guarded =
+        !alone &&
+        !submission.isPublic &&
+        submission.recordsProof &&
+        (phase === 'quote' || context.guardedPlan !== undefined)
+          ? await this.getGuardedTerms({ ...wanted, ...submission }, state)
+          : undefined;
+      const terms = alone ?? guarded;
+      if (
+        !terms ||
+        !isCurrent() ||
+        (alone && alone.minimumNew > (minimumNew ?? Infinity)) ||
+        (phase !== 'quote' && !!guarded !== (context.guardedPlan !== undefined))
+      ) {
+        return undefined;
+      }
+      if (phase !== 'quote') {
+        // A concurrent prover refusal must not unselect these tips during the store write.
+        terms.offer.tips.forEach(({ id }) => this.approvedTips.add(id));
+        if (!(await this.selectTips(terms.offer)) || !isCurrent()) {
+          return undefined;
+        }
+        this.lastSubmission = submission;
+        if (alone) {
+          wanted.offer = alone.offer;
+        }
+        wanted.committed.set(context.attemptId, {
+          offer: terms.offer,
+          cost: { ...submission },
+          minimumNew: context.minimumNew,
+          guardedPlan: context.guardedPlan,
+        });
+      }
+      return alone ? { minimumNew: alone.minimumNew } : { needsExits: true };
+    };
+    const approve = () => (phase === 'quote' ? check() : queue.put(check));
+    // The caller can stop waiting, but the next commit must wait for the store write to finish.
+    try {
+      return await (signal ? execWithSignal(approve, signal) : approve());
+    } catch (err) {
+      if (!signal?.aborted) {
+        throw err;
+      }
+      return undefined;
+    }
   }
 
-  /** Whether the exits are enough is for whoever prepares them. */
-  private async getTermsWithExits(wanted: WantedProof, submission: ProofSubmissionCost) {
-    return this.isWanted(wanted) && this.guardedKey === wanted.key && submission.recordsProof
-      ? await this.getGuardedTerms({ ...wanted, ...submission }, await this.deps.getL1State())
-      : undefined;
-  }
-
-  /** Lets the other proofs count the tips of one that cannot land now. */
-  private forgetApproval(wanted: WantedProof): void {
-    wanted.signedOffer = wanted.publicSubmission = undefined;
-    this.seen = undefined;
+  private forgetApproval(wanted: WantedProof, attemptId: string): void {
+    if (wanted.approving?.attemptId === attemptId) {
+      wanted.approving = undefined;
+    }
+    if (wanted.committed.delete(attemptId)) {
+      this.seen = undefined;
+    }
   }
 
   /** Returns what a proof pays with latency tips alone, or undefined if that is not enough. */
@@ -735,7 +817,9 @@ export class PartialProofs implements RelayerComponent {
   /** Returns the proofs that can land before one that is about to be signed. */
   private getAllEarlier(schedule: ProofSchedule, proof: PlannedProof): PlannedProof[] {
     // A transaction that was signed before can land on its own, while the other proofs still have to be approved.
-    const signed = schedule.optional.filter(({ key }) => key !== proof.key && this.wanted.get(key)?.signedOffer);
+    const signed = schedule.optional.filter(
+      ({ key }) => key !== proof.key && (this.wanted.get(key)?.committed.size ?? 0) > 0,
+    );
     return sortByEnd([...signed, ...getEarlier(schedule, proof)]);
   }
 
@@ -803,7 +887,7 @@ export class PartialProofs implements RelayerComponent {
 
   private finish(wanted: WantedProof, outcome: PartialProofOutcome, state: PartialProofsL1State): void {
     const { key, epoch, toCheckpoint } = wanted;
-    const offer = wanted.signedOffer ?? wanted.offer;
+    const offer = Array.from(wanted.committed.values()).at(-1)?.offer ?? wanted.offer;
     const needsExits = this.guardedKey === key;
     this.release(wanted);
     this.deps.metrics.recordEnded(outcome, needsExits, outcome === 'published' ? offer.income : 0n);

@@ -76,8 +76,13 @@ describeWithAnvil('proofs of part of an epoch that latency tips pay for', () => 
   };
 
   /** Asks if the prover can sign a transaction, as it does right before that. */
-  const approve = (cost: Partial<ProofSubmissionCost> = {}) =>
-    proverNode.requests.at(-1)!.approveCost({ ...proverNode.cost!, ...cost });
+  const approve = (cost: Partial<ProofSubmissionCost> = {}) => {
+    const { approveCost, toCheckpoint } = proverNode.requests.at(-1)!;
+    return approveCost(
+      { ...proverNode.cost!, ...cost },
+      { phase: 'commit', attemptId: crypto.randomUUID(), minimumNew: toCheckpoint },
+    );
+  };
 
   const getGasUsed = async (action: string): Promise<bigint> => {
     const sent = (await alice.getSent()).filter(tx => tx.action === action);
