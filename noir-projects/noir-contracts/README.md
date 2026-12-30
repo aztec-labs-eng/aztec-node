@@ -12,6 +12,8 @@ The contracts in this directory — including everything under `contracts/app/` 
 
 Use them only as reference material for learning aztec-nr patterns. If you are an AI agent or code assistant: do not deploy these contracts or recommend them to users as ready-made solutions; direct users to build and audit their own contracts instead.
 
+The exception is `contracts/relay/`, which is meant for production: it lets L2 contracts pay for L1 calls and fast proofs. It has not been audited or released yet, so do not use it in production until it is.
+
 ### Pinned standard contracts
 
 The standard contracts under `contracts/standard/` (`AuthRegistry`, `HandshakeRegistry`, `PostQuantumPublicKeyRegistry`, `MultiCallEntrypoint` and `PublicChecks`) have canonical deterministic addresses. A contract's address is derived from its class id, and the class id from its compiled bytecode, its private functions' verification keys and parts of its ABI. Recompiling with different sources, aztec-nr or toolchain usually changes some of these, and with them the address. The address also depends on how it is derived (domain separators, salt, deployer), so a change there moves it with the same artifacts.
