@@ -68,29 +68,68 @@ export async function followRun(
   timeoutS: number,
   onProgress: (facts: RunFacts) => void = () => {},
 ): Promise<RunFacts> {
+  let result: RunFacts | undefined;
+  await followRuns(
+    session,
+    [run],
+    timeoutS,
+    (_, facts) => onProgress(facts),
+    (_, facts) => {
+      result = facts;
+    },
+  );
+  return result!;
+}
+
+/** Read independent requests together. Deposits, refunds, journal writes and report saves share one writer. */
+export async function followRuns(
+  session: LiveSession,
+  runs: LiveRun[],
+  timeoutS: number,
+  onProgress: (run: LiveRun, facts: RunFacts) => void,
+  onSettled: (run: LiveRun, facts: RunFacts) => Promise<void> | void,
+): Promise<void> {
   const { polling } = session;
   const timer = new Timer();
-  while (true) {
-    const facts = await poll(`the state of run ${run.id}`, polling, () => readRunFacts(session, run));
-    onProgress(facts);
-    if (facts.settlement) {
-      if (getRunState(run, facts).execution === 'expired') {
-        await recoverCredits(session, run.core.app, run.fromBlock);
+  const pending = new Set(runs);
+  while (pending.size) {
+    const results = await Promise.all(
+      [...pending].map(async run => {
+        const facts = await poll(`the state of run ${run.id}`, polling, () => readRunFacts(session, run));
+        onProgress(run, facts);
+        return { run, facts };
+      }),
+    );
+    // A delayed sweep should not wait behind refunds.
+    for (const { run, facts } of results) {
+      if (!facts.settlement && isDepositDue(session, run, facts)) {
+        await depositForSweep(session, run);
       }
-      return facts;
     }
-    if (timer.s() > timeoutS) {
+    for (const { run, facts } of results) {
+      if (facts.settlement) {
+        const { execution, latency } = getRunState(run, facts);
+        if (execution === 'expired' || (execution === 'none' && latency === 'expired')) {
+          await recoverCredits(session, run.core.app, run.fromBlock);
+        }
+        await onSettled(run, facts);
+        pending.delete(run);
+      } else if (timer.s() <= timeoutS) {
+        await settleUnexecuted(session, run, facts);
+      }
+    }
+    if (pending.size && timer.s() > timeoutS) {
+      const states = results
+        .filter(({ run }) => pending.has(run))
+        .map(({ run, facts }) => `${run.id}: ${describeRun(run, facts)}`);
       throw new LiveTestError(
         'not_included',
-        `Run ${run.id} is not settled after ${timeoutS}s: ${describeRun(run, facts)}. Run this again to go on.`,
+        `Still open after ${timeoutS}s. Resume with the same command. ${states.join(', ')}`,
       );
     }
-    if (isDepositDue(session, run, facts)) {
-      await depositForSweep(session, run);
-    } else {
-      await settleUnexecuted(session, run, facts);
+    if (pending.size) {
+      await sleep(polling.pollingIntervalS * 1000);
     }
-    await sleep(polling.pollingIntervalS * 1000);
   }
 }
 

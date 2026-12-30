@@ -268,6 +268,7 @@ export class L1RelaySender implements RelaySender {
   ): Promise<SignedBundleTransaction> {
     const { tracker, pool, claims, dateProvider } = this.deps;
     const { call, provesRequest, argsEndAtMs = Infinity } = prepared.projected;
+    const timing = this.deps.policy.getTiming(call.request.app);
     await this.confirmRequest(call, proposal !== undefined && provesRequest);
     this.checkBeforeSigning(call);
     const tx = unwrapRelayResult(await prepared.getTransactionToSign(lease.address, tracker.requests));
@@ -279,6 +280,9 @@ export class L1RelaySender implements RelaySender {
     }
     const nonce = await this.reserveSpend(call, lease.address, prepared.maxSpend);
     signal.throwIfAborted();
+    if (timing !== this.deps.policy.getTiming(call.request.app)) {
+      throw new RelayRejectedError('stale', 'new-state', 'Execution timing changed while preparing the bundle');
+    }
     const work = [{ key: getExecutionWorkKey(call.request.id) }];
     const { serializedTransaction } = await this.dispatcher.signForBundle(lease, {
       ...tx,
@@ -453,12 +457,21 @@ export class L1RelaySender implements RelaySender {
     signal: AbortSignal,
   ): Promise<RelaySendResult> {
     const { metrics, claims } = this.deps;
-    const { id } = prepared.call.request;
+    const { id, app } = prepared.call.request;
+    const timing = this.deps.policy.getTiming(app);
+    const timingStillApplies = () => timing === this.deps.policy.getTiming(app);
     const tx = await toRelayResult(() => this.getTransactionToSign(lease, prepared, window, pricing, endsAt));
     if (tx.status === 'rejected') {
       return tx;
     }
 
+    // Confirming the request, reserving spend and signing can each span a policy change.
+    if (!timingStillApplies()) {
+      return {
+        status: 'rejected',
+        rejection: { code: 'stale', retry: 'new-state', message: 'Execution timing changed' },
+      };
+    }
     const work = [{ key: getExecutionWorkKey(id) }];
     const delivery = await this.dispatcher.dispatch(
       lease,
@@ -466,6 +479,7 @@ export class L1RelaySender implements RelaySender {
       prepared.call.state,
       signal,
       () => this.confirmRequest(prepared.call),
+      timingStillApplies,
     );
     claims.recordExecution();
     if (!delivery || delivery.status === 'not-sent') {

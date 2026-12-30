@@ -539,7 +539,6 @@ export class SettlementWorker implements RelayerComponent {
   /** Reports the transactions to the vault with a final outcome, which nobody needs any more. */
   private async followAttempts(): Promise<void> {
     const { pool, settlements, metrics, log } = this.deps;
-    // Includes those of earlier versions for actions that do not exist any more, which nothing else would forget.
     const attempts = pool.attempts.getAttempts().filter(({ work }) => !work.some(({ key }) => isExecutionWorkKey(key)));
 
     for (const attempt of attempts) {
@@ -602,10 +601,9 @@ export class SettlementWorker implements RelayerComponent {
     getFinalState: () => Promise<CanonicalL1State>,
     hasMoreToCheck: boolean,
   ): Promise<CollectionFacts> {
-    const { settlements, tracker, dateProvider } = this.deps;
+    const { settlements, dateProvider } = this.deps;
     const claims = settlements.getClaims();
     const isOwed = this.balances.some(({ amount }) => amount > 0n);
-    const unreadBlocks = await tracker.requests.getEarlierBlocks();
     let finalBalances: VaultBalance[] | undefined;
     if (claims.length === 0 && !isOwed) {
       const finalState = await getFinalState();
@@ -617,12 +615,6 @@ export class SettlementWorker implements RelayerComponent {
     }
     if (await settlements.mayMissTips(state)) {
       problems.push('The node or the relayer do not have all the L2 blocks that L1 has proofs of');
-    }
-    if (unreadBlocks.length > 0) {
-      problems.push(
-        `The node could not read again L2 blocks ${unreadBlocks.join(', ')}, with latency tips that an earlier version of ` +
-          'the relayer had no room for',
-      );
     }
     const obstacle = isOwed || claims.some(({ ready }) => ready) ? await getObstacle() : undefined;
     const readAt = dateProvider.now();

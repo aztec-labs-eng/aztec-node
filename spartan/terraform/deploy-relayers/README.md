@@ -25,7 +25,7 @@ A profile says which operator executes, and how. `PROFILE` chooses it.
 | `bundled` | No, `collect` | privately, and first in a bundle with the proof, `both` | Yes |
 | `retiring` | No, `collect` | No, `collect` | No |
 
-The table has the [mode of each relayer](../../../yarn-project/relayer/README.md#modes), in `RELAYER_MODE`. All of them settle and collect.
+The table has the [mode of each relayer](../../../yarn-project/relayer/docs/operator-guide.md#choose-a-role), in `RELAYER_MODE`. All of them settle and collect.
 
 Private executions go through Flashbots Protect in its Fast mode, which shows each call to Flashbots, all the builders that it has registered and the searchers in its secure enclaves. The refunds of Flashbots go to the payee. This is also what the node does by default on mainnet and Sepolia, but the files of `independent`, `combined` and `bundled` set the route, the endpoint, the mode, the number of blocks and the refunds, and those of `rehearsal` set the route `public`. To compare with the standard mode, set `RELAYER_PRIVATE_RPC_FAST` to `"false"` in the `operator-*-execution.yaml` of the environment. In `rehearsal`, the lists of allowed apps decide who executes each one.
 

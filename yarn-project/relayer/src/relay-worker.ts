@@ -9,6 +9,7 @@ import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
+import type { RelayerTimingConfig } from '@aztec-labs/stdlib/interfaces/server';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
@@ -63,7 +64,7 @@ export type RelayWorkerDeps = {
   lookups: ArgsLookups;
   simulator: Pick<RelayCallSimulator, 'check' | 'simulate'>;
   /** Finds the requests that no block has yet. Unset if the relayer does not execute them. */
-  pending?: Pick<PendingRequests, 'getRequests' | 'getRequest'>;
+  pending?: Pick<PendingRequests, 'getRequests' | 'getRequest' | 'resetTiming'>;
   sender: RelaySender;
   /** The L2 chain of the node. */
   blockSource: Pick<L2BlockSource, 'getL2Tips' | 'getBlockData'>;
@@ -130,6 +131,23 @@ export class RelayWorker implements RelayerComponent {
     this.log = deps.log ?? createLogger('relayer:worker');
     this.queue = new WorkQueue(deps.config, deps.policy);
     this.metrics = new RelayWorkerMetrics(deps.telemetry ?? getTelemetryClient(), () => this.queue.size);
+  }
+
+  public getConfig(): RelayerTimingConfig {
+    return this.deps.policy.getConfig();
+  }
+
+  /** Check a timing change before the node applies any part of an admin update. */
+  public validateConfig(config: Partial<RelayerTimingConfig>): void {
+    this.deps.policy.validateConfig(config, !!this.deps.pending);
+  }
+
+  /** Apply the new timing to queued requests and recheck the mempool under the new policy. */
+  public updateConfig(config: Partial<RelayerTimingConfig>): void {
+    const { pending, policy } = this.deps;
+    policy.updateConfig(config, !!pending);
+    pending?.resetTiming();
+    this.log.info('Updated relay execution timing', policy.getConfig());
   }
 
   public start(): Promise<void> {
@@ -761,6 +779,13 @@ export class RelayWorker implements RelayerComponent {
     try {
       using _ = slot;
       const attempts = reservation.getHistory()?.attempts ?? 0;
+      // Capture the view that admitted this attempt, before a later poll can advance it.
+      const executionStage =
+        item.blockNumber === undefined
+          ? 'mempool'
+          : item.blockNumber <= this.l2!.checkpointedBlock
+            ? 'l1-checkpoint'
+            : 'l2-block';
       const result = await this.simulateAndSend(item, call, slot, reservation);
       wasRecorded = result?.status === 'recorded';
       if (result?.status === 'rejected') {
@@ -775,6 +800,7 @@ export class RelayWorker implements RelayerComponent {
         this.log.info(`Signed an L1 transaction for relay request ${item.id}`, {
           id: item.id,
           account: slot.account,
+          executionStage,
           outcome,
           lastBlock,
         });

@@ -3,7 +3,6 @@ import { BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
@@ -130,7 +129,6 @@ describe('InFlightTracker', () => {
     ledger = await InFlightLedger.open(await openDatabase(), {
       limit,
       l1ChainId,
-      now: dateProvider.now(),
     });
     const created: InFlightTracker = new InFlightTracker({
       ledger,
@@ -964,62 +962,6 @@ describe('InFlightTracker', () => {
     ]);
   });
 
-  describe('with the record of an earlier version', () => {
-    /** Writes a reservation as that version did. */
-    const writeOld = async (
-      of: RelayRequest,
-      { at, amount, outcome, isLost = false }: { at: number; amount: bigint; outcome: string; isLost?: boolean },
-    ) => {
-      const database = await openDatabase();
-      const lastInclusion = getLastInclusionTime(unpackRelayTerms(of.core));
-      const old = { id: of.id, sender, nonce: at, amount, fromMempool: true, lastInclusion, outcome, isLost };
-      await database.openMap<string, string>('reservations').set(`${sender}:${at}:${of.id}`, jsonStringify(old));
-      await database.close();
-    };
-
-    beforeEach(() => stop());
-
-    it('counts a reservation with a transaction that can be mined', async () => {
-      await writeOld(request, { at: 0, amount: RESERVED, outcome: 'unknown' });
-      sign();
-      await start();
-      await tracker.sync();
-      expect(getCommitted()).toEqual(RESERVED);
-      expect(tracker.wasFromMempool(request.id)).toBe(true);
-      setStates(mined());
-      await tracker.sync();
-      expect(getCommitted()).toEqual(COST);
-      prove();
-      await tracker.sync();
-      expect(getCommitted()).toEqual(0n);
-    });
-
-    it('does not count what was lost with a request that is proven, nor what was never signed', async () => {
-      const [other, unsigned] = times(2, () => makeIncludedRequest(deployment));
-      await writeOld(request, { at: 0, amount: COST, outcome: 'reverted', isLost: true });
-      await writeOld(other, { at: 1, amount: 20n, outcome: 'included' });
-      await writeOld(unsigned, { at: 2, amount: 30n, outcome: 'unsigned' });
-      await start();
-      expect(getCommitted()).toEqual(COST + 20n + 30n);
-      await tracker.sync();
-      expect(getCommitted()).toEqual(COST + 20n);
-      prove();
-      await restart();
-      await tracker.sync();
-      expect(getCommitted()).toEqual(20n);
-    });
-
-    it('counts what nobody remembers until its request is proven', async () => {
-      await writeOld(request, { at: 0, amount: RESERVED, outcome: 'unknown' });
-      await start();
-      await tracker.sync();
-      expect(getCommitted()).toEqual(RESERVED);
-      prove();
-      await tracker.sync();
-      expect(getCommitted()).toEqual(0n);
-    });
-  });
-
   it('reserves what the journal has signed if there is no record of it', async () => {
     await stop();
     const other = makeIncludedRequest(deployment);
@@ -1036,7 +978,7 @@ describe('InFlightTracker', () => {
     await reserve(RESERVED);
     sign();
     await stop();
-    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5, now: 0 });
+    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5 });
     await expect(opening).rejects.toThrow(/L1 chain 1\b.*L1 chain 5\b.*DATA_DIRECTORY/s);
     await start();
     expect(getCommitted()).toEqual(RESERVED);
@@ -1053,7 +995,7 @@ describe('InFlightTracker', () => {
       await database.openSingleton<number>('l1ChainId').delete();
       await database.openMap<string, string>('reservations').set('bad', '{"nonce":7}');
     });
-    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5, now: 0 });
+    const opening = openInFlightLedger({ dataDirectory, dataStoreMapSizeKb: 10_000 }, { l1ChainId: 5 });
     await expect(opening).rejects.toThrow(/cannot be read/);
     await edit(database => database.openMap<string, string>('reservations').delete('bad'));
     await start();

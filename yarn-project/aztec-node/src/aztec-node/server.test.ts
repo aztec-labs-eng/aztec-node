@@ -17,6 +17,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { BadRequestError } from '@aztec-labs/foundation/json-rpc';
 import { getLogLevel, setLogLevel } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { getSchemaParameters } from '@aztec-labs/foundation/schemas';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { SiblingPath } from '@aztec-labs/foundation/trees';
@@ -33,7 +34,7 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
-import { RelayerService } from '@aztec-labs/relayer';
+import { RelayerService, resolveExecutionPolicy } from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -56,6 +57,7 @@ import { type CheckpointData, L1PublishedData, type ProposedCheckpointData } fro
 import type { ContractDataSource, ContractInstanceWithAddress } from '@aztec-labs/stdlib/contract';
 import { EmptyL1RollupConstants, type L1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
 import { GasFees, TestRollupFeeConfigProvider } from '@aztec-labs/stdlib/gas';
+import { AztecNodeAdminApiSchema } from '@aztec-labs/stdlib/interfaces/client';
 import type {
   L2LogsSource,
   MerkleTreeReadOperations,
@@ -611,6 +613,44 @@ describe('aztec node', () => {
         const config = await node.getConfig();
         expect(config.maxPendingTxCount).toEqual(nodeConfig.maxPendingTxCount);
         expect('nonExistingConfig' in config).toBe(false);
+      });
+
+      it('updates and reads the live execution policy through the admin API schema', async () => {
+        const policy = resolveExecutionPolicy(nodeConfig);
+        const relayer = mock<RelayerService>({
+          execution: {
+            getConfig: () => policy.getConfig(),
+            validateConfig: config => policy.validateConfig(config, true),
+            updateConfig: config => policy.updateConfig(config, true),
+          },
+        });
+        const operator = createNode({}, { relayer });
+        const app = AztecAddress.fromNumberUnsafe(12);
+        const schema = getSchemaParameters(AztecNodeAdminApiSchema.setConfig);
+        const [update] = schema.parse([{ relayerExecutionTimingByApp: [{ app: app.toString(), timing: 'mempool' }] }]);
+        const entry = { app, timing: 'mempool' as const };
+        await expect(
+          operator.setConfig({
+            maxPendingTxCount: 10,
+            relayerExecutionTimingByApp: [entry, entry],
+          }),
+        ).rejects.toThrow(BadRequestError);
+        expect(p2p.updateP2PConfig).not.toHaveBeenCalled();
+        await operator.setConfig(update);
+        expect(policy.getTiming(app)).toBe('mempool');
+        expect((await operator.getConfig()).relayerExecutionTimingByApp).toEqual([{ app, timing: 'mempool' }]);
+        expect(() => schema.parse([{ relayerExecutionTiming: 'invalid' }])).toThrow();
+        expect(() => schema.parse([{ relayerExecutionTimingByApp: [{ app: '0x1234', timing: 'mempool' }] }])).toThrow();
+        p2p.updateP2PConfig.mockRejectedValueOnce(new Error('bad peers'));
+        await expect(operator.setConfig({ relayerExecutionTimingByApp: [] })).rejects.toThrow('bad peers');
+        expect(policy.getTiming(app)).toBe('mempool');
+        await operator.setConfig({ relayerExecutionTimingByApp: [] });
+        expect((await operator.getConfig()).relayerExecutionTimingByApp).toEqual([]);
+      });
+
+      it('rejects timing updates without the execution role', async () => {
+        expect((await node.getConfig()).relayerExecutionTiming).toBeUndefined();
+        await expect(node.setConfig({ relayerExecutionTiming: 'mempool' })).rejects.toThrow(BadRequestError);
       });
 
       describe('log level', () => {

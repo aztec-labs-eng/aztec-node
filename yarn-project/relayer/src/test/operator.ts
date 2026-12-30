@@ -3,15 +3,13 @@ import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import type { SignedBundleTransaction } from '@aztec-labs/ethereum/private-bundles';
 import type { PublisherFunder } from '@aztec-labs/ethereum/publisher-funder';
 import { type RecordingRpcServer, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
-import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import type { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { RelayExecutorAbi, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
-import { RelayPayloadType } from '@aztec-labs/relay-lib';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS, RelayPayloadType } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { DiscretionaryProofSource, EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx } from '@aztec-labs/stdlib/tx';
@@ -31,53 +29,20 @@ import {
 import { privateKeyToAddress } from 'viem/accounts';
 import { z } from 'zod';
 
-import { AccountClaims } from '../account-claims.js';
-import { type AccountingSnapshot, AccountingTracker, openAccountingDatabase } from '../accounting-tracker.js';
-import { createArgsLookups } from '../args-lookups.js';
-import { RelayCallAssembler } from '../call-assembler.js';
-import { type RelayCallScreener, RelayCallSimulator } from '../call-simulator.js';
-import { EarlyLookups } from '../early-lookups.js';
-import { ExecutionFollower, getAccountUsage } from '../execution-follower.js';
-import { ExitMeasurement } from '../exit-measurement.js';
-import { type GuardedProofDeps, RelayExitPlanner } from '../exit-planner.js';
-import { createScreening } from '../factory.js';
-import { openInFlightLedger } from '../in-flight-ledger.js';
-import { InFlightTracker } from '../in-flight-tracker.js';
-import { L1RelaySender } from '../l1-relay-sender.js';
-import { CanonicalL1State, L1BlockView } from '../l1-state.js';
-import { MessageWitnessFinder } from '../message-witnesses.js';
-import {
-  InFlightMetrics,
-  PartialProofMetrics,
-  ProofExitMetrics,
-  ProofLatencyMetrics,
-  RelaySenderMetrics,
-  SettlementMetrics,
-} from '../metrics.js';
+import type { AccountingSnapshot } from '../accounting-tracker.js';
+import { assembleRelayer } from '../assembly.js';
+import type { RelayCallScreener } from '../call-simulator.js';
+import type { GuardedProofDeps, RelayExitPlanner } from '../exit-planner.js';
+import type { InFlightTracker } from '../in-flight-tracker.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from '../oxide-config.js';
 import type { PartialProofsConfig } from '../partial-proofs-config.js';
-import { PartialProofs } from '../partial-proofs.js';
-import { PendingRequests, type PendingTxSource, createWorthCheck } from '../pending-requests.js';
-import { ProjectedWitnessFinder } from '../projected-witnesses.js';
-import { ProofExits, type ProofExitsDeps } from '../proof-exits.js';
-import { ProofLatency } from '../proof-latency.js';
-import { ProofPricer } from '../proof-pricer.js';
-import { ProvableCheckpoints } from '../provable-checkpoints.js';
+import type { PendingTxSource } from '../pending-requests.js';
+import type { ProofExitsDeps } from '../proof-exits.js';
 import type { OpenConnection } from '../public-connection.js';
-import { RelayPublisherPool } from '../publisher-pool.js';
-import { MempoolTransport, createRelayTransport } from '../relay-transport.js';
-import { RelayWorker } from '../relay-worker.js';
-import type { RelayerComponent } from '../relayer-service.js';
-import { RequestReservations } from '../request-reservations.js';
-import { type RelayRequestLimits, getRelayRequestLimits, openRelayRequestDatabase } from '../request-store.js';
-import { RelayRequestTracker } from '../request-tracker.js';
+import type { RelayRequestLimits } from '../request-store.js';
 import type { RelayScreeningConfig } from '../screening-config.js';
-import { SentTransactions } from '../sent-transactions.js';
 import type { RelaySettlementConfig } from '../settlement-config.js';
-import { SettlementTracker } from '../settlement-tracker.js';
-import { SettlementWorker } from '../settlement-worker.js';
-import { VaultSender } from '../vault-sender.js';
-import { WaitingExits } from '../waiting-exits.js';
+import type { SettlementWorker } from '../settlement-worker.js';
 import { type RelayTiming, resolveRelayWorkerConfig } from '../worker-config.js';
 import { ANY_BASE_FEE } from './base_fees.js';
 import type { TestL2Chain } from './l2_chain.js';
@@ -162,23 +127,7 @@ export type TestOperatorOptions = {
 /** A transaction that an operator sent. */
 export type SentTransaction = { hash: Hex; from: Hex; nonce: number; maxFeePerGas: bigint; action: string; data: Hex };
 
-type RunningRelayer = {
-  tracker: RelayRequestTracker;
-  pool: RelayPublisherPool;
-  follower: ExecutionFollower;
-  inFlight: InFlightTracker;
-  pending: PendingRequests | undefined;
-  worker: RelayWorker | undefined;
-  earlyLookups: EarlyLookups | undefined;
-  exitPlanner: RelayExitPlanner | undefined;
-  settlementWorker: SettlementWorker;
-  exitMeasurement: ExitMeasurement | undefined;
-  partialProofs: PartialProofs | undefined;
-  accounting: AccountingTracker;
-  components: RelayerComponent[];
-  /** Closes what the components use. */
-  stores: AsyncDisposableStack;
-};
+type RunningRelayer = Awaited<ReturnType<typeof assembleRelayer>> & { stores: AsyncDisposableStack };
 
 /**
  * A relayer with its own accounts, payee, data and L1 RPC. It has all the parts that `createRelayer` puts together, but
@@ -251,6 +200,11 @@ export class TestOperator {
     this.options.maxInFlightWei = maxInFlightWei;
   }
 
+  /** The same execution controls that a running node gives its admin API. */
+  public getExecution() {
+    return this.getRelayer().worker!;
+  }
+
   /** Lets the relayer start with other rules about what to execute the next time. */
   public setRules(rules: TestRules): void {
     this.options.rules = rules;
@@ -279,7 +233,7 @@ export class TestOperator {
 
   /** What it earned and paid until the last final L1 block. */
   public async getAccounting(): Promise<AccountingSnapshot> {
-    const { accounting } = this.getRelayer();
+    const accounting = this.getRelayer().accounting!;
     await accounting.sync();
     return accounting.getSnapshot()!;
   }
@@ -413,11 +367,8 @@ export class TestOperator {
       proverIds: [],
       ...settlement,
     };
-    const { pendingTxSource } = this.network;
     const { deployment, contracts } = l1;
-    const { vault, outbox } = contracts;
     const { log = createLogger(`relayer:test:${name}`) } = this.options;
-    const pollIntervalMs = POLL_INTERVAL_MS;
     const { l1ChainId } = deployment;
     const { l1PollIntervalMs = 20 } = this.options;
     const client = getPublicClient({
@@ -438,343 +389,87 @@ export class TestOperator {
       }),
     );
     const storeConfig = { dataDirectory: this.dataDirectory, dataStoreMapSizeKb: 10_000 };
-    const { maxInFlightWei, guarded } = this.options;
-
-    const stores = new AsyncDisposableStack();
-    const attemptStore = await createL1AttemptStore(storeConfig);
-    stores.defer(() => attemptStore.close());
-    const ledgerOptions = { limit: maxInFlightWei, l1ChainId, now: dateProvider.now() };
-    const ledger = await openInFlightLedger(storeConfig, ledgerOptions);
-    stores.defer(() => ledger.close());
-    const database = await openRelayRequestDatabase(storeConfig);
-    stores.defer(() => database.close());
-
-    const publishers = signers.map(({ address }) => address);
-    const sentTransactions = new SentTransactions(publishers, log);
-
-    const telemetry = this.options.telemetry ?? getTelemetryClient();
-    const senderMetrics: RelaySenderMetrics = new RelaySenderMetrics(telemetry, () => getAccountUsage(pool));
-    const pool: RelayPublisherPool = new RelayPublisherPool({
-      client,
-      signers,
-      payee,
-      config: { ethereumSlotDuration: SLOT_S },
-      attemptStore: sentTransactions.observe(attemptStore, vault),
-      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
-      balanceMetrics: senderMetrics,
-      funder: this.options.funder,
-      dateProvider,
-      log,
-    });
-    const tracker = new RelayRequestTracker({
-      blockSource,
-      txSource: {
-        getTxByHashFromPool: txHash => Promise.resolve(txs.get(txHash.toString())),
-        hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
-      },
-      payee,
-      proverIds: settlementConfig.proverIds,
-      database,
-      limits: this.options.requestLimits ?? getRelayRequestLimits(storeConfig),
-      onChange: changes => {
-        worker?.onRequestsChanged(changes);
-        settlementWorker.onRequestsChanged(changes);
-        partialProofs?.onRequestsChanged(changes);
-      },
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
-    const accounting = new AccountingTracker({
-      client,
-      vault,
-      rollup: contracts.rollup,
-      accounts: publishers,
-      payee,
-      proverIds: settlementConfig.proverIds,
-      hasOtherProvers: false,
-      tracker,
-      sent: sentTransactions,
-      openDatabase: () => openAccountingDatabase(storeConfig),
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
-    const getL1State = () => CanonicalL1State.latest(client, contracts, SLOT_S);
-    const getFinalL1State = () => CanonicalL1State.finalized(client, contracts, SLOT_S);
-    const reservations = new RequestReservations(tracker, pool);
-    const claims = new AccountClaims();
-    const inFlight: InFlightTracker = new InFlightTracker({
-      ledger,
-      limit: maxInFlightWei,
-      reservations,
-      pool,
-      tracker,
-      witnessFinder: new MessageWitnessFinder(chain),
-      blockSource,
-      getL1View: block => new L1BlockView(client, contracts.outbox, block),
-      getLatestL1View: () => L1BlockView.latest(client, contracts.outbox),
-      getFinalL1View: () => L1BlockView.finalized(client, contracts.outbox),
-      isSigning: (id): boolean => execution?.sender.isSigning(id) ?? false,
-      onUnpayable: executions => accounting.addUnpaid(executions),
-      metrics: new InFlightMetrics(telemetry, () => inFlight.getStatus()),
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
-    const follower = new ExecutionFollower({
-      pool,
-      reservations,
-      tracker,
-      inFlight,
-      getL1State,
-      metrics: senderMetrics,
-      latency:
-        provingJobs &&
-        new ProofLatency({
-          l1Client: client,
-          rollup: contracts.rollup,
-          blockSource: chain,
-          metrics: new ProofLatencyMetrics(telemetry),
-          log,
-        }),
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
-    const { signTimeoutMs = SIGN_TIMEOUT_MS, minProfitWei = 0n } = this.options;
-    const { timing = 'l2-block', rules = {}, senderRules = rules } = this.options;
+    const {
+      maxInFlightWei,
+      guarded,
+      exitTelemetry,
+      signTimeoutMs = SIGN_TIMEOUT_MS,
+      minProfitWei = 0n,
+      timing = 'l2-block',
+      rules = {},
+      senderRules,
+    } = this.options;
     const policy = makeExecutionPolicy({ timing, ...rules });
-    const workerConfig = resolveRelayWorkerConfig();
-    const screening = this.options.screening && createScreening(this.options.screening, { dateProvider, log });
-    const checkpoints = new ProvableCheckpoints(chain, this.options.provesNextCheckpoint ?? false);
-    const createWorker = () => {
-      const hasEarlyLookups = provingJobs !== undefined;
-      const { payloadTypes, hosts: allowedHosts } = policy.rules;
-      const lookups = createArgsLookups(
-        {
-          l1Resolvers: payloadTypes[RelayPayloadType.L1_RESOLVER],
-          gateways: true,
-          appServers: payloadTypes[RelayPayloadType.PLAIN_HTTP],
-          allowedHosts,
-          oxide: payloadTypes[RelayPayloadType.OXIDE_WITHDRAWAL] ? DEFAULT_OXIDE_LOOKUP_CONFIG : undefined,
-        },
-        { policy, tracker, chain: oxideChain, outbox, getL1State, hasEarlyLookups, connect, dateProvider, log },
-      );
-      const assembler = new RelayCallAssembler(chain, payee, { ...deployment, rollupAddress: contracts.rollup });
-      const pending: PendingRequests | undefined = policy.usesMempool
-        ? new PendingRequests({
-            txSource: pendingTxSource,
-            blockSource,
-            executionAuthorityIds: workerConfig.executionAuthorityIds,
-            policy,
-            canExecuteNew: () => inFlight.hasRoom() && !tracker.requests.isFull,
-            isWorthIt: createWorthCheck(getL1State, payment => sender.checkPayment(payment), dateProvider),
-            dateProvider,
-            log,
-            pollIntervalMs,
-          })
-        : undefined;
-      const sender: L1RelaySender = new L1RelaySender({
-        pool,
-        claims,
-        tracker,
-        policy: makeExecutionPolicy({ timing, ...senderRules }),
-        spendLimit: inFlight,
-        pending,
-        checkpoints: blockSource,
-        transport: createRelayTransport({ type: 'public' }, { client, slotDurationS: SLOT_S, dateProvider }),
-        minProfitWei,
-        maxSettlementGasPrice: settlementConfig.maxGasPrice,
-        baseFees: ANY_BASE_FEE,
-        metrics: senderMetrics,
-        dateProvider,
-        log,
-        signTimeoutMs,
-      });
-      const simulator = new RelayCallSimulator(this.options.screener ?? screening?.calls);
-      const worker = new RelayWorker({
-        tracker,
-        reservations,
-        policy,
-        assembler,
-        lookups,
-        simulator,
-        pending,
-        sender,
-        blockSource,
-        getL1State,
-        config: workerConfig,
-        dateProvider,
-        log,
-        pollIntervalMs,
-      });
-      const witnessFinder = new ProjectedWitnessFinder(chain, new MessageWitnessFinder(chain), checkpoints);
-      const earlyLookups =
-        provingJobs &&
-        new EarlyLookups({
-          tracker,
-          provingJobs,
-          worker,
-          assembler,
-          witnessFinder,
-          lookups,
-          sender,
-          blockSource: chain,
-          hasProofBundles: this.options.hasProofBundles ?? true,
-          isRefused: target => screening?.calls.isRefused(target) ?? false,
-          getL1State,
-          dateProvider,
-          log,
-          pollIntervalMs,
-        });
-      const exitPlanner = new RelayExitPlanner({
-        tracker,
-        reservations,
-        worker,
-        pool,
-        assembler,
-        witnessFinder,
-        lookups,
-        startLookups: earlyLookups && (() => earlyLookups.sync()),
-        simulator,
-        inFlight,
-        sender,
-        blockSource: chain,
-        getL1State,
-        guarded: guarded && {
-          ...guarded,
-          payee,
-          getTerms: async (proof, state) => await partialProofs?.getGuardedTerms(proof, state),
-        },
-        maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
-        signTimeoutMs,
-        dateProvider,
-        telemetry,
-        log,
-      });
-      return { sender, pending, worker, earlyLookups, exitPlanner };
-    };
-    const execution = isExecuting ? createWorker() : undefined;
-    const worker: RelayWorker | undefined = execution?.worker;
-    const pending: PendingRequests | undefined = execution?.pending;
-    const earlyLookups = execution?.earlyLookups;
-    const exitPlanner = execution?.exitPlanner;
-
-    const { maxGasPrice } = settlementConfig;
-    const { executionAuthorityIds } = workerConfig;
-    const vaultSender = new VaultSender({
-      pool,
-      claims,
-      accounts: publishers,
-      transport: new MempoolTransport(client),
-      vault,
-      executions: worker,
-      log,
-    });
-    const settlements = new SettlementTracker({
-      tracker,
-      reservations,
-      witnessFinder: new MessageWitnessFinder(chain),
-      blockSource: chain,
-      inFlight,
-      vault,
-      dateProvider,
-      log,
-    });
-    const settlementWorker: SettlementWorker = new SettlementWorker({
-      tracker,
-      settlements,
-      sender: vaultSender,
-      baseFees: ANY_BASE_FEE,
-      payeeScreener: screening?.payees,
-      pool,
-      getL1State,
-      getFinalL1State,
-      vault,
-      config: settlementConfig,
-      metrics: new SettlementMetrics(telemetry, () => settlementWorker.getOwed()),
-      dateProvider,
-      log,
-      pollIntervalMs,
-    });
-    const { exitTelemetry } = this.options;
-    const exitMeasurement =
-      exitTelemetry && partial && worker
-        ? new ExitMeasurement({
-            tracker,
-            worker,
-            reservations,
-            inFlight,
-            prover: partial.prover,
-            pool,
-            baseFees: ANY_BASE_FEE,
-            maxSettlementGasPrice: maxGasPrice,
-            isOurs: settlements.isOurs,
-            blockSource,
-            config: partial.config,
-            metrics: new ProofExitMetrics(exitTelemetry),
-            log,
-          })
-        : undefined;
-    const partialProofs: PartialProofs | undefined =
-      partial && provingJobs
-        ? new PartialProofs({
-            tracker,
-            executionAuthorityIds,
-            provingJobs,
-            prover: partial.prover,
-            pricer: new ProofPricer({
-              proverId: partial.config.proverId,
-              isOurs: settlements.isOurs,
-              maxGasPrice,
-              pool,
-              baseFees: ANY_BASE_FEE,
-            }),
-            blockSource: chain,
-            checkpoints,
-            getL1State,
-            config: partial.config,
-            metrics: new PartialProofMetrics(telemetry),
-            exits:
-              guarded &&
-              worker &&
-              new ProofExits({
-                ...guarded,
-                waiting: new WaitingExits({ tracker, worker, reservations, inFlight }),
-                pool,
-                baseFees: ANY_BASE_FEE,
-                proverId: partial.config.proverId,
-                minProfitWei: partial.config.minProfitWei,
-                minExitProfitWei: 0n,
-                maxSettlementGasPrice: maxGasPrice,
-                accountCount: accounts.length,
-              }),
-            observer: exitMeasurement,
-            dateProvider,
-            log,
-            pollIntervalMs,
-          })
-        : undefined;
-    const execute = [pending, worker, earlyLookups, exitPlanner];
-    const settle = [settlementWorker, exitMeasurement, partialProofs];
-    const sent = { name: 'sent', start: () => Promise.resolve(), stop: () => sentTransactions.stop() };
-    const components = compactArray([sent, tracker, pool, accounting, inFlight, follower, ...execute, ...settle]);
-    return {
-      tracker,
-      pool,
-      follower,
-      inFlight,
-      pending,
-      worker,
-      earlyLookups,
-      exitPlanner,
-      settlementWorker,
-      exitMeasurement,
-      partialProofs,
-      accounting,
-      components,
+    const { payloadTypes, hosts: allowedHosts } = policy.rules;
+    const worker = resolveRelayWorkerConfig();
+    const publishers = signers.map(({ address }) => address);
+    await using stores = new AsyncDisposableStack();
+    const relayer = await assembleRelayer(
+      storeConfig,
       stores,
-    };
+      {
+        payee,
+        publishers,
+        settlement: settlementConfig,
+        accounting: { accounts: publishers, hasOtherProvers: false },
+        executionAuthorityIds: worker.executionAuthorityIds,
+        maxInFlightWei,
+        execution: isExecuting
+          ? {
+              policy,
+              worker,
+              sender: { route: { type: 'public' }, minProfitWei, priorityFee: DEFAULT_RELAY_PRIORITY_FEE_SETTINGS },
+              lookups: {
+                l1Resolvers: payloadTypes[RelayPayloadType.L1_RESOLVER],
+                gateways: true,
+                appServers: payloadTypes[RelayPayloadType.PLAIN_HTTP],
+                allowedHosts,
+                oxide: payloadTypes[RelayPayloadType.OXIDE_WITHDRAWAL] ? DEFAULT_OXIDE_LOOKUP_CONFIG : undefined,
+              },
+              proofBundles: {
+                maxSimulationGas: this.options.maxSimulationGas ?? 10n ** 9n,
+                prepareEarly: this.options.hasProofBundles,
+              },
+            }
+          : undefined,
+        screening: this.options.screening,
+        provesNextCheckpoint: this.options.provesNextCheckpoint,
+        partialProofs: partial?.config,
+        exitShare: guarded?.share,
+        measuresExits: exitTelemetry !== undefined,
+      },
+      { ...deployment, rollupAddress: contracts.rollup },
+      contracts,
+      {
+        l1Client: client,
+        publisherConfig: { ethereumSlotDuration: SLOT_S },
+        signers,
+        blockSource,
+        chain,
+        oxideChain,
+        txSource: {
+          getTxByHashFromPool: txHash => Promise.resolve(txs.get(txHash.toString())),
+          hasTxsInPool: txHashes => Promise.resolve(txHashes.map(txHash => txs.has(txHash.toString()))),
+        },
+        pendingTxSource: this.network.pendingTxSource,
+        provingJobs,
+        prover: partial?.prover,
+        guarded,
+        exitTelemetry,
+        connect,
+        signTimeoutMs,
+        senderPolicy: senderRules && makeExecutionPolicy({ timing, ...senderRules }),
+        baseFees: ANY_BASE_FEE,
+        funder: this.options.funder,
+        log,
+        dateProvider,
+        telemetry: this.options.telemetry ?? getTelemetryClient(),
+        requestLimits: this.options.requestLimits,
+        pollIntervalMs: POLL_INTERVAL_MS,
+        callScreener: this.options.screener,
+        minExitProfitWei: 0n,
+      },
+    );
+    return { ...relayer, stores: stores.move() };
   }
 }

@@ -6,6 +6,19 @@ import { z } from 'zod';
 import type { AztecAddress } from '../aztec-address/index.js';
 import { type ApiSchemaFor, optional, schemas } from '../schemas/index.js';
 
+/** Earliest stage at which an operator will risk executing a request. Proof requirements still apply. */
+export const RELAY_TIMINGS = ['mempool', 'l2-block', 'l1-checkpoint'] as const;
+
+export type RelayTiming = (typeof RELAY_TIMINGS)[number];
+
+export type AppTiming = { app: AztecAddress; timing: RelayTiming };
+
+/** Live execution settings. Each update replaces the supplied fields, including the entire list of overrides. */
+export type RelayerTimingConfig = {
+  relayerExecutionTiming: RelayTiming;
+  relayerExecutionTimingByApp: AppTiming[];
+};
+
 export const RelayerStates = [
   /** Not started yet, or stopped with the node. */
   'stopped',

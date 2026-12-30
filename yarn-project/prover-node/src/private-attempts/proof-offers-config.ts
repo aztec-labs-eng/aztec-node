@@ -10,7 +10,6 @@ import {
 } from '@aztec-labs/ethereum/private-bundles';
 import { getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
-import { getEnv } from '@aztec-labs/foundation/config/env';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { PrivateKeyAccount } from 'viem/accounts';
@@ -93,7 +92,6 @@ export function resolveProofRoutes(
   config: ProofRouteConfig,
   { hasFastProofs }: { hasFastProofs: boolean },
 ): ProofRoutes {
-  assertNoRemovedSettings();
   const { proverNodeProofRoute: mandatory = 'public', proverNodeFastProofRoute: fastRoute = 'protect' } = config;
   if (mandatory !== 'public' && config.proverNodeDisableProofPublish) {
     throw new ProofRouteConfigError(
@@ -156,17 +154,6 @@ export function resolveProofOffers(
   return alone.mandatory || alone.discretionary || joint
     ? { alone, joint, fullProofPublicAfterBlocks, ...timing }
     : undefined;
-}
-
-/** An operator who set it counts on something that the node does not do any more. */
-function assertNoRemovedSettings(): void {
-  if (getEnv().PROVER_NODE_DISCRETIONARY_FALLBACK) {
-    throw new ProofRouteConfigError(
-      'PROVER_NODE_DISCRETIONARY_FALLBACK does not exist any more, so remove it. A proof that misses its L1 block is ' +
-        'offered again for the next one. Only the proof of a full epoch goes to the public pool in the end, after ' +
-        'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS.',
-    );
-  }
 }
 
 /** Returns the name of the first setting of a route that passes the check. */

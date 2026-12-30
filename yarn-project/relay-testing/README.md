@@ -37,11 +37,27 @@ The contracts are in [`l1-contracts/src/relay/testing`](../../l1-contracts/src/r
 | Command | What it does |
 |---|---|
 | `setup` | Deploys the contracts, reads back what they were set to, and only then deposits for the apps |
-| `run <scenario>` | Makes a request, follows it until the vault settles it, and saves a report. Again with the same options, it goes on with that request or makes its report again. **Only `--new` pays for another one** |
+| `wave <name> <cases...>` | Default for Sepolia and mainnet. Submit compatible cases in order and follow them together. Each request has its own report |
+| `run <scenario>` | For a standalone diagnostic. Makes a request, follows it until the vault settles it, and saves a report. Again with the same options, it goes on with that request or makes its report again. **Only `--new` pays for another one** |
 | `status [id]`, `balances`, `report` | Only read, also while another command runs |
 | `withdraw` | Takes the AZTEC of the apps back to L1 |
 
 They need the manifest of a deployment of the `development` factory, and refuse any other. On L1 mainnet they also need `--mainnet`, `--max-eth` and `--max-aztec`. The limits are for everything in the directory. A transaction counts for the most that it can cost until its block is final, about four times what it ends up costing, so `--max-eth` needs that margin. There is no limit for the Fee Juice of the L2 account.
+
+### Running a wave
+
+See the [live runbook](../../spartan/terraform/deploy-relayers/RUNBOOK.md#run-compatible-requests-together) for funding,
+network checks and examples. Use one writer per requester. Each request waits for a checkpoint, then the next can start
+while relayers work. Read-only checks run concurrently. Delayed deposits, refunds and journal writes run in order.
+
+Use a fresh name for each paid measurement. Resume by repeating the same name, cases in order, operators, tip and
+`--send-until` UTC cutoff. The cutoff stops new requests. Follow outstanding requests through settlement and record
+skipped cases separately. A second `wave` name or a standalone `run` can pay for a new request.
+
+A wave takes up to eight cases. To allow several tips to share a proof, pass `--shared-proof` and budget
+`--latency-tip` per tipped request. Only `split` and `combined` may repeat with this flag. Keep controls and operator
+restarts separate. Compare events by request ID and count shared transactions once by chain and hash. Reconcile
+account balances across the wave.
 
 ### The L2 account
 
@@ -76,7 +92,7 @@ There is a JSON file for each run in `reports`, whose format is `runReportSchema
 - If somebody else makes the call before the relayer, `execution` is `done-by-somebody-else`, and the request then expires.
 - **A proof and an exit in the same block do not show that a bundle worked**, so `bundle` is `unknown` without the logs of the operator that made it.
 
-### Spartan
+### Standalone Spartan tests
 
 ```bash
 spartan/bootstrap.sh single_test relayers-sepolia relayer/calls.test.ts

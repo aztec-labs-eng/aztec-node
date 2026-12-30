@@ -1,4 +1,4 @@
-import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import type { RelayTiming } from '@aztec-labs/stdlib/interfaces/server';
 
 import { RelayerConfigError } from './errors.js';
 
@@ -10,11 +10,7 @@ import { RelayerConfigError } from './errors.js';
  *
  * Whatever the timing, a request that needs a proof waits for it. The others are only paid once their block is proven.
  */
-export type RelayTiming = (typeof RELAY_TIMINGS)[number];
-
-export const RELAY_TIMINGS = ['mempool', 'l2-block', 'l1-checkpoint'] as const;
-
-export type AppTiming = { app: AztecAddress; timing: RelayTiming };
+export { type AppTiming, RELAY_TIMINGS, type RelayTiming } from '@aztec-labs/stdlib/interfaces/server';
 
 export const DEFAULT_RELAY_TIMING: RelayTiming = 'l1-checkpoint';
 

@@ -92,11 +92,6 @@ expect_relayer_indices "relayer with a fraction" error \
   PROVER_RELAYER='{"mode": "both", "publisher_mnemonic_start_index": 9000.5, "publishers": 2}'
 expect_relayer_indices "relayer that is not JSON" error PROVER_RELAYER='{mode = both}'
 expect_relayer_indices "only a vault, without a relayer" "" PROVER_RELAYER='{"vault_address": "0x1111111111111111111111111111111111111111"}'
-# Terraform would leave out what it does not know, and deploy no relayer.
-expect_relayer_indices "relayer with the settings of an earlier version" error \
-  PROVER_RELAYER='{"enabled": true, "publisher_mnemonic_start_index": 9000, "publishers": 2}'
-expect_relayer_indices "scheduler with the setting of an earlier version" error \
-  PROVER_RELAYER='{"mode": "execute", "publisher_mnemonic_start_index": 9000, "publishers": 2, "partial_proofs": {"enabled": true}}'
 
 expect_environment_indices fast-inbox "8000,8001"
 expect_environment_indices mainnet ""

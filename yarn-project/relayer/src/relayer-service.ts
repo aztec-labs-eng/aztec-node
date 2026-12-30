@@ -20,6 +20,7 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 import { RelayDeploymentError } from './deployment.js';
 import { describeError } from './errors.js';
 import { RelayerMetrics } from './metrics.js';
+import type { RelayWorker } from './relay-worker.js';
 import type { RelayerAccounts } from './settings.js';
 import type { SettlementWorker } from './settlement-worker.js';
 
@@ -61,6 +62,8 @@ export type RelayerServiceDeps = {
   components: RelayerComponent[];
   /** What the components use while the service exists. Closed after they stop for good. */
   stores: AsyncDisposable;
+  /** Absent on roles that don't execute requests. */
+  execution?: Pick<RelayWorker, 'getConfig' | 'validateConfig' | 'updateConfig'>;
   /** One of the components, which knows what the operator is owed. */
   collector: Pick<SettlementWorker, 'getPendingCollection' | 'collectPending'>;
   /** One of the components, if the prover of the node can use it. */
@@ -85,6 +88,8 @@ export class RelayerService implements RelayerApi {
   public readonly exitPlanner: ExitPlanner | undefined;
   /** Limits what the partial proofs of the node can cost, also while the relayer does not run. Rejects once it stops. */
   public readonly proofSpendLimit: ProofSpendLimit;
+  /** Live execution settings for the node admin API. */
+  public readonly execution: RelayerServiceDeps['execution'];
   private readonly collector: RelayerServiceDeps['collector'];
   private readonly settings: RelayerAccounts;
   private readonly vault: RelayerVault;
@@ -115,6 +120,7 @@ export class RelayerService implements RelayerApi {
     this.components = deps.components;
     this.stores = deps.stores;
     this.collector = deps.collector;
+    this.execution = deps.execution;
     this.exitPlanner = deps.exitPlanner;
     this.proofSpendLimit = deps.proofSpendLimit;
     this.checkKeyStore = deps.checkKeyStore;

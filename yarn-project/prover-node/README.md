@@ -182,7 +182,7 @@ proofs go:
 | `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` | That contract, without any check before it. They are not recorded. It can be the rollup |
 | `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS` | That forwarder, once it passes the checks below |
 | `RELAYER_VAULT_ADDRESS` | The forwarder that this release deploys for that vault, once it passes the checks below |
-| None, but the node has a relayer | The same, for the [default vault](../relayer/README.md#which-vault) that its relayer uses |
+| None, but the node has a relayer | The same, for the [default vault](../relayer/docs/operator-guide.md#choose-a-vault) that its relayer uses |
 | None | The rollup |
 
 The address of the forwarder only depends on its bytecode and on the vault, so the node computes it as
@@ -453,7 +453,7 @@ node can have both:
   the exits do not wait for the next block. This is on by itself if the relayer in the same node executes requests and there
   is such a builder, unless `RELAYER_PROOF_BUNDLES_ENABLED` is `false`. It is for both kinds of proof, whatever their
   route is, so a mandatory proof with the route `public` can also [wait up to 4 seconds](#timing) for exits. The
-  [README of the relayer](../relayer/README.md#exits-in-the-block-of-the-proof) has its settings.
+  [operator guide](../relayer/docs/operator-guide.md#builders-and-bundles) has its settings.
 - **Alone.** A proof without exits goes where its route says. This needs no relayer.
 
 There is a route for each kind of proof, since they have different needs. A mandatory proof has to land, and a
@@ -477,9 +477,7 @@ There is a route for each kind of proof, since they have different needs. A mand
   relayer, which the node creates and keeps, also without a relayer. If the node has a payee for its relayer, Flashbots gets
   it as the recipient of the refunds.
 - **A setting that does nothing because of the mode of the relayer is not an error**, so that a change of mode is only that.
-  The log has a list of them. The node does not start with a URL if both routes are set to something other than `protect`,
-  nor with a setting that does not exist any more: `PROVER_NODE_DISCRETIONARY_FALLBACK`, and the route `ordinary`, which is
-  now `public`.
+  The log has a list of them. The node does not start with a URL if both routes are set to something other than `protect`.
 - When the node starts, its log says where each kind of proof goes, with the server or the IDs of the builders.
 
 `ProofPublishingService` decides which proof goes, and when. `PrivateProofAttempts` says what can be done with it now,

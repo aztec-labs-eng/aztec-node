@@ -88,8 +88,6 @@ def check_relayer($name; $workload; $declaredAccounts; $keysSecret):
   need($env.RELAYER_OXIDE_ENABLED.value == "false"; "RELAYER_OXIDE_ENABLED is not false, and the test has no withdrawals from Oxide"),
   need($env.RELAYER_PROOF_BUNDLES_ENABLED.value == ($name == "operator-b" and $profile.bundles | tostring);
     "RELAYER_PROOF_BUNDLES_ENABLED is not \($name == "operator-b" and $profile.bundles), as the profile says"),
-  (["RELAYER_ENABLED", "RELAYER_PARTIAL_PROOFS_ENABLED", "RELAYER_MAX_EXPOSURE_WEI", "RELAYER_EXPOSURE_REFILL_ID", "RELAYER_RETRY_INITIAL_DELAY_MS",
-    "RELAYER_RETRY_MAX_DELAY_MS"][] | select($env[.]) | "\(.) does not exist any more, and the node does not start with it"),
 
   (if $mode | executes | not then empty else
     need($env.RELAYER_EXECUTION_ROUTE.value == $profile.route; "RELAYER_EXECUTION_ROUTE is not \($profile.route), as the profile says"),
@@ -153,8 +151,6 @@ def check_prover:
     "\(.) is set, and the proofs must go through the forwarder of the vault"),
   (["PROVER_NODE_PROOF_ROUTE", "PROVER_NODE_FAST_PROOF_ROUTE"][] |
     need($env[.].value == "public"; "\(.) must be public, since no profile offers proofs alone to private endpoints")),
-  (["PROVER_NODE_DISCRETIONARY_FALLBACK", "RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE"][] | select($env[.]) |
-    "\(.) is set, and the node does not start with it, since it does not exist any more"),
   need($env.MNEMONIC.secret == "operator-b-keys"; "the keys of the prover do not come from operator-b-keys"),
   (if $profile.bundles then
     (["L1_BUILDER_BUILDERNET_URL", "L1_BUILDER_BUILDERNET_AUTH_KEY"][] | need($env[.].secret == "proof-bundles"; "\(.) does not come from its Secret")),

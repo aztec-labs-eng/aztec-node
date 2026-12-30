@@ -8,7 +8,7 @@ import type { L2Attempt, LiveJournal } from './journal.js';
 import { type PollOptions, poll } from './poll.js';
 
 /** An operation whose transaction is being made. */
-type OpenOperation = { name: string; content: string; wasSent: boolean };
+type OpenOperation = { name: string; content: string; wasSent: boolean; cutoff?: number };
 
 /**
  * Makes sure that each L2 transaction is in the journal before a node gets it. A wallet has to use {@link node}, which
@@ -57,7 +57,12 @@ export class L2Sender {
    * @param sendTx - Makes the transaction and sends it with the wallet, without waiting for it.
    * @returns The receipt of the transaction that did it, which is in a checkpoint.
    */
-  public async send(name: string, content: string, sendTx: () => Promise<unknown>): Promise<MinedTxReceipt> {
+  public async send(
+    name: string,
+    content: string,
+    sendTx: () => Promise<unknown>,
+    cutoff?: number,
+  ): Promise<MinedTxReceipt> {
     const saved = this.journal.getL2Operation(name);
     if (saved && saved.content !== content) {
       throw new LiveTestError('journal', `The journal has another transaction for ${name}, so this was not sent.`);
@@ -67,7 +72,7 @@ export class L2Sender {
       return receipt;
     }
 
-    const operation: OpenOperation = { name, content, wasSent: false };
+    const operation: OpenOperation = { name, content, cutoff, wasSent: false };
     this.open = operation;
     try {
       await sendTx();
@@ -90,7 +95,10 @@ export class L2Sender {
     if (!this.open || this.open.wasSent) {
       throw new Error('The wallet sent an L2 transaction that is not part of an operation');
     }
-    const { name, content } = this.open;
+    const { name, content, cutoff } = this.open;
+    if (cutoff !== undefined && Date.now() >= cutoff) {
+      throw new LiveTestError('refused', 'The wave cutoff passed while preparing the request. Resume to drain it.');
+    }
     const hash = tx.getTxHash();
     const attempt: L2Attempt = {
       hash,

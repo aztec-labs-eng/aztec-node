@@ -246,13 +246,24 @@ describeWithAnvil('operators that only execute some kinds of requests', () => {
         expect(alice.getAttempts()).toHaveLength(isAllowed ? 1 : 0);
       });
 
-      it('send nothing for the others without a bundle, whoever asks', async () => {
+      it('do not ask the L1 signer for the others without a bundle, whoever asks', async () => {
         const alice = await network.addOperator('alice', { senderRules: onlyFirst });
+        let signatures = 0;
+        alice.beforeSigning = () => {
+          signatures++;
+          return Promise.resolve();
+        };
         await addWithdrawal(1);
         await network.prove(network.addParty('prover'));
         await network.actUntil(() => network.servers[FLEETS[1]].requests.length === 2, 'the signature');
         await network.mine(3);
+        expect(signatures).toBe(0);
         expect([alice.getAttempts(), await alice.getSent()]).toEqual([[], []]);
+
+        const allowed = await addWithdrawal(0);
+        await network.prove(network.addParty('prover'));
+        await network.mineUntil(() => network.isExecuted(allowed), 'the allowed withdrawal');
+        expect(signatures).toBeGreaterThan(0);
       });
     });
 

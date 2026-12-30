@@ -14,7 +14,6 @@ import {
   type RelayDeployment,
   RelayPayloadType,
   computeLedgerMessageLeaf,
-  computeRelayDomain,
   computeRelayRequestId,
   computeWithdrawalId,
   encodeExecutionPayload,
@@ -156,38 +155,6 @@ describe('RelayRequestTracker', () => {
       payload: { status: 'none' },
       anchorTimestamp: 900n,
       inclusion: { txIndexInBlock: 1, messageIndexInTx: 1 },
-    });
-  });
-
-  it('keeps the latency tips of the blocks that an earlier version had no room for, once it can read them', async () => {
-    const tips = [1n, 2n].map(latencyTip => ({ core: makeRelayCore(undefined, { latencyTip }) }));
-    const payload = makeExecutionPayload();
-    const withTip = {
-      core: makeRelayCore(payload, { latencyTip: 3n }),
-      payloadFields: encodeExecutionPayload(payload),
-    };
-    const withoutTip = makeCall();
-    const block = await addBlock(await makeTx([tips[0], withTip]), await makeTx([tips[1], withoutTip]));
-    await addBlock();
-    const limits = { maxRequests: 1, maxPayloadBytes: 1_000_000 };
-    await start({ limits });
-    const blocks = database.openMap<number, number>(`${computeRelayDomain(deployment)}_incomplete_blocks`);
-    await blocks.set(block.number, block.checkpointNumber);
-
-    const getBlock = jest.spyOn(blockSource, 'getBlock').mockResolvedValue(undefined);
-    await start({ limits });
-    await expect(tracker.requests.getEarlierBlocks()).resolves.toEqual([block.number]);
-    getBlock.mockRestore();
-
-    dateProvider.advanceTime(3600);
-    await tracker.sync();
-    await expect(tracker.requests.getEarlierBlocks()).resolves.toEqual([]);
-    const isKept = async (core: RelayCore) => (await getRequest(core))?.isTipSelected ?? false;
-    const all = [...tips, withTip, withoutTip];
-    await expect(Promise.all(all.map(({ core }) => isKept(core)))).resolves.toEqual([true, true, true, false]);
-    await expect(getRequest(tips[1].core)).resolves.toMatchObject({
-      core: tips[1].core,
-      inclusion: { blockNumber: block.number, txIndexInBlock: 1, messageIndexInTx: 0 },
     });
   });
 

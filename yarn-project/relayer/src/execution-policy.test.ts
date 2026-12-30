@@ -77,6 +77,29 @@ describe('ExecutionPolicy', () => {
   describe('timing', () => {
     const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
 
+    it('rejects an invalid update as a whole and leaves all execution restrictions in place', () => {
+      const policy = resolve({ relayerAllowedApps: [app], relayerVanillaEnabled: false });
+      const original = policy.getConfig();
+      const override = { app, timing: 'mempool' as const };
+      expect(() =>
+        policy.updateConfig(
+          {
+            relayerExecutionTiming: 'l2-block',
+            relayerExecutionTimingByApp: [override, override],
+          },
+          true,
+        ),
+      ).toThrow('more than once');
+      expect(() => policy.updateConfig({ relayerExecutionTiming: 'mempool' }, false)).toThrow(
+        'pending transaction source',
+      );
+      expect(policy.getConfig()).toEqual(original);
+      policy.updateConfig({ relayerExecutionTimingByApp: [{ ...override, app: other }] }, true);
+      expect(policy.usesMempool).toBe(false);
+      expect(() => policy.assertAllows({ app: other, payload: payloads.vanilla })).toThrow('does not allow the app');
+      expect(() => policy.assertAllows({ app, payload: payloads.vanilla })).toThrow('payloads of type');
+    });
+
     it('is the general one unless the app has its own', () => {
       const relayerExecutionTimingByApp = [{ app, timing: 'mempool' as const }];
       const policy = resolve({ relayerExecutionTimingByApp });

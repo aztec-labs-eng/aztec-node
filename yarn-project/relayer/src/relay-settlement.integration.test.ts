@@ -13,20 +13,18 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { RelayTargetMockAbi, RelayTargetMockBytecode, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import {
   MAX_OUTER_GAS_LIMIT,
   type RelayTerms,
   buildRelayCall,
   computeMaxTotalGasLimit,
-  computeRelayDomain,
   encodeExecuteCalldata,
   encodeSettle,
   toOutboxWitness,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
-import { Attributes } from '@aztec-labs/telemetry-client';
+import { Attributes, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -48,12 +46,13 @@ import {
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { AccountClaims } from './account-claims.js';
+import { openRelayPublisherPool } from './assembly.js';
 import { aztecToWei } from './call-price.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { RelayerInfoMetrics, SettlementMetrics } from './metrics.js';
-import { RelayPublisherPool } from './publisher-pool.js';
+import type { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
@@ -218,7 +217,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     return forward();
   };
 
-  /** Builds the part of the relayer that settles from what is on disk, as `createRelayer` does. */
+  /** Opens the recorded requests and starts the settlement components. */
   const start = async (): Promise<Stack> => {
     const { deployment, contracts } = l1;
     const { vault } = contracts;
@@ -230,7 +229,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const publisher = keys.slice(0, options.accounts);
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee: options.payee, publisher } });
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
+    await using stores = new AsyncDisposableStack();
     const database = await openRelayRequestDatabase(storeConfig);
+    stores.defer(() => database.close());
     const store = new RelayRequestStore(database, {
       deployment,
       initialBlockHash: genesisHash,
@@ -242,14 +243,13 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await Promise.all(proverIds.map(id => store.addProver(id)));
     await store.load();
     const tracker = { requests: store };
-    const attemptStore = await createL1AttemptStore(storeConfig);
-    const pool = new RelayPublisherPool({
+    const { pool } = await openRelayPublisherPool(storeConfig, stores, {
       client,
       signers: keyStore.createRelayerSigners()!.signers,
       payee: options.payee,
       config: { ethereumSlotDuration: SLOT_S, ...(options.maxGwei ? { maxGwei: options.maxGwei } : {}) },
-      attemptStore: recordSaves(attemptStore),
-      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      wrapAttemptStore: recordSaves,
+      telemetry: getTelemetryClient(),
       dateProvider,
       log,
     });
@@ -300,11 +300,11 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await worker.start(deployment);
     // The first pass would otherwise see some of what the test does next, depending on how fast it is.
     await worker.sync();
+    const openStores = stores.move();
     const stop = async () => {
       await worker.stop();
       await pool.stop();
-      await attemptStore.close();
-      await database.close();
+      await openStores.disposeAsync();
     };
     return { database, store, pool, worker, stop };
   };
@@ -1920,19 +1920,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         expect(getCollection()).toMatchObject({ completion: 'done', waiting: [] });
       });
 
-      it('does not say that it is done if it cannot read a block that an earlier version left for later', async () => {
-        await addRequest('execution');
-        const domain = computeRelayDomain(l1.deployment);
-        await stack.database.openMap<number, number>(`${domain}_incomplete_blocks`).set(1, 1);
-        await restart();
-        await mine();
-        expect(getCollection()).toMatchObject({
-          completion: 'unknown',
-          isComplete: false,
-          problems: [expect.stringMatching(/\b1\b/)],
-        });
-      });
-
       it('does not say that it is done if the node does not have the blocks that its prover proved', async () => {
         await addRequest('proof-only');
         await prove();
@@ -2600,74 +2587,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await expect(isSettled(request)).resolves.toBe(true);
       await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
       expect(countItems()).toEqual([1, 'collect']);
-    });
-  });
-
-  describe('with a transaction of an earlier version that records a proof', () => {
-    /** Leaves in the journal a transaction that an earlier version signed, and returns it. */
-    const signRecord = async () => {
-      await retryFastUntil(() => stack.pool.getFreeAccounts().length > 0, 'the account');
-      const block = await l1.publicClient.getBlock();
-      const maxFeePerGas = parseGwei('50');
-      using lease = await stack.pool.tryAcquireLease({
-        requirement: { gasLimit: 700_000n, blobCount: 0 },
-        expiresInMs: 60_000,
-      });
-      const { attempt, serializedTransaction } = await lease!.signForMempool({
-        to: l1.contracts.vault.toString(),
-        data: RECORD_PROOF,
-        gasLimit: 700_000n,
-        maxFeePerGas,
-        maxPriorityFeePerGas: parseGwei('1'),
-        target: { blockNumber: block.number + 1n, parentHash: block.hash },
-        role: 'vault',
-        work: [{ key: `record-proof:${chain.length}@${accounts[0]}` }],
-      });
-      return { ...attempt, serializedTransaction };
-    };
-
-    beforeEach(async () => {
-      await restart({ minAmountWei: 10n ** 30n });
-      await addRequest('proof-only');
-      await prove();
-    });
-
-    it('does not send it again, and settles with its nonce if no block has it', async () => {
-      const { nonce, maxFeePerGas, hash } = await signRecord();
-      await restart();
-      await mine(6);
-      expect(getSent()).toEqual([]);
-      expect(stack.pool.attempts.getAttempts()).toMatchObject([{ hash, state: { type: 'missed' } }]);
-
-      await restart({ minAmountWei: 0n });
-      await mine(2);
-      expect(countItems()).toEqual([1, 'collect']);
-      const [settlement] = getSent();
-      expect(settlement.nonce).toEqual(nonce);
-      expect(settlement.maxFeePerGas! * 10n).toBeGreaterThanOrEqual(maxFeePerGas * 11n);
-      await passTime(60);
-      await passTime(60);
-      expect(countItems()).toEqual([1, 'collect']);
-      expect(stack.pool.attempts.getAttempts()).toEqual([]);
-      recorded.delete(hash);
-    });
-
-    it('goes on with the next nonce if a block has it', async () => {
-      const { nonce, hash, serializedTransaction } = await signRecord();
-      await stack.stop();
-      await l1.publicClient.sendRawTransaction({ serializedTransaction });
-      await mineOnly();
-      await expect(l1.publicClient.getTransactionReceipt({ hash })).resolves.toMatchObject({ status: 'success' });
-      stack = await start();
-      await mine(4);
-      expect(getSent()).toEqual([]);
-      expect(stack.pool.attempts.getAttempts()).toEqual([]);
-
-      await restart({ minAmountWei: 0n });
-      await mine(2);
-      expect(countItems()).toEqual([1, 'collect']);
-      expect(getSent()[0].nonce).toEqual(nonce + 1);
-      recorded.delete(hash);
     });
   });
 });

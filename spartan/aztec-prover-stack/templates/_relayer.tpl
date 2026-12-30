@@ -21,9 +21,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- $env := mergeOverwrite (dict) .Values.global.aztecEnv .Values.node.env -}}
 
 {{- $advice := "Set relayer.mode to off, execute, prove (for proofs that latency tips pay for), both, or collect (to only settle and collect)" -}}
-{{- if or (hasKey $r "enabled") (hasKey $partialProofs "enabled") -}}
-{{- fail (printf "relayer.enabled and relayer.partialProofs.enabled do not exist any more. %s" $advice) -}}
-{{- end -}}
 {{- if and $mode (not (has $mode (list "execute" "prove" "both" "collect"))) -}}{{- fail (printf "relayer.mode cannot be %s. %s" $mode $advice) -}}{{- end -}}
 {{- $known := list "mode" "vaultAddress" "payeeAddress" "executionRoute" "minProfitWei" "publisherKeyIndexStart" "publisherCount" "proofForwarderAddress" "partialProofs" "env" -}}
 {{- range $key := keys $r | sortAlpha -}}
@@ -46,9 +43,6 @@ Oxide sidecar. Runs whether they are on or off. Its context is the `node` subcha
 {{- range $key := keys ($r.env | default dict) | sortAlpha -}}
 {{- if not (hasPrefix "RELAYER_" $key) -}}{{- fail (printf "relayer.env.%s is not a setting of the relayer. Set it in node.env" $key) -}}{{- end -}}
 {{- if has $key $secrets -}}{{- fail (printf "relayer.env.%s can hold a secret. Put it in a Kubernetes Secret, and add the name of that Secret to node.envFrom.secrets" $key) -}}{{- end -}}
-{{- if has $key (list "RELAYER_ENABLED" "RELAYER_PARTIAL_PROOFS_ENABLED") -}}{{- fail (printf "%s does not exist any more. %s" $key $advice) -}}{{- end -}}
-{{- if has $key (list "RELAYER_MAX_EXPOSURE_WEI" "RELAYER_EXPOSURE_REFILL_ID") -}}{{- fail (printf "%s does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI in relayer.env instead, which limits what is committed to executions at once" $key) -}}{{- end -}}
-{{- if has $key (list "RELAYER_RETRY_INITIAL_DELAY_MS" "RELAYER_RETRY_MAX_DELAY_MS") -}}{{- fail (printf "%s does not exist any more. Remove it from relayer.env" $key) -}}{{- end -}}
 {{- if hasKey $managed $key -}}{{- fail (printf "relayer.env.%s has its own setting in relayer. Use that one, which the chart checks" $key) -}}{{- end -}}
 {{- end -}}
 

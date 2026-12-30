@@ -487,7 +487,7 @@ export class PrivateProofAttempts {
 
   /**
    * Returns what the transactions of the proofs that were not for a whole epoch can cost, with those that an L1 reorg could
-   * bring back. One of an earlier version that does not say what it was for is among them.
+   * bring back.
    */
   public getPartialSpend(): NonceSpend[] {
     const bundles = this.journals?.bundles.getBundles() ?? [];
@@ -648,11 +648,7 @@ export class PrivateProofAttempts {
     if (submission.kind !== 'full') {
       return false;
     }
-    const obligation = toObligation(submission, false);
-    const hadOnlyOffer = [...this.attempts.values()].some(
-      attempt => attempt.obligation === obligation && !attempt.proofId && this.isOfRollup(attempt),
-    );
-    if (hadOnlyOffer || (await this.isInReserve(submission.deadline))) {
+    if (await this.isInReserve(submission.deadline)) {
       return true;
     }
     let firstBlockNumber = progress?.firstBlockNumber;
@@ -1566,7 +1562,7 @@ function getSpends({ request, prepared, nonce, fees }: OfferDraft, plan: Guarded
 
 /** Returns whether an attempt is known to be of the ordinary proof of a full epoch. */
 function isOfFullEpoch(attempt: PrivateProofAttempt | undefined): boolean {
-  return !!attempt?.proofId && attempt.proofId === getFullProofId(attempt.epoch);
+  return attempt !== undefined && attempt.proofId === getFullProofId(attempt.epoch);
 }
 
 /** Returns the transaction that a proof would have alone, for the planner of its exits. */

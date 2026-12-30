@@ -63,6 +63,20 @@ export function injectCommands(program: Command, log: LogFn, debugLogger: Logger
       await printBalances({ ...options, log, debugLogger });
     });
 
+  addSendingOptions(group.command('wave'))
+    .argument('<name>', 'Unique measurement name. Reuse it to resume the same wave')
+    .argument('<cases...>', 'One to eight cases in submission order, e.g. vanilla http resolver sweep')
+    .description('Submit compatible requests without waiting for individual settlements, then follow them together.')
+    .requiredOption('--send-until <utc>', 'UTC cutoff for new requests, e.g. 2026-12-30T16:20:00Z')
+    .option('--latency-tip <AZTEC>', 'Amount per tipped case', parseAmount)
+    .option('--shared-proof', 'Allow several paid cases to share a proof')
+    .addOption(makeOperatorsOption())
+    .option('--timeout <minutes>', 'How long to follow after submission', parseMinutes, SEVERAL_EPOCHS_MINUTES)
+    .action(async (name, cases, options) => {
+      const { runWave } = await import('./live_tests.js');
+      await runWave({ ...options, name, cases, log, debugLogger });
+    });
+
   addSendingOptions(group.command('run'))
     .argument('<scenario>', 'vanilla, sweep, http, resolver, exit, proof, expiry or withdrawal')
     .description(

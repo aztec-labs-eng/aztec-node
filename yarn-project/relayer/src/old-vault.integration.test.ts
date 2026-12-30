@@ -41,7 +41,9 @@ describeWithAnvil('a relayer that goes back to an old vault', () => {
     network = await host.createNetwork();
     prover = network.addParty('prover');
     const log = createLogger('relayer:test:operator');
+    const { createChild } = log;
     warn = jest.spyOn(log, 'warn');
+    log.createChild = name => ({ ...createChild(name), warn: log.warn });
     operator = await network.addOperator('operator', {
       log,
       // It leaves everything for later, until it is old.
@@ -115,7 +117,6 @@ describeWithAnvil('a relayer that goes back to an old vault', () => {
       vault: newVault.contracts.vault,
       leftVault: oldVault.contracts.vault,
       requests: 2,
-      blocks: 0,
       hasBalance: true,
     };
     expect(getLeft()).toEqual([expect.objectContaining(left)]);

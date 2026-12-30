@@ -38,8 +38,14 @@ export async function sendL2(
   { l2, journal }: Pick<LiveSession, 'l2' | 'journal'>,
   name: string,
   interaction: ContractFunctionInteraction,
+  cutoff?: number,
 ) {
   const { to, name: functionName, args } = await interaction.getFunctionCall();
   const content = [to, functionName, ...args].join(' ');
-  return await l2.send(name, content, () => interaction.send({ from: journal.config.l2Account, wait: NO_WAIT }));
+  return await l2.send(
+    name,
+    content,
+    () => interaction.send({ from: journal.config.l2Account, wait: NO_WAIT }),
+    cutoff,
+  );
 }

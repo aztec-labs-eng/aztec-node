@@ -48,6 +48,7 @@ export class TransactionDispatcher {
    * @param state - The one on which it was simulated.
    * @param signal - Aborted when the relayer stops. Nothing is sent after that.
    * @param confirm - Throws if something else that the transaction depends on changed while it was signed.
+   * @param canDeliver - Final synchronous check of policy that may change during confirmation or the L1 read.
    * @returns What the endpoint said, or undefined if it was certainly not sent, because something changed.
    */
   public async dispatch(
@@ -56,6 +57,7 @@ export class TransactionDispatcher {
     state: Pick<CanonicalL1State, 'isLatest' | 'nextBlock'>,
     signal: AbortSignal,
     confirm?: () => Promise<void>,
+    canDeliver: () => boolean = () => true,
   ): Promise<Delivery | undefined> {
     const signed = await this.sign(
       tx,
@@ -68,7 +70,7 @@ export class TransactionDispatcher {
     // From the moment that the delivery starts, only its answer can say that nothing was sent.
     let wasSent = false;
     try {
-      if (await this.canSend(hash, tx, state, signal, confirm)) {
+      if ((await this.canSend(hash, tx, state, signal, confirm)) && canDeliver()) {
         wasSent = true;
         delivery = await signed.deliver(signal);
         wasSent = delivery.status !== 'not-sent';

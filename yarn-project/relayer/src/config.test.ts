@@ -1470,30 +1470,8 @@ describe('relayer configuration', () => {
         expect(() => read({ RELAYER_MODE: 'true' })).toThrow();
       });
 
-      it.each<[string, RegExp]>([
-        ['private', /'protect'/],
-        ['ordinary', /'public'/],
-        ['none', /RELAYER_MODE to 'collect'/],
-      ])('says what to set instead of the route %s', (value, message) => {
-        expect(() => read({ RELAYER_EXECUTION_ROUTE: value })).toThrow(message);
-      });
-
-      it.each<[string, RegExp]>([
-        ['RELAYER_ENABLED', /Set RELAYER_MODE/],
-        ['RELAYER_PARTIAL_PROOFS_ENABLED', /Set RELAYER_MODE/],
-        ['RELAYER_MAX_EXPOSURE_WEI', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
-        ['RELAYER_EXPOSURE_REFILL_ID', /Set RELAYER_MAX_IN_FLIGHT_WEI/],
-        ['RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE', /PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS/],
-        ['RELAYER_RETRY_INITIAL_DELAY_MS', /remove it/],
-        ['RELAYER_RETRY_MAX_DELAY_MS', /remove it/],
-      ])('does not start any node with %s, and says what to do', (name, message) => {
-        for (const relayerMode of RELAYER_MODES) {
-          process.env = { ...originalEnv, [name]: '1' };
-          expect(() => resolve({ ...complete, relayerMode })).toThrow(RelayerConfigError);
-          expect(() => resolve({ ...complete, relayerMode })).toThrow(new RegExp(`^.*${name} .*${message.source}`));
-          process.env = { ...originalEnv, [name]: '' };
-          expect(() => resolve({ ...complete, relayerMode })).not.toThrow();
-        }
+      it('rejects an invalid execution route', () => {
+        expect(() => read({ RELAYER_EXECUTION_ROUTE: 'invalid' })).toThrow(/protect, builders, public/);
       });
     });
   });
