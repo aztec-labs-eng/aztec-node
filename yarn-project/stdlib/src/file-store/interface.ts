@@ -2,8 +2,6 @@
 export interface ReadOnlyFileStore {
   /** Reads a file given a path, or an URI as returned by calling `save`. Returns file contents. */
   read(pathOrUrl: string): Promise<Buffer>;
-  /** Reads a file with cancellation, returning undefined only if the file is missing. */
-  readIfExists?(pathOrUrl: string, signal: AbortSignal): Promise<Buffer | undefined>;
   /** Downloads a file given a path, or an URI as returned by calling `save`. Saves file to local path. */
   download(pathOrUrlStr: string, destPath: string): Promise<void>;
   /** Returns whether a file at the given path or URI exists. */

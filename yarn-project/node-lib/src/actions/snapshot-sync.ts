@@ -10,7 +10,6 @@ import type { L1ContractsConfig } from '@aztec-labs/ethereum/config';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
-import { TimeoutError } from '@aztec-labs/foundation/error';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { tryRmDir } from '@aztec-labs/foundation/fs';
 import type { Logger } from '@aztec-labs/foundation/log';
@@ -58,8 +57,8 @@ type SnapshotSyncConfig = Pick<SharedNodeConfig, 'syncMode'> &
   DataStoreConfig &
   Required<Pick<DataStoreConfig, 'rollupAddress'>> & {
     snapshotsUrls?: string[];
-    minL1BlocksToTriggerReplace?: number;
     snapshotIndexTimeoutMs?: number;
+    minL1BlocksToTriggerReplace?: number;
   };
 
 /**
@@ -157,37 +156,33 @@ export async function trySnapshotSync(
   type SnapshotCandidate = { snapshot: SnapshotMetadata; url: string; fileStore: ReadOnlyFileStore };
   const snapshotCandidates: SnapshotCandidate[] = [];
 
-  const timeoutMs = config.snapshotIndexTimeoutMs ?? SNAPSHOT_INDEX_TIMEOUT_MS;
   const indexes = await Promise.all(
     snapshotsUrls.map(async snapshotsUrl => {
-      const context = { ...indexMetadata, snapshotsUrl };
       try {
-        const { fileStore, index } = await executeTimeout(async signal => {
-          const fileStore = await createReadOnlyFileStore(snapshotsUrl, log);
-          const index = await getSnapshotIndex(indexMetadata, fileStore, signal);
-          return { fileStore, index };
-        }, timeoutMs);
-        if (!index) {
-          log.verbose(`No snapshot index found at ${snapshotsUrl}. Skipping this URL.`, context);
-        } else if (index.snapshots.length === 0) {
-          log.verbose(`No snapshot found at ${snapshotsUrl}. Skipping this URL.`, context);
-        } else {
-          return { snapshotsUrl, fileStore, snapshots: index.snapshots };
-        }
+        return await executeTimeout(
+          async signal => {
+            const fileStore = await createReadOnlyFileStore(snapshotsUrl, log, { signal });
+            const snapshots = (await getSnapshotIndex(indexMetadata, fileStore))?.snapshots ?? [];
+            return { snapshotsUrl, fileStore, snapshots };
+          },
+          config.snapshotIndexTimeoutMs ?? SNAPSHOT_INDEX_TIMEOUT_MS,
+          `snapshot index lookup from ${snapshotsUrl}`,
+        );
       } catch (err) {
-        if (err instanceof TimeoutError) {
-          log.warn(`Snapshot index lookup from ${snapshotsUrl} timed out. Skipping this URL.`, {
-            ...context,
-            timeoutMs,
-          });
-        } else {
-          log.error(`Failed to read snapshot index from ${snapshotsUrl}. Skipping this URL.`, err, context);
-        }
+        log.error(`Failed to read snapshot index from ${snapshotsUrl}. Skipping this URL.`, err, {
+          ...indexMetadata,
+          snapshotsUrl,
+        });
       }
     }),
   );
 
   for (const { snapshotsUrl, fileStore, snapshots } of compactArray(indexes)) {
+    if (snapshots.length === 0) {
+      log.verbose(`No snapshot found at ${snapshotsUrl}. Skipping this URL.`, { ...indexMetadata, snapshotsUrl });
+      continue;
+    }
+
     for (const snapshot of snapshots) {
       if (snapshot.schemaVersions.archiver !== ARCHIVER_DB_VERSION) {
         log.warn(

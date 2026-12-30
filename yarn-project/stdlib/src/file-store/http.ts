@@ -4,7 +4,6 @@ import axios, { type AxiosInstance, type AxiosRequestConfig, type AxiosResponse 
 import { Buffer } from 'buffer';
 import { createWriteStream } from 'fs';
 import { mkdir } from 'fs/promises';
-import { buffer as readBuffer } from 'node:stream/consumers';
 import { dirname } from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -17,11 +16,13 @@ export interface HttpFileStoreOptions {
   retryBackoff?: number[];
   /** Request timeout in milliseconds. Default: no timeout (axios default). */
   timeoutMs?: number;
+  /** Cancels in-flight and future requests from this store. */
+  signal?: AbortSignal;
 }
 
 export class HttpFileStore implements ReadOnlyFileStore {
   private readonly axiosInstance: AxiosInstance;
-  private readonly retryBackoff: number[];
+  private readonly fetch: <T>(config: AxiosRequestConfig) => Promise<AxiosResponse<T>>;
 
   constructor(
     private readonly baseUrl: string,
@@ -29,10 +30,26 @@ export class HttpFileStore implements ReadOnlyFileStore {
     options?: HttpFileStoreOptions,
   ) {
     this.axiosInstance = axios.create({
+      signal: options?.signal,
       ...(options?.timeoutMs !== undefined && { timeout: options.timeoutMs }),
     });
 
-    this.retryBackoff = options?.retryBackoff ?? [1, 1, 3];
+    const retryBackoff = options?.retryBackoff ?? [1, 1, 3];
+    if (retryBackoff.length > 0) {
+      this.fetch = async <T>(config: AxiosRequestConfig) => {
+        return await retry(
+          () => this.axiosInstance.request<T>(config),
+          `Fetching ${config.url}`,
+          makeBackoff(retryBackoff),
+          this.log,
+          /*failSilently=*/ true,
+        );
+      };
+    } else {
+      this.fetch = async <T>(config: AxiosRequestConfig) => {
+        return await this.axiosInstance.request<T>(config);
+      };
+    }
   }
 
   public async read(pathOrUrl: string): Promise<Buffer> {
@@ -43,39 +60,6 @@ export class HttpFileStore implements ReadOnlyFileStore {
     } catch (error) {
       throw new Error(`Error fetching file from ${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }
-
-  /** Checks for and reads a file within a shared cancellation signal, treating HTTP 404 as missing. */
-  public async readIfExists(pathOrUrl: string, signal: AbortSignal): Promise<Buffer | undefined> {
-    const url = this.getUrl(pathOrUrl);
-    const validateStatus = (status: number) => (status >= 200 && status < 300) || status === 404;
-    const head = await this.fetch<unknown>({ url, method: 'HEAD', validateStatus }, signal);
-    if (head.status === 404) {
-      return undefined;
-    }
-    return await this.withRetries(
-      url,
-      async () => {
-        let body: Readable | undefined;
-        try {
-          const response = await this.axiosInstance.get<Readable>(url, {
-            responseType: 'stream',
-            validateStatus,
-            signal,
-          });
-          body = response.data;
-          return response.status === 404 ? undefined : await readBuffer(body);
-        } catch (error) {
-          if (axios.isAxiosError<Readable>(error)) {
-            error.response?.data?.destroy();
-          }
-          throw error;
-        } finally {
-          body?.destroy();
-        }
-      },
-      signal,
-    );
   }
 
   public async download(pathOrUrl: string, destPath: string): Promise<void> {
@@ -100,27 +84,6 @@ export class HttpFileStore implements ReadOnlyFileStore {
     } catch {
       return false;
     }
-  }
-
-  private async fetch<T>(
-    config: AxiosRequestConfig & { url: string },
-    signal?: AbortSignal,
-  ): Promise<AxiosResponse<T>> {
-    return await this.withRetries(config.url, () => this.axiosInstance.request<T>({ ...config, signal }), signal);
-  }
-
-  private async withRetries<T>(url: string, attempt: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    if (this.retryBackoff.length === 0) {
-      return await attempt();
-    }
-    return await retry(
-      attempt,
-      `Fetching ${url}`,
-      makeBackoff(this.retryBackoff),
-      this.log,
-      /*failSilently=*/ true,
-      signal,
-    );
   }
 
   private getUrl(path: string): string {
