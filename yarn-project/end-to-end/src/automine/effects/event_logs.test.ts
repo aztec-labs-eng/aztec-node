@@ -253,10 +253,10 @@ describe('automine/effects/event_logs', () => {
     });
 
     // This test verifies that tags remain unique:
-    // 1. Across nested calls within the same contract, confirming proper propagation of the ExecutionTaggingIndexCache
+    // 1. Across nested calls within the same contract, confirming proper propagation of the SenderTaggingIndexService
     //    between calls,
     // 2. across separate transactions that interact with the same contract function, confirming proper persistence
-    //    of the cache contents in the database (TaggingDataProvider) after transaction proving completes.
+    //    of each transaction's used indexes in the database (TaggingDataProvider) after transaction proving completes.
     // Sends two emit_encrypted_events_nested txs (4 and 2 nesting levels), fetches raw private logs,
     // and asserts that all tags within a tx are unique and tags are globally unique across both txs.
     it('produces unique tags for encrypted logs across nested calls and different transactions', async () => {

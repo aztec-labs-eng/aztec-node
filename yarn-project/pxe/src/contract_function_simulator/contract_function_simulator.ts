@@ -116,6 +116,7 @@ import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 import type { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
 import type { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
 import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging_store.js';
+import { SenderTaggingIndexService } from '../tagging/index.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
 import { buildServices } from './build_services.js';
 import { EphemeralArrayService } from './ephemeral_array_service.js';
@@ -126,7 +127,6 @@ import {
   storeEphemeralArrayContents,
 } from './ephemeral_array_values.js';
 import { ExecutionNoteCache } from './execution_note_cache.js';
-import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { HashedValuesCache } from './hashed_values_cache.js';
 import { buildACIRCallback } from './oracle/acir_callback.js';
 import { executePrivateFunction } from './oracle/private_execution.js';
@@ -280,7 +280,6 @@ export class ContractFunctionSimulator {
     }
     const protocolNullifier = await request.toTxRequest().computeProtocolNullifier();
     const noteCache = new ExecutionNoteCache(protocolNullifier);
-    const taggingIndexCache = new ExecutionTaggingIndexCache();
 
     // One shared transient store for the whole execution tree rooted at this transaction. Threaded into every child
     // private oracle and inherited by nested utility frames, so that frames of the same contract see each other's
@@ -300,11 +299,17 @@ export class ContractFunctionSimulator {
       capsules: request.capsules,
       executionCache: HashedValuesCache.create(request.argsOfCalls),
       noteCache,
-      taggingIndexCache,
+      senderTaggingIndexService: new SenderTaggingIndexService(
+        this.aztecNode,
+        anchorBlockHeader,
+        this.l2TipsStore,
+        this.keyStore,
+        this.senderTaggingStore,
+        this.caches.siloedTags,
+        changeSetId,
+      ),
       anchoredContractData,
       aztecNode: this.aztecNode,
-      senderTaggingStore: this.senderTaggingStore,
-      caches: this.caches,
       ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
@@ -314,7 +319,6 @@ export class ContractFunctionSimulator {
       scopes,
       senderForTags,
       simulator: this.simulator,
-      l2TipsStore: this.l2TipsStore,
       hooks: this.hooks,
       transientArrayService,
       ephemeralArrayService: new EphemeralArrayService(),

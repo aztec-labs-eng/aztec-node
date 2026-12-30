@@ -16,12 +16,12 @@ import {
   NoteStore,
   PrivateEventStore,
   RecipientTaggingStore,
+  SenderTaggingIndexService,
   SenderTaggingStore,
   StagedWriteCoordinator,
   buildServices,
   composeHooks,
   createPxeCaches,
-  reserveTaggingIndex,
   runOperation,
 } from '@aztec-labs/pxe/server';
 import type { ChangeSetId, OperationContributor, PxeCaches } from '@aztec-labs/pxe/server';
@@ -29,7 +29,6 @@ import {
   EphemeralArray,
   EphemeralArrayService,
   ExecutionNoteCache,
-  ExecutionTaggingIndexCache,
   HashedValuesCache,
   type IMiscOracle,
   type IPrivateExecutionOracle,
@@ -109,7 +108,6 @@ type SessionState =
       name: 'PRIVATE';
       nextBlockGlobalVariables: GlobalVariables;
       noteCache: ExecutionNoteCache;
-      taggingIndexCache: ExecutionTaggingIndexCache;
     }
   /**
    * The public state is entered via the `public_context` function. In this state the AVM opcodes that `#[external("public")]`
@@ -824,7 +822,15 @@ export class TXESession implements TXESessionStateHandler {
     const txRequestHash = getSingleTxBlockRequestHash(nextBlockGlobalVariables.blockNumber);
     const protocolNullifier = await computeProtocolNullifier(txRequestHash);
     const noteCache = new ExecutionNoteCache(protocolNullifier);
-    const taggingIndexCache = new ExecutionTaggingIndexCache();
+    const senderTaggingIndexService = new SenderTaggingIndexService(
+      this.stateMachine.node,
+      anchorBlock!,
+      this.stateMachine.l2TipsProvider,
+      this.keyStore,
+      this.senderTaggingStore,
+      this.caches.siloedTags,
+      this.currentChangeSetId,
+    );
 
     const utilityExecutor = this.utilityExecutorForContractSync(anchorBlock);
     const transientArrayService = new TransientArrayService();
@@ -844,30 +850,26 @@ export class TXESession implements TXESessionStateHandler {
       capsules: [],
       executionCache: new HashedValuesCache(),
       noteCache,
-      taggingIndexCache,
+      senderTaggingIndexService,
       anchoredContractData,
       aztecNode: this.stateMachine.node,
-      senderTaggingStore: this.senderTaggingStore,
-      caches: this.caches,
       ...services,
       contractSyncService: this.stateMachine.contractSyncService,
-      l2TipsStore: this.stateMachine.l2TipsProvider,
       changeSetId: this.currentChangeSetId,
       scopes,
       txResolver: this.stateMachine.txResolver,
       simulator: new WASMSimulator(),
-      hooks: this.buildExecutionHooks(anchorBlock!, taggingIndexCache),
+      hooks: this.buildExecutionHooks(anchorBlock!, senderTaggingIndexService),
       transientArrayService,
       // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
       ephemeralArrayService: this.topLevelEphemeralArrayService,
     });
 
-    // We store the note and tagging index caches fed into the PrivateExecutionOracle (along with some other auxiliary
-    // data) in order to refer to it later, mimicking the way this object is used by the ContractFunctionSimulator. The
-    // difference resides in that the simulator has all information needed in order to run the simulation, while ours
-    // will be ongoing as the different oracles will be invoked from the Noir test, until eventually the private
-    // execution finishes.
-    this.state = { name: 'PRIVATE', nextBlockGlobalVariables, noteCache, taggingIndexCache };
+    // We store the note cache fed into the PrivateExecutionOracle (along with some other auxiliary data) in order to
+    // refer to it later, mimicking the way this object is used by the ContractFunctionSimulator. The difference resides
+    // in that the simulator has all information needed in order to run the simulation, while ours will be ongoing as
+    // the different oracles will be invoked from the Noir test, until eventually the private execution finishes.
+    this.state = { name: 'PRIVATE', nextBlockGlobalVariables, noteCache };
     this.logger.debug(`Entered state ${this.state.name}`);
 
     // Record the *resolved* anchor's timestamp — if the caller pinned the anchor to a past block
@@ -948,7 +950,7 @@ export class TXESession implements TXESessionStateHandler {
       scopes,
       simulator: new WASMSimulator(),
       utilityExecutor: this.utilityExecutorForContractSync(anchorBlockHeader),
-      hooks: this.buildExecutionHooks(anchorBlockHeader),
+      hooks: this.buildExecutionHooks(anchorBlockHeader, undefined),
       // Execution-tree root (top-level utility run): own store; nested frames inherit it.
       transientArrayService: new TransientArrayService(),
       // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
@@ -1081,7 +1083,7 @@ export class TXESession implements TXESessionStateHandler {
         scopes,
         simulator,
         utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
-        hooks: this.buildExecutionHooks(anchorBlock),
+        hooks: this.buildExecutionHooks(anchorBlock, undefined),
         // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
         transientArrayService: new TransientArrayService(),
         ephemeralArrayService: new EphemeralArrayService(),
@@ -1129,31 +1131,25 @@ export class TXESession implements TXESessionStateHandler {
 
   /**
    * Execution hooks for the oracles this session builds, anchored at `anchorBlock`. Every oracle construction site must
-   * use this, passing the tagging index cache of the private execution it builds, if any.
+   * use this, passing the sender tagging index service of the private execution it builds, or `undefined` for a utility
+   * execution, which gets no `resolveCustomRequest` hook because only private executions can call it.
    */
-  private buildExecutionHooks(anchorBlock: BlockHeader, taggingIndexCache?: ExecutionTaggingIndexCache) {
+  private buildExecutionHooks(
+    anchorBlock: BlockHeader,
+    senderTaggingIndexService: SenderTaggingIndexService | undefined,
+  ) {
     return composeHooks({
       resolveMessagingSecretStrategy: makeResolveMessagingSecretStrategyHook(this.messagingSecretStrategies),
       authorizeUtilityCall: this.authorizeAllUtilityCallTargets ? authorizeAllUtilityCallsHook : undefined,
-      resolveCustomRequest: this.signInteractiveHandshakes
-        ? makeResolveCustomRequestHook({
-            accountStore: this.accountStore,
-            contractStore: this.contractStore,
-            reserveTaggingIndex: args =>
-              reserveTaggingIndex(
-                args,
-                this.keyStore,
-                this.stateMachine.node,
-                this.senderTaggingStore,
-                this.caches.siloedTags,
-                this.stateMachine.l2TipsProvider,
-                anchorBlock,
-                this.currentChangeSetId,
-                taggingIndexCache,
-              ),
-            executeUtilityCall: (call, scopes) => this.executeUtilityCall(call, scopes, anchorBlock),
-          })
-        : undefined,
+      resolveCustomRequest:
+        this.signInteractiveHandshakes && senderTaggingIndexService
+          ? makeResolveCustomRequestHook({
+              accountStore: this.accountStore,
+              contractStore: this.contractStore,
+              reserveTaggingIndex: args => senderTaggingIndexService.reserveTaggingIndex(args),
+              executeUtilityCall: (call, scopes) => this.executeUtilityCall(call, scopes, anchorBlock),
+            })
+          : undefined,
     });
   }
 }
