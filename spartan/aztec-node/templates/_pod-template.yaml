@@ -347,6 +347,12 @@ spec:
         - name: L1_CONSENSUS_HOST_API_KEY_HEADERS
           value: {{ .Values.global.l1ConsensusHostApiKeyHeaders | quote }}
         {{- end }}
+        {{- with .Values.node.relayer }}
+        {{- /* From the prover chart, which is the only one with a relayer. */}}
+        {{- if include "prover.relayer.mode" . }}
+        {{- include "prover.relayer.containerEnv" . | trim | nindent 8 }}
+        {{- end }}
+        {{- end }}
         - name: DATA_DIRECTORY
           value: "{{ .Values.node.storage.dataDirectory }}/data"
         - name: CRS_PATH
