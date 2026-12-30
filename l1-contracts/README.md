@@ -206,4 +206,4 @@ The address depends on the bytecode, so any change to the contract or to the set
 
 ## TypeScript
 
-The package `@aztec-labs/l1-contracts.js` exports the ABI and bytecode of the contracts listed in its `scripts/generate.sh`. Add new contracts to that list. The generated files are not in git.
+The package `@aztec-labs/l1-contracts.js` exports the ABI and bytecode of the contracts listed in its `scripts/generate.sh`, and also generates the browser-safe ABI subset in `yarn-project/relay-lib/src/abi.gen.ts`. Add new contracts to that list. The generated files are not in git.

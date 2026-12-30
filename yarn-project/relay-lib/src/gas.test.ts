@@ -1,6 +1,6 @@
 import { MAX_BLOCKS_PER_CHECKPOINT, MAX_L2_TO_L1_MSGS_PER_TX, OUT_HASH_TREE_HEIGHT } from '@aztec-labs/constants';
 import { sum } from '@aztec-labs/foundation/collection';
-import { readTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
+import { readTestData, updateInlineTestData, writeTestData } from '@aztec-labs/foundation/testing/files';
 import { MAX_TXS_PER_CHECKPOINT } from '@aztec-labs/stdlib/deserialization';
 import { type Hex, hexToNumber, size } from 'viem';
 
@@ -65,6 +65,14 @@ type ExecuteCase = {
 };
 
 const FIXTURES_DIR = 'yarn-project/relay-lib/fixtures/v1';
+// @dependency ../../../l1-contracts/src/relay/libraries/RelayGasCoefficients.sol
+const SOLIDITY_COEFFICIENTS_FILE = 'l1-contracts/src/relay/libraries/RelayGasCoefficients.sol';
+// @dependency ../../../noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/gas/coefficients.nr
+const NOIR_COEFFICIENTS_FILE = 'noir-projects/noir-contracts/contracts/relay/relay_request_lib/src/gas/coefficients.nr';
+const NOIR_EXCLUDED_COEFFICIENTS = new Set(['callGas', 'finishGas']);
+const NOIR_GAS_COEFFICIENTS = Object.fromEntries(
+  Object.entries(EXECUTOR_GAS_COEFFICIENTS).filter(([name]) => !NOIR_EXCLUDED_COEFFICIENTS.has(name)),
+);
 
 const readFixtures = (name: string) => JSON.parse(readTestData(`${FIXTURES_DIR}/${name}.json`).toString());
 
@@ -133,11 +141,27 @@ const update = <T, E>(cases: T[], compute: (testCase: T) => E) =>
 const expectReason = (fn: () => unknown, reason: RelayErrorReason) =>
   expect(fn).toThrow(expect.objectContaining({ name: 'RelayCodecError', reason }));
 
+function syncCoefficients(file: string, coefficients: Record<string, number>) {
+  const constants = Object.entries(coefficients).map(
+    ([key, value]) => [key.replace(/[A-Z]/g, letter => '_' + letter).toUpperCase(), value] as const,
+  );
+  for (const [name, value] of constants) {
+    const formatted =
+      file.endsWith('.sol') && value < 10_000 ? String(value) : value.toLocaleString('en-US').replaceAll(',', '_');
+    updateInlineTestData(file, name, formatted);
+  }
+  const source = readTestData(file).toString();
+  for (const [name, value] of constants) {
+    const declaration = new RegExp(`\\b${name}\\b[^=;]*=\\s*([0-9_]+);`);
+    expect(source.match(declaration)?.[1].replaceAll('_', '')).toBe(String(value));
+  }
+}
+
 describe('gas', () => {
   const params: OverheadParams = { maxArgsLen: 4096, fixedArgsLength: 160, flags: 1, messageCount: 1 };
 
   describe('fixtures', () => {
-    // Runs with AZTEC_GENERATE_TEST_DATA=1 to update the expected values from the inputs in the file.
+    // Runs with AZTEC_GENERATE_TEST_DATA=1 to update gas.json and the shared Solidity and Noir constants.
     beforeAll(() => {
       const updated = {
         ...fixtures,
@@ -156,6 +180,11 @@ describe('gas', () => {
       expect(toStrings(EXECUTOR_GAS_COEFFICIENTS)).toEqual(fixtures.coefficients);
       expect(MARGINAL_SETTLEMENT_GAS.toString()).toEqual(fixtures.marginalSettlementGas);
       expect(toStrings(SETTLEMENT_GAS_COEFFICIENTS)).toEqual(fixtures.settlementCoefficients);
+    });
+
+    it('match the Solidity and Noir gas coefficients', () => {
+      syncCoefficients(SOLIDITY_COEFFICIENTS_FILE, EXECUTOR_GAS_COEFFICIENTS);
+      syncCoefficients(NOIR_COEFFICIENTS_FILE, NOIR_GAS_COEFFICIENTS);
     });
 
     it.each(fixtures.quotes)('quotes $name', testCase => {

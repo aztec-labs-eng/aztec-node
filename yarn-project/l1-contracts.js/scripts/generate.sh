@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Writes to src/ the ABI of each contract below, and its bytecode unless it is an interface. For those that
-# live networks have, it also writes the code that they get there, to check it.
+# live networks have, it also writes the code that they get there, to check it. Also writes the browser-safe
+# ABI subset for relay-lib to ../relay-lib/src/abi.gen.ts.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -81,3 +82,59 @@ for name in "${deployed_contracts[@]}"; do
   } > "src/${name}DeployedCode.ts"
   echo "export * from './${name}DeployedCode.js';" >> src/index.ts
 done
+
+relay_lib_abi=../relay-lib/src/abi.gen.ts
+normalize_relay_abi='
+  def normalize_param:
+    del(.internalType)
+    | if (.name // "") == "" then del(.name) else .name |= sub("^_"; "") end
+    | if has("components") then .components |= map(normalize_param) else . end;
+  def normalize_item:
+    (if has("inputs") then .inputs |= map(normalize_param) else . end)
+    | (if has("outputs") then .outputs |= map(normalize_param) else . end);
+'
+
+emit_relay_abi() {
+  local export_name=$1
+  local contract_name=$2
+  local doc=$3
+  local filter=$4
+  local artifact=$out/$contract_name.sol/$contract_name.json
+  echo ""
+  echo "$doc"
+  echo "export const ${export_name} = $(jq "${normalize_relay_abi} .abi | map(select(${filter}) | normalize_item)" "$artifact") as const;"
+}
+
+{
+  echo "$header"
+  emit_relay_abi \
+    RELAY_EXECUTOR_ABI \
+    IRelayExecutor \
+    '/** Interface of the L1 contract that executes relay requests. */' \
+    '.type == "function" or .type == "event" or .type == "error"'
+  emit_relay_abi \
+    RELAY_EXECUTOR_METADATA_ABI \
+    IRelayExecutorMetadata \
+    '/** What the L1 executor is deployed for, and how much gas it needs. */' \
+    '.type == "function" or .type == "event"'
+  emit_relay_abi \
+    RELAY_VAULT_ABI \
+    IRelayVault \
+    '/** Interface of the L1 contract that holds the funds of relay requests, settles them, and pays withdrawals. */' \
+    '.type == "function" or .type == "event"'
+  emit_relay_abi \
+    RELAY_PROOF_FORWARDER_ABI \
+    RelayProofForwarder \
+    $'/**\n * Interface of the L1 contract that submits a proof and records it in the vault. It also has `submitEpochRootProof`, which\n * is the same as the one of the rollup, and `submitEpochRootProofGuarded`, which is in `GUARDED_PROOF_ABI`.\n */' \
+    '(.type == "function" and .name != "submitEpochRootProof" and .name != "submitEpochRootProofGuarded") or .type == "event" or .type == "error"'
+  emit_relay_abi \
+    OXIDE_ADAPTER_ABI \
+    OxideWithdrawalAdapter \
+    '/** Interface of the L1 contract through which requests withdraw from Oxide. */' \
+    '.type == "function" or .type == "event"'
+  emit_relay_abi \
+    RELAY_RESOLVER_ABI \
+    IRelayResolver \
+    '/** Interface of the L1 contracts that resolve the arguments of requests of type `L1_RESOLVER`. */' \
+    '.type == "function" or .type == "event"'
+} > "$relay_lib_abi"

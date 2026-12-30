@@ -63,6 +63,18 @@ const normalizeParameter = (parameter: AbiParameter & { indexed?: boolean }): un
 
 const functionsAndEvents = (abi: Abi) => abi.filter(item => item.type === 'function' || item.type === 'event');
 
+const collectParameterNames = (parameters: readonly AbiParameter[]): string[] =>
+  parameters.flatMap(parameter => [
+    ...(parameter.name ? [parameter.name] : []),
+    ...('components' in parameter ? collectParameterNames(parameter.components) : []),
+  ]);
+
+const abiParameterNames = (abi: Abi): string[] =>
+  abi.flatMap(item => [
+    ...('inputs' in item ? collectParameterNames(item.inputs) : []),
+    ...('outputs' in item ? collectParameterNames(item.outputs) : []),
+  ]);
+
 const normalizeAbi = (abi: Abi) =>
   Object.fromEntries(
     functionsAndEvents(abi).map(item => [
@@ -130,6 +142,34 @@ describe('L1 contracts', () => {
         .map(item => formatAbiItem(item))
         .sort();
     expect(describeErrors(actual)).toEqual(describeErrors(expected));
+  });
+
+  it('generates normalized, minimal relay-lib ABIs without extra members', () => {
+    const relayAbis: Abi[] = [
+      RELAY_EXECUTOR_ABI,
+      RELAY_EXECUTOR_METADATA_ABI,
+      RELAY_VAULT_ABI,
+      RELAY_PROOF_FORWARDER_ABI,
+      OXIDE_ADAPTER_ABI,
+      RELAY_RESOLVER_ABI,
+    ];
+    for (const abi of relayAbis) {
+      expect(abi.filter(item => item.type === 'constructor')).toEqual([]);
+      expect(abiParameterNames(abi).filter(name => name.startsWith('_'))).toEqual([]);
+    }
+    const abisWithoutErrors: Abi[] = [
+      RELAY_EXECUTOR_METADATA_ABI,
+      RELAY_VAULT_ABI,
+      OXIDE_ADAPTER_ABI,
+      RELAY_RESOLVER_ABI,
+    ];
+    for (const abi of abisWithoutErrors) {
+      expect(abi.filter(item => item.type === 'error')).toEqual([]);
+    }
+    const forwarderAbi: Abi = RELAY_PROOF_FORWARDER_ABI;
+    const forwarderFunctions = forwarderAbi.filter(item => item.type === 'function').map(item => item.name);
+    expect(forwarderFunctions).not.toContain('submitEpochRootProof');
+    expect(forwarderFunctions).not.toContain('submitEpochRootProofGuarded');
   });
 
   it.each<[string, Abi, Abi]>([
