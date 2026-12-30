@@ -12,7 +12,7 @@ pub contract OnchainDeliveryTest {
             handshake::get_preferred_outgoing_handshake_for_constrained_delivery, MessageDelivery, OnchainDeliveryMode,
         },
         note::note_viewer_options::NoteViewerOptions,
-        oracle::notes::get_next_tagging_index,
+        oracle::tags::get_next_tagging_index,
         protocol::{
             address::AztecAddress,
             constants::DOM_SEP__CONSTRAINED_MSG_LOG_TAG,

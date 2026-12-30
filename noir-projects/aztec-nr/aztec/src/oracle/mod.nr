@@ -135,6 +135,8 @@ pub mod random;
 pub mod shared_secret;
 #[generate_oracle_tests]
 pub mod storage;
+#[generate_oracle_tests]
+pub mod tags;
 
 // logging oracle is used by both noir-protocol-circuits and this crate and for this reason we just re-export it
 // here from protocol circuits.

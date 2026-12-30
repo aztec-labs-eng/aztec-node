@@ -21,7 +21,7 @@ use crate::{
     },
     logging::aztecnr_warn_log_format,
     messages::{encryption::aes256, offchain_messages::deliver_offchain_message},
-    oracle::{authorize_classical_offchain_delivery::authorize_classical_offchain_delivery, notes::get_sender_for_tags},
+    oracle::{authorize_classical_offchain_delivery::authorize_classical_offchain_delivery, tags::get_sender_for_tags},
     utils::remove_constraints::remove_constraints_if,
 };
 use crate::protocol::{address::AztecAddress, traits::ToField};

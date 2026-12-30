@@ -19,7 +19,7 @@ use aztec::{
         raw_tag_from_secret_and_index,
         unconstrained_log_tag_from_raw_tag,
     },
-    oracle::{notes::get_next_tagging_index, nullifiers::check_nullifier_exists},
+    oracle::{nullifiers::check_nullifier_exists, tags::get_next_tagging_index},
     protocol::{
         address::AztecAddress,
         constants::{

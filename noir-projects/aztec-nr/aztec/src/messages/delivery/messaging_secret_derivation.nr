@@ -49,7 +49,7 @@ use crate::messages::delivery::{
     onchain_delivery_secrets::OnchainDeliverySecrets,
     OnchainDeliveryMode,
 };
-use crate::oracle::{keys::get_public_keys_and_partial_address, notes::get_address_derived_pre_messaging_secret};
+use crate::oracle::{keys::get_public_keys_and_partial_address, tags::get_address_derived_pre_messaging_secret};
 use crate::protocol::{address::AztecAddress, hash::poseidon2_hash_with_separator, traits::{Serialize, ToField}};
 use crate::standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS;
 
