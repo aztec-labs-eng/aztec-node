@@ -18,8 +18,8 @@
 //! A derivation can only support constrained delivery if the contract can prove that its pre messaging secrets are:
 //!
 //! - **known to the recipient**, such that the recipient can find and decrypt the messages.
-//! - **globally unique for each contract**: no other sequence, in this contract or any other, has the same one, to
-//!   prevent two sequences from sharing tags and contracts from decrypting each other's messages.
+//! - **globally unique for each contract**: no other constrained sequence, in this contract or any other, has the same
+//!   one, to prevent two sequences from sharing tags and contracts from decrypting each other's messages.
 //!
 //! Each derivation is solely responsible for these properties of its own pre messaging secrets. The messaging secret
 //! computation via [`compute_messaging_secret`] prevents different derivations from interfering with one another (i.e.
@@ -36,8 +36,8 @@
 //!   both delivery modes.
 //! - **Address-derived**: the Diffie-Hellman exchange between the sender's and the recipient's address keys, siloed to
 //!   the contract and hashed with the recipient's address. Supports unconstrained delivery only.
-//! - **Arbitrary secret**: a secret registered for the recipient, siloed to the contract and hashed with the
-//!   recipient's address. Supports unconstrained delivery only.
+//! - **Arbitrary secret**: a shared secret point that the sender's and the recipient's wallets agreed on, siloed to the
+//!   contract and hashed with the recipient's address. Supports unconstrained delivery only.
 //! - **Hybrid**: a hybrid shared secret siloed to the contract. Supports offchain delivery.
 //! - **ECDH**: the ECDH shared secret between an ephemeral key and the recipient's address key, siloed to the contract.
 //!   Supports offchain delivery.

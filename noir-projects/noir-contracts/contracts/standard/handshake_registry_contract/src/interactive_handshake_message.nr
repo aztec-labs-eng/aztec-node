@@ -52,9 +52,10 @@ impl InteractiveHandshakeMessage {
     /// ## Privacy
     ///
     /// The message is safe to hand to the sender for them to publicly distribute: it is encrypted with, and its
-    /// raw tag derived from, a messaging secret that only `recipient` can compute, so neither reveals anything to
-    /// anyone else (including an attacker with a quantum computer). Each index must be used for a single message,
-    /// however: messages that share one have the same tag, so anyone could tell that they share a recipient.
+    /// raw tag derived from, a [post-quantum](aztec::keys::post_quantum#post-quantum-and-classical-secrets)
+    /// messaging secret that only `recipient` can compute, so neither reveals anything to anyone else. Each index must
+    /// be used for a single message, however: messages that share one have the same tag, so anyone could tell that they
+    /// share a recipient.
     ///
     /// ## Panics
     ///
@@ -91,9 +92,8 @@ impl InteractiveHandshakeMessage {
     /// Emits the message in a private log, in a transaction that expires by the message's expiration timestamp.
     pub fn emit(self, context: &mut PrivateContext) {
         context.set_expiration_timestamp(self.expiration_timestamp);
-        // The recipient computed the raw tag, so its domain separation is applied here, by the registry: this way the
-        // log's tag is always that of an unconstrained message, and a recipient cannot have the sender emit the tag of
-        // a constrained message, which could interfere with a constrained sequence.
+        // The recipient chose the raw tag, so we domain-separate it instead of emitting it as is (see
+        // `PrivateContext::emit_private_log_unsafe`).
         context.emit_private_log_unsafe(
             unconstrained_log_tag_from_raw_tag(self.raw_tag),
             BoundedVec::from_array(

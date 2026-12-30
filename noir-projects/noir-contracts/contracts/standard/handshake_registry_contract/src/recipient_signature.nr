@@ -35,7 +35,7 @@ pub struct RecipientSignature {
     /// The shared secret of the handshake, which the sender's and the recipient's wallets agreed on.
     pub shared_secret: Field,
     /// The message from which the recipient discovers the handshake, created with
-    /// [`HandshakeRegistry::create_interactive_handshake_message`].
+    /// [`create_interactive_handshake_message`](crate::HandshakeRegistry::create_interactive_handshake_message).
     pub interactive_handshake_message: InteractiveHandshakeMessage,
     /// The schnorr signature over the handshake message: its response scalar `s` and challenge `e`.
     pub signature: (EmbeddedCurveScalar, EmbeddedCurveScalar),

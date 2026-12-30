@@ -41,7 +41,7 @@ impl ResolvedMessagingSecretStrategy {
         Self { kind: ADDRESS_DERIVED, pre_messaging_secret }
     }
 
-    /// The pre messaging secret of a secret the wallet chose. It only supports unconstrained delivery.
+    /// The pre messaging secret of an arbitrary secret. It only supports unconstrained delivery.
     pub fn arbitrary_secret(pre_messaging_secret: Field) -> Self {
         Self { kind: ARBITRARY_SECRET, pre_messaging_secret }
     }

@@ -9,16 +9,15 @@ pub unconstrained fn get_public_keys_and_partial_address(address: AztecAddress) 
     )
 }
 
-/// Five of the six master public keys are exposed only as their `hash_public_key` digests. Someone able to break
-/// elliptic curve keys, for example with a quantum computer, could obtain the secret key of a public key they learn,
-/// but not from its hash. The hash is still enough to prove which master key an app-siloed secret key derives from.
+/// Master public keys are [classical](crate::keys::post_quantum#post-quantum-and-classical-secrets), but their
+/// `hash_public_key` digests are post-quantum, so five of the six are exposed only as digests. Sharing one of those
+/// public keys would make its secret key classical. A digest is still enough to prove which master key an app-siloed
+/// secret key derives from.
 ///
 /// `ivpk_m` is sent as its affine coordinates because an address is the x-coordinate of `pre_address * G + ivpk_m`, so
 /// a circuit needs the point to check that the keys belong to an address. This point is assumed to be non-infinite.
-/// The incoming viewing key therefore offers no protection against a quantum computer, which is why accounts have a
-/// separate [`PostQuantumPublicKey`](crate::keys::post_quantum::PostQuantumPublicKey). Hiding the point would add
-/// little: the address identifies a point too, and breaking that one would be enough to read messages encrypted only
-/// to the address.
+/// Hiding it would add little: the address identifies a point too, and breaking that one is enough to compute the
+/// secrets established with the address alone, which are therefore classical.
 #[oracle(aztec_utl_getPublicKeysAndPartialAddress)]
 unconstrained fn get_public_keys_and_partial_address_oracle(
     _address: AztecAddress,

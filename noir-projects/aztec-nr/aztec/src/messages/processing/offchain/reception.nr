@@ -73,10 +73,9 @@ use crate::{
 };
 use super::OffchainMessage;
 
-/// Maximum time-to-live for a tx-bound offchain message.
+/// How long after its anchor block's timestamp a message expires.
 ///
-/// After `anchor_block_timestamp + MAX_MSG_TTL`, the message is evicted from the inbox.
-/// (7200 == 2 hours)
+/// See the module docs. 7200 is 2 hours.
 pub(crate) global MAX_MSG_TTL: u64 = MAX_TX_LIFETIME + 7200;
 
 /// Maximum amount by which a received message's `anchor_block_timestamp` may exceed our current timestamp.
@@ -86,8 +85,9 @@ pub(crate) global MAX_MSG_TTL: u64 = MAX_TX_LIFETIME + 7200;
 /// legitimate anchor appear to be in our future, so we tolerate a forward skew of `MAX_TX_LIFETIME` (the longest a tx
 /// can wait to be mined after its anchor) plus a 2h margin. A larger skew would mean our view trails the tip by more
 /// than a tx lifetime -- so far behind that we could not even build a tx that wouldn't be immediately expired -- so
-/// such a message cannot be genuine and is rejected on reception. Bounding the anchor this way also keeps accepted
-/// values near the present, which prevents the `anchor_block_timestamp + MAX_MSG_TTL` eviction check from overflowing.
+/// such a message cannot be genuine and is rejected on reception. Bounding the anchor this way also keeps malicious
+/// senders from delaying a message's expiry indefinitely, and the `anchor_block_timestamp + MAX_MSG_TTL` check from
+/// overflowing.
 /// (7200 == 2 hours)
 pub(crate) global MAX_ANCHOR_FUTURE_SKEW: u64 = MAX_TX_LIFETIME + 7200;
 
@@ -106,7 +106,8 @@ pub(crate) global OFFCHAIN_RECEPTION_TYPE_ID: Field =
 /// A single offchain message reception machine, backed by a [`FactCollection`](crate::facts::FactCollection).
 ///
 /// Wraps the fact collection that tracks one message's progress through the reception state machine (see the
-/// [module documentation](super)); the [`OffchainMessage`] it carries is decoded on demand.
+/// [module documentation](crate::messages::processing::offchain::reception)); the [`OffchainMessage`] it carries is
+/// decoded on demand.
 #[derive(Deserialize, Serialize)]
 pub(crate) struct OffchainReception {
     collection: FactCollection,
@@ -147,9 +148,6 @@ impl OffchainReception {
     }
 
     /// Computes the fact-collection id that identifies a message's reception machine in the [fact store](crate::facts).
-    ///
-    /// The id is a hash of the message, which makes duplicate receptions of the same message collapse onto a single
-    /// reception.
     pub(crate) fn id_for(message: OffchainMessage) -> Field {
         // A message that is received both before and after a contract upgrade that changes its serialization (e.g. when
         // handling messages from before aztec.nr supported post-quantum encryption) gets two ids, and therefore two
@@ -173,8 +171,9 @@ impl OffchainReception {
             .is_some()
     }
 
-    /// Advances this reception by one step of its state machine. See the [module documentation](super) for the
-    /// states, transitions, and expiry rules.
+    /// Advances this reception by one step of its state machine. See the
+    /// [module documentation](crate::messages::processing::offchain::reception) for the states, transitions, and expiry
+    /// rules.
     ///
     /// Returns `Some` with the message and its resolved context when this step determines the message is ready to be
     /// processed, unless the message cannot be processed (see [`OffchainMessage::unmask_payload`]).

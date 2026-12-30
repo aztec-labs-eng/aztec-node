@@ -49,8 +49,7 @@ pub(crate) global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT: u32 
 ///
 /// The key share does not fit in a single log, so the message is emitted in
 /// [`POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT`] logs. Their tags derive from the recipient's address
-/// and each log's index in the message (see [`compute_post_quantum_non_interactive_handshake_log_tag`]), as the
-/// recipient shares no secret with the sender yet from which to derive them.
+/// and each log's index in the message (see [`compute_post_quantum_non_interactive_handshake_log_tag`]).
 ///
 /// ## Implementation Details
 ///
@@ -59,9 +58,10 @@ pub(crate) global POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT: u32 
 /// of other messages. The rest of the logs hold the masked, packed [key share](HybridKeyShare), followed by random
 /// fields that fill the last log, so that they look uniformly random to anyone other than the sender and the recipient.
 ///
-/// Someone able to break the recipient's address key, for example with a quantum computer, can unmask the key share,
-/// but cannot derive the KEM shared secret from it. They learn only that the logs are a post-quantum non-interactive
-/// handshake with the recipient, which their tags already reveal to anyone who knows the recipient's address.
+/// Someone able to break the recipient's address key can unmask the key share, but cannot derive the KEM shared secret
+/// from its KEM ciphertext, nor therefore the handshake secret. They learn only that the logs are a post-quantum
+/// non-interactive handshake with the recipient, which their tags already reveal to anyone who knows the recipient's
+/// address.
 pub struct PostQuantumNonInteractiveHandshakeMessage {
     recipient: AztecAddress,
     payloads: [[Field; PRIVATE_LOG_CIPHERTEXT_LEN]; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT],

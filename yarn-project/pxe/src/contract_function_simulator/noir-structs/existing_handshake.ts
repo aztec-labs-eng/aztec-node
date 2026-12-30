@@ -4,6 +4,6 @@
  * TypeScript counterpart of `ExistingHandshake` in Aztec.nr.
  */
 export type ExistingHandshake = {
-  /** Whether the handshake's secret stays private from someone able to break elliptic curve keys. */
+  /** Whether the handshake is post-quantum. */
   postQuantum: boolean;
 };

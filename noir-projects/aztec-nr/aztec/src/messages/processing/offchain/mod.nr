@@ -21,12 +21,8 @@ use reception::{MAX_ANCHOR_FUTURE_SKEW, OffchainReception};
 
 /// A function that manages offchain-delivered messages for processing during sync.
 ///
-/// Offchain messages are messages that are not broadcasted via onchain logs. They are instead delivered to the
-/// recipient by calling the `offchain_receive` utility function (injected by the `#[aztec]` macro). Message transport
-/// is the app's responsibility. Typical examples of transport methods are: messaging apps, email, QR codes, etc.
-///
-/// Once offchain messages are delivered to the recipient's private environment via `offchain_receive`, messages are
-/// locally stored in a persistent inbox.
+/// Messages are delivered with the `offchain_receive` utility function (injected by the `#[aztec]` macro), which stores
+/// them in a persistent local inbox (see [`receive`]).
 ///
 /// This function determines when each message in said inbox is ready for processing, when it can be safely disposed
 /// of, etc.
@@ -58,10 +54,9 @@ pub unconstrained fn receive(contract_address: AztecAddress, messages: Ephemeral
     // authenticity checks it is not possible to verify that this is indeed the intended recipient. In this case we're
     // assuming a cooperative environment, which is on par with other offchain delivery expectations.
     //
-    // The sender-supplied anchor timestamp is the one field we bound: a message claiming to originate implausibly far
-    // in our future (see MAX_ANCHOR_FUTURE_SKEW) cannot be genuine, and accepting it would let a malicious anchor evade
-    // the TTL-based inbox eviction. We reject such a batch by panicking instead of silently dropping the message, so
-    // the calling wallet can react to it (e.g. surface the error or distrust the sender).
+    // The sender supplies the anchor timestamp, so we bound it (see `MAX_ANCHOR_FUTURE_SKEW`). We panic instead of
+    // silently dropping the message, so that the calling wallet can react to it (e.g. surface the error or distrust the
+    // sender).
     let now = UtilityContext::new().timestamp();
     messages.for_each(|_, msg| {
         assert(

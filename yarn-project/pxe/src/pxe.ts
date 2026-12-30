@@ -38,6 +38,8 @@ import type {
   PrivateKernelTailCircuitPublicInputs,
 } from '@aztec-labs/stdlib/kernel';
 import { computeAddressSecret } from '@aztec-labs/stdlib/keys';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
+import type { PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
 import { deriveEcdhSharedSecretPoint, protectFromForgery } from '@aztec-labs/stdlib/logs';
 import {
   BlockHeader,
@@ -229,7 +231,8 @@ export type MessagingSecretSource =
   | { kind: 'address-derived'; sender: AztecAddress }
   /**
    * A shared secret point provided directly, scoped to a single recipient. It bypasses ECDH, so it must not be
-   * reused across recipients (each would then be able to find the others' tags).
+   * reused across recipients (each would then be able to find the others' tags). It is not considered post-quantum
+   * (see {@link PostQuantumPublicKey}).
    */
   | { kind: 'arbitrary-secret'; recipient: AztecAddress; secret: Point }
   /**

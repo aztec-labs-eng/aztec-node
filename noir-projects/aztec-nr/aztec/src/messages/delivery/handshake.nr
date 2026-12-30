@@ -66,8 +66,7 @@ impl HandshakeDetails {
         }
     }
 
-    /// Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with a
-    /// quantum computer.
+    /// Whether the handshake is [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets).
     pub(crate) fn is_post_quantum(self) -> bool {
         self.post_quantum
     }
@@ -148,6 +147,11 @@ pub global VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR: FunctionSelecto
 /// Request kind the handshake registry passes to
 /// [`resolve_custom_request`](crate::oracle::resolve_custom_request::resolve_custom_request) to obtain a recipient's
 /// interactive-handshake signature.
+///
+/// The recipient signs the handshake's shared secret, which the sender's and the recipient's wallets agree on. It must
+/// be [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets), as every interactive handshake is
+/// treated as such: the wallets must either pick it at random and share it over a post-quantum channel, or derive it
+/// from a post-quantum key exchange.
 pub global INTERACTIVE_HANDSHAKE_REQUEST_KIND: Field = sha256_to_field(
     "HANDSHAKE_REGISTRY::INTERACTIVE_HANDSHAKE_REQUEST".as_bytes(),
 );
@@ -206,10 +210,6 @@ unconstrained fn get_outgoing_handshakes(
 }
 
 /// Establishes a handshake with `details` for `(sender, recipient)` and returns its app-siloed secrets.
-///
-/// The registry inserts a fresh handshake note and returns the app-siloed secrets. The constrained return value is the
-/// source of truth for the secrets, so constrained delivery anchoring a newly established handshake needs no separate
-/// call to the registry's `validate_handshake_for_constrained_delivery`.
 pub(crate) fn create_handshake(
     context: &mut PrivateContext,
     registry: AztecAddress,

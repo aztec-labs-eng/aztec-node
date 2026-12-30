@@ -26,7 +26,7 @@ export type P521EcdhResult = {
  * is.
  *
  * Don't use the shared secret on its own: combine it with a KEM shared secret using `computeHybridSharedSecret`, whose
- * result stays secret even if P-521 is broken, for example with a quantum computer.
+ * result stays secret even if P-521 is broken.
  *
  * @returns The exchange, or undefined if `publicKey` is not the encoding of a point on the curve.
  * @throws If `seed` is not {@link P521_ECDH_SEED_SIZE_IN_BYTES} bytes long.

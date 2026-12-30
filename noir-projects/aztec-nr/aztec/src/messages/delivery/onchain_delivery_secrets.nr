@@ -94,9 +94,8 @@ impl OnchainDeliverySecrets {
                 |derivation| derivation.into_onchain_delivery_secrets(context, sender, recipient, mode),
             )
         } else {
-            // Failing would let anyone who picks the recipient make the transaction impossible, which is sometimes
-            // called a 'king of the hill' attack. Having proven that the recipient is invalid, we replace the
-            // derivation with the invalid-recipient kind instead.
+            // For the reasons `MessageDelivery` gives, we don't fail. Having proven that the recipient is invalid, we
+            // replace the derivation with the invalid-recipient kind instead.
             aztecnr_warn_log_format!(
                 "Using a random secret for an onchain message to {0}, as its address is invalid",
             )(
@@ -154,7 +153,7 @@ impl OnchainDeliverySecrets {
 
     /// The pre messaging secret of an arbitrary secret.
     ///
-    /// The arbitrary secret is one registered for the recipient, and only supports unconstrained delivery.
+    /// It only supports unconstrained delivery.
     pub(crate) fn arbitrary_secret(pre_messaging_secret: Field) -> Self {
         Self {
             kind: OnchainDeliverySecretsKind::arbitrary_secret(),
@@ -218,14 +217,14 @@ impl OnchainDeliverySecrets {
     pub(crate) unconstrained fn is_classical(self) -> bool {
         if self.kind.is_handshake() {
             !self.handshake_details.unwrap().is_post_quantum()
-        } else if self.kind == OnchainDeliverySecretsKind::address_derived() {
+        } else if (self.kind == OnchainDeliverySecretsKind::address_derived())
+            | (self.kind == OnchainDeliverySecretsKind::arbitrary_secret()) {
+            // `true` for an arbitrary secret, as the wallets may have agreed on it by classical means.
             true
         } else if (self.kind == OnchainDeliverySecretsKind::recipient_tsk())
-            | (self.kind == OnchainDeliverySecretsKind::arbitrary_secret())
             | (self.kind == OnchainDeliverySecretsKind::invalid_recipient()) {
-            // `false` for an arbitrary secret, as the wallet is expected to have created it via post-quantum means.
-            // Also `false` for an invalid recipient: the secret is random, so nobody can decrypt the message, and
-            // asking the wallet to authorize its delivery would be pointless.
+            // `false` for an invalid recipient: the secret is random, so nobody can decrypt the message, and asking
+            // the wallet to authorize its delivery would be pointless.
             false
         } else {
             let kind = self.kind.inner;
@@ -407,8 +406,8 @@ mod test {
     }
 
     #[test]
-    unconstrained fn arbitrary_secret_is_not_classical() {
-        assert(!OnchainDeliverySecrets::arbitrary_secret(42).is_classical());
+    unconstrained fn arbitrary_secret_is_classical() {
+        assert(OnchainDeliverySecrets::arbitrary_secret(42).is_classical());
     }
 
     #[test]

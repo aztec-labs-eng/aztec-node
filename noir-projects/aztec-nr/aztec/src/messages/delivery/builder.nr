@@ -16,6 +16,15 @@ use super::mode::{DeliveryMode, OnchainDeliveryMode};
 /// [`MessageDelivery::onchain_unconstrained`]. If the sender cannot be trusted to send the message to the recipient,
 /// use [`MessageDelivery::onchain_constrained`].
 ///
+/// ## Invalid Recipients
+///
+/// Delivering a message to an invalid address does not fail, whatever the delivery mode: the message is encrypted with
+/// a random secret, so nobody can decrypt it.
+///
+/// If the delivery failed, whoever picks the recipient could make the transaction impossible, which is sometimes called
+/// a 'king of the hill' attack. If no message were delivered, the transaction would stand out, for example by having
+/// fewer logs than others like it.
+///
 /// ## Construction
 ///
 /// The fields are private and there is no public constructor: a `MessageDelivery` can only be produced by a
@@ -88,10 +97,10 @@ impl MessageDelivery {
     ///
     /// If the recipient has registered a post-quantum public key (see
     /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)), the message
-    /// is post-quantum: it stays private even if their address key is broken, for example with a quantum computer
-    /// ([`OffchainDelivery`] describes how). If the recipient has not, the message is encrypted with a secret derived
-    /// from their address key alone, and the delivery fails if the wallet refuses this. The message does not reveal
-    /// which is the case, as all off-chain messages have the same length and format.
+    /// is [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets) ([`OffchainDelivery`] describes
+    /// how). If the recipient has not, the message is classical, and the delivery fails if the wallet refuses this. All
+    /// off-chain messages have the same length and format, whichever is the case (see
+    /// [message privacy](crate::messages#privacy)).
     pub fn offchain() -> OffchainDelivery {
         OffchainDelivery::new()
     }
@@ -175,12 +184,8 @@ impl MessageDelivery {
     ///
     /// ## Costs
     ///
-    /// Because the encrypted message is emitted on-chain as transaction private logs, this delivery option results in
-    /// transaction fees associated with DA gas. The length of the original message is irrelevant to this cost, since
-    /// all private logs are padded to the same length with random-looking data to enhance privacy.
-    ///
-    /// Additionally, the constraining of the log's tag results in additional DA usage and hence transaction fees due
-    /// to the emission of nullifiers.
+    /// The transaction fees are those of [`MessageDelivery::onchain_unconstrained`], plus the DA gas of the nullifiers
+    /// emitted to constrain the log's tag.
     ///
     /// Proving time is also increased as circuit gates are introduced to guarantee both the correct encryption of
     /// the message, and selection of log tag.
@@ -196,7 +201,7 @@ impl MessageDelivery {
 }
 
 /// Builds the [`MessageDelivery`] configuration consumed by the message delivery APIs (e.g. `NoteMessage::deliver` and
-/// `EventMessage::deliver`). Implemented by the builder types returned from the [`MessageDelivery`] constructors.
+/// `EventMessage::deliver_to`). Implemented by the builder types returned from the [`MessageDelivery`] constructors.
 pub trait MessageDeliveryBuilder {
     fn build_message_delivery(self) -> MessageDelivery;
 }
@@ -212,8 +217,7 @@ pub trait MessageDeliveryBuilder {
 /// which carries its [key share](crate::keys::hybrid_shared_secret::HybridKeyShare) from a fresh ephemeral key pair and
 /// a fresh encapsulation to the recipient's post-quantum public key, from which the recipient derives the secret. If
 /// the recipient has not, the messaging secret derives from the masking secret, and the message carries an empty key
-/// share. Only the sender, the recipient, and those able to break the recipient's address key can tell the two kinds of
-/// message apart (see [message privacy](crate::messages#privacy)).
+/// share.
 ///
 /// If the recipient's address or post-quantum public key is invalid, the message is encrypted with a random secret. The
 /// delivery does not fail, but no one can decrypt the message.
@@ -253,8 +257,8 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
 /// what it requires.
 ///
-/// Whoever chooses the derivation, the wallet can refuse to deliver a message whose secret someone able to break the
-/// sender's or the recipient's address key, for example with a quantum computer, can compute. The delivery then fails.
+/// Whoever chooses the derivation, the wallet can refuse to deliver a
+/// [classical](crate::keys::post_quantum#post-quantum-and-classical-secrets) message. The delivery then fails.
 ///
 /// If the recipient's address is invalid, the message is delivered with a random secret instead, whatever the
 /// derivation: the delivery does not fail, but nobody can find the message.
@@ -294,9 +298,9 @@ impl OnchainUnconstrainedDelivery {
     /// handshake is established in the transaction that delivers the first message, it also reveals that this
     /// transaction likely carries a message for them, though nothing about the contents of that or any later message.
     ///
-    /// Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
-    /// unlike that of the post-quantum non-interactive handshake that the wallet establishes by default for a recipient
-    /// that registered a post-quantum public key (see [`OnchainUnconstrainedDelivery`]). An interactive handshake
+    /// The handshake it establishes is [classical](crate::keys::post_quantum#post-quantum-and-classical-secrets),
+    /// unlike the post-quantum non-interactive handshake that the wallet establishes by default for a recipient that
+    /// registered a post-quantum public key (see [`OnchainUnconstrainedDelivery`]). An interactive handshake
     /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) reveals nothing, but requires the recipient's
     /// cooperation.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -310,6 +314,9 @@ impl OnchainUnconstrainedDelivery {
     /// Establishing the handshake reveals nothing about the sender or the recipient to others, unlike a non-interactive
     /// handshake ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]). It does however require the
     /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
+    ///
+    /// The handshake it establishes is [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets),
+    /// but an existing handshake that it reuses may be classical.
     pub fn via_interactive_handshake(&mut self) -> Self {
         self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
         *self
@@ -317,8 +324,8 @@ impl OnchainUnconstrainedDelivery {
 
     /// Derives the messaging secret from the sender's and the recipient's address keys, via Diffie-Hellman.
     ///
-    /// Reveals nothing about the sender or the recipient, and needs no handshake. Anyone able to break either party's
-    /// address key, for example with a quantum computer, can however compute the secret, unlike that of
+    /// Reveals nothing about the sender or the recipient, and needs no handshake. The secret is however
+    /// [classical](crate::keys::post_quantum#post-quantum-and-classical-secrets), unlike that of
     /// [`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`].
     ///
     /// The recipient only finds the message if their wallet looks for messages from the sender, which it does for the
@@ -331,8 +338,8 @@ impl OnchainUnconstrainedDelivery {
 
     /// Derives the messaging secret from the recipient's tagging key, regardless of the sender.
     ///
-    /// Reveals nothing about the sender or the recipient, even to someone able to break the recipient's address key,
-    /// for example with a quantum computer, as the tagging key is independent of it.
+    /// Reveals nothing about the sender or the recipient. The secret is
+    /// [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets).
     ///
     /// The send fails unless the sender's PXE holds the recipient's keys and the recipient is in the execution's
     /// scopes, both of which are typically true when delivering to the sender itself.

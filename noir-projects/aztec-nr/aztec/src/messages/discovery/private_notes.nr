@@ -18,9 +18,8 @@ use crate::{
 /// array during `validate_and_store_enqueued_notes_and_events`, after which the notes are retrievable via `get_notes`.
 ///
 /// Messages that fail to decode, or whose computed note hash matches nothing in the transaction, are discarded
-/// (with a debug or warning log respectively) and produce no validation requests. Decode failures are not treated
-/// as errors since messages may originate from malicious senders and we don't want them to be able to brick message
-/// processing.
+/// (with a warning log) and produce no validation requests. Decode failures are not treated as errors since messages
+/// may originate from malicious senders and we don't want them to be able to brick message processing.
 ///
 /// ## Use Cases
 ///
