@@ -69,6 +69,8 @@
     "@aztec-labs/noir-protocol-circuits-types": "workspace:^",
     "@aztec-labs/protocol-contracts": "workspace:^",
     "@aztec-labs/prover-client": "workspace:^",
+    "@aztec-labs/relay-deployment": "workspace:^",
+    "@aztec-labs/relay-lib": "workspace:^",
     "@aztec-labs/sequencer-client": "workspace:^",
     "@aztec-labs/simulator": "workspace:^",
     "@aztec-labs/stdlib": "workspace:^",
@@ -76,9 +78,11 @@
     "@aztec-labs/world-state": "workspace:^",
     "source-map-support": "^0.5.21",
     "tslib": "^2.4.0",
-    "viem": "2.57.1"
+    "viem": "2.57.1",
+    "zod": "~4.6.7"
   },
   "devDependencies": {
+    "@aztec-labs/l1-contracts.js": "workspace:^",
     "@jest/globals": "^30.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.15.17",

@@ -1,6 +1,7 @@
 import type { ACVMConfig, BBConfig } from '@aztec-labs/bb-prover/config';
 import {
   type ConfigMappingsType,
+  type SecretValue,
   booleanConfigHelper,
   getConfigFromMappings,
   numberConfigHelper,
@@ -35,10 +36,20 @@ export type ProverNodeConfig = ProverClientUserConfig &
   ProverTxSenderConfig &
   DataStoreConfig &
   KeyStoreConfig &
-  SpecificProverNodeConfig &
+  SpecificProverNodeEnvConfig &
   Pick<SharedNodeConfig, 'web3SignerUrl'>;
 
-export type SpecificProverNodeConfig = {
+/** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
+export type ProofRoute = 'public' | 'protect' | 'builders';
+
+/** Whether proofs can be offered in the same L1 block as the proposal of their last checkpoint. */
+export type SameBlockPublishMode = 'off' | 'on';
+
+export const DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS = 6;
+export const DEFAULT_DISPATCH_LEAD_MS = 2_000;
+export const DEFAULT_MAX_EXIT_PLANNING_MS = 4_000;
+
+type SpecificProverNodeEnvConfig = {
   proverNodeMaxPendingJobs: number;
   proverNodePollingIntervalMs: number;
   proverNodeMaxParallelBlocksPerEpoch: number;
@@ -54,7 +65,23 @@ export type SpecificProverNodeConfig = {
   proofSubmissionTargetAddress?: EthAddress;
 };
 
-export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
+/** Settings provided by callers of the prover publisher, including its private proof options. */
+export type SpecificProverNodeConfig = SpecificProverNodeEnvConfig & {
+  relayProofForwarderAddress?: EthAddress;
+  /** For the proofs that the prover has to publish. */
+  proverNodeProofRoute?: ProofRoute;
+  /** For the proofs that latency tips pay for. */
+  proverNodeFastProofRoute?: ProofRoute;
+  /** Can hold credentials. */
+  proverNodePrivateRpcUrl?: SecretValue<string>;
+  proverNodePrivateRpcFast?: boolean;
+  proverNodeFullProofPublicAfterBlocks?: number;
+  proverNodeDispatchLeadMs?: number;
+  proverNodeMaxExitPlanningMs?: number;
+  proverNodeSameBlockPublish?: SameBlockPublishMode;
+};
+
+export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeEnvConfig> = {
   proverNodeMaxPendingJobs: {
     env: 'PROVER_NODE_MAX_PENDING_JOBS',
     description: 'The maximum number of pending jobs for the prover node',
@@ -210,6 +237,17 @@ function createKeyStoreFromPublisherKeys(config: ProverNodeConfig): KeyStore | u
     validators: undefined,
   };
   return keyStore;
+}
+
+/**
+ * Returns how many of the keys in the environment `createKeyStoreForProver` leaves out. Without an ID, the prover has the
+ * address of the first one, and only sends from that account.
+ */
+export function countIgnoredPublisherKeys({
+  proverId,
+  proverPublisherPrivateKeys: keys,
+}: Pick<ProverNodeConfig, 'proverId' | 'proverPublisherPrivateKeys'>): number {
+  return proverId === undefined ? Math.max(0, (keys?.length ?? 0) - 1) : 0;
 }
 
 export function createKeyStoreForProver(config: ProverNodeConfig): KeyStore | undefined {

@@ -1,27 +1,34 @@
 import { BatchedBlob } from '@aztec-labs/blob-lib/types';
+import { L1TxNotApprovedError } from '@aztec-labs/ethereum/l1-tx-utils';
 import { NoAffordablePublisherError } from '@aztec-labs/ethereum/publisher-manager';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { sleep } from '@aztec-labs/foundation/sleep';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { CommitteeAttestationsAndSigners, type L2BlockSource } from '@aztec-labs/stdlib/block';
+import { CommitteeAttestationsAndSigners } from '@aztec-labs/stdlib/block';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
+import type { PrivateProofAttempt } from './private-attempts/attempt.js';
 import {
+  type PrivateAttemptsLike,
   ProofPublishingService,
   type ProofPublishingServiceDeps,
   type PublishCandidate,
   type PublisherFactoryLike,
   type PublisherLike,
 } from './proof-publishing-service.js';
-import type { SubmitEpochProofResult } from './prover-node-publisher.js';
+import { type SubmitEpochProofResult, getSpendLimit } from './prover-node-publisher.js';
+import { TestSpendLimit } from './test/spend_limit.js';
 
 describe('ProofPublishingService', () => {
   let publisherFactory: MockProxy<PublisherFactoryLike>;
   let publishers: MockProxy<PublisherLike>[];
-  let l2BlockSource: MockProxy<Pick<L2BlockSource, 'getBlockNumber'>>;
+  let l2BlockSource: MockProxy<ProofPublishingServiceDeps['l2BlockSource']>;
   let dateProvider: DateProvider;
   let service: TestProofPublishingService;
 
@@ -33,7 +40,7 @@ describe('ProofPublishingService', () => {
       publishers.push(next);
       return Promise.resolve(next);
     });
-    l2BlockSource = mock<Pick<L2BlockSource, 'getBlockNumber'>>();
+    l2BlockSource = mock<ProofPublishingServiceDeps['l2BlockSource']>();
     l2BlockSource.getBlockNumber.mockResolvedValue(BlockNumber.ZERO);
     dateProvider = new DateProvider();
   });
@@ -42,12 +49,16 @@ describe('ProofPublishingService', () => {
     await service.stop();
   });
 
-  function startService(overrides?: Partial<ProofPublishingServiceDeps['config']>): void {
+  function startService(
+    overrides?: Partial<ProofPublishingServiceDeps['config']>,
+    deps?: Partial<ProofPublishingServiceDeps>,
+  ): void {
     service = new TestProofPublishingService({
       publisherFactory,
       l2BlockSource,
       dateProvider,
       config: { skipSubmitProof: false, ...overrides },
+      ...deps,
     });
   }
 
@@ -81,6 +92,27 @@ describe('ProofPublishingService', () => {
     p.submitEpochProof.mockResolvedValue('published');
     p.analyzeEpochProofSubmission.mockResolvedValue(undefined);
     return p;
+  }
+
+  /** An attempt of another epoch, whose transaction can still be mined. */
+  function makeAttempt(): PrivateProofAttempt {
+    return {
+      id: 'attempt',
+      l1ChainId: 1,
+      rollup: EthAddress.random(),
+      obligation: 'epoch:2',
+      epoch: EpochNumber(2),
+      isDiscretionary: false,
+      toCheckpoint: CheckpointNumber(2),
+      endBlock: BlockNumber(16),
+      sender: EthAddress.random(),
+      nonce: 0,
+      hash: '0x01',
+      maxFeePerGas: 1n,
+      maxPriorityFeePerGas: 1n,
+      targetBlockNumber: 1n,
+      deadlineMs: Number.MAX_SAFE_INTEGER,
+    };
   }
 
   /** Build a candidate with sensible defaults — caller overrides only what matters per test. */
@@ -190,9 +222,7 @@ describe('ProofPublishingService', () => {
     expect(await shortOutcome).toEqual('superseded');
     expect(await longOutcome).toEqual('published');
     expect(publishers).toHaveLength(1);
-    expect(publishers[0].submitEpochProof).toHaveBeenCalledWith(
-      expect.objectContaining({ toCheckpoint: CheckpointNumber(2) }),
-    );
+    expect(publishers[0].submitEpochProof.mock.calls[0][0].toCheckpoint).toEqual(2);
   });
 
   // ---------------- withdraw ----------------
@@ -355,6 +385,34 @@ describe('ProofPublishingService', () => {
     expect(outcome).toEqual('failed');
   });
 
+  it('waits for a transaction that can still be mined, whichever submission it is from', async () => {
+    const privateAttempts = mock<PrivateAttemptsLike>();
+    privateAttempts.getNextStep.mockResolvedValue('send');
+    privateAttempts.getRevertLimit.mockReturnValue({ isReached: () => false, add: () => Promise.resolve() });
+    privateAttempts.isInReserve.mockResolvedValue(false);
+    privateAttempts.getPending.mockReturnValue([makeAttempt()]);
+    const results: SubmitEpochProofResult[] = ['failed', 'unknown', 'published'];
+    let canBeMined = true;
+    publisherFactory.create.mockImplementation(() => {
+      const p = newPublisher();
+      p.submitEpochProof.mockImplementation(() => Promise.resolve(results.shift()!));
+      const l1TxUtils = {
+        canLastTransactionBeMined: () => Promise.resolve(canBeMined),
+        settleTimedOutTransaction: () => Promise.resolve(),
+      };
+      Object.assign(p, { l1TxUtils });
+      return Promise.resolve(p);
+    });
+    startService({}, { privateAttempts });
+    const outcome = service.submit(makeCandidate());
+    await retryFastUntil(() => results.length === 1, 'the second submission');
+    // More than what it waits before it looks again.
+    await sleep(1500);
+    expect(results).toEqual(['published']);
+    canBeMined = false;
+    await expect(outcome).resolves.toEqual('published');
+  });
+
   it('resolves as failed when submitEpochProof throws', async () => {
     startService();
     publisherFactory.create.mockImplementationOnce(() => {
@@ -481,12 +539,30 @@ describe('ProofPublishingService', () => {
     const outcome = await service.submit(makeCandidate());
 
     // Nothing is sent, so the publisher need not afford a submission.
-    expect(publisherFactory.create).toHaveBeenCalledWith({ requireAffordableSubmission: false });
+    expect(publisherFactory.create).toHaveBeenCalledWith(
+      expect.objectContaining({ requireAffordableSubmission: false }),
+    );
 
     expect(outcome).toEqual('published');
     expect(publishers).toHaveLength(1);
     expect(publishers[0].analyzeEpochProofSubmission).toHaveBeenCalledTimes(1);
     expect(publishers[0].submitEpochProof).not.toHaveBeenCalled();
+  });
+
+  it('analyzes a proof once with publishing disabled, also if an attempt from before a restart is left', async () => {
+    const privateAttempts = mock<PrivateAttemptsLike>();
+    privateAttempts.getPending.mockReturnValue([makeAttempt()]);
+    privateAttempts.findOffered.mockReturnValue('attempt');
+    // Only once, since a proof that is always taken back would be analyzed without an end.
+    privateAttempts.wasProofLost.mockResolvedValueOnce(true).mockResolvedValue(false);
+    startService({ skipSubmitProof: true }, { privateAttempts });
+
+    await expect(service.submit(makeCandidate())).resolves.toEqual('published');
+    const [notifyChange] = privateAttempts.onChange.mock.calls[0];
+    notifyChange();
+    await sleep(100);
+
+    expect(publishers).toHaveLength(1);
   });
 
   // ---------------- serialisation ----------------
@@ -523,6 +599,114 @@ describe('ProofPublishingService', () => {
 
     second.gate.resolve('published');
     expect(await b).toEqual('published');
+  });
+
+  describe('with a limit for what partial proofs can cost', () => {
+    let spendLimit: TestSpendLimit;
+    /** The proofs that were sent, in order. */
+    let sent: string[];
+
+    beforeEach(() => {
+      spendLimit = new TestSpendLimit();
+      sent = [];
+      publisherFactory.create.mockImplementation(() => {
+        const publisher = newPublisher();
+        publisher.submitEpochProof.mockImplementation(async submission => {
+          const name = `${submission.kind}-${submission.epochNumber}`;
+          const result = await getSpendLimit(submission, {})?.holdProofs([
+            { sender: EthAddress.ZERO, nonce: sent.length, maxSpend: 1n },
+          ]);
+          if (result && 'problem' in result) {
+            throw new L1TxNotApprovedError(false);
+          }
+          using _ = result;
+          await result?.commit();
+          sent.push(name);
+          return 'published';
+        });
+        return Promise.resolve(publisher);
+      });
+      startService({}, { getSpendLimit: () => spendLimit });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const submitPartial = (overrides: Partial<PublishCandidate> = {}) =>
+      service.submit(makeCandidate({ id: 'partial', kind: 'partial', ...overrides }));
+
+    it('holds back only the partial one, which goes later by itself', async () => {
+      jest.useFakeTimers();
+      spendLimit.limit = 0n;
+      const partial = submitPartial();
+      const other = service.submit(makeCandidate({ epoch: EpochNumber(2) }));
+      await expect(other).resolves.toEqual('published');
+      expect(sent).toEqual(['full-2']);
+      spendLimit.limit = 1n;
+      service.onChainProven(BlockNumber(0));
+      await service.drainSyncPoint();
+      expect(sent).toEqual(['full-2']);
+      await jest.advanceTimersByTimeAsync(12_000);
+      await expect(partial).resolves.toEqual('published');
+      expect(sent).toEqual(['full-2', 'partial-1']);
+    });
+
+    it('sends the ordinary proof of the epoch instead of a partial one with the same blocks that waits', async () => {
+      spendLimit.limit = 0n;
+      const partial = submitPartial();
+      await service.drainSyncPoint();
+      const full = service.submit(makeCandidate());
+      await expect(full).resolves.toEqual('published');
+      await expect(partial).resolves.toEqual('superseded');
+      expect(sent).toEqual(['full-1']);
+    });
+
+    it('withdraws one that waits, also if that is asked for while it looks for room', async () => {
+      spendLimit.limit = 0n;
+      const waiting = submitPartial();
+      await service.drainSyncPoint();
+      service.withdraw('partial');
+      await expect(waiting).resolves.toEqual('withdrawn');
+
+      const hold = spendLimit.holdProofs.bind(spendLimit);
+      spendLimit.holdProofs = spends => {
+        service.withdraw('partial');
+        return hold(spends);
+      };
+      await expect(submitPartial()).resolves.toEqual('withdrawn');
+      expect(sent).toEqual([]);
+    });
+
+    it.each<[string, () => void]>([
+      ['what is in flight', () => (spendLimit.holdProofs = () => new Promise(() => {}))],
+      ['the disk', () => (spendLimit.beforeCommit = () => new Promise(() => {}))],
+    ])('goes on with the ordinary proofs if %s does not answer', async (_, hang) => {
+      jest.useFakeTimers();
+      hang();
+      void submitPartial({ deadline: new Date(dateProvider.now() + 600_000) });
+      const full = service.submit(
+        makeCandidate({ epoch: EpochNumber(2), deadline: new Date(dateProvider.now() + 700_000) }),
+      );
+      await jest.advanceTimersByTimeAsync(5_000);
+      await expect(full).resolves.toEqual('published');
+      expect(sent).toEqual(['full-2']);
+      expect(spendLimit.heldCount).toBe(0);
+    });
+
+    it('lets go of room that it got too late', async () => {
+      jest.useFakeTimers();
+      const late = promiseWithResolvers<void>();
+      const hold = spendLimit.holdProofs.bind(spendLimit);
+      spendLimit.holdProofs = spends => late.promise.then(() => hold(spends));
+      void submitPartial();
+      await jest.advanceTimersByTimeAsync(5_000);
+      late.resolve();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(spendLimit.asked).toHaveLength(1);
+      expect(spendLimit.heldCount).toBe(0);
+      expect(sent).toEqual([]);
+    });
   });
 
   function makeBlob(): BatchedBlob {

@@ -18,7 +18,13 @@ import {
 import { formatEther, formatUnits } from 'viem';
 
 import type { CheckpointStore } from './checkpoint-store.js';
+import type { PrivateProofOutcome } from './private-attempts/private-proof-attempts.js';
 import type { SessionManager } from './session-manager.js';
+
+/** What the calldata of a transaction cost. Empty if the transaction could not be read. */
+export type CalldataStats = Partial<Pick<L1PublishStats, 'calldataGas' | 'calldataSize'>>;
+
+export type PublishedProofStats = Omit<L1PublishProofStats, keyof CalldataStats> & CalldataStats;
 
 export class ProverNodeJobMetrics {
   provingJobDuration: Histogram;
@@ -257,7 +263,7 @@ export class ProverNodePublisherMetrics {
     });
   }
 
-  recordSubmitProof(durationMs: number, stats: L1PublishProofStats) {
+  recordSubmitProof(durationMs: number, stats: PublishedProofStats) {
     this.recordTx(durationMs, stats);
   }
 
@@ -281,7 +287,7 @@ export class ProverNodePublisherMetrics {
     }
   }
 
-  private recordTx(durationMs: number, stats: L1PublishStats) {
+  private recordTx(durationMs: number, stats: Omit<PublishedProofStats, 'eventName'>) {
     const attributes = {
       [Attributes.L1_TX_TYPE]: 'submitProof',
       [Attributes.L1_SENDER]: stats.sender,
@@ -298,8 +304,12 @@ export class ProverNodePublisherMetrics {
       Number(stats.gasUsed),
       attributes,
     );
-    this.txCalldataGas.record(stats.calldataGas, attributes);
-    this.txCalldataSize.record(stats.calldataSize, attributes);
+    if (stats.calldataGas !== undefined) {
+      this.txCalldataGas.record(stats.calldataGas, attributes);
+    }
+    if (stats.calldataSize !== undefined) {
+      this.txCalldataSize.record(stats.calldataSize, attributes);
+    }
 
     this.txBlobDataGasCost.record(Number(stats.blobDataGas), attributes);
     this.txBlobDataGasUsed.record(Number(stats.blobGasUsed), attributes);
@@ -319,5 +329,31 @@ export class ProverNodePublisherMetrics {
     } catch {
       // ignore
     }
+  }
+}
+
+/** Telemetry of the proofs that are offered to private endpoints. */
+export class PrivateProofAttemptMetrics {
+  private readonly attempts: UpDownCounter;
+
+  constructor(client: TelemetryClient) {
+    const meter = client.getMeter('ProverNodePrivateProofs');
+    this.attempts = createUpDownCounterWithDefault(meter, Metrics.PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT, {
+      [Attributes.STATUS]: [
+        'published',
+        'already-submitted',
+        'not-sent',
+        'refused',
+        'not-included',
+        'reverted',
+        'without-proof',
+        'split',
+      ],
+    });
+  }
+
+  /** Counts one offer, by what became of it once its block was over, or by why nobody got it. */
+  public recordOutcome(outcome: PrivateProofOutcome | 'already-submitted' | 'not-sent'): void {
+    this.attempts.add(1, { [Attributes.STATUS]: outcome });
   }
 }

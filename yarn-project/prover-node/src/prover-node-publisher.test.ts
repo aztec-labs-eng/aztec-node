@@ -2,12 +2,14 @@ import { RollupAbi } from '@aztec-foundation/l1-artifacts';
 
 import { BatchedBlob } from '@aztec-labs/blob-lib/types';
 import {
+  GUARDED_PROOF_ABI,
   type RollupContract,
   type ViemCommitteeAttestations,
   computeAttestationsHash,
 } from '@aztec-labs/ethereum/contracts';
 import { randomL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
-import type { L1TxState, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { L1TxNotApprovedError, type L1TxState, type L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
@@ -19,14 +21,29 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { bufferToHex } from '@aztec-labs/foundation/string';
 import type { PublisherConfig, TxSenderConfig } from '@aztec-labs/sequencer-client';
 import { CommitteeAttestation, CommitteeAttestationsAndSigners } from '@aztec-labs/stdlib/block';
+import type {
+  ProofCostApprovalContext,
+  ProofRecordingStatus,
+  ProofSubmissionCost,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { Proof } from '@aztec-labs/stdlib/proofs';
 import { CheckpointHeader, RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
 import { Buffer } from 'buffer';
 import { type MockProxy, mock } from 'jest-mock-extended';
-import { type GetBlockReturnType, type Hex, type TransactionReceipt, decodeFunctionData, getAddress } from 'viem';
+import {
+  type GetBlockReturnType,
+  type Hex,
+  type Log,
+  type TransactionReceipt,
+  decodeFunctionData,
+  encodeEventTopics,
+  getAddress,
+} from 'viem';
 
-import { ProverNodePublisher } from './prover-node-publisher.js';
+import { type EpochProofSubmission, ProverNodePublisher } from './prover-node-publisher.js';
+import { ProverPublisherFactory } from './prover-publisher-factory.js';
+import { TestSpendLimit } from './test/spend_limit.js';
 
 /**
  * A packed attestations tuple for a committee of `committeeSize`, optionally with one of the bitmap's spare bits
@@ -142,6 +159,34 @@ describe('prover-node-publisher', () => {
       proof: Proof.empty(),
       batchedBlobInputs: ourBatchedBlob,
       attestations: postedAttestations,
+    };
+  };
+
+  const makeReceipt = (
+    values: Partial<Pick<TransactionReceipt, 'status' | 'effectiveGasPrice' | 'gasUsed' | 'transactionHash'>>,
+    logs: Log<bigint, number, false>[],
+  ): TransactionReceipt => Object.assign(mock<TransactionReceipt>(values), { logs });
+
+  type PublishData = ReturnType<typeof setupPublishData>;
+
+  /** What the rollup logs when it accepts a proof. */
+  const makeProofLog = (
+    { publicInputs, toCheckpoint }: Pick<PublishData, 'publicInputs' | 'toCheckpoint'>,
+    address: Hex = rollupAddress,
+  ): Log<bigint, number, false> => {
+    const proverId = EthAddress.fromField(publicInputs.constants.proverId).toString();
+    const args = { checkpointNumber: BigInt(toCheckpoint), proverId };
+    const topics = encodeEventTopics({ abi: RollupAbi, eventName: 'L2ProofVerified', args });
+    return {
+      address,
+      topics: topics as Log['topics'],
+      data: '0x',
+      blockHash: bufferToHex(randomBytes(32)),
+      blockNumber: 1n,
+      transactionHash: bufferToHex(randomBytes(32)),
+      transactionIndex: 0,
+      logIndex: 0,
+      removed: false,
     };
   };
 
@@ -355,12 +400,15 @@ describe('prover-node-publisher', () => {
       registerProof(args, { fullEpoch: false });
       l1Utils.sendAndMonitorTransaction.mockResolvedValue({
         state: mock<L1TxState>(),
-        receipt: mock<TransactionReceipt>({
-          status: 'success',
-          effectiveGasPrice: 1n,
-          gasUsed: 1n,
-          transactionHash: bufferToHex(randomBytes(32)),
-        }),
+        receipt: makeReceipt(
+          {
+            status: 'success',
+            effectiveGasPrice: 1n,
+            gasUsed: 1n,
+            transactionHash: bufferToHex(randomBytes(32)),
+          },
+          [makeProofLog(args)],
+        ),
       });
       l1Utils.getTransactionStats.mockResolvedValue({
         calldataGas: 1,
@@ -440,15 +488,15 @@ describe('prover-node-publisher', () => {
     });
   });
 
+  /** Says that a relay proof forwarder can always be used. */
+  const useForwarder = (forwarder: EthAddress) => ({ check: () => Promise.resolve({ forwarder }) });
+
   describe('proof submission target', () => {
     it('defaults the submit tx target to the rollup address', async () => {
       publisher = new ProverNodePublisher(config, { rollupContract: rollup, l1TxUtils: l1Utils });
 
       await publisher.submitEpochProof(setupPublishData(65, 32, 33, 64));
-      expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ to: rollupAddress }),
-        expect.anything(),
-      );
+      expect(l1Utils.sendAndMonitorTransaction.mock.calls.map(([{ to }]) => to)).toEqual([rollupAddress]);
     });
 
     it('redirects the submit tx to the configured proof submission target', async () => {
@@ -460,10 +508,306 @@ describe('prover-node-publisher', () => {
       });
 
       await publisher.submitEpochProof(setupPublishData(65, 32, 33, 64));
-      expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledWith(
-        expect.objectContaining({ to: target.toString() }),
-        expect.anything(),
+      expect(l1Utils.sendAndMonitorTransaction.mock.calls.map(([{ to }]) => to)).toEqual([target.toString()]);
+    });
+
+    it('sends to a relay proof forwarder with the gas limit estimated for it, also after running out of gas', async () => {
+      const target = EthAddress.random();
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: useForwarder(target),
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
+      l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n).mockResolvedValueOnce(1_500_000n);
+      l1Utils.sendAndMonitorTransaction.mockImplementation((_request, gasConfig) =>
+        Promise.resolve({
+          state: mock<L1TxState>({ gasLimit: gasConfig!.gasLimit }),
+          receipt: mock<TransactionReceipt>({ status: 'reverted' }),
+        }),
       );
+      l1Utils.estimateGas.mockRejectedValue(new Error('Rollup__InvalidProof'));
+
+      await expect(publisher.submitEpochProof(setupPublishData(65, 32, 33, 64))).resolves.toEqual('failed');
+      const sent = l1Utils.sendAndMonitorTransaction.mock.calls;
+      expect(sent.map(([{ to }, gasConfig]) => [to, gasConfig?.gasLimit])).toEqual([
+        [target.toString(), 1_000_000n],
+        [target.toString(), 1_500_000n],
+      ]);
+      const estimated = l1Utils.estimateGas.mock.calls.slice(0, 2).map(([, request]) => request);
+      expect(estimated).toEqual(sent.map(([{ to, data }]) => ({ to, data })));
+    });
+  });
+
+  describe('after a transaction to the relay proof forwarder ran out of gas', () => {
+    const forwarder = EthAddress.random();
+    const balance = 10n ** 18n;
+    let logs: Log<bigint, number, false>[];
+
+    beforeEach(() => {
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: useForwarder(forwarder),
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(balance);
+      l1Utils.estimateGas.mockResolvedValueOnce(1_000_000n);
+      l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to }, gasConfig, _blobs, opts) => {
+        const gasLimit = gasConfig!.gasLimit!;
+        const cost = { gasLimit, feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } };
+        if (
+          opts?.spendingControl &&
+          !(await opts.spendingControl.approve(cost, { phase: 'commit', attemptId: 'initial', nonce: 0 }))
+        ) {
+          throw new L1TxNotApprovedError(false);
+        }
+        const status = to === forwarder.toString() ? 'reverted' : 'success';
+        const receipt = makeReceipt({ status, effectiveGasPrice: 1n, gasUsed: gasLimit }, logs);
+        return { state: mock<L1TxState>({ gasLimit }), receipt };
+      });
+      l1Utils.getTransactionStats.mockResolvedValue({
+        calldataGas: 1,
+        calldataSize: 1,
+        sender: EthAddress.random().toString(),
+        transactionHash: bufferToHex(randomBytes(32)),
+      });
+    });
+
+    /** Makes the second transaction possible only without the forwarder. */
+    const failures: [string, () => void][] = [
+      [
+        'the account can only pay for the proof',
+        () => {
+          l1Utils.getSenderBalance.mockResolvedValueOnce(balance).mockResolvedValue(1_600_000n);
+          l1Utils.estimateGas.mockResolvedValueOnce(1_500_000n).mockResolvedValue(900_000n);
+        },
+      ],
+      [
+        'its cost cannot be estimated',
+        () => l1Utils.estimateGas.mockRejectedValueOnce(new Error('No answer')).mockResolvedValue(900_000n),
+      ],
+    ];
+
+    it.each(failures)('sends the proof to the rollup if %s', async (_, fail) => {
+      fail();
+      const args = setupPublishData(65, 32, 33, 64);
+      logs = [makeProofLog(args)];
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('published');
+      const sent = l1Utils.sendAndMonitorTransaction.mock.calls;
+      expect(sent.map(([{ to }, gasConfig]) => [to, gasConfig?.gasLimit])).toEqual([
+        [forwarder.toString(), 1_000_000n],
+        [rollupAddress, 900_000n],
+      ]);
+    });
+
+    it.each(failures)('does not send a discretionary proof again if %s', async (_, fail) => {
+      fail();
+      const args = { ...setupPublishData(65, 32, 33, 40), kind: 'partial' as const };
+      const approveCost = () => Promise.resolve({ minimumNew: 1 });
+      await expect(
+        publisher.submitEpochProof({ ...args, discretionary: { approveCost, isAbandoned: () => false } }),
+      ).resolves.toEqual('failed');
+      expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('needs room in the limit again to send a partial proof again', async () => {
+      l1Utils.estimateGas.mockResolvedValue(1_500_000n);
+      const spendLimit = new TestSpendLimit();
+      const send = l1Utils.sendAndMonitorTransaction.getMockImplementation()!;
+      let nonce = 0;
+      l1Utils.sendAndMonitorTransaction.mockImplementation(async (request, gasConfig, blobs, opts) => {
+        const cost = { gasLimit: gasConfig!.gasLimit!, feesPerGas: { maxFeePerGas: 1n, maxPriorityFeePerGas: 1n } };
+        if (!(await opts!.spendingControl!.reserve!({ ...cost, nonce }))) {
+          throw new L1TxNotApprovedError(false);
+        }
+        nonce++;
+        return await send(request, gasConfig, blobs, opts);
+      });
+      spendLimit.limit = 1_000_000n;
+      const args = { ...setupPublishData(65, 32, 33, 40), kind: 'partial' as const, spendLimit };
+      await expect(publisher.submitEpochProof(args)).rejects.toThrow(L1TxNotApprovedError);
+      expect(spendLimit.asked.map(([{ nonce }]) => nonce)).toEqual([0, 1]);
+      expect(nonce).toBe(1);
+    });
+  });
+
+  describe('discretionary proofs', () => {
+    const forwarder = EthAddress.random();
+    const cheap = 1_200_000n;
+    let args: Omit<EpochProofSubmission, 'discretionary'>;
+    let costs: ProofSubmissionCost[];
+    /** What the proof has to add, by its cost. */
+    let getMinimumNew: (cost: ProofSubmissionCost) => number | undefined;
+    /** What each transaction asks to be approved: the first one, and its replacements. */
+    let maxFeesPerGas: bigint[];
+    let sent: { to: string; minimumNew: bigint; gasLimit: bigint; maxFeePerGas: bigint }[];
+
+    const submit = () =>
+      publisher.submitEpochProof({
+        ...args,
+        discretionary: {
+          approveCost: cost => {
+            costs.push(cost);
+            const minimumNew = getMinimumNew(cost);
+            return Promise.resolve(minimumNew === undefined ? undefined : { minimumNew });
+          },
+          isAbandoned: () => false,
+        },
+      });
+
+    /** Has the arguments of the forwarder if the call has a minimum. */
+    const decodeMinimum = (data: Hex | undefined) => {
+      const { functionName, args } = decodeFunctionData({ abi: [...RollupAbi, ...GUARDED_PROOF_ABI], data: data! });
+      if (functionName !== 'submitEpochRootProofGuarded') {
+        throw new Error(`A discretionary proof went out without a minimum, with ${functionName}`);
+      }
+      return args[1];
+    };
+
+    beforeEach(() => {
+      args = { ...setupPublishData(65, 32, 33, 40), kind: 'partial' };
+      costs = [];
+      getMinimumNew = () => 3;
+      maxFeesPerGas = [5n];
+      sent = [];
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: useForwarder(forwarder),
+      });
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 5n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
+      l1Utils.estimateGas.mockResolvedValueOnce(cheap);
+      l1Utils.getTransactionStats.mockResolvedValue(undefined);
+      // Runs out of gas.
+      l1Utils.sendAndMonitorTransaction.mockImplementation(async ({ to, data }, gasConfig, _blobs, opts) => {
+        const gasLimit = gasConfig!.gasLimit!;
+        for (const [index, maxFeePerGas] of maxFeesPerGas.entries()) {
+          const cost = { gasLimit, feesPerGas: { maxFeePerGas, maxPriorityFeePerGas: 1n } };
+          if (
+            !(await opts!.spendingControl!.approve(cost, { phase: 'commit', attemptId: `attempt-${index}`, nonce: 0 }))
+          ) {
+            throw new L1TxNotApprovedError(sent.length > 0);
+          }
+          sent.push({ to: to!, minimumNew: decodeMinimum(data), gasLimit, maxFeePerGas });
+        }
+        return { state: mock<L1TxState>({ gasLimit }), receipt: mock<TransactionReceipt>({ status: 'reverted' }) };
+      });
+    });
+
+    it('go to the forwarder with the minimum that was approved', async () => {
+      l1Utils.estimateGas.mockRejectedValue(new Error('RelayProofForwarder__TooFewNewCheckpoints'));
+      await expect(submit()).resolves.toEqual('failed');
+      expect(sent).toEqual([{ to: forwarder.toString(), minimumNew: 3n, gasLimit: cheap, maxFeePerGas: 5n }]);
+      const cost = { gasLimit: cheap, maxFeePerGas: 5n, recordsProof: true };
+      expect(costs).toEqual([cost, { ...cost, isPublic: true }]);
+    });
+
+    it('quotes route selection and forwards commit, revalidate and onNotSent through spending control', async () => {
+      const phases: ProofCostApprovalContext[] = [];
+      const notSent: string[] = [];
+      l1Utils.sendAndMonitorTransaction.mockImplementationOnce(async (_req, gasConfig, _blobs, opts) => {
+        const cost = { gasLimit: gasConfig!.gasLimit!, feesPerGas: { maxFeePerGas: 5n, maxPriorityFeePerGas: 1n } };
+        expect(await opts!.spendingControl!.approve(cost, { phase: 'commit', attemptId: 'pub-1', nonce: 0 })).toBe(
+          true,
+        );
+        expect(await opts!.spendingControl!.approve(cost, { phase: 'revalidate', attemptId: 'pub-1', nonce: 0 })).toBe(
+          true,
+        );
+        opts!.spendingControl!.onNotSent?.('pub-1');
+        throw new L1TxNotApprovedError(false);
+      });
+
+      await expect(
+        publisher.submitEpochProof({
+          ...args,
+          discretionary: {
+            approveCost: (_cost, ctx) => {
+              phases.push(ctx);
+              return Promise.resolve({ minimumNew: 3 });
+            },
+            onNotSent: id => notSent.push(id),
+            isAbandoned: () => false,
+          },
+        }),
+      ).rejects.toThrow(L1TxNotApprovedError);
+
+      expect(phases).toEqual([
+        { phase: 'quote' },
+        { phase: 'commit', attemptId: 'pub-1', minimumNew: 3 },
+        { phase: 'revalidate', attemptId: 'pub-1', minimumNew: 3 },
+      ]);
+      expect(notSent).toEqual(['pub-1']);
+    });
+
+    it('are told apart from the ones that it has to send', async () => {
+      const sentFor: (string | undefined)[] = [];
+      l1Utils.estimateGas.mockResolvedValue(cheap);
+      l1Utils.sendAndMonitorTransaction.mockImplementation((_request, _gasConfig, _blobs, opts) => {
+        sentFor.push(opts?.purpose);
+        return Promise.reject(new Error('Not sent'));
+      });
+      await submit();
+      await publisher.submitEpochProof(args);
+      expect(sentFor).toEqual(['discretionary_proof', 'mandatory_proof']);
+    });
+
+    it('are only sent again after they run out of gas with a new approval, and its minimum', async () => {
+      l1Utils.estimateGas.mockResolvedValueOnce(1_300_000n);
+      getMinimumNew = ({ gasLimit }) => (gasLimit > cheap ? 5 : 3);
+      l1Utils.estimateGas.mockRejectedValue(new Error('RelayProofForwarder__TooFewNewCheckpoints'));
+      await expect(submit()).resolves.toEqual('failed');
+      expect(sent.map(({ gasLimit, minimumNew }) => [gasLimit, minimumNew])).toEqual([
+        [cheap, 3n],
+        [1_300_000n, 5n],
+      ]);
+    });
+
+    it('are not replaced if the higher price needs more new checkpoints than the transaction asks for', async () => {
+      maxFeesPerGas = [5n, 6n, 7n];
+      getMinimumNew = ({ maxFeePerGas }) => (maxFeePerGas > 6n ? 4 : 3);
+      await expect(submit()).rejects.toThrow(L1TxNotApprovedError);
+      expect(sent.map(({ maxFeePerGas }) => maxFeePerGas)).toEqual([5n, 6n]);
+    });
+
+    it.each<[string, () => void]>([
+      ['the cost is not approved', () => (getMinimumNew = () => undefined)],
+      ['they add less than the minimum by now', () => (getMinimumNew = () => 9)],
+      ['they need a minimum of nothing', () => (getMinimumNew = () => 0)],
+      ['their gas cannot be estimated', () => l1Utils.estimateGas.mockReset().mockRejectedValue(new Error('No'))],
+      ['the account cannot pay for the forwarder', () => l1Utils.getSenderBalance.mockResolvedValue(1n)],
+      [
+        'the forwarder cannot be used',
+        () => {
+          const relayProofForwarder = { check: () => Promise.resolve({ problem: 'there is no contract' }) };
+          publisher = new ProverNodePublisher(config, {
+            rollupContract: rollup,
+            l1TxUtils: l1Utils,
+            relayProofForwarder,
+          });
+        },
+      ],
+      [
+        'there is no forwarder',
+        () => (publisher = new ProverNodePublisher(config, { rollupContract: rollup, l1TxUtils: l1Utils })),
+      ],
+    ])('are neither sent nor prepared if %s', async (_, fail) => {
+      fail();
+      await expect(submit()).rejects.toThrow(L1TxNotApprovedError);
+      const discretionary = {
+        approveCost: (cost: ProofSubmissionCost) => {
+          const minimumNew = getMinimumNew(cost);
+          return Promise.resolve(minimumNew === undefined ? undefined : { minimumNew });
+        },
+        isAbandoned: () => false,
+      };
+      await expect(publisher.prepareEpochProof({ ...args, discretionary })).rejects.toThrow(L1TxNotApprovedError);
+      expect(sent).toEqual([]);
     });
   });
 
@@ -547,14 +891,16 @@ describe('prover-node-publisher', () => {
     const firstGasLimit = 1_000_000n;
     const deadline = new Date(Date.now() + 60_000);
 
-    const mined = (status: 'success' | 'reverted', gasLimit: bigint = firstGasLimit) => ({
+    const mined = (
+      status: 'success' | 'reverted',
+      gasLimit: bigint = firstGasLimit,
+      logs: Log<bigint, number, false>[] = [],
+    ) => ({
       state: mock<L1TxState>({ gasLimit }),
-      receipt: mock<TransactionReceipt>({
-        status,
-        effectiveGasPrice: 1n,
-        gasUsed: gasLimit,
-        transactionHash: bufferToHex(randomBytes(32)),
-      }),
+      receipt: makeReceipt(
+        { status, effectiveGasPrice: 1n, gasUsed: gasLimit, transactionHash: bufferToHex(randomBytes(32)) },
+        logs,
+      ),
     });
 
     beforeEach(() => {
@@ -568,14 +914,13 @@ describe('prover-node-publisher', () => {
     });
 
     it('resends the same proof with a fresh, larger gas limit after running out of gas', async () => {
+      const args = setupPublishData(65, 32, 33, 64);
       l1Utils.sendAndMonitorTransaction
         .mockResolvedValueOnce(mined('reverted'))
-        .mockResolvedValueOnce(mined('success', 1_500_000n));
+        .mockResolvedValueOnce(mined('success', 1_500_000n, [makeProofLog(args)]));
       l1Utils.estimateGas.mockResolvedValue(1_500_000n);
 
-      await expect(publisher.submitEpochProof({ ...setupPublishData(65, 32, 33, 64), deadline })).resolves.toEqual(
-        'published',
-      );
+      await expect(publisher.submitEpochProof({ ...args, deadline })).resolves.toEqual('published');
 
       const [[first], [retry, retryConfig]] = l1Utils.sendAndMonitorTransaction.mock.calls;
       expect(retry).toEqual(first);
@@ -607,6 +952,92 @@ describe('prover-node-publisher', () => {
 
       await expect(publisher.submitEpochProof(setupPublishData(65, 32, 33, 64))).resolves.toEqual('failed');
       expect(l1Utils.sendAndMonitorTransaction).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  describe('when the proof tx succeeds without a proof', () => {
+    const target = EthAddress.random();
+    let args: PublishData;
+    let sentTo: string[];
+    /** What is in the receipt of a transaction to the submission target, and to the rollup. */
+    let targetLogs: Log<bigint, number, false>[];
+    let rollupLogs: Log<bigint, number, false>[];
+
+    beforeEach(() => {
+      args = setupPublishData(65, 32, 33, 64);
+      sentTo = [];
+      targetLogs = [];
+      rollupLogs = [makeProofLog(args)];
+      l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+      l1Utils.getTransactionStats.mockResolvedValue(undefined);
+      l1Utils.sendAndMonitorTransaction.mockImplementation(({ to }) => {
+        sentTo.push(to!);
+        const logs = to === rollupAddress ? rollupLogs : targetLogs;
+        const receipt = makeReceipt({ status: 'success', effectiveGasPrice: 1n, gasUsed: 1n }, logs);
+        return Promise.resolve({ state: mock<L1TxState>({ gasLimit: 1n }), receipt });
+      });
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        proofSubmissionTarget: target,
+      });
+    });
+
+    it.each<[string, () => Log<bigint, number, false>[]]>([
+      ['nothing', () => []],
+      ['the event of another contract', () => [makeProofLog(args, target.toString())]],
+      ['a proof of other checkpoints', () => [makeProofLog({ ...args, toCheckpoint: CheckpointNumber(63) })]],
+      ['a proof of another prover', () => [makeProofLog({ ...args, publicInputs: RootRollupPublicInputs.random() })]],
+    ])('sends the proof to the rollup if the receipt has %s', async (_, getLogs) => {
+      targetLogs = getLogs();
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('published');
+      expect(sentTo).toEqual([target.toString(), rollupAddress]);
+    });
+
+    it('sends nothing else if the receipt has the proof', async () => {
+      targetLogs = [makeProofLog(args)];
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('published');
+      expect(sentTo).toEqual([target.toString()]);
+    });
+
+    it('sends nothing else if somebody registered the proof meanwhile', async () => {
+      rollup.getHasSubmittedFullEpochProof.mockResolvedValueOnce(false).mockResolvedValue(true);
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('already-submitted');
+      expect(sentTo).toEqual([target.toString()]);
+    });
+
+    it('sends the proof with the headers that the rollup needs by then', async () => {
+      const tips = { pending: CheckpointNumber(65), proven: CheckpointNumber(32) };
+      rollup.getTips.mockResolvedValueOnce(tips).mockResolvedValue({ ...tips, proven: CheckpointNumber(40) });
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('published');
+      const { data } = l1Utils.sendAndMonitorTransaction.mock.calls[1][0];
+      const decoded = decodeFunctionData({ abi: RollupAbi, data: data! });
+      if (decoded.functionName !== 'submitEpochRootProof') {
+        throw new Error(`Unexpected function ${decoded.functionName}`);
+      }
+      const [submission] = decoded.args;
+      expect(submission.provenCheckpointFees).toHaveLength(8);
+      expect(submission.headers).toHaveLength(24);
+    });
+
+    it('fails if the rollup does not log the proof either', async () => {
+      rollupLogs = [];
+      await expect(publisher.submitEpochProof(args)).resolves.toEqual('failed');
+      expect(sentTo).toEqual([target.toString(), rollupAddress]);
+    });
+
+    it('does not send a discretionary proof to the rollup', async () => {
+      publisher = new ProverNodePublisher(config, {
+        rollupContract: rollup,
+        l1TxUtils: l1Utils,
+        relayProofForwarder: useForwarder(target),
+      });
+      l1Utils.getInitialFeesPerGas.mockResolvedValue({ maxFeePerGas: 1n, maxPriorityFeePerGas: 1n });
+      l1Utils.getSenderBalance.mockResolvedValue(10n ** 18n);
+      l1Utils.estimateGas.mockResolvedValue(1_000_000n);
+      const discretionary = { approveCost: () => Promise.resolve({ minimumNew: 1 }), isAbandoned: () => false };
+      await expect(publisher.submitEpochProof({ ...args, discretionary })).resolves.toEqual('failed');
+      expect(sentTo).toEqual([target.toString()]);
     });
   });
 
@@ -694,5 +1125,35 @@ describe('prover-node-publisher', () => {
     });
 
     expect(result).toBe('failed');
+  });
+
+  describe('published proof counting', () => {
+    it('counts each published proof once across publisher instances from the same factory', async () => {
+      const recorded: ProofRecordingStatus[] = [];
+      const publisherManager = mock<PublisherManager<L1TxUtils>>({
+        getAvailablePublisher: jest.fn<() => Promise<L1TxUtils>>().mockResolvedValue(l1Utils),
+      });
+      const factory = new ProverPublisherFactory(config, {
+        rollupContract: rollup,
+        publisherManager,
+        publishedProofCounter: { countPublished: status => recorded.push(status) },
+      });
+
+      const publishOne = async () => {
+        const args = setupPublishData(65, 32, 33, 64);
+        l1Utils.getSenderAddress.mockReturnValue(EthAddress.random());
+        l1Utils.getTransactionStats.mockResolvedValue(undefined);
+        l1Utils.sendAndMonitorTransaction.mockResolvedValue({
+          state: mock<L1TxState>({ gasLimit: 1n }),
+          receipt: makeReceipt({ status: 'success', effectiveGasPrice: 1n, gasUsed: 1n }, [makeProofLog(args)]),
+        });
+        const created = await factory.create();
+        await expect(created.submitEpochProof(args)).resolves.toEqual('published');
+      };
+
+      await publishOne();
+      await publishOne();
+      expect(recorded).toEqual(['bypassed', 'bypassed']);
+    });
   });
 });
