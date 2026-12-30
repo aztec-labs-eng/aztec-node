@@ -1,22 +1,11 @@
-/// Stores values represented as slice in execution cache to be later obtained by its hash.
-// TODO(F-498): review naming consistency
+use crate::oracle::hash_preimages::{get_hash_preimage, set_hash_preimage};
+
+#[deprecated("use aztec::oracle::hash_preimages::set_hash_preimage")]
 pub fn store<let N: u32>(values: [Field; N], hash: Field) {
-    // Safety: This oracle call returns nothing: we only call it for its side effects. It is therefore always safe to
-    // call. When loading the values, however, the caller must check that the values are indeed the preimage.
-    unsafe { set_hash_preimage_oracle_wrapper(values, hash) };
+    set_hash_preimage(values, hash);
 }
 
-unconstrained fn set_hash_preimage_oracle_wrapper<let N: u32>(values: [Field; N], hash: Field) {
-    set_hash_preimage_oracle(values, hash);
-}
-
-// TODO(F-498): review naming consistency
+#[deprecated("use aztec::oracle::hash_preimages::get_hash_preimage")]
 pub unconstrained fn load<let N: u32>(hash: Field) -> [Field; N] {
-    get_hash_preimage_oracle(hash)
+    get_hash_preimage(hash)
 }
-
-#[oracle(aztec_prv_setHashPreimage)]
-unconstrained fn set_hash_preimage_oracle<let N: u32>(_values: [Field; N], _hash: Field) {}
-
-#[oracle(aztec_prv_getHashPreimage)]
-unconstrained fn get_hash_preimage_oracle<let N: u32>(_hash: Field) -> [Field; N] {}

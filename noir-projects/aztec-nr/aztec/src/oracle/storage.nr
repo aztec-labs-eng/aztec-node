@@ -8,7 +8,6 @@ unconstrained fn get_from_public_storage_oracle<let N: u32>(
     length: u32,
 ) -> [Field; N] {}
 
-// TODO(F-498): review naming consistency
 pub unconstrained fn raw_storage_read<let N: u32>(
     block_hash_to_read_from: Field,
     address: AztecAddress,
@@ -17,7 +16,6 @@ pub unconstrained fn raw_storage_read<let N: u32>(
     get_from_public_storage_oracle(block_hash_to_read_from, address.to_field(), storage_slot, N)
 }
 
-// TODO(F-498): review naming consistency
 pub unconstrained fn storage_read<T>(header_to_read_from: BlockHeader, address: AztecAddress, storage_slot: Field) -> T
 where
     T: Packable,

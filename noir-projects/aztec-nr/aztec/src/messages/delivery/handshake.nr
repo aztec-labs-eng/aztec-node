@@ -278,7 +278,7 @@ pub(crate) mod test {
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
         OnchainDeliveryMode,
     };
-    use crate::oracle::execution_cache;
+    use crate::oracle::hash_preimages;
     use crate::protocol::{
         abis::function_selector::FunctionSelector,
         address::AztecAddress,
@@ -332,7 +332,7 @@ pub(crate) mod test {
     ) {
         let returns = secrets.serialize();
         let returns_hash = hash_args(returns);
-        execution_cache::store(returns, returns_hash);
+        hash_preimages::set_hash_preimage(returns, returns_hash);
         let start_side_effect_counter = context.get_side_effect_counter();
         let args_hash = hash_args([sender.to_field(), recipient.to_field()]);
         let _ = OracleMock::mock("aztec_prv_callPrivateFunction")

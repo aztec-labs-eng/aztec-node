@@ -181,7 +181,7 @@ pub comptime fn create_private_self_call_stub(f: FunctionDefinition, is_static: 
             $serialized_args_array_construction
             let selector = $FROM_FIELD($fn_selector);
             let args_hash = aztec::hash::hash_args($serialized_args_array_name);
-            aztec::oracle::execution_cache::store($serialized_args_array_name, args_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage($serialized_args_array_name, args_hash);
             let returns_hash = self.context.call_private_function_with_args_hash(
                 self.address,
                 selector,
@@ -255,7 +255,7 @@ pub comptime fn create_public_self_enqueue_static_stub(f: FunctionDefinition) ->
             let selector = $FROM_FIELD($fn_selector);
             let calldata = [aztec::protocol::traits::ToField::to_field(selector)].concat($serialized_args_array_name);
             let calldata_hash = aztec::hash::hash_calldata_array(calldata);
-            aztec::oracle::execution_cache::store(calldata, calldata_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(
                 self.address,
                 calldata_hash,
@@ -295,7 +295,7 @@ pub comptime fn create_public_self_enqueue_stub(f: FunctionDefinition) -> Quoted
             let selector = $FROM_FIELD($fn_selector);
             let calldata = [aztec::protocol::traits::ToField::to_field(selector)].concat($serialized_args_array_name);
             let calldata_hash = aztec::hash::hash_calldata_array(calldata);
-            aztec::oracle::execution_cache::store(calldata, calldata_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(
                 self.address,
                 calldata_hash,

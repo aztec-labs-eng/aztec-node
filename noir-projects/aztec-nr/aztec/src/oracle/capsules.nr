@@ -2,9 +2,10 @@ use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}};
 
 /// Stores arbitrary information in a per-contract non-volatile database.
 ///
-/// The information can later be retrieved with [`load`]. If data was already stored at this slot, it is overwritten.
+/// The information can later be retrieved with [`get_capsule`]. If data was already stored at this slot, it is
+/// overwritten.
 ///
-/// Deprecated: see [`load`] for what to use instead of storing capsules.
+/// Deprecated: see [`get_capsule`] for what to use instead of storing capsules.
 #[deprecated("use EphemeralArray for data within a transaction, or facts, which handle reorgs, for persisted data")]
 pub unconstrained fn store<T>(contract_address: AztecAddress, slot: Field, value: T, scope: AztecAddress)
 where
@@ -32,8 +33,7 @@ where
 /// [`EphemeralArray`](crate::ephemeral::EphemeralArray) or a [`TransientArray`](crate::transient::TransientArray) for
 /// data that only lives during the transaction, and [facts](crate::facts), which handle reorgs, for data that must be
 /// persisted.
-// TODO(F-498): review naming consistency
-pub unconstrained fn load<T>(contract_address: AztecAddress, slot: Field, scope: AztecAddress) -> Option<T>
+pub unconstrained fn get_capsule<T>(contract_address: AztecAddress, slot: Field, scope: AztecAddress) -> Option<T>
 where
     T: Deserialize,
 {
@@ -41,21 +41,29 @@ where
     serialized_option.map(|arr| Deserialize::deserialize(arr))
 }
 
+#[deprecated("use get_capsule")]
+pub unconstrained fn load<T>(contract_address: AztecAddress, slot: Field, scope: AztecAddress) -> Option<T>
+where
+    T: Deserialize,
+{
+    get_capsule(contract_address, slot, scope)
+}
+
 /// Deletes data in the per-contract non-volatile database. Does nothing if no data was present.
 ///
-/// Deprecated: see [`load`] for what to use instead of storing capsules.
+/// Deprecated: see [`get_capsule`] for what to use instead of storing capsules.
 #[deprecated("use EphemeralArray for data within a transaction, or facts, which handle reorgs, for persisted data")]
 pub unconstrained fn delete(contract_address: AztecAddress, slot: Field, scope: AztecAddress) {
-    delete_oracle(contract_address, slot, scope);
+    delete_capsule_oracle(contract_address, slot, scope);
 }
 
 /// Copies a number of contiguous entries in the per-contract non-volatile database.
 ///
-/// This allows for efficient data structures by avoiding repeated calls to [`load`] and [`store`]. Supports
+/// This allows for efficient data structures by avoiding repeated calls to [`get_capsule`] and [`store`]. Supports
 /// overlapping source and destination regions (which will result in the overlapped source values being overwritten).
 /// All copied slots must exist in the database (i.e. have been stored and not deleted).
 ///
-/// Deprecated: see [`load`] for what to use instead of storing capsules.
+/// Deprecated: see [`get_capsule`] for what to use instead of storing capsules.
 #[deprecated("use EphemeralArray for data within a transaction, or facts, which handle reorgs, for persisted data")]
 pub unconstrained fn copy(
     contract_address: AztecAddress,
@@ -64,7 +72,7 @@ pub unconstrained fn copy(
     num_entries: u32,
     scope: AztecAddress,
 ) {
-    copy_oracle(contract_address, src_slot, dst_slot, num_entries, scope);
+    copy_capsule_oracle(contract_address, src_slot, dst_slot, num_entries, scope);
 }
 
 #[oracle(aztec_utl_setCapsule)]
@@ -91,10 +99,10 @@ unconstrained fn get_capsule_oracle<let N: u32>(
 ) -> Option<[Field; N]> {}
 
 #[oracle(aztec_utl_deleteCapsule)]
-pub(crate) unconstrained fn delete_oracle(contract_address: AztecAddress, slot: Field, scope: AztecAddress) {}
+pub(crate) unconstrained fn delete_capsule_oracle(contract_address: AztecAddress, slot: Field, scope: AztecAddress) {}
 
 #[oracle(aztec_utl_copyCapsule)]
-pub(crate) unconstrained fn copy_oracle(
+pub(crate) unconstrained fn copy_capsule_oracle(
     contract_address: AztecAddress,
     src_slot: Field,
     dst_slot: Field,
@@ -108,7 +116,7 @@ mod test {
     // oracles are hooked up correctly.
 
     use crate::{
-        oracle::capsules::{copy_oracle, delete_oracle, load, set_capsule_oracle},
+        oracle::capsules::{copy_capsule_oracle, delete_capsule_oracle, get_capsule, set_capsule_oracle},
         test::{helpers::test_environment::TestEnvironment, mocks::MockStruct},
     };
     use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize, ToField}};
@@ -130,7 +138,7 @@ mod test {
             let value = MockStruct::new(5, 6);
             set_capsule_oracle(contract_address, SLOT, value.serialize(), scope);
 
-            assert_eq(load(contract_address, SLOT, scope).unwrap(), value);
+            assert_eq(get_capsule(contract_address, SLOT, scope).unwrap(), value);
         });
     }
 
@@ -146,7 +154,7 @@ mod test {
             let new_value = MockStruct::new(7, 8);
             set_capsule_oracle(contract_address, SLOT, new_value.serialize(), scope);
 
-            assert_eq(load(contract_address, SLOT, scope).unwrap(), new_value);
+            assert_eq(get_capsule(contract_address, SLOT, scope).unwrap(), new_value);
         });
     }
 
@@ -156,7 +164,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            let loaded_value: Option<MockStruct> = load(contract_address, SLOT, scope);
+            let loaded_value: Option<MockStruct> = get_capsule(contract_address, SLOT, scope);
             assert_eq(loaded_value, Option::none());
         });
     }
@@ -169,9 +177,9 @@ mod test {
 
             let value = MockStruct::new(5, 6);
             set_capsule_oracle(contract_address, SLOT, value.serialize(), scope);
-            delete_oracle(contract_address, SLOT, scope);
+            delete_capsule_oracle(contract_address, SLOT, scope);
 
-            let loaded_value: Option<MockStruct> = load(contract_address, SLOT, scope);
+            let loaded_value: Option<MockStruct> = get_capsule(contract_address, SLOT, scope);
             assert_eq(loaded_value, Option::none());
         });
     }
@@ -182,8 +190,8 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            delete_oracle(contract_address, SLOT, scope);
-            let loaded_value: Option<MockStruct> = load(contract_address, SLOT, scope);
+            delete_capsule_oracle(contract_address, SLOT, scope);
+            let loaded_value: Option<MockStruct> = get_capsule(contract_address, SLOT, scope);
             assert_eq(loaded_value, Option::none());
         });
     }
@@ -202,11 +210,11 @@ mod test {
             set_capsule_oracle(contract_address, src + 2, values[2].serialize(), scope);
 
             let dst = 10;
-            copy_oracle(contract_address, src, dst, 3, scope);
+            copy_capsule_oracle(contract_address, src, dst, 3, scope);
 
-            assert_eq(load(contract_address, dst, scope).unwrap(), values[0]);
-            assert_eq(load(contract_address, dst + 1, scope).unwrap(), values[1]);
-            assert_eq(load(contract_address, dst + 2, scope).unwrap(), values[2]);
+            assert_eq(get_capsule(contract_address, dst, scope).unwrap(), values[0]);
+            assert_eq(get_capsule(contract_address, dst + 1, scope).unwrap(), values[1]);
+            assert_eq(get_capsule(contract_address, dst + 2, scope).unwrap(), values[2]);
         });
     }
 
@@ -224,16 +232,16 @@ mod test {
             set_capsule_oracle(contract_address, src + 2, values[2].serialize(), scope);
 
             let dst = 2;
-            copy_oracle(contract_address, src, dst, 3, scope);
+            copy_capsule_oracle(contract_address, src, dst, 3, scope);
 
-            assert_eq(load(contract_address, dst, scope).unwrap(), values[0]);
-            assert_eq(load(contract_address, dst + 1, scope).unwrap(), values[1]);
-            assert_eq(load(contract_address, dst + 2, scope).unwrap(), values[2]);
+            assert_eq(get_capsule(contract_address, dst, scope).unwrap(), values[0]);
+            assert_eq(get_capsule(contract_address, dst + 1, scope).unwrap(), values[1]);
+            assert_eq(get_capsule(contract_address, dst + 2, scope).unwrap(), values[2]);
 
             // src[1] and src[2] should have been overwritten since they are also dst[0] and dst[1]
-            assert_eq(load(contract_address, src, scope).unwrap(), values[0]); // src[0] (unchanged)
-            assert_eq(load(contract_address, src + 1, scope).unwrap(), values[0]); // dst[0]
-            assert_eq(load(contract_address, src + 2, scope).unwrap(), values[1]); // dst[1]
+            assert_eq(get_capsule(contract_address, src, scope).unwrap(), values[0]); // src[0] (unchanged)
+            assert_eq(get_capsule(contract_address, src + 1, scope).unwrap(), values[0]); // dst[0]
+            assert_eq(get_capsule(contract_address, src + 2, scope).unwrap(), values[1]); // dst[1]
         });
     }
 
@@ -251,16 +259,16 @@ mod test {
             set_capsule_oracle(contract_address, src + 2, values[2].serialize(), scope);
 
             let dst = 1;
-            copy_oracle(contract_address, src, dst, 3, scope);
+            copy_capsule_oracle(contract_address, src, dst, 3, scope);
 
-            assert_eq(load(contract_address, dst, scope).unwrap(), values[0]);
-            assert_eq(load(contract_address, dst + 1, scope).unwrap(), values[1]);
-            assert_eq(load(contract_address, dst + 2, scope).unwrap(), values[2]);
+            assert_eq(get_capsule(contract_address, dst, scope).unwrap(), values[0]);
+            assert_eq(get_capsule(contract_address, dst + 1, scope).unwrap(), values[1]);
+            assert_eq(get_capsule(contract_address, dst + 2, scope).unwrap(), values[2]);
 
             // src[0] and src[1] should have been overwritten since they are also dst[1] and dst[2]
-            assert_eq(load(contract_address, src, scope).unwrap(), values[1]); // dst[1]
-            assert_eq(load(contract_address, src + 1, scope).unwrap(), values[2]); // dst[2]
-            assert_eq(load(contract_address, src + 2, scope).unwrap(), values[2]); // src[2] (unchanged)
+            assert_eq(get_capsule(contract_address, src, scope).unwrap(), values[1]); // dst[1]
+            assert_eq(get_capsule(contract_address, src + 1, scope).unwrap(), values[2]); // dst[2]
+            assert_eq(get_capsule(contract_address, src + 2, scope).unwrap(), values[2]); // src[2] (unchanged)
         });
     }
 
@@ -270,7 +278,7 @@ mod test {
         env.private_context(|context| {
             let contract_address = context.this_address();
 
-            copy_oracle(contract_address, SLOT, SLOT, 1, scope);
+            copy_capsule_oracle(contract_address, SLOT, SLOT, 1, scope);
         });
     }
 
@@ -293,7 +301,7 @@ mod test {
             let contract_address = context.this_address();
             let other_contract_address = AztecAddress::from_field(contract_address.to_field() + 1);
 
-            let _: Option<MockStruct> = load(other_contract_address, SLOT, scope);
+            let _: Option<MockStruct> = get_capsule(other_contract_address, SLOT, scope);
         });
     }
 
@@ -304,7 +312,7 @@ mod test {
             let contract_address = context.this_address();
             let other_contract_address = AztecAddress::from_field(contract_address.to_field() + 1);
 
-            delete_oracle(other_contract_address, SLOT, scope);
+            delete_capsule_oracle(other_contract_address, SLOT, scope);
         });
     }
 
@@ -315,7 +323,7 @@ mod test {
             let contract_address = context.this_address();
             let other_contract_address = AztecAddress::from_field(contract_address.to_field() + 1);
 
-            copy_oracle(other_contract_address, SLOT, SLOT, 0, scope);
+            copy_capsule_oracle(other_contract_address, SLOT, SLOT, 0, scope);
         });
     }
 }

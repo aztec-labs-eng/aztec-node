@@ -70,8 +70,9 @@ pub mod resolve_messaging_secret_strategy;
 pub mod tx_phase;
 #[generate_oracle_tests]
 pub mod execution;
-#[generate_oracle_tests]
 pub mod execution_cache;
+#[generate_oracle_tests]
+pub mod hash_preimages;
 #[generate_oracle_tests]
 pub mod get_contract_instance;
 #[generate_oracle_tests]

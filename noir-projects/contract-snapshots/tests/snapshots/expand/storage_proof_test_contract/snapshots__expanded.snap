@@ -310,7 +310,7 @@ contract StorageProofTest {
             offset = offset + serialized_member_len;
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2067008734_Field);
             let args_hash: Field = aztec::hash::hash_args(serialized_params);
-            aztec::oracle::execution_cache::store(serialized_params, args_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage(serialized_params, args_hash);
             let returns_hash: aztec::context::ReturnsHash = self.context.call_private_function_with_args_hash(self.address, selector, args_hash, false);
             returns_hash.get_preimage()
         }
@@ -356,7 +356,7 @@ contract StorageProofTest {
             offset = offset + serialized_member_len;
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(2237949917_Field);
             let args_hash: Field = aztec::hash::hash_args(serialized_params);
-            aztec::oracle::execution_cache::store(serialized_params, args_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage(serialized_params, args_hash);
             let returns_hash: aztec::context::ReturnsHash = self.context.call_private_function_with_args_hash(self.address, selector, args_hash, false);
             returns_hash.get_preimage()
         }
@@ -444,7 +444,7 @@ contract StorageProofTest {
             let selector: aztec::protocol::abis::function_selector::FunctionSelector = <aztec::protocol::abis::function_selector::FunctionSelector as aztec::protocol::traits::FromField>::from_field(693284113_Field);
             let calldata: [Field; 1291] = [selector.to_field()].concat(serialized_params);
             let calldata_hash: Field = aztec::hash::hash_calldata_array(calldata);
-            aztec::oracle::execution_cache::store(calldata, calldata_hash);
+            aztec::oracle::hash_preimages::set_hash_preimage(calldata, calldata_hash);
             self.context.call_public_function_with_calldata_hash(self.address, calldata_hash, true, false);
         }
     }
@@ -557,19 +557,19 @@ contract StorageProofTest {
         let address_capsule_key: Field = compute_address_capsule_key(eth_storage_root, address);
         // Safety: comment added by `nargo expand`
         let hinted_account: Account = unsafe {
-            Account::deserialize(capsules::load(self.address, address_capsule_key, AztecAddress::zero()).unwrap())
+            Account::deserialize(capsules::get_capsule(self.address, address_capsule_key, AztecAddress::zero()).unwrap())
         };
         assert(hinted_account.address == address.to_field().to_be_bytes::<20>());
         let account_proof_capsule_key: Field = compute_account_proof_capsule_key(address_capsule_key);
         // Safety: comment added by `nargo expand`
         let (hinted_account_proof_length, hinted_nodes): (u32, [Node; 15]) = unsafe {
-            <(u32, [Node; 15]) as Deserialize<N = 1216>>::deserialize(capsules::load(self.address, account_proof_capsule_key, AztecAddress::zero()).unwrap())
+            <(u32, [Node; 15]) as Deserialize<N = 1216>>::deserialize(capsules::get_capsule(self.address, account_proof_capsule_key, AztecAddress::zero()).unwrap())
         };
         self.enqueue_self_static.account_proof(hinted_account, eth_storage_root, hinted_nodes, hinted_account_proof_length);
         let storage_proof_capsule_key: Field = compute_storage_proof_capsule_key(address_capsule_key, slot_key);
         // Safety: comment added by `nargo expand`
         let hinted_storage_proof_length: u32 = unsafe {
-            u32::deserialize(capsules::load(self.address, storage_proof_capsule_key, AztecAddress::zero()).unwrap())
+            u32::deserialize(capsules::get_capsule(self.address, storage_proof_capsule_key, AztecAddress::zero()).unwrap())
         };
         assert(hinted_storage_proof_length > 0_u32, "Storage proof length must be greater than 0");
         let storage_trie_key: [u8; 32] = keccak256(slot_key, 32_u32);
@@ -648,7 +648,7 @@ contract StorageProofTest {
             if i < num_nodes_to_process {
                 // Safety: comment added by `nargo expand`
                 hinted_nodes[i] = unsafe {
-                    Node::deserialize(capsules::load(self.address, node_capsule_key, AztecAddress::zero()).unwrap())
+                    Node::deserialize(capsules::get_capsule(self.address, node_capsule_key, AztecAddress::zero()).unwrap())
                 };
             }
         };

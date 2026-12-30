@@ -1,6 +1,5 @@
 use crate::protocol::{address::{AztecAddress, PartialAddress}, public_keys::PublicKeys};
 
-// TODO(F-498): review naming consistency
 /// Returns the public keys and partial address of an account.
 ///
 /// Fails if the account's public keys are not registered or the account is not in the execution's scopes.
@@ -25,7 +24,6 @@ unconstrained fn get_public_keys_and_partial_address_oracle(
     _address: AztecAddress,
 ) -> Option<(PublicKeys, PartialAddress)> {}
 
-// TODO(F-498): review naming consistency
 /// Returns the public keys and partial address of an account.
 ///
 /// Returns `None` if the account's public keys are not registered or the account is not in the execution's scopes.

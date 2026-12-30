@@ -3,11 +3,11 @@
 /// behavior might not be acceptable and other techniques might be more suitable, such as producing pseudo-random
 /// values by hashing values outside of user control (like block hashes) or secrets.
 pub unconstrained fn random() -> Field {
-    rand_oracle()
+    get_random_field_oracle()
 }
 
 #[oracle(aztec_misc_getRandomField)]
-unconstrained fn rand_oracle() -> Field {}
+unconstrained fn get_random_field_oracle() -> Field {}
 
 /// Number of bytes [`random_bytes`] takes from each random field: the low ones, since the top bytes of a random field
 /// are not uniformly random.

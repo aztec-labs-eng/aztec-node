@@ -14,7 +14,6 @@ unconstrained fn aes128_decrypt_oracle<let N: u32>(
 /// Note that we accept ciphertext as a BoundedVec, not as an array. This is because this function is typically used
 /// when processing logs and at that point we don't have comptime information about the length of the ciphertext as
 /// the log is not specific to any individual note.
-// TODO(F-498): review naming consistency
 #[deprecated("encrypt with std::aes256 and decrypt with try_aes256_decrypt")]
 pub unconstrained fn try_aes128_decrypt<let N: u32>(
     ciphertext: BoundedVec<u8, N>,
