@@ -5,6 +5,13 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fixture_root=$(mktemp -d)
 trap 'rm -rf "$fixture_root"' EXIT
 
+test_locales=(C)
+if locale_charmap=$(LC_ALL=en_GB.UTF-8 locale charmap 2>/dev/null) && [[ "$locale_charmap" == UTF-8 ]]; then
+  test_locales+=(en_GB.UTF-8)
+else
+  echo 'Skipping en_GB.UTF-8 tests because the locale is unavailable'
+fi
+
 for layout in aztec-node checkout; do
   spartan="$fixture_root/$layout/spartan"
   chart="$spartan/aztec-prover-stack"
@@ -22,7 +29,7 @@ for layout in aztec-node checkout; do
   printf '  UNRELATED_VALUES_VAR: ""\n' > "$spartan/metrics/values.yaml"
   printf '  "node.node.env.NODE_HOSTS" = ""\n' > "$terraform/main.tf"
 
-  for test_locale in C en_GB.UTF-8; do
+  for test_locale in "${test_locales[@]}"; do
     if ! output=$(LC_ALL="$test_locale" "$spartan/scripts/check_env_vars.sh" 2>&1); then
       printf 'Expected valid inputs to pass in %s under %s\n%s\n' "$layout" "$test_locale" "$output" >&2
       exit 1
@@ -34,7 +41,7 @@ for layout in aztec-node checkout; do
   printf '  MISSPELLED_TERRAFORM_VALUES_VAR: ""\n' > "$terraform/values/prover.yaml"
   printf '  "node.node.env.MISSPELLED_TERRAFORM_VAR" = ""\n' >> "$terraform/main.tf"
 
-  for test_locale in C en_GB.UTF-8; do
+  for test_locale in "${test_locales[@]}"; do
     if output=$(LC_ALL="$test_locale" "$spartan/scripts/check_env_vars.sh" 2>&1); then
       printf 'Expected unknown variables to fail in %s under %s\n' "$layout" "$test_locale" >&2
       exit 1
