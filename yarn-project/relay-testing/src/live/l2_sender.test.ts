@@ -150,6 +150,14 @@ describe('sender of the L2 transactions of a live test', () => {
     await expect(send(makeSender(), 'claim', 'claim 2')).rejects.toThrow('another transaction for claim');
   });
 
+  it('does not deliver or journal a new request after the wave cutoff', async () => {
+    const sender = makeSender();
+    const tx = await node.makeTx(seed++);
+    await expect(sender.send('late', 'late', () => sender.node.sendTx(tx), Date.now() - 1)).rejects.toThrow('cutoff');
+    expect(node.delivered).toEqual([]);
+    expect(journal.getL2Operation('late')).toBeUndefined();
+  });
+
   it('only sends what is part of an operation', async () => {
     const sender = makeSender();
     const tx = await node.makeTx(1);

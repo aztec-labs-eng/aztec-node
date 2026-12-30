@@ -23,16 +23,19 @@ import {
   describeRun,
   findLastRun,
   followRun,
+  followRuns,
   getAppBalance,
   getRun,
   liveOperatorsSchema,
   openLiveSession,
   openLiveWallet,
   parseOperatorLogs,
+  planWave,
   readBalances,
   readRunFacts,
   sendRequest,
   setUpLiveTest,
+  submitWave,
   withdrawAll,
 } from '@aztec-labs/relay-testing/live';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
@@ -136,6 +139,56 @@ export function printBalances(options: SessionOptions & { operators?: string }):
             options.log(`${account}: ${formatEther(balance)}`);
           }
         }
+      }
+    });
+  });
+}
+
+/** Run a named measurement with the same journal, spending limits and network checks as single scenarios. */
+export function runWave(
+  options: SendingOptions & {
+    name: string;
+    cases: string[];
+    sendUntil: string;
+    operators?: string;
+    latencyTip?: bigint;
+    sharedProof?: boolean;
+    timeout: number;
+  },
+): Promise<void> {
+  return withSafeErrors(async () => {
+    const { log } = options;
+    const plan = planWave({ ...options, operators: await readOperators(options.operators) });
+    await withSendingSession(options, {}, async session => {
+      const runs = await submitWave(session, plan, log);
+      const skipped = plan.members.slice(runs.length).map(member => member.id);
+      if (skipped.length) {
+        log(`Cutoff reached. Draining ${runs.length} requests. Skipped ${skipped.join(', ')}.`);
+      }
+      const states = new Map<string, string>();
+      const failures: string[] = [];
+      await followRuns(
+        session,
+        runs,
+        options.timeout * 60,
+        (run, facts) => {
+          const next = describeRun(run, facts);
+          if (next !== states.get(run.id)) {
+            log(`${run.id} at L1 block ${facts.l1BlockNumber}: ${next}`);
+            states.set(run.id, next);
+          }
+        },
+        async (run, facts) => {
+          const report = await makeReport(session, run, facts);
+          printReport(report, log);
+          log(`Report: ${await saveReport(session, report)}`);
+          if (report.problems.length) {
+            failures.push(`${run.id}: ${report.problems.join(', ')}`);
+          }
+        },
+      );
+      if (skipped.length || failures.length) {
+        throw new Error([`Wave ${options.name} incomplete or failed.`, ...failures, ...skipped].join(' '));
       }
     });
   });

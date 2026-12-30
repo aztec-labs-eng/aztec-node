@@ -70,7 +70,17 @@ export type LiveRunOptions = {
  * Decides everything about a run, and saves it before anything is sent. Its request never changes after this: other terms
  * need another run.
  */
-export async function createRun(session: LiveSession, options: LiveRunOptions): Promise<LiveRun> {
+export async function createRun(
+  session: LiveSession,
+  options: LiveRunOptions,
+  wave?: { id: string; parameters: string },
+): Promise<LiveRun> {
+  if (
+    wave &&
+    (!/^wave\.[a-z0-9-]{1,48}\.[1-8]$/.test(wave.id) || session.journal.runs.some(run => run.id === wave.id))
+  ) {
+    throw new LiveTestError('refused', 'Invalid or existing wave member.');
+  }
   assertSameVersion(session);
   const { client, node, journal, fixtures, deployment } = session;
   const { scenario, app = LIVE_SCENARIOS[scenario], operators = {}, latencyTip = 0n } = options;
@@ -131,7 +141,7 @@ export async function createRun(session: LiveSession, options: LiveRunOptions): 
     );
   }
   const run: LiveRun = {
-    id: `${journal.runs.length + 1}-${scenario}`,
+    id: wave?.id ?? `${journal.runs.length + 1}-${scenario}`,
     scenario,
     app,
     createdAt: Date.now(),
@@ -143,7 +153,7 @@ export async function createRun(session: LiveSession, options: LiveRunOptions): 
     requestId,
     operators,
     balancesBefore: await readBalances(session, app, operators),
-    parameters: describeOptions(options),
+    parameters: wave?.parameters ?? describeOptions(options),
   };
   await journal.saveRun(run);
   return run;
@@ -161,7 +171,7 @@ export function getRun({ journal }: Pick<LiveSession, 'journal'>, id: string): L
 /** Returns the last run of a scenario with an app, to go on with it. Fails if it asked for something else. */
 export function findLastRun({ journal }: Pick<LiveSession, 'journal'>, options: LiveRunOptions): LiveRun | undefined {
   const { scenario, app = LIVE_SCENARIOS[scenario] } = options;
-  const run = journal.runs.findLast(run => run.scenario === scenario && run.app === app);
+  const run = journal.runs.findLast(run => !run.id.startsWith('wave.') && run.scenario === scenario && run.app === app);
   if (run && run.parameters !== describeOptions(options)) {
     throw new LiveTestError(
       'refused',
@@ -178,7 +188,7 @@ function describeOptions({ scenario, app = LIVE_SCENARIOS[scenario], operators =
 }
 
 /** Sends the L2 transaction with the request of a run, unless a checkpoint has it already. */
-export async function sendRequest(session: LiveSession, run: LiveRun): Promise<MinedTxReceipt> {
+export async function sendRequest(session: LiveSession, run: LiveRun, cutoff?: number): Promise<MinedTxReceipt> {
   assertSameVersion(session);
   const { node, deployment, l2, journal } = session;
   const name = getRequestOperation(run);
@@ -198,7 +208,7 @@ export async function sendRequest(session: LiveSession, run: LiveRun): Promise<M
     }
   }
 
-  const receipt = await sendL2(session, name, makeInteraction(session, run));
+  const receipt = await sendL2(session, name, makeInteraction(session, run), cutoff);
   const issued = await findRequestsByTxHash(receipt.txHash, deployment, node);
   if (issued.status !== 'found' || !issued.records.some(record => getRecordId(record).equals(run.requestId))) {
     throw new Error(`L2 transaction ${receipt.txHash} does not have request ${run.requestId}`);
