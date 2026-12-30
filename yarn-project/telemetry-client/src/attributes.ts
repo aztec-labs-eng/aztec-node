@@ -76,6 +76,10 @@ export const TX_HASH = 'aztec.tx.hash';
 export const OK = 'aztec.ok';
 /** Generic status attribute */
 export const STATUS = 'aztec.status';
+/** Generic attribute for why something happened, with a value of a small set */
+export const REASON = 'aztec.reason';
+/** Generic attribute for where some data comes from, with a value of a small set */
+export const SOURCE = 'aztec.source';
 /** Generic error type attribute */
 export const ERROR_TYPE = 'aztec.error_type';
 /** Blob filestore upload kind: blobs or healthcheck. */
@@ -86,6 +90,8 @@ export const PRUNE_TYPE = 'aztec.archiver.prune_type';
 export const L1_TX_TYPE = 'aztec.l1.tx_type';
 /** The L1 address of the entity that sent a transaction to L1 */
 export const L1_SENDER = 'aztec.l1.sender';
+/** The ID that the node has for an L1 builder, which is never its URL */
+export const L1_BUILDER_ID = 'aztec.l1.builder_id';
 /** The L1 address receiving rewards */
 export const COINBASE = 'aztec.coinbase';
 /** The phase of the transaction */
