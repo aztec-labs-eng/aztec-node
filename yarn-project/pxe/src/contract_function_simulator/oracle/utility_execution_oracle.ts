@@ -95,6 +95,7 @@ import {
 } from '../ephemeral_array_values.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
+import { type BytesAsFields, decodeBytesFromFields, encodeBytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { EventValidationRequest } from '../noir-structs/event_validation_request.js';
@@ -1092,34 +1093,48 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   // TODO(#11849): consider replacing these oracles with a pure Noir implementation of aes decryption.
-  public decryptAes128(
-    ciphertext: BoundedVec<number>,
-    iv: number[],
-    symKey: number[],
-  ): Promise<Option<BoundedVec<number>>> {
-    return this.#decryptAes(new Aes128(), ciphertext, iv, symKey);
-  }
-
-  public decryptAes256(
-    ciphertext: BoundedVec<number>,
-    iv: number[],
-    symKey: number[],
-  ): Promise<Option<BoundedVec<number>>> {
-    return this.#decryptAes(new Aes256(), ciphertext, iv, symKey);
-  }
-
-  async #decryptAes(
-    aes: Aes128 | Aes256,
+  public async decryptAes128(
     ciphertext: BoundedVec<number>,
     iv: number[],
     symKey: number[],
   ): Promise<Option<BoundedVec<number>>> {
     const capacity = ciphertext.maxLength;
+    const plaintext = await this.#decryptAes(new Aes128(), Buffer.from(ciphertext.data), iv, symKey);
+    return plaintext
+      ? Option.some(BoundedVec.from<number>({ data: [...plaintext], maxLength: capacity }))
+      : Option.none({ maxLength: capacity });
+  }
+
+  /**
+   * Decrypts the bytes of `ciphertext` from `offset` on, returning `Option.none()` if the plaintext's padding is
+   * invalid, as it almost always is when the key is wrong.
+   */
+  public async decryptAes256(
+    ciphertext: BytesAsFields,
+    offset: number,
+    iv: number[],
+    symKey: number[],
+  ): Promise<Option<BytesAsFields>> {
+    const bytes = decodeBytesFromFields(ciphertext);
+    if (offset > bytes.length) {
+      throw new Error(`Cannot decrypt from byte ${offset} of a ciphertext of ${bytes.length} byte(s)`);
+    }
+    const numFields = ciphertext.fields.length;
+    const plaintext = await this.#decryptAes(new Aes256(), bytes.subarray(offset), iv, symKey);
+    return plaintext ? Option.some(encodeBytesAsFields(plaintext, numFields)) : Option.none({ length: numFields });
+  }
+
+  /** Decrypts `ciphertext`, returning `undefined` if the plaintext's padding is invalid. */
+  async #decryptAes(
+    aes: Aes128 | Aes256,
+    ciphertext: Buffer,
+    iv: number[],
+    symKey: number[],
+  ): Promise<Buffer | undefined> {
     try {
-      const plaintext = await aes.decryptBufferCBC(Buffer.from(ciphertext.data), Buffer.from(iv), Buffer.from(symKey));
-      return Option.some(BoundedVec.from<number>({ data: [...plaintext], maxLength: capacity }));
+      return await aes.decryptBufferCBC(ciphertext, Buffer.from(iv), Buffer.from(symKey));
     } catch {
-      return Option.none({ maxLength: capacity });
+      return undefined;
     }
   }
 

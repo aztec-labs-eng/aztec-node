@@ -14,6 +14,7 @@ import {
   BLOCK_REFERENCE,
   BOOL,
   BOUNDED_VEC,
+  BYTES_AS_FIELDS,
   CALL_PRIVATE_RESULT,
   CONTRACT_INSTANCE,
   DELIVERY_MODE,
@@ -375,11 +376,12 @@ export const ORACLE_REGISTRY = {
 
   aztec_utl_decryptAes256: makeEntry({
     params: [
-      { name: 'ciphertext', type: BOUNDED_VEC(U8) },
+      { name: 'ciphertext', type: BYTES_AS_FIELDS },
+      { name: 'offset', type: U32 },
       { name: 'iv', type: FIXED_ARRAY(U8, 16) },
       { name: 'symKey', type: FIXED_ARRAY(U8, 32) },
     ],
-    returnType: OPTION(BOUNDED_VEC(U8)),
+    returnType: OPTION(BYTES_AS_FIELDS),
   }),
 
   aztec_utl_getSharedSecrets: makeEntry({

@@ -21,7 +21,8 @@ use crate::macros::oracle_testing::{generate_oracle_tests, generate_oracle_tests
 pub mod avm;
 #[generate_oracle_tests]
 pub mod aes128_decrypt;
-#[generate_oracle_tests]
+// Not covered by oracle tests, whose generated values set bytes past the length of the plaintext they expect back. The
+// module's own tests run the real oracle on both sides.
 pub mod aes256_decrypt;
 #[generate_oracle_tests]
 pub mod auth_witness;

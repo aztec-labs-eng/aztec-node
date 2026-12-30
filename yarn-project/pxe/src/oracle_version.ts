@@ -11,7 +11,7 @@
 /// if AZTEC_NR_MINOR > PXE_MINOR because if a contract is updated to use a newer Aztec.nr dependency without actually
 /// using any of the new oracles then there is no reason to throw.
 export const ORACLE_VERSION_MAJOR = 33;
-export const ORACLE_VERSION_MINOR = 18;
+export const ORACLE_VERSION_MINOR = 19;
 
 /** Whether this PXE's oracle version is `major.minor` or newer. */
 export function isOracleVersionAtLeast(major: number, minor: number): boolean {
@@ -24,7 +24,7 @@ export function isOracleVersionAtLeast(major: number, minor: number): boolean {
 /// - increment only `ORACLE_VERSION_MINOR` if the change is additive (a new oracle was added).
 ///
 /// These constants must be kept in sync between this file and `noir-projects/aztec-nr/aztec/src/oracle/version.nr`.
-export const ORACLE_INTERFACE_HASH = '1eb597e69371ca0473decf18e8606d1d4f9decca4cc02b90be0b191cda215168';
+export const ORACLE_INTERFACE_HASH = '3c863aadee2dfbbb1d8f7b613a38555bb441fd6530d200450e24bb3456987558';
 
 /// The oracle interface served to the protocol contracts, which is versioned separately from the Aztec.nr one above.
 /// It is a single number that must match exactly: protocol contracts are only rebuilt when they are redeployed on a
