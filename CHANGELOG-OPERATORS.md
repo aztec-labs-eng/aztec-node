@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### The prover Helm chart now honors `node.node.web3signerUrl`
+
+Prover nodes now use the configured Web3Signer for proof submission transactions. Previously the chart set `WEB3_SIGNER_URL` to an empty string and the prover signed locally. The chart still accepts `node.web3signerUrl` when `node.node.web3signerUrl` is empty. An explicit `node.node.env.WEB3_SIGNER_URL` takes precedence over both.
+
+**Migration** — Before upgrading, check that Web3Signer is reachable and lists every prover publisher address. Otherwise the prover can fail to start. To keep signing locally, set `node.node.env.WEB3_SIGNER_URL` to `""`.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
