@@ -3,7 +3,7 @@ use crate::{
     ephemeral::EphemeralArray,
     facts::{Fact, FactScope, get_fact_collection, record_retractable_fact},
     nullifier::utils::compute_nullifier_existence_request,
-    oracle::{block_reference::BlockReference, nullifiers::check_nullifier_exists, storage::storage_read},
+    oracle::{nullifiers::{check_nullifier_exists, get_nullifier_statuses}, storage::storage_read},
     state_vars::StateVariable,
     utils::WithHash,
 };
@@ -12,7 +12,7 @@ use crate::protocol::{
     abis::block_header::BlockHeader,
     address::AztecAddress,
     hash::{poseidon2_hash_with_separator, sha256_to_field},
-    traits::{Hash, Packable},
+    traits::Packable,
 };
 
 mod test;
@@ -44,8 +44,8 @@ mod test;
 /// access the collection.
 global PUBLIC_IMMUTABLE_CACHE_TYPE_ID: Field = sha256_to_field("AZTEC_NR::PUBLIC_IMMUTABLE_CACHE_TYPE_ID".as_bytes());
 
-/// The value was read from the node. Its payload is the packed value, and its origin block is the block it was read
-/// at.
+/// The value was read from the node. Its payload is the packed value, and its origin block is the block in which the
+/// `PublicImmutable` was initialized.
 global PUBLIC_IMMUTABLE_VALUE_READ: Field = sha256_to_field("AZTEC_NR::PUBLIC_IMMUTABLE_VALUE_READ".as_bytes());
 
 /// Immutable public values.
@@ -404,18 +404,16 @@ unconstrained fn read_value_if_initialized_at_block<T>(
 where
     T: Packable,
 {
-    let anchor_block_number = anchor_block_header.block_number();
     read_cached_value(
         contract_address,
         storage_slot,
-        initialization_nullifier,
-        anchor_block_number,
+        anchor_block_header.block_number(),
     )
         .unwrap_or_else(|| {
-            assert(
-                check_nullifier_exists(initialization_nullifier),
-                "Trying to read from uninitialized PublicImmutable",
-            );
+            let initialization_block = get_nullifier_statuses(EphemeralArray::from_array([initialization_nullifier]))
+                .get(0)
+                .origin_block
+                .expect(f"Trying to read from uninitialized PublicImmutable");
 
             let value: T = storage_read(anchor_block_header, contract_address, storage_slot);
             record_retractable_fact(
@@ -425,20 +423,17 @@ where
                 storage_slot,
                 PUBLIC_IMMUTABLE_VALUE_READ,
                 EphemeralArray::from_array(value.pack()),
-                BlockReference { block_number: anchor_block_number, block_hash: anchor_block_header.hash() },
+                initialization_block,
             );
 
             value
         })
 }
 
-/// Returns the cached value of a `PublicImmutable`, if there is one.
-///
-/// Fails if the `PublicImmutable` at `storage_slot` is not initialized at the anchor block.
+/// Returns the cached value of a `PublicImmutable`, if any.
 unconstrained fn read_cached_value<T>(
     contract_address: AztecAddress,
     storage_slot: Field,
-    initialization_nullifier: Field,
     anchor_block_number: u32,
 ) -> Option<T>
 where
@@ -451,20 +446,9 @@ where
         storage_slot,
     )
         .and_then(|collection| collection.facts.find(|fact: Fact| fact.fact_type_id == PUBLIC_IMMUTABLE_VALUE_READ))
+        // A `PublicImmutable` initialized after the anchor block had no value as of it, so the cache cannot answer.
+        .filter(|fact: Fact| fact.origin_block.unwrap().block_number <= anchor_block_number)
         .map(|value_read_fact: Fact| {
-            // The existence of a value read fact implies that the state variable was initialized at the time the value
-            // was read. It is possible however that the value was read from an anchor block _after_ the one we're
-            // currently using, in which case the initialization may not have yet occurred, so we must check for it
-            // explicitly.
-            // If the state variable _was_ already initialized by the anchor block, then we can still use the cached
-            // value, even if read from a block after the anchor, because the value is immutable.
-            if value_read_fact.origin_block.unwrap().block_number > anchor_block_number {
-                assert(
-                    check_nullifier_exists(initialization_nullifier),
-                    "Trying to read from uninitialized PublicImmutable",
-                );
-            }
-
             let payload = value_read_fact.payload;
             let cached_len = payload.len();
             let packed_len = <T as Packable>::N;

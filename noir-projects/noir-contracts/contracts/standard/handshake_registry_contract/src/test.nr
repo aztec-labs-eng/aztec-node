@@ -4,6 +4,7 @@ use crate::HandshakeRegistry;
 use crate::recipient_signature::RecipientSignature;
 use crate::sync::cursor::SyncCursor;
 use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers};
+use crate::sync::handshake_registry_sync;
 
 use aztec::{
     ephemeral::EphemeralArray,
@@ -32,7 +33,9 @@ use aztec::{
     state_vars::{Map, Owned, PrivateSet, StateVariable},
     test::helpers::{
         post_quantum::{make_invalid_post_quantum_public_key, register_post_quantum_public_key},
-        test_environment::{CallPrivateOptions, ExecuteUtilityOptions, TestEnvironment, TestEnvironmentOptions},
+        test_environment::{
+            CallPrivateOptions, ExecuteUtilityOptions, PrivateContextOptions, TestEnvironment, TestEnvironmentOptions,
+        },
         txe_oracles,
     },
 };
@@ -1400,7 +1403,7 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
     );
     assert_eq(after_first.len(), 1);
 
-    // Emulate a reorg that pruned back past every recorded scan but not past the handshake log: scans anchor at the
+    // Emulate a reorg that pruned back past every recorded sync but not past the handshake log: syncs anchor at the
     // chain tip while handshake facts anchor at their earlier log blocks, so only the cursor facts get retracted.
     env.utility_context_at(registry_address, |_| SyncCursor::at(registry_address, recipient).clear());
     // Advance the anchor so a fact wrongly originated at the sync anchor would get a distinct origin and duplicate.
@@ -1414,6 +1417,67 @@ unconstrained fn rescan_after_cursor_retraction_does_not_duplicate_handshakes() 
     );
     assert_eq(after_rescan.len(), 1);
     assert_eq(after_rescan.get(0), after_first.get(0));
+}
+
+unconstrained fn sync_at_block(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    recipient: AztecAddress,
+    anchor_block_number: u32,
+) {
+    env.private_context_opts(
+        PrivateContextOptions::new().at_contract_address(registry_address).at_anchor_block_number(anchor_block_number),
+        |_| {
+            handshake_registry_sync(
+                registry_address,
+                |_, _, _, _, _, _| Option::none(),
+                |_, _, _, _, _, _, _| Option::none(),
+                Option::none(),
+                Option::none(),
+                recipient,
+            );
+        },
+    );
+}
+
+#[test]
+unconstrained fn a_sync_at_an_earlier_block_keeps_what_a_later_one_recorded() {
+    let (env, registry_address, sender, _, recipient) = setup();
+
+    let earlier_block = env.last_block_number();
+    let _ =
+        env.call_private(sender, HandshakeRegistry::at(registry_address).non_interactive_handshake(sender, recipient));
+    let handshake_block = env.last_block_number();
+
+    sync_at_block(env, registry_address, recipient, handshake_block);
+    sync_at_block(env, registry_address, recipient, earlier_block);
+
+    env.utility_context_at(registry_address, |_| {
+        assert_eq(get_all_discovered_handshakes(registry_address, recipient).len(), 1);
+        assert_eq(SyncCursor::at(registry_address, recipient).next_block_to_scan().unwrap(), handshake_block + 1);
+    });
+}
+
+#[test]
+unconstrained fn a_handshake_established_after_the_anchor_block_is_skipped() {
+    let (env, registry_address, sender, _, recipient) = setup();
+
+    let earlier_block = env.last_block_number();
+    let _ =
+        env.call_private(sender, HandshakeRegistry::at(registry_address).non_interactive_handshake(sender, recipient));
+    let handshake_block = env.last_block_number();
+    sync_at_block(env, registry_address, recipient, handshake_block);
+
+    let count_handshakes_at = |anchor_block_number: u32| {
+        env.private_context_opts(
+            PrivateContextOptions::new().at_contract_address(registry_address).at_anchor_block_number(
+                anchor_block_number,
+            ),
+            |_| get_all_discovered_handshakes(registry_address, recipient).len(),
+        )
+    };
+    assert_eq(count_handshakes_at(earlier_block), 0);
+    assert_eq(count_handshakes_at(handshake_block), 1);
 }
 
 #[test]

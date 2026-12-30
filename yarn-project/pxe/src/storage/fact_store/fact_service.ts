@@ -16,6 +16,9 @@ import type { Fact } from './stored_fact.js';
  *
  * Each method asserts scope validity before delegating to FactStore, gating which accounts the contract may record
  * facts under or read facts from. The public scope belongs to no account, so it is always allowed.
+ *
+ * Facts that originate after the anchor block of the execution are recorded, read and deleted like any other. What such
+ * a fact means as of the anchor block depends on what the contract uses it for, so the contract handles them.
  */
 export class FactService {
   constructor(

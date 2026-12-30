@@ -70,6 +70,20 @@
 //! that happened, PXE deletes the facts of the pruned blocks, and the state changes back without the contract
 //! modifying anything. A contract that follows this model never has to detect reorgs or undo their effects itself.
 //!
+//! ## Facts From After the Anchor Block
+//!
+//! Facts outlive the execution that recorded them, so an execution can find facts from after its anchor block: those
+//! that another one recorded at a later anchor block. PXE treats them like any other fact, returning them in reads and
+//! deleting them along with their collection. What they mean as of the anchor block depends on what the contract uses
+//! them for, so the contract has to handle them, in one of two ways:
+//!
+//! - **Ignoring them**, if it needs what was true as of the anchor block. For example,
+//!   [`PublicImmutable`](crate::state_vars::PublicImmutable) ignores a cached value if the variable was initialized
+//!   after the anchor block, since it had no value yet. To ignore a fact, compare the number of its origin block with
+//!   the anchor block's.
+//! - **Using them**, if what they say is also of use as of the anchor block. For example, once a contract has searched
+//!   for logs up to a block, there is nothing left to search for in any block before it.
+//!
 //! ## Recording Values
 //!
 //! A value is recorded as a fact that has it as its payload (see [`serialize_payload`] and [`deserialize_payload`]):
@@ -397,6 +411,8 @@ pub unconstrained fn delete_fact_collection(
 }
 
 /// Fetches a fact collection.
+///
+/// Its facts include those [from after the anchor block](crate::facts).
 pub unconstrained fn get_fact_collection(
     contract_address: AztecAddress,
     scope: FactScope,
@@ -412,6 +428,8 @@ pub unconstrained fn get_fact_collection(
 }
 
 /// Returns every fact collection of `fact_collection_type_id`.
+///
+/// Their facts include those [from after the anchor block](crate::facts).
 pub unconstrained fn get_fact_collections_by_type(
     contract_address: AztecAddress,
     scope: FactScope,
@@ -474,7 +492,7 @@ mod test {
     use crate::protocol::address::AztecAddress;
     use crate::protocol::hash::sha256_to_field;
     use crate::protocol::traits::{FromField, ToField};
-    use crate::test::helpers::test_environment::TestEnvironment;
+    use crate::test::helpers::test_environment::{PrivateContextOptions, TestEnvironment};
 
     global TYPE_ID: Field = 42;
     global COLLECTION_ID: Field = 7;
@@ -503,6 +521,23 @@ mod test {
             FACT_TYPE_ID,
             EphemeralArray::from_array(PAYLOAD),
         );
+    }
+
+    /// Records a fact at the latest block, and returns that block's number.
+    unconstrained fn record_fact_at_latest_block(env: TestEnvironment, scope: FactScope) -> u32 {
+        let origin_block_number = env.last_block_number();
+        env.private_context(|context| {
+            record_retractable_fact(
+                context.this_address(),
+                scope,
+                TYPE_ID,
+                COLLECTION_ID,
+                FACT_TYPE_ID,
+                EphemeralArray::from_array(PAYLOAD),
+                BlockReference { block_number: origin_block_number, block_hash: 0xabc },
+            );
+        });
+        origin_block_number
     }
 
     #[test]
@@ -679,6 +714,39 @@ mod test {
                 .origin_block
                 .unwrap();
             assert(origin.block_state.is_pending());
+        });
+    }
+
+    #[test]
+    unconstrained fn reads_a_fact_from_after_the_anchor_block() {
+        let (env, scope) = setup();
+        env.mine_block();
+        let origin_block_number = record_fact_at_latest_block(env, scope);
+
+        env.private_context_opts(
+            PrivateContextOptions::new().at_anchor_block_number(origin_block_number - 1),
+            |context| {
+                let contract_address = context.this_address();
+                let collection = get_fact_collection(contract_address, scope, TYPE_ID, COLLECTION_ID).unwrap();
+                assert_eq(collection.facts.get(0).origin_block.unwrap().block_number, origin_block_number);
+                assert_eq(get_fact_collections_by_type(contract_address, scope, TYPE_ID).len(), 1);
+            },
+        );
+    }
+
+    #[test]
+    unconstrained fn deletes_a_fact_from_after_the_anchor_block() {
+        let (env, scope) = setup();
+        env.mine_block();
+        let origin_block_number = record_fact_at_latest_block(env, scope);
+
+        env.private_context_opts(
+            PrivateContextOptions::new().at_anchor_block_number(origin_block_number - 1),
+            |context| delete_fact_collection(context.this_address(), scope, TYPE_ID, COLLECTION_ID),
+        );
+
+        env.private_context(|context| {
+            assert(get_fact_collection(context.this_address(), scope, TYPE_ID, COLLECTION_ID).is_none());
         });
     }
 
