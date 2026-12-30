@@ -12,6 +12,7 @@ import type { Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { foundry, mainnet, sepolia } from 'viem/chains';
 
+import { specificProverNodeConfigMappings } from '../config.js';
 import {
   type ProofRouteConfig,
   ProofRouteConfigError,
@@ -208,6 +209,13 @@ describe('settings of the private offers of proofs', () => {
     expect(() => resolve(config, options)).toThrow(ProofRouteConfigError);
     expect(() => resolve(config, options)).toThrow(message);
     expect(() => resolve(config, options)).toThrow(/^(?!.*secret-path)/s);
+  });
+
+  it('say what to set instead of the route of an earlier version', () => {
+    const { proverNodeProofRoute, proverNodeFastProofRoute } = specificProverNodeConfigMappings;
+    expect(() => proverNodeProofRoute.parseEnv!('ordinary')).toThrow(/PROVER_NODE_PROOF_ROUTE.*'public'/);
+    expect(() => proverNodeFastProofRoute.parseEnv!('fast')).toThrow(/public, protect, builders/);
+    expect(proverNodeProofRoute.parseEnv!('public')).toEqual('public');
   });
 
   it('are refused with a setting that does not exist any more, whatever the route is', () => {

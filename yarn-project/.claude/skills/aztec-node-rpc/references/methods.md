@@ -65,3 +65,9 @@ parameter and return types.
 
 `ProverNodeApiSchema` (`interfaces/server/prover-node.ts`).
 - `getJobs`, `startProof`
+
+## `relayer_*` — relayer API (port 8880, API key required; only when the relayer is enabled)
+
+`RelayerApiSchema` (`interfaces/relayer.ts`).
+- `getStatus`, `getPendingCollection` (read-only)
+- `collectPending` — sends L1 transactions that can cost more than what they collect; ask the user first

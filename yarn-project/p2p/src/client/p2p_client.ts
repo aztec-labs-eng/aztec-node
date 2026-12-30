@@ -477,6 +477,10 @@ export class P2PClient extends WithTracer implements P2P {
     return maybeTxs.filter((tx): tx is Tx => !!tx);
   }
 
+  public getPendingTxHashes(): Promise<TxHash[]> {
+    return this.txPool.getPendingTxHashes();
+  }
+
   public getPendingTxCount(): Promise<number> {
     return this.txPool.getPendingTxCount();
   }
