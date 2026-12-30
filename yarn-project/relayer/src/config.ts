@@ -594,7 +594,6 @@ export function createKeyStoreForRelayer(
     throw new RelayerConfigError('RELAYER_PUBLISHER_ADDRESSES needs a remote signer. Set WEB3_SIGNER_URL.');
   }
 
-  // The accounts carry the signer URL because the keystore-level default is shared with the other roles.
   const publisher = web3SignerUrl ? addresses.map(address => ({ address, remoteSignerUrl: web3SignerUrl })) : [];
   return {
     schemaVersion: 1,

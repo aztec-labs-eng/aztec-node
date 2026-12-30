@@ -5,7 +5,7 @@
  */
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
-import { compactArray } from '@aztec-labs/foundation/collection';
+import { compactArray, times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -31,6 +31,7 @@ import type {
   KeyStore,
   MnemonicConfig,
   ProverKeyStore,
+  RelayerKeyStore,
   SlasherAccounts,
   ValidatorKeyStore,
 } from './types.js';
@@ -62,9 +63,11 @@ export type PublisherSenderSnapshot = {
   readonly validatorPublishers: ReadonlySet<string>;
   /** Normalized lowercase prover publisher addresses, when prover role is enabled and configured. */
   readonly proverPublishers?: ReadonlySet<string>;
+  /** Normalized lowercase relayer publisher addresses, when relayer role is enabled and configured. */
+  readonly relayerPublishers?: ReadonlySet<string>;
   /** Funding assignments for enabled roles at startup. */
   readonly fundingAssignments: readonly {
-    role: 'validators' | 'prover';
+    role: 'validators' | 'prover' | 'relayer';
     publisher: string;
     funder: string;
   }[];
@@ -75,6 +78,10 @@ export type ResolvedPublisherAccounts = {
   readonly validators: ResolvedPublisherAccount[];
   readonly prover?: {
     readonly id: EthAddress | undefined;
+    readonly publishers: ResolvedPublisherAccount[];
+  };
+  readonly relayer?: {
+    readonly payee?: EthAddress;
     readonly publishers: ResolvedPublisherAccount[];
   };
   readonly snapshot: PublisherSenderSnapshot;
@@ -98,6 +105,12 @@ type ScopedSlasherEntry = {
 type ScopedProverEntry = {
   readonly defaults: FileSigners;
   readonly prover: ProverKeyStore;
+  readonly file: KeyStore;
+};
+
+type ScopedRelayerEntry = {
+  readonly defaults: FileSigners;
+  readonly relayer: RelayerKeyStore;
   readonly file: KeyStore;
 };
 
@@ -125,6 +138,7 @@ export class KeystoreManager {
   private readonly validatorBlocks: readonly ScopedValidatorBlock[];
   private readonly slasherEntries: readonly ScopedSlasherEntry[];
   private readonly proverEntry?: ScopedProverEntry;
+  private readonly relayerEntry?: ScopedRelayerEntry;
 
   /**
    * Create a keystore manager from one or more validated files.
@@ -137,6 +151,7 @@ export class KeystoreManager {
     const validatorBlocks: ScopedValidatorBlock[] = [];
     const slasherEntries: ScopedSlasherEntry[] = [];
     let proverEntry: ScopedProverEntry | undefined;
+    let relayerEntry: ScopedRelayerEntry | undefined;
 
     for (const file of keystores) {
       const defaults: FileSigners = {};
@@ -151,11 +166,20 @@ export class KeystoreManager {
       if (file.prover !== undefined) {
         proverEntry = { prover: file.prover, file, defaults };
       }
+      if (file.relayer !== undefined) {
+        if (relayerEntry !== undefined) {
+          throw new KeystoreConflictError(
+            'Multiple relayer configurations found across keystore files. Only one relayer configuration is allowed.',
+          );
+        }
+        relayerEntry = { relayer: file.relayer, file, defaults };
+      }
     }
 
     this.validatorBlocks = validatorBlocks;
     this.slasherEntries = slasherEntries;
     this.proverEntry = proverEntry;
+    this.relayerEntry = relayerEntry;
 
     this.validateUniqueAttesterAddresses();
   }
@@ -165,7 +189,9 @@ export class KeystoreManager {
    * Retries each web3signer URL with backoff to tolerate transient unavailability at boot time.
    * Unused file-level defaults (overridden by every block in that file) and disabled roles are skipped.
    */
-  async validateSigners(roles: { validators?: boolean; prover?: boolean; slasher?: boolean } = {}): Promise<void> {
+  async validateSigners(
+    roles: { validators?: boolean; prover?: boolean; slasher?: boolean; relayer?: boolean } = {},
+  ): Promise<void> {
     const remoteSignersByUrl = this.collectRemoteSignerAddresses(roles);
     // Validate each remote signer URL with all its addresses, retrying on transient failures
     await Promise.all(
@@ -181,8 +207,22 @@ export class KeystoreManager {
     );
   }
 
+  /** The relayer retries independently of node startup, so check its signers only once. */
+  async validateRelayerSigners(): Promise<void> {
+    const endpoints = this.collectRemoteSignerAddresses({
+      validators: false,
+      prover: false,
+      slasher: false,
+      relayer: true,
+    });
+    await Promise.all(Array.from(endpoints, ([url, addresses]) => RemoteSigner.validateAccess(url, [...addresses])));
+  }
+
   /** Compare the active endpoints, or the declared signer defaults if every key is local. */
-  public matchesRemoteSignerUrl(url: string, roles: { validators: boolean; prover: boolean }): boolean {
+  public matchesRemoteSignerUrl(
+    url: string,
+    roles: { validators: boolean; prover: boolean; relayer?: boolean },
+  ): boolean {
     const endpoints = this.collectRemoteSignerAddresses(roles);
     if (endpoints.size) {
       return endpoints.size === 1 && endpoints.has(url);
@@ -194,6 +234,9 @@ export class KeystoreManager {
     if (roles.prover) {
       defaults.push(this.proverEntry?.file.remoteSigner);
     }
+    if (roles.relayer) {
+      defaults.push(this.relayerEntry?.file.remoteSigner);
+    }
     const declared = compactArray(defaults);
     return (
       declared.length > 0 &&
@@ -201,10 +244,16 @@ export class KeystoreManager {
     );
   }
 
-  private collectRemoteSignerAddresses(roles: { validators?: boolean; prover?: boolean; slasher?: boolean }) {
+  private collectRemoteSignerAddresses(roles: {
+    validators?: boolean;
+    prover?: boolean;
+    slasher?: boolean;
+    relayer?: boolean;
+  }) {
     const includeValidators = roles.validators ?? true;
     const includeProver = roles.prover ?? true;
     const includeSlasher = roles.slasher ?? true;
+    const includeRelayer = roles.relayer ?? false;
 
     // Collect all applicable remote signers with their addresses grouped by URL
     const remoteSignersByUrl = new Map<string, Set<string>>();
@@ -279,6 +328,14 @@ export class KeystoreManager {
       } else {
         collectRemoteSigners(prover, file.remoteSigner);
       }
+      if (file.fundingAccount !== undefined) {
+        collectRemoteSigners(file.fundingAccount, file.remoteSigner);
+      }
+    }
+
+    if (includeRelayer && this.relayerEntry) {
+      const { relayer, file } = this.relayerEntry;
+      collectRemoteSigners(relayer.publisher, file.remoteSigner);
       if (file.fundingAccount !== undefined) {
         collectRemoteSigners(file.fundingAccount, file.remoteSigner);
       }
@@ -422,19 +479,46 @@ export class KeystoreManager {
     return allPublishers;
   }
 
-  private fileFunder({ file, defaults }: ScopedValidatorBlock | ScopedProverEntry) {
+  private fileFunder({ file, defaults }: ScopedValidatorBlock | ScopedProverEntry | ScopedRelayerEntry) {
     if (file.fundingAccount) {
       return (defaults.funder ??= this.createSignerFromEthAccount(file.fundingAccount, file.remoteSigner));
     }
   }
 
+  private validatorFunder(block: ScopedValidatorBlock) {
+    const { validator, file } = block;
+    return validator.fundingAccount
+      ? this.createSignerFromEthAccount(validator.fundingAccount, validator.remoteSigner ?? file.remoteSigner)
+      : this.fileFunder(block);
+  }
+
+  /** Return the effective payers of all configured roles, excluding fully overridden defaults. */
+  public createFundingSigners(): EthSigner[] {
+    return compactArray([
+      ...this.validatorBlocks.map(block => this.validatorFunder(block)),
+      this.proverEntry && this.fileFunder(this.proverEntry),
+      this.relayerEntry && this.fileFunder(this.relayerEntry),
+    ]);
+  }
+
   /** Resolve each publisher and its optional payer once across the enabled roles. */
-  public createPublisherAccounts(roles: { validators: boolean; prover: boolean }): ResolvedPublisherAccounts {
-    type Role = 'validators' | 'prover';
+  public createPublisherAccounts(roles: {
+    validators: boolean;
+    prover: boolean;
+    relayer?: boolean;
+  }): ResolvedPublisherAccounts {
+    type Role = 'validators' | 'prover' | 'relayer';
     type Account = { signer: EthSigner; funder?: ResolvedSenderAccount };
+    const roleLabel: Record<Role, string> = {
+      validators: 'the sequencer',
+      prover: 'the prover',
+      relayer: 'the relayer',
+    };
     const senders = new Map<string, { account: Account; source: string; role: Role | 'funder' }>();
     const validators: ResolvedPublisherAccount[] = [];
     const prover: ResolvedPublisherAccount[] = [];
+    const relayer: ResolvedPublisherAccount[] = [];
+    const lists: Record<Role, ResolvedPublisherAccount[]> = { validators, prover, relayer };
 
     const resolve = (signer: EthSigner, role: Role | 'funder') => {
       const address = signer.address.toString();
@@ -444,7 +528,7 @@ export class KeystoreManager {
         const account: Account = { signer };
         senders.set(address, { account, source, role });
         if (role !== 'funder') {
-          (role === 'validators' ? validators : prover).push(account);
+          lists[role].push(account);
         }
         return { account, isNew: true };
       }
@@ -452,10 +536,15 @@ export class KeystoreManager {
         if (existing.role === 'funder' || role === 'funder') {
           throw new KeystoreConflictError(`Funding account ${address} cannot also be a publisher`);
         }
-        throw new KeystoreConflictError(`Publisher ${address} cannot be used by both the sequencer and the prover`);
+        throw new KeystoreConflictError(
+          `Publisher ${address} cannot be used by both ${roleLabel[existing.role]} and ${roleLabel[role]}`,
+        );
       }
       if (existing.source !== source) {
         throw new KeystoreConflictError(`Incompatible signer configurations for account ${address}`);
+      }
+      if (role === 'relayer') {
+        throw new KeystoreConflictError(`Duplicate relayer publisher address ${address}`);
       }
       return { account: existing.account, isNew: false };
     };
@@ -478,19 +567,28 @@ export class KeystoreManager {
 
     if (roles.validators) {
       for (const [i, block] of this.validatorBlocks.entries()) {
-        const { validator, file } = block;
         const publishers = this.createPublisherSigners(i);
         if (publishers.length) {
-          const payer = validator.fundingAccount
-            ? this.createSignerFromEthAccount(validator.fundingAccount, validator.remoteSigner ?? file.remoteSigner)
-            : this.fileFunder(block);
-          add('validators', publishers, payer);
+          add('validators', publishers, this.validatorFunder(block));
         }
       }
     }
     const proof = roles.prover ? this.createProverSigners() : undefined;
     if (proof?.signers.length && this.proverEntry) {
       add('prover', proof.signers, this.fileFunder(this.proverEntry));
+    }
+    const relayerSigners = roles.relayer ? this.createRelayerSigners() : undefined;
+    if (roles.relayer && this.relayerEntry) {
+      if (!relayerSigners || relayerSigners.signers.length === 0) {
+        throw new KeystoreConflictError('Relayer configuration must specify at least one publisher account');
+      }
+      add('relayer', relayerSigners.signers, this.fileFunder(this.relayerEntry));
+      for (const slasher of this.createSlasherSigners()) {
+        const address = slasher.address.toString();
+        if (senders.get(address)?.role === 'relayer') {
+          throw new KeystoreConflictError(`Publisher ${address} cannot be used by both the relayer and the slasher`);
+        }
+      }
     }
     const assignments = (role: Role, entries: ResolvedPublisherAccount[]) =>
       entries
@@ -501,11 +599,17 @@ export class KeystoreManager {
     return {
       validators,
       prover: proof && { id: proof.id, publishers: prover },
+      relayer: relayerSigners && { payee: relayerSigners.payee, publishers: relayer },
       snapshot: {
         senderSources: new Map([...senders].map(([address, sender]) => [address, sender.source])),
         validatorPublishers: new Set(validators.map(p => p.signer.address.toString())),
         proverPublishers: proof && new Set(prover.map(p => p.signer.address.toString())),
-        fundingAssignments: [...assignments('validators', validators), ...assignments('prover', prover)],
+        relayerPublishers: relayerSigners && new Set(relayer.map(p => p.signer.address.toString())),
+        fundingAssignments: [
+          ...assignments('validators', validators),
+          ...assignments('prover', prover),
+          ...assignments('relayer', relayer),
+        ],
       },
     };
   }
@@ -557,17 +661,24 @@ export class KeystoreManager {
 
   /** Returns whether there are accounts for a relayer, and for no other role. An account to fund it is not a role. */
   hasOnlyRelayer(): boolean {
-    const { relayer, prover, slasher } = this.keystore;
-    return relayer !== undefined && this.getValidatorCount() === 0 && !prover && !slasher;
+    return (
+      this.relayerEntry !== undefined &&
+      this.getValidatorCount() === 0 &&
+      this.proverEntry === undefined &&
+      this.slasherEntries.length === 0
+    );
   }
 
   /** Create the signers of the relayer's publisher accounts and return them with its payee, if they are configured. */
   createRelayerSigners(): { payee?: EthAddress; signers: EthSigner[] } | undefined {
-    if (!this.keystore.relayer) {
+    if (!this.relayerEntry) {
       return undefined;
     }
-    const { payee, publisher } = this.keystore.relayer;
-    return { payee, signers: this.createSignersFromEthAccounts(publisher, this.keystore.remoteSigner) };
+    const { relayer, file } = this.relayerEntry;
+    return {
+      payee: relayer.payee,
+      signers: this.createSignersFromEthAccounts(relayer.publisher, file.remoteSigner),
+    };
   }
 
   /** Returns the addresses of the accounts of every role. An account that several roles use is more than once in it. */
@@ -578,7 +689,7 @@ export class KeystoreManager {
       ...(this.createProverSigners()?.signers ?? []),
       ...(this.createRelayerSigners()?.signers ?? []),
       ...this.createSlasherSigners(),
-      ...compactArray([this.createFundingSigner()]),
+      ...this.createFundingSigners(),
     ];
     return signers.map(({ address }) => address);
   }

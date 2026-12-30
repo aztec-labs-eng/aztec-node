@@ -4,7 +4,7 @@ set -euo pipefail
 set +x
 umask 077
 
-# Accounts carry the URL of the signer, since the default of the keystore belongs to the other roles.
+# relayer.json cannot inherit the remote signer from prover.json.
 publishers="[]"
 for ((i = 0; i < RELAYER_PUBLISHER_COUNT; i++)); do
   private_key=$(cast wallet private-key --mnemonic "$MNEMONIC" --mnemonic-index "$((RELAYER_KEY_INDEX_START + i))")

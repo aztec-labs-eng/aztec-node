@@ -1,12 +1,24 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { KeystoreManager, keystoreSchema, mergeKeystores } from '@aztec-labs/node-keystore';
+import { BadRequestError } from '@aztec-labs/foundation/json-rpc';
+import { createLogger } from '@aztec-labs/foundation/log';
+import {
+  type EthPrivateKey,
+  KeystoreManager,
+  RemoteSigner,
+  keystoreSchema,
+  mergeKeystores,
+} from '@aztec-labs/node-keystore';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+import { jest } from '@jest/globals';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import type { AztecNodeConfig } from './config.js';
-import { validateKeystoreSettings } from './keystore_config.js';
+import { type NodeKeystore, prepareKeystoreReload, validateKeystoreSettings } from './keystore_config.js';
 
 describe('file keystores with explicit node settings', () => {
   const attester = generatePrivateKey();
@@ -159,6 +171,238 @@ describe('file keystores with explicit node settings', () => {
       enableProverNode: false,
       proverPublisherPrivateKeys: [new SecretValue(generatePrivateKey())],
       validatorPrivateKeys: new SecretValue([]),
+    });
+  });
+
+  describe('relayer settings in directory mode', () => {
+    const relayerPayee = EthAddress.random();
+
+    function validateWithRelayer(files: unknown[], settings: Partial<AztecNodeConfig>) {
+      const manager = new KeystoreManager(mergeKeystores(files.map(f => keystoreSchema.parse(f))));
+      const roles = {
+        validators: !settings.disableValidator,
+        prover: settings.enableProverNode ?? false,
+        relayer: settings.relayerMode !== undefined && settings.relayerMode !== 'off',
+      };
+      const accounts = manager.createPublisherAccounts(roles);
+      validateKeystoreSettings(settings, manager, accounts, roles);
+    }
+
+    it('checks WEB3_SIGNER_URL against active relayer remoteSigner and ignores disabled relayer settings', () => {
+      const remoteAddr = EthAddress.random();
+      const relayerRemoteFile = {
+        schemaVersion: 1,
+        remoteSigner,
+        relayer: { payee: relayerPayee.toString(), publisher: remoteAddr.toString() },
+      };
+
+      validateWithRelayer([relayerRemoteFile], {
+        disableValidator: true,
+        relayerMode: 'execute',
+        web3SignerUrl: remoteSigner,
+      });
+      expect(() =>
+        validateWithRelayer([relayerRemoteFile], {
+          disableValidator: true,
+          relayerMode: 'execute',
+          web3SignerUrl: 'https://other.example.invalid',
+        }),
+      ).toThrow(/WEB3_SIGNER_URL/);
+
+      // Disabled relayer ignores all relayer env vars, missing relayer block, and relayer remoteSigner.
+      const validatorOnlyFile = {
+        ...file,
+        prover: undefined,
+        remoteSigner: 'https://validator-signer.example.invalid',
+      };
+      validateWithRelayer([validatorOnlyFile, relayerRemoteFile], {
+        relayerMode: 'off',
+        relayerPublisherPrivateKeys: [new SecretValue(generatePrivateKey() as EthPrivateKey)],
+        relayerPublisherAddresses: [EthAddress.random()],
+        relayerPayeeAddress: EthAddress.random(),
+        web3SignerUrl: 'https://validator-signer.example.invalid',
+      });
+    });
+  });
+
+  describe('prepareKeystoreReload with relayer', () => {
+    const log = createLogger('aztec-node:keystore-config-test');
+    let dir: string;
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'keystore-reload-relayer-'));
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    function writeFiles(files: Record<string, unknown>) {
+      for (const [name, content] of Object.entries(files)) {
+        writeFileSync(join(dir, name), JSON.stringify(content));
+      }
+    }
+
+    function createStartupKeystore(
+      files: unknown[],
+      roles: { validators: boolean; prover: boolean; relayer: boolean },
+    ): NodeKeystore {
+      const manager = new KeystoreManager(mergeKeystores(files.map(f => keystoreSchema.parse(f))));
+      return { manager, startup: manager.createPublisherAccounts(roles).snapshot };
+    }
+
+    it('rejects any change to active relayer publishers, funding, or signing on reload', async () => {
+      const valAtt = generatePrivateKey();
+      const valPub = generatePrivateKey();
+      const relayerPub1 = generatePrivateKey();
+      const relayerPub2 = generatePrivateKey();
+      const relayerPayee = EthAddress.random();
+      const relayerFunder = generatePrivateKey();
+
+      const validatorFile = {
+        schemaVersion: 1,
+        validators: [{ attester: valAtt, publisher: valPub, feeRecipient: feeRecipient.toString() }],
+      };
+      const relayerFile = {
+        schemaVersion: 1,
+        fundingAccount: relayerFunder,
+        relayer: { payee: relayerPayee.toString(), publisher: relayerPub1 },
+      };
+      const current = createStartupKeystore([validatorFile, relayerFile], {
+        validators: true,
+        prover: false,
+        relayer: true,
+      });
+      const config: Partial<AztecNodeConfig> = { keyStoreDirectory: dir, relayerMode: 'execute' };
+
+      // Changing active relayer publisher is rejected.
+      writeFiles({
+        'a.json': validatorFile,
+        'b.json': {
+          ...relayerFile,
+          relayer: { payee: relayerPayee.toString(), publisher: [relayerPub1, relayerPub2] },
+        },
+      });
+      await expect(prepareKeystoreReload(config, current, { sequencer: true, prover: false }, log)).rejects.toThrow(
+        /relayer publisher.*restart/i,
+      );
+
+      // Removing relayer block is rejected.
+      writeFiles({ 'a.json': validatorFile });
+      rmSync(join(dir, 'b.json'));
+      await expect(prepareKeystoreReload(config, current, { sequencer: true, prover: false }, log)).rejects.toThrow(
+        BadRequestError,
+      );
+
+      // Removing or replacing relayer funding (including moving fundingAccount to another file) is rejected.
+      writeFiles({
+        'a.json': { ...validatorFile, fundingAccount: relayerFunder },
+        'b.json': { schemaVersion: 1, relayer: { payee: relayerPayee.toString(), publisher: relayerPub1 } },
+      });
+      await expect(prepareKeystoreReload(config, current, { sequencer: true, prover: false }, log)).rejects.toThrow(
+        /funding.*restart/i,
+      );
+
+      writeFiles({
+        'a.json': validatorFile,
+        'b.json': { ...relayerFile, fundingAccount: generatePrivateKey() },
+      });
+      await expect(prepareKeystoreReload(config, current, { sequencer: true, prover: false }, log)).rejects.toThrow(
+        /funding.*restart/i,
+      );
+
+      // Changing relayer remote signer settings is rejected without leaking secrets.
+      const remoteRelayerPub = EthAddress.random();
+      const remoteInitial = {
+        schemaVersion: 1,
+        remoteSigner: { remoteSignerUrl: 'https://relayer-1.test', certPath: '/c1', certPass: 'relayer-secret-1' },
+        relayer: { payee: relayerPayee.toString(), publisher: remoteRelayerPub.toString() },
+      };
+      const remoteCurrent = createStartupKeystore([validatorFile, remoteInitial], {
+        validators: true,
+        prover: false,
+        relayer: true,
+      });
+      writeFiles({
+        'a.json': validatorFile,
+        'b.json': {
+          schemaVersion: 1,
+          remoteSigner: { remoteSignerUrl: 'https://relayer-2.test', certPath: '/c2', certPass: 'relayer-secret-2' },
+          relayer: { payee: relayerPayee.toString(), publisher: remoteRelayerPub.toString() },
+        },
+      });
+      const validateSpy = jest.spyOn(RemoteSigner, 'validateAccess').mockResolvedValue(undefined);
+      try {
+        const err = await prepareKeystoreReload(config, remoteCurrent, { sequencer: true, prover: false }, log).catch(
+          e => e,
+        );
+        expect(err).toBeInstanceOf(BadRequestError);
+        expect(err.message).toMatch(/signing settings changed.*restart/i);
+        expect(err.message).not.toContain('relayer-secret-1');
+        expect(err.message).not.toContain('relayer-secret-2');
+        expect(err.message).not.toContain('relayer-2.test');
+      } finally {
+        validateSpy.mockRestore();
+      }
+    });
+
+    it('validates active relayer remote signers on reload and skips relayer changes when disabled', async () => {
+      const valAtt = generatePrivateKey();
+      const valPub = generatePrivateKey();
+      const remoteRelayerPub = EthAddress.random();
+      const relayerPayee = EthAddress.random();
+
+      const validatorFile = {
+        schemaVersion: 1,
+        validators: [{ attester: valAtt, publisher: valPub, feeRecipient: feeRecipient.toString() }],
+      };
+      const remoteRelayerFile = {
+        schemaVersion: 1,
+        remoteSigner,
+        relayer: { payee: relayerPayee.toString(), publisher: remoteRelayerPub.toString() },
+      };
+
+      // Active relayer validates remote signers during reload.
+      const activeCurrent = createStartupKeystore([validatorFile, remoteRelayerFile], {
+        validators: true,
+        prover: false,
+        relayer: true,
+      });
+      writeFiles({ 'a.json': validatorFile, 'b.json': remoteRelayerFile });
+      const validateSpy = jest.spyOn(RemoteSigner, 'validateAccess').mockResolvedValue(undefined);
+      try {
+        await prepareKeystoreReload(
+          { keyStoreDirectory: dir, relayerMode: 'execute' },
+          activeCurrent,
+          { sequencer: true, prover: false },
+          log,
+        );
+        expect(validateSpy).toHaveBeenCalledWith(remoteSigner, [remoteRelayerPub.toString()]);
+      } finally {
+        validateSpy.mockRestore();
+      }
+
+      // Disabled relayer skips relayer changes, unreadable relayer files, and remote signers on reload.
+      const disabledCurrent = createStartupKeystore([validatorFile], {
+        validators: true,
+        prover: false,
+        relayer: false,
+      });
+      writeFiles({
+        'a.json': validatorFile,
+        'b.json': {
+          schemaVersion: 1,
+          relayer: { publisher: { path: '/nonexistent/disabled-relayer.json' } },
+        },
+      });
+      await expect(
+        prepareKeystoreReload(
+          { keyStoreDirectory: dir, relayerMode: 'off' },
+          disabledCurrent,
+          { sequencer: true, prover: false },
+          log,
+        ),
+      ).resolves.toBeDefined();
     });
   });
 });

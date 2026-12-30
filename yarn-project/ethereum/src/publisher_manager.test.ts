@@ -1,5 +1,6 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
@@ -8,31 +9,11 @@ import { type FeesPerGas, GAS_PER_BLOB, L1TxUtils, TxUtilsState } from './l1_tx_
 import {
   type IPublisherManagerMetrics,
   NoAffordablePublisherError,
-  type Publisher,
   type PublisherBalanceSnapshot,
   PublisherLeaseError,
   PublisherManager,
+  SharedPublisherReads,
 } from './publisher_manager.js';
-
-/** Encode the expected aggregate3Value calldata for the given addresses and funding amount. */
-function expectedFundingData(addresses: EthAddress[], fundingAmount: bigint): Hex {
-  return encodeFunctionData({
-    abi: aggregate3ValueAbi,
-    functionName: 'aggregate3Value',
-    args: [
-      addresses.map(addr => ({
-        target: addr.toString() as `0x${string}`,
-        allowFailure: false,
-        value: fundingAmount,
-        callData: '0x' as Hex,
-      })),
-    ],
-  });
-}
-
-function withFunder(publishers: L1TxUtils[], funder?: L1TxUtils): Publisher[] {
-  return publishers.map(sender => ({ sender, funder }));
-}
 
 describe('PublisherManager', () => {
   let mockPublishers: (TestL1TxUtils & L1TxUtils)[];
@@ -50,7 +31,7 @@ describe('PublisherManager', () => {
     it('should initialize with publishers', () => {
       mockPublishers = createMockPublishers(3);
 
-      expect(() => new PublisherManager(withFunder(mockPublishers), {})).not.toThrow();
+      expect(() => new PublisherManager(mockPublishers, {})).not.toThrow();
     });
   });
 
@@ -59,7 +40,7 @@ describe('PublisherManager', () => {
     beforeEach(() => {
       addresses = times(3, () => EthAddress.random());
       mockPublishers = createMockPublishers(3, addresses);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
     });
 
     it('should throw error when no valid publishers found', async () => {
@@ -84,7 +65,7 @@ describe('PublisherManager', () => {
       mockPublishers[1].state = TxUtilsState.CANCELLED;
       mockPublishers[2].state = TxUtilsState.NOT_MINED;
 
-      publisherManager = new PublisherManager(withFunder(mockPublishers), { publisherAllowInvalidStates: true });
+      publisherManager = new PublisherManager(mockPublishers, { publisherAllowInvalidStates: true });
       await expect(publisherManager.getAvailablePublisher(p => p.state === TxUtilsState.CANCELLED)).resolves.toBe(
         mockPublishers[1],
       );
@@ -113,7 +94,7 @@ describe('PublisherManager', () => {
       mockPublishers[1].balance = 2000n;
       mockPublishers[2].balance = 1000n;
 
-      publisherManager = new PublisherManager(withFunder(mockPublishers), { publisherAllowInvalidStates: true });
+      publisherManager = new PublisherManager(mockPublishers, { publisherAllowInvalidStates: true });
       await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[2]);
       mockPublishers[2].state = TxUtilsState.NOT_MINED;
       await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[1]);
@@ -170,7 +151,7 @@ describe('PublisherManager', () => {
     it('prefers a funded MINED publisher over a dust IDLE one', async () => {
       // A dust publisher never leaves IDLE since its sends fail, so state alone must not let it win.
       mockPublishers = createMockPublishers(2, addresses);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
       mockPublishers[0].state = TxUtilsState.MINED;
       mockPublishers[0].balance = 10n ** 17n;
       mockPublishers[1].state = TxUtilsState.IDLE;
@@ -214,7 +195,7 @@ describe('PublisherManager', () => {
     it('should prioritise same state publishers based on balance and then least recently used', async () => {
       const ethAddresses = times(5, () => EthAddress.random());
       mockPublishers = createMockPublishers(5, ethAddresses);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       const filter = (utils: L1TxUtils) => utils.getSenderAddress() !== mockPublishers[2].getSenderAddress(); // Filter out publisher in index 2
 
@@ -270,7 +251,7 @@ describe('PublisherManager', () => {
       mockPublishers.forEach(
         p => (p.fees = { maxFeePerGas: 2n * gwei, maxPriorityFeePerGas: gwei, maxFeePerBlobGas: gwei }),
       );
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {}, { metrics });
+      publisherManager = new PublisherManager(mockPublishers, {}, { metrics });
     });
 
     it('selects a funded MINED publisher over a dust IDLE one', async () => {
@@ -314,11 +295,7 @@ describe('PublisherManager', () => {
     });
 
     it('considers a busy affordable publisher over an idle unaffordable one when invalid states are allowed', async () => {
-      publisherManager = new PublisherManager(
-        withFunder(mockPublishers),
-        { publisherAllowInvalidStates: true },
-        { metrics },
-      );
+      publisherManager = new PublisherManager(mockPublishers, { publisherAllowInvalidStates: true }, { metrics });
       mockPublishers[0].state = TxUtilsState.IDLE;
       mockPublishers[0].balance = 1n;
       mockPublishers[1].state = TxUtilsState.SENT;
@@ -345,7 +322,7 @@ describe('PublisherManager', () => {
 
     it('still returns a backed off publisher in lenient mode when it is the only candidate', async () => {
       mockPublishers = createMockPublishers(1);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
       mockPublishers[0].backoffBalance = mockPublishers[0].balance;
 
       await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[0]);
@@ -695,15 +672,16 @@ describe('PublisherManager', () => {
     let funder: FakeFunder;
     let manager: TestPublisherManager;
 
-    const createManager = (opts: {
-      config?: ConstructorParameters<typeof PublisherManager>[1];
-      funder?: TestL1TxUtils & L1TxUtils;
-      referenceSend?: typeof referenceSend;
-    }) => {
-      manager = new TestPublisherManager(withFunder(mockPublishers, opts.funder), opts.config ?? {}, {
-        metrics,
-        referenceSend: opts.referenceSend,
-      });
+    const createManager = (opts: { funder?: FakeFunder; referenceSend?: typeof referenceSend }) => {
+      manager = new TestPublisherManager(
+        mockPublishers,
+        {},
+        {
+          metrics,
+          funder: opts.funder,
+          referenceSend: opts.referenceSend,
+        },
+      );
       publisherManager = manager;
       return manager;
     };
@@ -810,28 +788,6 @@ describe('PublisherManager', () => {
       ]);
     });
 
-    it('tops up publishers below the funding threshold using the balances read in the same check', async () => {
-      mockPublishers[0].balance = 50n;
-      mockPublishers[1].balance = 200n;
-      mockPublishers[2].balance = 30n;
-      createManager({
-        referenceSend,
-        funder,
-        config: { publisherFundingThreshold: 100n, publisherFundingAmount: 50n },
-      });
-
-      await manager.start();
-      await manager.stop();
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData([mockPublishers[0].getSenderAddress(), mockPublishers[2].getSenderAddress()], 50n),
-        value: 100n,
-      });
-      expect(mockPublishers.map(p => p.balanceReads)).toEqual([1, 1, 1]);
-      expect(funder.balanceReads).toEqual(1);
-    });
-
     it('does not repeat the no affordable publisher error after a check that could not tell', async () => {
       mockPublishers.forEach(p => (p.balance = 0n));
       createManager({ referenceSend });
@@ -874,29 +830,7 @@ describe('PublisherManager', () => {
   });
 
   describe('publisher funding', () => {
-    let funder: TestL1TxUtils & L1TxUtils;
-    const threshold = 100n;
-    const fundingAmount = 50n;
-
-    const createFundedManager = (
-      publishers: (TestL1TxUtils & L1TxUtils)[],
-      funderInstance?: TestL1TxUtils & L1TxUtils,
-      config?: { publisherFundingThreshold?: bigint; publisherFundingAmount?: bigint },
-    ) => {
-      return new PublisherManager(withFunder(publishers, funderInstance), {
-        publisherFundingThreshold: threshold,
-        publisherFundingAmount: fundingAmount,
-        ...config,
-      });
-    };
-
-    /** Start the manager and trigger one funding cycle via the RunningPromise. */
-    const triggerFunding = async (manager: PublisherManager<L1TxUtils>) => {
-      await manager.start();
-      // RunningPromise calls the fn immediately on start, so we just need to wait for it to settle
-      await sleep(10);
-      await manager.stop();
-    };
+    const getAddresses = (...indices: number[]) => indices.map(i => mockPublishers[i].getSenderAddress());
 
     beforeEach(() => {
       mockPublishers = createMockPublishers(4);
@@ -951,159 +885,56 @@ describe('PublisherManager', () => {
       expect(funder.requested).toEqual([getAddresses(0, 3), getAddresses(0, 3)]);
     });
 
-    it('no funding triggered when no funder configured', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {
-        publisherFundingThreshold: threshold,
-        publisherFundingAmount: fundingAmount,
-      });
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('no funding triggered when config threshold/amount not set', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      publisherManager = createFundedManager(mockPublishers, funder, {
-        publisherFundingThreshold: undefined,
-        publisherFundingAmount: undefined,
-      });
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('does not fund when funder balance is less than fundingAmount', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      funder.balance = 30n; // less than fundingAmount (50n)
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('caps funding to affordable number of publishers', async () => {
-      mockPublishers = createMockPublishers(3);
-      mockPublishers[0].balance = 10n;
-      mockPublishers[1].balance = 10n;
-      mockPublishers[2].balance = 10n;
-      funder.balance = 2n * fundingAmount; // enough for 2, not 3
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[1].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
-    });
-
-    it('batches top-ups independently per funder object identity', async () => {
-      mockPublishers = createMockPublishers(3);
-      mockPublishers.forEach(p => (p.balance = 10n));
-      const funderA = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      const funderB = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      funderA.balance = 5000n;
-      funderB.balance = 5000n;
-      publisherManager = new PublisherManager(
-        [
-          { sender: mockPublishers[0], funder: funderA },
-          { sender: mockPublishers[1], funder: funderB },
-          { sender: mockPublishers[2], funder: funderA },
-        ],
-        { publisherFundingThreshold: threshold, publisherFundingAmount: fundingAmount },
-      );
-
-      await triggerFunding(publisherManager);
-
-      expect(funderA.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funderA.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[2].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
-      expect(funderB.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funderB.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData([mockPublishers[1].getSenderAddress()], fundingAmount),
-        value: fundingAmount,
-      });
-    });
-
-    it('funds publishers in busy states', async () => {
-      mockPublishers = createMockPublishers(2);
-      mockPublishers[0].balance = 50n;
-      mockPublishers[0].state = TxUtilsState.IDLE;
-      mockPublishers[1].balance = 50n;
-      mockPublishers[1].state = TxUtilsState.SENT; // busy
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      // Single multicall funds both, even the busy one
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[1].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
+    it('checks balances and selects publishers without a funder as with one', async () => {
+      const requirement = { gasLimit: 100n, blobCount: 0 };
+      const run = async (funder: FakeFunder | undefined) => {
+        const metrics = new FakePublisherManagerMetrics();
+        mockPublishers.forEach(publisher => (publisher.balanceReads = 0));
+        const referenceSend = { name: 'proposal', requirement };
+        const manager = new TestPublisherManager(mockPublishers, {}, { funder, metrics, referenceSend });
+        await manager.checkBalances();
+        const reads = mockPublishers.map(({ balanceReads }) => balanceReads);
+        const lenient = await manager.getAvailablePublisher();
+        const affordable = await manager.getAvailablePublisher(undefined, { requirement });
+        const { funders: _, ...snapshot } = metrics.snapshot!;
+        return { snapshot, reads, lenient, affordable };
+      };
+      const without = await run(undefined);
+      expect(without).toEqual(await run(new FakeFunder(100n)));
+      expect(without.reads).toEqual([1, 1, 1, 1]);
+      expect(without.snapshot.publishers.map(({ sendsAffordable }) => sendsAffordable)).toEqual([0, 1, 1, 0]);
+      expect(without.affordable).toBe(mockPublishers[2]);
     });
   });
 
   describe('lifecycle', () => {
-    let funder: TestL1TxUtils & L1TxUtils;
-
-    beforeEach(() => {
-      funder = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      funder.balance = 5000n;
-    });
-
     it('drains publishers when stopped during startup', async () => {
       mockPublishers = createMockPublishers(1);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
       await Promise.all([publisherManager.start(), publisherManager.stop()]);
       expect(mockPublishers[0].interrupted).toBe(true);
     });
 
     it('interrupts publishers even if periodic balance checks never started', async () => {
       mockPublishers = createMockPublishers(1);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
       await publisherManager.stop();
       expect(mockPublishers[0].interrupted).toBe(true);
     });
 
-    it('manages publishers without starting or stopping the node’s funder', async () => {
+    it('stop interrupts all publishers', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(withFunder(mockPublishers, funder), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
 
       expect(mockPublishers.every(p => p.interrupted)).toBe(true);
-      expect(funder.loadCount).toBe(0);
-      expect(funder.interrupted).toBe(false);
     });
 
     it('start after stop clears the interrupted flag so publishing works again', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(withFunder(mockPublishers, funder), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
@@ -1117,7 +948,7 @@ describe('PublisherManager', () => {
 
     it('a second start does not reload state, which would duplicate background monitors', async () => {
       mockPublishers = createMockPublishers(1);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.start();
@@ -1127,7 +958,7 @@ describe('PublisherManager', () => {
 
     it('a start after a stop reloads state so in-flight txs resume monitoring', async () => {
       mockPublishers = createMockPublishers(1);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
@@ -1138,7 +969,7 @@ describe('PublisherManager', () => {
 
     it('a failed start drains all monitors and can be retried', async () => {
       mockPublishers = createMockPublishers(2);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       mockPublishers[0].failNextLoad = true;
       await expect(publisherManager.start()).rejects.toThrow('load failed');
@@ -1150,33 +981,13 @@ describe('PublisherManager', () => {
 
     it('is idempotent on double stop', async () => {
       mockPublishers = createMockPublishers(2);
-      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
       await expect(publisherManager.stop()).resolves.not.toThrow();
 
       expect(mockPublishers.every(p => p.interrupted)).toBe(true);
-    });
-
-    it('resumes periodic funding checks after a restart', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n; // stays below threshold, so every funding check funds it
-      publisherManager = new PublisherManager(withFunder(mockPublishers, funder), {
-        publisherFundingThreshold: 100n,
-        publisherFundingAmount: 50n,
-      });
-
-      await publisherManager.start();
-      await sleep(10);
-      await publisherManager.stop();
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-
-      // The funding loop must be re-armed by the restart, triggering another immediate check.
-      await publisherManager.start();
-      await sleep(10);
-      await publisherManager.stop();
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(2);
     });
   });
 

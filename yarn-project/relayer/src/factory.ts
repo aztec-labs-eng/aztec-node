@@ -34,6 +34,7 @@ import { CallTracer } from './call-tracer.js';
 import type { RelayerAccountSourceConfig, RelayerAccountsConfig, RelayerProverConfig } from './config.js';
 import { type NodeDeployment, verifyGuardedProofs, verifyRelayVault } from './deployment.js';
 import { EarlyLookups } from './early-lookups.js';
+import { RelayerConfigError } from './errors.js';
 import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
 import { ExitMeasurement } from './exit-measurement.js';
 import { RelayExitPlanner } from './exit-planner.js';
@@ -570,6 +571,9 @@ export async function createRelayer(
   const checkKeyStore = (reloaded: KeystoreManager) => {
     const { payee } = resolveRelayerAccounts(config, reloaded);
     checkPayeeIsNotVault(config, payee, vault.address);
+    if (!payee.equals(settings.payee)) {
+      throw new RelayerConfigError('The relayer payee changed. Restart the node to apply this change.');
+    }
   };
 
   describeRelayerSettings(settings, vault).forEach(({ message, context }) => log.info(message, context));

@@ -27,7 +27,7 @@ export function validateKeystoreSettings(
   config: Partial<AztecNodeConfig>,
   manager: KeystoreManager,
   accounts: ResolvedPublisherAccounts,
-  roles: { validators: boolean; prover: boolean },
+  roles: { validators: boolean; prover: boolean; relayer?: boolean },
 ): void {
   const conflicts: string[] = [];
   const conflict = (name: string, field: string) => {
@@ -104,7 +104,7 @@ export function validateKeystoreSettings(
     );
   }
   if (
-    (roles.validators || roles.prover) &&
+    (roles.validators || roles.prover || roles.relayer) &&
     config.web3SignerUrl &&
     !manager.matchesRemoteSignerUrl(config.web3SignerUrl, roles)
   ) {
@@ -123,20 +123,23 @@ export type NodeKeystore = {
 
 /** Resolve and validate the replacement before updating any of the running services. */
 export async function prepareKeystoreReload(
-  config: AztecNodeConfig,
+  config: Partial<AztecNodeConfig>,
   current: NodeKeystore,
   roles: { sequencer: boolean; prover: boolean },
   log: Logger,
 ) {
   log.info('Reloading keystore from disk');
   const files = loadReloadFiles(config.keyStoreDirectory!, log);
-  const enabled = { validators: true, prover: roles.prover };
+  const enabled = {
+    validators: true,
+    prover: roles.prover,
+    relayer: current.startup.relayerPublishers !== undefined,
+  };
   const { manager, snapshot } = resolveReloadFiles(files, config, enabled, log);
-  await manager.validateSigners(enabled);
-  ValidatorClient.validateKeyStoreConfiguration(manager, log);
-
   const adapter = NodeKeystoreAdapter.fromKeyStoreManager(manager);
   validateSenderChanges(current.startup, snapshot, roles.sequencer ? adapter : undefined);
+  await manager.validateSigners(enabled);
+  ValidatorClient.validateKeyStoreConfiguration(manager, log);
   const previous = NodeKeystoreAdapter.fromKeyStoreManager(current.manager);
   logAttesterChanges(previous.getAttesterAddresses(), adapter.getAttesterAddresses(), log);
   return { manager, adapter };
@@ -156,8 +159,8 @@ function loadReloadFiles(directory: string, log: Logger) {
 
 function resolveReloadFiles(
   files: KeyStore[],
-  config: AztecNodeConfig,
-  roles: { validators: boolean; prover: boolean },
+  config: Partial<AztecNodeConfig>,
+  roles: { validators: boolean; prover: boolean; relayer: boolean },
   log: Logger,
 ) {
   try {
@@ -189,6 +192,12 @@ function validateSenderChanges(
   candidate: PublisherSenderSnapshot,
   sequencerKeystore?: NodeKeystoreAdapter,
 ) {
+  if (!isDeepStrictEqual(candidate.relayerPublishers, startup.relayerPublishers)) {
+    throw new BadRequestError(
+      'Cannot reload keystore: relayer publisher configuration changed. Restart the node to apply this change.',
+    );
+  }
+
   if (!isDeepStrictEqual(candidate.fundingAssignments, startup.fundingAssignments)) {
     throw new BadRequestError(
       'Cannot reload keystore: publisher funding assignments changed. Restart the node to apply this change.',

@@ -32,7 +32,7 @@ export interface IPublisherFunderMetrics {
 type AccountWithBalance = { account: EthAddress; balance: bigint };
 
 /**
- * The only sender of the funding account of a node. It tops up the publishers of all the roles, one transaction at a time.
+ * The only sender for one funding account on a node. It tops up the publishers of all the roles, one transaction at a time.
  *
  * Every top-up has the first nonce that L1 did not use yet when the balances were read, in the same block. So it can only
  * be mined if no other transaction of the funding account was mined since then, whatever the L1 node says about pending ones.
@@ -50,7 +50,7 @@ export class PublisherFunder {
 
   /** @param amounts - Without them, it never sends anything. */
   constructor(
-    private readonly l1TxUtils: L1TxUtils,
+    public readonly l1TxUtils: L1TxUtils,
     private readonly amounts: PublisherFundingAmounts | undefined,
     opts: { bindings?: LoggerBindings; metrics?: IPublisherFunderMetrics; dateProvider?: DateProvider } = {},
   ) {

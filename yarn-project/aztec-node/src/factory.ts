@@ -91,7 +91,7 @@ import { AztecNodeService } from './aztec-node/server.js';
 import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
 import { RelayPricesProvider } from './modules/relay_prices.js';
 import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
-import { createPublisherFunder, resolvePublisherFunding } from './publisher_funding.js';
+import { resolvePublisherFunding } from './publisher_funding.js';
 import { resolveNodeRelaySettings } from './relay_settings.js';
 import { createSentinel } from './sentinel/factory.js';
 
@@ -192,12 +192,47 @@ export async function createAztecNodeService(
     }
   }
 
-  const enabledRoles = { validators: !config.disableValidator, prover: !!config.enableProverNode };
+  // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
+  const { proofRoutes, relayerSettings, proofOffers, identityConfig } = await resolveNodeRelaySettings(
+    config,
+    keyStoreManager,
+    {
+      getPrivateRpcIdentity: () => privateRpcIdentity!.getAccount(),
+      telemetry,
+      dateProvider,
+      log,
+    },
+  );
+  const privateRpcIdentity =
+    identityConfig &&
+    new PrivateRpcIdentity({ ...identityConfig, dateProvider, log: log.createChild('private-rpc-identity') });
+  await privateRpcIdentity?.load();
+  if (proofRoutes) {
+    describeProofRoutes(config, proofRoutes, proofOffers).forEach(({ level, message }) => log[level](message));
+  }
+  const inactiveSettings = [
+    ...(proofRoutes ? getInactiveProofSettings(config, proofRoutes, proofOffers) : []),
+    ...getInactiveIdentitySettings(config, identityConfig),
+  ];
+  if (inactiveSettings.length > 0) {
+    log.info(`These settings do nothing with the others, and can stay: ${inactiveSettings.join(', ')}`);
+  }
+  const sentTransactions =
+    relayerSettings?.accounting &&
+    new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
+
+  const enabledRoles = {
+    validators: !config.disableValidator,
+    prover: !!config.enableProverNode,
+    relayer: !!relayerSettings,
+  };
   const accounts = keyStoreManager?.createPublisherAccounts(enabledRoles);
   if (keyStoreProvided && keyStoreManager && accounts) {
     validateKeystoreSettings(config, keyStoreManager, accounts, enabledRoles);
   }
-  await keyStoreManager?.validateSigners(enabledRoles);
+  const funding = resolvePublisherFunding(config, { hasRelayer: !!relayerSettings, log });
+  // The relayer checks its own endpoint after startup, so an unavailable signer only pauses that role.
+  await keyStoreManager?.validateSigners({ ...enabledRoles, relayer: false });
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
@@ -674,20 +709,15 @@ export async function createAztecNodeService(
         logger: log,
         kzg: accounts.validators.length ? Blob.getViemKzgInstance() : undefined,
         proverL1TxUtils: deps.proverNodeDeps?.l1TxUtils,
+        observer: sentTransactions,
+        funding,
       }));
 
-    // Both roles may use the same funder. Keep it running until both have stopped.
-    const publisherFunders = [];
-    for (const funder of nodePublishers?.funders ?? []) {
-      const monitor = {
-        async stop() {
-          funder.interrupt();
-          await funder.waitMonitoringStopped();
-        },
-      };
-      started.push(monitor);
-      publisherFunders.push(monitor);
-      await funder.loadStateAndResumeMonitoring();
+    // Keep shared funders running until every publishing role has stopped.
+    const publisherFunders = nodePublishers?.funders ?? [];
+    for (const funder of publisherFunders) {
+      started.push(funder);
+      await funder.start();
     }
 
     if (!config.disableValidator && validatorClient) {
@@ -779,19 +809,26 @@ export async function createAztecNodeService(
     // Create prover node subsystem if enabled
     let proverNode: ProverNode | undefined;
     if (config.enableProverNode) {
-      proverNode = await createProverNode(config, {
-        ...deps.proverNodeDeps,
-        l1Client: publicClient,
-        telemetry,
-        dateProvider,
-        archiver,
-        worldStateSynchronizer,
-        p2pClient,
-        epochCache,
-        blobClient,
-        proverPublishers: nodePublishers?.prover,
-        avmSimulator,
-      });
+      const relayerVaultAddress = relayerVault?.address ?? config.relayerVaultAddress;
+      proverNode = await createProverNode(
+        { ...config, relayerVaultAddress },
+        {
+          ...deps.proverNodeDeps,
+          l1Client: publicClient,
+          telemetry,
+          dateProvider,
+          archiver,
+          worldStateSynchronizer,
+          p2pClient,
+          epochCache,
+          blobClient,
+          proverPublishers: nodePublishers?.prover,
+          avmSimulator,
+          proofOffers,
+          clearsSplits: config.relayerPartialProofsExits !== 'guarded',
+          publishedProofCounter,
+        },
+      );
 
       if (relayerSettings) {
         proverNode.waitForProofSpendLimit();
@@ -851,7 +888,7 @@ export async function createAztecNodeService(
           prover: proverNode,
           waitForInitialSync: () => archiver.waitForInitialSync(),
           sentTransactions,
-          funder,
+          funder: nodePublishers?.relayerFunder,
           baseFees,
           privateRpcIdentity,
           telemetry,
@@ -879,7 +916,6 @@ export async function createAztecNodeService(
       proverNode,
       relayer,
       sentTransactions,
-      funder,
       slasherClient,
       validatorsSentinel,
       stopStartedWatchers,

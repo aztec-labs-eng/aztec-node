@@ -1,5 +1,4 @@
 import { Blob } from '@aztec-labs/blob-lib';
-import { Multicall3 } from '@aztec-labs/ethereum/contracts';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { ForwarderL1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
@@ -13,7 +12,6 @@ import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
-import type { TransactionReceipt } from 'viem';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { type CreateNodeSenderOpts, createNodePublishers } from './l1_tx_utils.js';
@@ -63,15 +61,15 @@ describe('publisher funding and address ownership from keystores', () => {
 
   function resolve(files: unknown[]) {
     const keystore = new KeystoreManager(mergeKeystores(files.map(file => keystoreSchema.parse(file))));
-    return keystore.createPublisherAccounts({ validators: true, prover: true });
+    return keystore.createPublisherAccounts({ validators: true, prover: true, relayer: true });
   }
 
   async function assemble(
     files: unknown[],
     opts: {
-      emptyFunder?: string;
       forwarderAddress?: EthAddress;
       createCalls?: { address: string; opts: CreateNodeSenderOpts }[];
+      funding?: { threshold: bigint; amount: bigint };
     } = {},
   ) {
     const accounts = resolve(files);
@@ -79,7 +77,7 @@ describe('publisher funding and address ownership from keystores', () => {
       opts.createCalls?.push({ address: address.toString().toLowerCase(), opts: senderOpts });
       return mock<L1TxUtils>({
         getSenderAddress: () => address,
-        getSenderBalance: () => Promise.resolve(address.toString() === opts.emptyFunder ? 0n : 10n),
+        getSenderBalance: () => Promise.resolve(10n),
         loadStateAndResumeMonitoring: () => Promise.resolve(),
         waitMonitoringStopped: () => Promise.resolve(),
       });
@@ -93,6 +91,7 @@ describe('publisher funding and address ownership from keystores', () => {
         telemetry: getTelemetryClient(),
         dateProvider: new DateProvider(),
         createSender: makeSender,
+        funding: opts.funding,
       },
     );
     return { accounts, nodePublishers };
@@ -101,27 +100,33 @@ describe('publisher funding and address ownership from keystores', () => {
   async function managers(
     files: unknown[],
     opts: {
-      emptyFunder?: string;
       fundingConfig?: { publisherFundingThreshold?: bigint; publisherFundingAmount?: bigint };
     } = {},
   ) {
     const transfers: { from: string; to: string; value: bigint }[] = [];
-    jest.spyOn(Multicall3, 'forwardValue').mockImplementation((calls, payer) => {
-      transfers.push(...calls.map(call => ({ from: payer.getSenderAddress().toString(), ...call })));
-      return Promise.resolve({ receipt: mock<TransactionReceipt>() });
+    const { publisherFundingThreshold: threshold, publisherFundingAmount: amount } = opts.fundingConfig ?? {
+      publisherFundingThreshold: 20n,
+      publisherFundingAmount: 5n,
+    };
+    const { nodePublishers } = await assemble(files, {
+      funding: threshold && amount ? { threshold, amount } : undefined,
     });
-
-    const { nodePublishers } = await assemble(files, { emptyFunder: opts.emptyFunder });
-    const config = opts.fundingConfig ?? { publisherFundingThreshold: 20n, publisherFundingAmount: 5n };
-    const sequencer = new TestPublisherManager(nodePublishers.validators, config);
-    const prover = new TestPublisherManager(nodePublishers.prover?.publishers ?? [], config);
+    for (const funder of nodePublishers.funders) {
+      const from = funder.getSenderAddress().toString();
+      jest.spyOn(funder, 'request').mockImplementation(accounts => {
+        if (amount) {
+          transfers.push(...accounts.map(account => ({ from, to: account.toString(), value: amount })));
+        }
+      });
+    }
+    const sequencer = new TestPublisherManager(nodePublishers.validators, {});
+    const prover = new TestPublisherManager(nodePublishers.prover?.publishers ?? [], {});
     return { sequencer, prover, transfers, nodePublishers };
   }
 
   async function topUps(
     files: unknown[],
     opts: {
-      emptyFunder?: string;
       fundingConfig?: { publisherFundingThreshold?: bigint; publisherFundingAmount?: bigint };
     } = {},
   ) {
@@ -153,11 +158,10 @@ describe('publisher funding and address ownership from keystores', () => {
     expect(await topUps([file])).toEqual([paymentB]);
   });
 
-  it('never borrows a funder from another file when a payer is absent, empty, or funding config is incomplete', async () => {
+  it('never borrows a funder from another file when a payer is absent or funding config is incomplete', async () => {
     const unfunded = { ...fileB, fundingAccount: undefined };
     expect(await topUps([fileA, unfunded])).toEqual([paymentA]);
     expect(await topUps([unfunded, fileA])).toEqual([paymentA]);
-    expect(await topUps([fileA, fileB], { emptyFunder: funderA })).toEqual([paymentB]);
     expect(await topUps([fileA, fileB], { fundingConfig: { publisherFundingThreshold: 20n } })).toEqual([]);
     expect(await topUps([fileA, fileB], { fundingConfig: { publisherFundingAmount: 5n } })).toEqual([]);
   });
@@ -266,6 +270,21 @@ describe('publisher funding and address ownership from keystores', () => {
     expect(() => resolve(differentUrls)).toThrow(/Incompatible signer configurations/);
   });
 
+  it('shares only an explicitly repeated funding account with the relayer, in either file order', async () => {
+    const relay = { schemaVersion: 1, remoteSigner: fileA.remoteSigner, relayer: { publisher: publisherB } };
+    for (const fundingAccount of [undefined, funderA, funderB]) {
+      const file = { ...relay, fundingAccount };
+      for (const files of [
+        [fileA, file],
+        [file, fileA],
+      ]) {
+        const { nodePublishers } = await assemble(files);
+        expect(nodePublishers.relayerFunder?.getSenderAddress().toString()).toBe(fundingAccount);
+        expect(nodePublishers.validators[0].funder === nodePublishers.relayerFunder).toBe(fundingAccount === funderA);
+      }
+    }
+  });
+
   it('keeps the prover on its own file default even when validators override it', async () => {
     const prover = { schemaVersion: 2, remoteSigner: fileB.remoteSigner, prover: publisherB, fundingAccount: funderB };
     expect(await topUps([prover, fileA])).toEqual([paymentA, paymentB]);
@@ -365,7 +384,7 @@ describe('publisher funding and address ownership from keystores', () => {
     // Shared delayer is attached across sequencer, prover, and funder senders.
     expect(seqSender.delayer).toBeDefined();
     expect(proverOnlySender.delayer).toBe(seqSender.delayer);
-    expect(funderSender.delayer).toBe(seqSender.delayer);
+    expect(funderSender.l1TxUtils.delayer).toBe(seqSender.delayer);
 
     const forwarded = await createNodePublishers(
       mockViemClient(),
@@ -379,6 +398,6 @@ describe('publisher funding and address ownership from keystores', () => {
     );
     expect(forwarded.validators[0].sender).toBeInstanceOf(ForwarderL1TxUtils);
     expect(forwarded.prover!.publishers[0].sender).not.toBeInstanceOf(ForwarderL1TxUtils);
-    expect(forwarded.validators[0].funder!).not.toBeInstanceOf(ForwarderL1TxUtils);
+    expect(forwarded.validators[0].funder!.l1TxUtils).not.toBeInstanceOf(ForwarderL1TxUtils);
   });
 });

@@ -14,8 +14,14 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { generatePrivateKey, mnemonicToAccount, privateKeyToAddress } from 'viem/accounts';
 
-import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
-import { KeyStoreLoadError, loadKeystoreDirectory, loadKeystoreFile, mergeKeystores } from '../src/loader.js';
+import { KeystoreConflictError, KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
+import {
+  KeyStoreLoadError,
+  loadKeystoreDirectory,
+  loadKeystoreFile,
+  loadKeystores,
+  mergeKeystores,
+} from '../src/loader.js';
 import { RemoteSigner } from '../src/signer.js';
 import type { KeyStore, ProverKeyStoreWithId } from '../src/types.js';
 import { blsPrivateKeySchema, ethPrivateKeySchema, keystoreSchema } from './schemas.js';
@@ -79,74 +85,496 @@ describe('Keystore Duplication Validation', () => {
     expect(() => mergeKeystores([keystore1, keystore2])).not.toThrow(keystore2.prover!);
   });
 
-  it('should merge the relayer of one keystore with the roles of others', () => {
-    const relayer = { payee: EthAddress.random(), publisher: [EthAddress.random()] };
-    const prover = EthAddress.random();
-    const merged = mergeKeystores([
-      { schemaVersion: 1, prover },
-      { schemaVersion: 1, relayer },
-    ]);
-    expect(merged).toMatchObject({ prover, relayer });
+  it('should merge the relayer of one keystore with the roles of others in any order', () => {
+    const relayer = { payee: EthAddress.random(), publisher: [ethPrivateKeySchema.parse(generatePrivateKey())] };
+    const prover = ethPrivateKeySchema.parse(generatePrivateKey());
+    const validatorAttester = ethPrivateKeySchema.parse(generatePrivateKey());
+
+    const combinations: [KeyStore, KeyStore][] = [
+      [
+        { schemaVersion: 1, prover },
+        { schemaVersion: 1, relayer },
+      ],
+      [
+        { schemaVersion: 1, relayer },
+        { schemaVersion: 1, prover },
+      ],
+      [
+        { schemaVersion: 2, feeRecipient, validators: [{ attester: validatorAttester }] },
+        { schemaVersion: 1, relayer },
+      ],
+      [
+        { schemaVersion: 1, relayer },
+        { schemaVersion: 2, feeRecipient, validators: [{ attester: validatorAttester }] },
+      ],
+      [
+        { schemaVersion: 2, validators: [{ attester: validatorAttester, feeRecipient }] },
+        { schemaVersion: 2, relayer },
+      ],
+      [
+        { schemaVersion: 2, relayer },
+        { schemaVersion: 2, validators: [{ attester: validatorAttester, feeRecipient }] },
+      ],
+    ];
+
+    for (const files of combinations) {
+      const manager = new KeystoreManager(mergeKeystores(files));
+      const relayerSigners = manager.createRelayerSigners();
+      expect(relayerSigners?.payee).toEqual(relayer.payee);
+      expect(relayerSigners?.signers.map(s => s.address.toString())).toEqual([
+        privateKeyToAddress(relayer.publisher[0]).toLowerCase(),
+      ]);
+    }
   });
 
   it('should reject multiple relayer configurations across keystores', () => {
     const publisher = ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
-    const keystore: KeyStore = { schemaVersion: 1, relayer: { payee: EthAddress.random(), publisher } };
-
-    expect(() => mergeKeystores([keystore, keystore])).toThrow(KeyStoreLoadError);
-    expect(() => mergeKeystores([keystore, keystore])).toThrow(/Multiple relayer configurations found/);
-    expect(() => mergeKeystores([keystore, keystore])).not.toThrow(publisher);
-  });
-
-  describe('funding account in several files', () => {
-    const [key, otherKey] = [generatePrivateKey(), generatePrivateKey()];
-    let directory: string;
-
-    beforeEach(async () => {
-      directory = await mkdtemp(join(tmpdir(), 'keystore-funding-test-'));
-    });
-
-    afterEach(async () => {
-      await rm(directory, { recursive: true, force: true });
-    });
-
-    /** Loads a file for a prover and another one for a relayer, with something more in each. */
-    const load = async (...extras: [object, object]) => {
-      const publisher = generatePrivateKey();
-      const roles = [{ prover: publisher }, { relayer: { publisher } }];
-      await Promise.all(
-        roles.map((role, i) =>
-          writeFile(join(directory, `${i}.json`), JSON.stringify({ schemaVersion: 1, ...role, ...extras[i] })),
-        ),
-      );
-      return new KeystoreManager(mergeKeystores(loadKeystores(directory))).createFundingSigner();
+    const keystore1: KeyStore = { schemaVersion: 1, relayer: { payee: EthAddress.random(), publisher } };
+    const keystore2: KeyStore = {
+      schemaVersion: 2,
+      relayer: { publisher: ethPrivateKeySchema.parse(generatePrivateKey()) },
     };
 
-    it('uses the one of any file, also if others repeat it', async () => {
-      const expected = EthAddress.fromString(privateKeyToAddress(key));
-      expect((await load({}, { fundingAccount: key }))?.address).toEqual(expected);
-      expect((await load({ fundingAccount: key }, {}))?.address).toEqual(expected);
-      expect((await load({ fundingAccount: key }, { fundingAccount: key }))?.address).toEqual(expected);
-      expect(await load({}, {})).toBeUndefined();
+    for (const pair of [
+      [keystore1, keystore1],
+      [keystore1, keystore2],
+      [keystore2, keystore1],
+    ]) {
+      expect(() => mergeKeystores(pair)).toThrow(KeyStoreLoadError);
+      expect(() => mergeKeystores(pair)).toThrow(/Multiple relayer configurations found/);
+      expect(() => mergeKeystores(pair)).not.toThrow(publisher);
+    }
+  });
+
+  describe('per-file relayer funding, remote signers, and collisions', () => {
+    it('uses fundingAccount from the same file only for relayer and never borrows from another file', () => {
+      const proverKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const relayerKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const validatorAttester = ethPrivateKeySchema.parse(generatePrivateKey());
+      const validatorPub = ethPrivateKeySchema.parse(generatePrivateKey());
+      const funderA = ethPrivateKeySchema.parse(generatePrivateKey());
+      const funderB = ethPrivateKeySchema.parse(generatePrivateKey());
+      const blockFunder = ethPrivateKeySchema.parse(generatePrivateKey());
+
+      const proverFile: KeyStore = { schemaVersion: 1, prover: proverKey, fundingAccount: funderA };
+      const unfundedRelayerFile: KeyStore = { schemaVersion: 1, relayer: { publisher: relayerKey } };
+
+      for (const files of [
+        [proverFile, unfundedRelayerFile],
+        [unfundedRelayerFile, proverFile],
+      ]) {
+        const accounts = new KeystoreManager(mergeKeystores(files)).createPublisherAccounts({
+          validators: false,
+          prover: true,
+          relayer: true,
+        });
+        expect(accounts.prover!.publishers[0].funder?.signer.address.toString()).toBe(
+          privateKeyToAddress(funderA).toLowerCase(),
+        );
+        expect(accounts.relayer!.publishers[0].funder).toBeUndefined();
+      }
+
+      // Independent funders per file work in any order.
+      const fundedRelayerFile: KeyStore = {
+        schemaVersion: 2,
+        relayer: { publisher: relayerKey },
+        fundingAccount: funderB,
+      };
+      for (const files of [
+        [proverFile, fundedRelayerFile],
+        [fundedRelayerFile, proverFile],
+      ]) {
+        const accounts = new KeystoreManager(mergeKeystores(files)).createPublisherAccounts({
+          validators: false,
+          prover: true,
+          relayer: true,
+        });
+        expect(accounts.prover!.publishers[0].funder?.signer.address.toString()).toBe(
+          privateKeyToAddress(funderA).toLowerCase(),
+        );
+        expect(accounts.relayer!.publishers[0].funder?.signer.address.toString()).toBe(
+          privateKeyToAddress(funderB).toLowerCase(),
+        );
+      }
+
+      // Same file with validator block funder override: validator uses block funder, relayer uses file funder.
+      const sharedFile: KeyStore = {
+        schemaVersion: 2,
+        feeRecipient,
+        fundingAccount: funderA,
+        validators: [{ attester: validatorAttester, publisher: validatorPub, fundingAccount: blockFunder }],
+        relayer: { publisher: relayerKey },
+      };
+      const sharedFileAccounts = new KeystoreManager(sharedFile).createPublisherAccounts({
+        validators: true,
+        prover: false,
+        relayer: true,
+      });
+      expect(sharedFileAccounts.validators[0].funder?.signer.address.toString()).toBe(
+        privateKeyToAddress(blockFunder).toLowerCase(),
+      );
+      expect(sharedFileAccounts.relayer!.publishers[0].funder?.signer.address.toString()).toBe(
+        privateKeyToAddress(funderA).toLowerCase(),
+      );
+
+      // Same funder across files and roles with identical signing settings shares one ResolvedSenderAccount.
+      const sameFunderRelayer: KeyStore = {
+        schemaVersion: 1,
+        relayer: { publisher: relayerKey },
+        fundingAccount: funderA,
+      };
+      const sharedFunderAccounts = new KeystoreManager(
+        mergeKeystores([proverFile, sameFunderRelayer]),
+      ).createPublisherAccounts({ validators: false, prover: true, relayer: true });
+      expect(sharedFunderAccounts.prover!.publishers[0].funder).toBe(
+        sharedFunderAccounts.relayer!.publishers[0].funder,
+      );
     });
 
-    it('asks the remote signer of its own file to sign for an address', async () => {
-      const funder = { fundingAccount: EthAddress.random().toString(), remoteSigner: 'http://funder.example' };
-      const signer = await load(funder, { remoteSigner: 'http://other.example' });
-      expect(signer).toMatchObject({ config: { remoteSignerUrl: 'http://funder.example' } });
+    it('rejects incompatible signing settings for a shared funder across files without leaking secrets', () => {
+      const proverKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const relayerKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const funderKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const funderAddr = EthAddress.fromString(privateKeyToAddress(funderKey));
+
+      const localVsRemote = new KeystoreManager(
+        mergeKeystores([
+          { schemaVersion: 1, prover: proverKey, fundingAccount: funderKey },
+          {
+            schemaVersion: 1,
+            remoteSigner: { remoteSignerUrl: 'https://funder-secret.test', certPath: '/cert', certPass: 'top-secret' },
+            relayer: { publisher: relayerKey },
+            fundingAccount: funderAddr,
+          },
+        ]),
+      );
+      try {
+        localVsRemote.createPublisherAccounts({ validators: false, prover: true, relayer: true });
+        throw new Error('expected conflict');
+      } catch (err) {
+        expect(err).toBeInstanceOf(KeystoreConflictError);
+        expect((err as Error).message).toMatch(/Incompatible signer configurations/);
+        expect((err as Error).message).not.toContain('top-secret');
+        expect((err as Error).message).not.toContain('funder-secret.test');
+        expect((err as Error).message).not.toContain(funderKey);
+      }
+
+      const sharedRemoteFunder = EthAddress.random();
+      const diffRemote = new KeystoreManager(
+        mergeKeystores([
+          {
+            schemaVersion: 1,
+            remoteSigner: { remoteSignerUrl: 'https://signer.test', certPath: '/cert', certPass: 'pass-a' },
+            prover: proverKey,
+            fundingAccount: sharedRemoteFunder,
+          },
+          {
+            schemaVersion: 1,
+            remoteSigner: { remoteSignerUrl: 'https://signer.test', certPath: '/cert', certPass: 'pass-b' },
+            relayer: { publisher: relayerKey },
+            fundingAccount: sharedRemoteFunder,
+          },
+        ]),
+      );
+      try {
+        diffRemote.createPublisherAccounts({ validators: false, prover: true, relayer: true });
+        throw new Error('expected conflict');
+      } catch (err) {
+        expect(err).toBeInstanceOf(KeystoreConflictError);
+        expect((err as Error).message).toMatch(/Incompatible signer configurations/);
+        expect((err as Error).message).not.toContain('pass-a');
+        expect((err as Error).message).not.toContain('pass-b');
+        expect((err as Error).message).not.toContain('signer.test');
+      }
     });
 
-    it('rejects two different ones, with the names of the files but no keys or URLs', async () => {
-      const remote = { address: EthAddress.random().toString(), remoteSignerUrl: 'http://user:secret@funder.example' };
-      for (const other of [otherKey, remote]) {
-        const loading = load({ fundingAccount: key }, { fundingAccount: other });
-        await expect(loading).rejects.toThrow(KeyStoreLoadError);
-        const message = await loading.then(() => '', String);
-        expect(message).toContain(join(directory, '0.json'));
-        expect(message).toContain(join(directory, '1.json'));
-        expect(message).not.toMatch(/funder\.example|secret/);
-        expect(message).not.toContain(key);
-        expect(message).not.toContain(otherKey);
+    it('resolves relayer bare addresses and funder via same file remoteSigner, with account override, in any order', async () => {
+      const barePub = EthAddress.random();
+      const overridePub = EthAddress.random();
+      const bareFunder = EthAddress.random();
+      const otherProverPub = EthAddress.random();
+
+      const relayerFile: KeyStore = {
+        schemaVersion: 1,
+        remoteSigner: 'http://relayer-file.test',
+        fundingAccount: bareFunder,
+        relayer: {
+          payee: EthAddress.random(),
+          publisher: [barePub, { address: overridePub, remoteSignerUrl: 'http://relayer-override.test' }],
+        },
+      };
+      const otherFile: KeyStore = {
+        schemaVersion: 1,
+        remoteSigner: 'http://other-file.test',
+        prover: otherProverPub,
+      };
+
+      const msg = Buffer32.random();
+      for (const files of [
+        [relayerFile, otherFile],
+        [otherFile, relayerFile],
+      ]) {
+        const manager = new KeystoreManager(mergeKeystores(files));
+        const validateSpy = jest.spyOn(RemoteSigner, 'validateAccess').mockResolvedValue(undefined);
+        try {
+          await manager.validateSigners({ validators: false, prover: false, slasher: false, relayer: true });
+          expect(validateSpy).toHaveBeenCalledWith(
+            'http://relayer-file.test',
+            expect.arrayContaining([barePub.toString(), bareFunder.toString()]),
+          );
+          expect(validateSpy).toHaveBeenCalledWith('http://relayer-override.test', [overridePub.toString()]);
+          expect(validateSpy).not.toHaveBeenCalledWith('http://other-file.test', expect.anything());
+        } finally {
+          validateSpy.mockRestore();
+        }
+
+        const fetchSpy = jest
+          .spyOn(globalThis, 'fetch')
+          .mockImplementation(url => Promise.reject(new Error(typeof url === 'string' ? url : 'unexpected')));
+        try {
+          const accounts = manager.createPublisherAccounts({ validators: false, prover: true, relayer: true });
+          await expect(accounts.relayer!.publishers[0].signer.signMessage(msg)).rejects.toThrow(
+            'http://relayer-file.test',
+          );
+          await expect(accounts.relayer!.publishers[1].signer.signMessage(msg)).rejects.toThrow(
+            'http://relayer-override.test',
+          );
+          await expect(accounts.relayer!.publishers[0].funder!.signer.signMessage(msg)).rejects.toThrow(
+            'http://relayer-file.test',
+          );
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      }
+
+      // A bare relayer publisher or funder without a remoteSigner in its own file never borrows from another file.
+      const missingSignerRelayer: KeyStore = { schemaVersion: 1, relayer: { publisher: EthAddress.random() } };
+      for (const files of [
+        [otherFile, missingSignerRelayer],
+        [missingSignerRelayer, otherFile],
+      ]) {
+        const manager = new KeystoreManager(mergeKeystores(files));
+        expect(() => manager.createPublisherAccounts({ validators: false, prover: true, relayer: true })).toThrow(
+          /No remote signer configuration/,
+        );
+      }
+
+      const missingSignerFunder: KeyStore = {
+        schemaVersion: 1,
+        relayer: { publisher: ethPrivateKeySchema.parse(generatePrivateKey()) },
+        fundingAccount: EthAddress.random(),
+      };
+      for (const files of [
+        [otherFile, missingSignerFunder],
+        [missingSignerFunder, otherFile],
+      ]) {
+        const manager = new KeystoreManager(mergeKeystores(files));
+        expect(() => manager.createPublisherAccounts({ validators: false, prover: true, relayer: true })).toThrow(
+          /No remote signer configuration/,
+        );
+      }
+    });
+
+    it('rejects duplicate relayer publishers after resolution across keys, JSON V3, and remote accounts', async () => {
+      const key = ethPrivateKeySchema.parse(generatePrivateKey());
+      const keyAddr = EthAddress.fromString(privateKeyToAddress(key));
+
+      // Duplicate private keys.
+      expect(() =>
+        new KeystoreManager({ schemaVersion: 1, relayer: { publisher: [key, key] } }).createPublisherAccounts({
+          validators: false,
+          prover: false,
+          relayer: true,
+        }),
+      ).toThrow(/Duplicate relayer publisher/);
+
+      // Local key + remote account with same address (incompatible signer settings).
+      expect(() =>
+        new KeystoreManager({
+          schemaVersion: 1,
+          remoteSigner: 'http://signer.test',
+          relayer: { publisher: [key, keyAddr] },
+        }).createPublisherAccounts({ validators: false, prover: false, relayer: true }),
+      ).toThrow(/Incompatible signer configurations/);
+
+      // Duplicate remote addresses with same or different remote signer settings.
+      const remoteAddr = EthAddress.random();
+      expect(() =>
+        new KeystoreManager({
+          schemaVersion: 1,
+          remoteSigner: 'http://signer.test',
+          relayer: { publisher: [remoteAddr, remoteAddr] },
+        }).createPublisherAccounts({ validators: false, prover: false, relayer: true }),
+      ).toThrow(/Duplicate relayer publisher/);
+
+      expect(() =>
+        new KeystoreManager({
+          schemaVersion: 1,
+          remoteSigner: 'http://signer-a.test',
+          relayer: { publisher: [remoteAddr, { address: remoteAddr, remoteSignerUrl: 'http://signer-b.test' }] },
+        }).createPublisherAccounts({ validators: false, prover: false, relayer: true }),
+      ).toThrow(/Incompatible signer configurations/);
+
+      // Private key + JSON V3 decrypting to the same address.
+      const { Wallet } = await import('@ethersproject/wallet');
+      const dir = mkdtempSync(join(tmpdir(), 'relayer-dup-v3-'));
+      try {
+        const keyFile = join(dir, 'key.json');
+        writeFileSync(keyFile, await new Wallet(key).encrypt('pw'));
+        const manager = new KeystoreManager({
+          schemaVersion: 1,
+          relayer: { publisher: [key, { path: keyFile, password: 'pw' }] },
+        });
+        expect(() => manager.createPublisherAccounts({ validators: false, prover: false, relayer: true })).toThrow(
+          /Duplicate relayer publisher/,
+        );
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects relayer publisher collisions after resolution with validators (incl fallback), prover, slasher, and funders', () => {
+      const mnemonic = 'test test test test test test test test test test test junk';
+      const derived = mnemonicToAccount(mnemonic, { addressIndex: 0 });
+      const sharedKey = ethPrivateKeySchema.parse(bufferToHex(Buffer.from(derived.getHdKey().privateKey!)));
+      const otherKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const attesterKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      const relayerFile: KeyStore = { schemaVersion: 1, relayer: { publisher: { mnemonic } } };
+
+      const cases: [string, KeyStore, { validators: boolean; prover: boolean; relayer: boolean }, RegExp][] = [
+        [
+          'validator explicit publisher',
+          { schemaVersion: 1, validators: [{ attester: attesterKey, publisher: sharedKey, feeRecipient }] },
+          { validators: true, prover: false, relayer: true },
+          /sequencer.*relayer/i,
+        ],
+        [
+          'validator v2 top-level publisher',
+          { schemaVersion: 2, publisher: sharedKey, feeRecipient, validators: [{ attester: attesterKey }] },
+          { validators: true, prover: false, relayer: true },
+          /sequencer.*relayer/i,
+        ],
+        [
+          'validator fallback publisher (attester without publisher)',
+          { schemaVersion: 1, validators: [{ attester: sharedKey, feeRecipient }] },
+          { validators: true, prover: false, relayer: true },
+          /sequencer.*relayer/i,
+        ],
+        [
+          'prover simple publisher',
+          { schemaVersion: 1, prover: sharedKey },
+          { validators: false, prover: true, relayer: true },
+          /prover.*relayer/i,
+        ],
+        [
+          'prover publisher with id',
+          { schemaVersion: 1, prover: { id: EthAddress.random(), publisher: [otherKey, sharedKey] } },
+          { validators: false, prover: true, relayer: true },
+          /prover.*relayer/i,
+        ],
+        [
+          'slasher',
+          { schemaVersion: 1, slasher: [otherKey, sharedKey] },
+          { validators: false, prover: false, relayer: true },
+          /relayer.*slasher/i,
+        ],
+        [
+          'another file funder',
+          { schemaVersion: 1, prover: otherKey, fundingAccount: sharedKey },
+          { validators: false, prover: true, relayer: true },
+          /Funding account.*publisher/i,
+        ],
+      ];
+
+      for (const [, otherFile, roles, pattern] of cases) {
+        for (const files of [
+          [otherFile, relayerFile],
+          [relayerFile, otherFile],
+        ]) {
+          const manager = new KeystoreManager(mergeKeystores(files));
+          expect(() => manager.createPublisherAccounts(roles)).toThrow(KeystoreConflictError);
+          expect(() => manager.createPublisherAccounts(roles)).toThrow(pattern);
+        }
+      }
+
+      // Relayer publisher colliding with its own file's fundingAccount.
+      const selfFundedCollision = new KeystoreManager({
+        schemaVersion: 1,
+        fundingAccount: sharedKey,
+        relayer: { publisher: sharedKey },
+      });
+      expect(() =>
+        selfFundedCollision.createPublisherAccounts({ validators: false, prover: false, relayer: true }),
+      ).toThrow(/Funding account.*publisher/i);
+
+      // Relayer payee may match any other role's address without colliding.
+      const payeeEqualsProver = new KeystoreManager(
+        mergeKeystores([
+          { schemaVersion: 1, prover: sharedKey },
+          {
+            schemaVersion: 1,
+            relayer: { payee: EthAddress.fromString(derived.address), publisher: otherKey },
+          },
+        ]),
+      );
+      const resolved = payeeEqualsProver.createPublisherAccounts({ validators: false, prover: true, relayer: true });
+      expect(resolved.relayer!.payee?.toString()).toBe(derived.address.toLowerCase());
+    });
+
+    it('produces file-order-independent relayer snapshot and skips disabled relayer keys', () => {
+      const pubA = ethPrivateKeySchema.parse(generatePrivateKey());
+      const pubB = ethPrivateKeySchema.parse(generatePrivateKey());
+      const funder = ethPrivateKeySchema.parse(generatePrivateKey());
+      const payee = EthAddress.random();
+      const proverId = EthAddress.random();
+      const proverPub = ethPrivateKeySchema.parse(generatePrivateKey());
+
+      const relayerFile: KeyStore = {
+        schemaVersion: 1,
+        fundingAccount: funder,
+        relayer: { payee, publisher: [pubA, pubB] },
+      };
+      const proverFile: KeyStore = {
+        schemaVersion: 1,
+        prover: { id: proverId, publisher: proverPub },
+      };
+
+      const snap1 = new KeystoreManager(mergeKeystores([relayerFile, proverFile])).createPublisherAccounts({
+        validators: false,
+        prover: true,
+        relayer: true,
+      }).snapshot;
+      const snap2 = new KeystoreManager(mergeKeystores([proverFile, relayerFile])).createPublisherAccounts({
+        validators: false,
+        prover: true,
+        relayer: true,
+      }).snapshot;
+
+      expect(snap1).toEqual(snap2);
+      expect(snap1.relayerPublishers).toEqual(
+        new Set([privateKeyToAddress(pubA).toLowerCase(), privateKeyToAddress(pubB).toLowerCase()]),
+      );
+      expect(snap1.fundingAssignments).toHaveLength(2);
+      expect(snap1.fundingAssignments.every(a => a.role === 'relayer')).toBe(true);
+
+      // Disabled relayer file with unreadable keys is never touched when relayer is off.
+      const dir = mkdtempSync(join(tmpdir(), 'keystore-disabled-relayer-'));
+      try {
+        writeFileSync(join(dir, 'a.json'), JSON.stringify({ schemaVersion: 1, prover: proverPub }));
+        writeFileSync(
+          join(dir, 'b.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            fundingAccount: { path: '/nonexistent/relayer-funder.json' },
+            relayer: { publisher: { path: '/nonexistent/relayer-pub.json' } },
+          }),
+        );
+        const manager = new KeystoreManager(mergeKeystores(loadKeystores(dir)));
+        const accounts = manager.createPublisherAccounts({ validators: false, prover: true, relayer: false });
+        expect(accounts.relayer).toBeUndefined();
+        expect(accounts.snapshot.relayerPublishers).toBeUndefined();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
       }
     });
   });

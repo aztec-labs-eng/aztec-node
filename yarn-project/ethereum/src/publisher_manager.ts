@@ -1,4 +1,5 @@
 import { compactArray, maxBy, pick, unique } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
 import { ReadWriteLock } from '@aztec-labs/foundation/queue';
@@ -50,6 +51,12 @@ export type PublisherManagerFunder = Pick<
   PublisherFunder,
   'getSenderAddress' | 'getSenderBalance' | 'threshold' | 'sendCount' | 'request'
 >;
+
+/** An L1 publisher with its dedicated, optionally shared, funding account. */
+export type Publisher<T extends L1TxUtils = L1TxUtils> = {
+  readonly sender: T;
+  readonly funder?: PublisherFunder;
+};
 
 export type PublisherFilter<UtilsType extends L1TxUtils> = (utils: UtilsType) => boolean;
 
@@ -165,17 +172,62 @@ export class NoAffordablePublisherError extends Error {
 
 type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint };
 
-/** Each role owns its publishers. The node owns funders, which can be shared across roles. */
-export type Publisher<UtilsType extends L1TxUtils = L1TxUtils> = {
-  readonly sender: UtilsType;
-  readonly funder?: L1TxUtils;
-};
+/** A send priced at the given fees, with the ETH it requires. */
+type SendCost = { requirement: SendCostRequirement; fees: FeesPerGas; required: bigint };
+
+type SharedRead<V> = { activity: string; value: Promise<V> };
+
+/**
+ * What several calls to {@link PublisherManager.tryAcquireLease} read from L1, so that each thing is only read once. Only
+ * for calls that go one right after the other. A balance is read again if its publisher did something since, and everything
+ * if a read fails.
+ */
+export class SharedPublisherReads {
+  private readonly balances = new Map<string, SharedRead<bigint>>();
+  private readonly fees = new Map<string, SharedRead<FeesPerGas>>();
+
+  /** @param activity - Changes whenever the publisher may have spent or received something. */
+  public getBalance(
+    publisher: Pick<L1TxUtils, 'getSenderAddress' | 'getSenderBalance'>,
+    activity: string,
+  ): Promise<bigint> {
+    const address = publisher.getSenderAddress().toString();
+    return this.share(this.balances, address, activity, () => publisher.getSenderBalance());
+  }
+
+  public getFees(hasBlobs: boolean, read: () => Promise<FeesPerGas>): Promise<FeesPerGas> {
+    return this.share(this.fees, `${hasBlobs}`, '', read);
+  }
+
+  private share<V>(
+    reads: Map<string, SharedRead<V>>,
+    key: string,
+    activity: string,
+    read: () => Promise<V>,
+  ): Promise<V> {
+    const shared = reads.get(key);
+    if (shared?.activity === activity) {
+      return shared.value;
+    }
+    const value = read().catch(err => {
+      this.balances.clear();
+      this.fees.clear();
+      throw err;
+    });
+    reads.set(key, { activity, value });
+    return value;
+  }
+}
 
 export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private static readonly BALANCE_CHECK_INTERVAL_MS = 60 * 1000;
   protected log: Logger;
-  private readonly funders: L1TxUtils[];
   private config: PublisherManagerConfig;
+  public readonly publishers: readonly { sender: UtilsType; funder?: PublisherManagerFunder }[];
+  private readonly funders: PublisherManagerFunder[];
+  private readonly senders: UtilsType[];
+  private readonly payer = new Map<UtilsType, PublisherManagerFunder>();
+  private readonly canFund: (publisher: EthAddress) => boolean;
   protected readonly balanceCheckPromise: RunningPromise;
   private readonly lifecycle = new ReadWriteLock();
   private readonly metrics?: IPublisherManagerMetrics;
@@ -193,10 +245,14 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private unleasedSelectionCount = 0;
 
   constructor(
-    public readonly publishers: readonly Publisher<UtilsType>[],
+    publishers: readonly (UtilsType | Publisher<UtilsType>)[],
     config: PublisherManagerConfig,
     opts?: {
       bindings?: LoggerBindings;
+      /** Tops up the publishers with a low balance. Whoever creates it has to start it before and stop it after. */
+      funder?: PublisherManagerFunder;
+      /** Whether a publisher with a low balance may get a top-up. All of them may by default. */
+      canFund?: (publisher: EthAddress) => boolean;
       metrics?: IPublisherManagerMetrics;
       /**
        * Send the balance check prices to report whether publishers can afford it. Without one, balances are still
@@ -207,25 +263,22 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       dateProvider?: DateProvider;
     },
   ) {
+    this.dateProvider = opts?.dateProvider ?? new DateProvider();
+    this.canFund = opts?.canFund ?? (() => true);
     this.metrics = opts?.metrics;
     this.referenceSend = opts?.referenceSend;
     this.log = createLogger('publisher:manager', opts?.bindings);
-    this.log.info(`PublisherManager initialized with ${this.publishers.length} publishers.`);
-    this.config = pick(
-      config,
-      'publisherAllowInvalidStates',
-      'publisherFundingThreshold',
-      'publisherFundingAmount',
-      'publisherLowBalanceWarningMultiplier',
-    );
-
-    const hasThreshold = this.config.publisherFundingThreshold !== undefined;
-    const hasAmount = this.config.publisherFundingAmount !== undefined;
-    if (hasThreshold !== hasAmount) {
-      this.log.warn(`Incomplete funding config: both publisherFundingThreshold and publisherFundingAmount must be set`);
+    this.log.info(`PublisherManager initialized with ${publishers.length} publishers.`);
+    this.publishers = publishers.map(entry => ('sender' in entry ? entry : { sender: entry, funder: opts?.funder }));
+    this.senders = this.publishers.map(({ sender }) => sender);
+    for (const { sender, funder } of this.publishers) {
+      if (funder) {
+        this.payer.set(sender, funder);
+      }
     }
+    this.funders = unique([...this.payer.values()]);
+    this.config = pick(config, 'publisherAllowInvalidStates', 'publisherLowBalanceWarningMultiplier');
 
-    this.funders = unique(compactArray(publishers.map(entry => entry.funder)));
     this.balanceCheckPromise = new RunningPromise(
       () => this.checkBalances(),
       this.log,
@@ -292,7 +345,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     opts?: { requirement?: SendCostRequirement },
   ): Promise<UtilsType> {
     this.log.debug(`Getting available publisher`, {
-      publishers: this.publishers.map(({ sender: p }) => ({
+      publishers: this.senders.map(p => ({
         address: p.getSenderAddress(),
         state: p.state,
         lastMined: p.lastMinedAtBlockNumber,
@@ -300,7 +353,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       requirement: opts?.requirement,
     });
 
-    const filtered = this.publishers.map(p => p.sender).filter(filter);
+    const filtered = this.senders.filter(pub => filter(pub) && !this.isLeased(pub));
     let validPublishers = filtered.filter(pub => !busyStates.includes(pub.state));
 
     // If none found but we allow invalid (busy) states, try again including them. When the send has a requirement we
@@ -378,7 +431,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       (this.lastUnleasedSelection.get(publisher.getSenderAddress().toString()) ?? 0) <= selectionsAtStart &&
       filter(publisher);
 
-    const eligible = this.publishers.filter(isEligible);
+    const eligible = this.senders.filter(isEligible);
     if (eligible.length === 0) {
       return undefined;
     }
@@ -414,19 +467,24 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
   /** Returns the publisher with an address, whatever its state, or undefined if this manager does not have it. */
   public findPublisher(address: EthAddress): UtilsType | undefined {
-    return this.publishers.find(publisher => publisher.getSenderAddress().equals(address));
+    return this.senders.find(publisher => publisher.getSenderAddress().equals(address));
   }
 
   /** Returns the addresses of all the publishers. */
   public getAddresses(): EthAddress[] {
-    return this.publishers.map(publisher => publisher.getSenderAddress());
+    return this.senders.map(publisher => publisher.getSenderAddress());
   }
 
   /** Returns something else each time that a publisher was used or that publishers were funded. */
   private getActivity(publisher: UtilsType): string {
     const address = publisher.getSenderAddress().toString();
     const lease = this.latestLeases.get(address)?.generation;
-    return [publisher.state, lease, this.lastUnleasedSelection.get(address), this.funder?.sendCount].join();
+    return [
+      publisher.state,
+      lease,
+      this.lastUnleasedSelection.get(address),
+      this.payer.get(publisher)?.sendCount,
+    ].join();
   }
 
   private isLeased(publisher: UtilsType): boolean {
@@ -440,24 +498,24 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   }
 
   /**
-   * Reads the balances of publishers and funders, prices the reference send at current fees, records metrics,
-   * logs balances that are low or cannot afford the reference send, and tops up publishers below the funding threshold
-   * if funding is configured. Runs once a minute while started.
+   * Reads the balance of every publisher and the funder, prices the reference send at current fees, records metrics,
+   * logs balances that are low or cannot afford the reference send, and asks the funder, if there is one, to top up
+   * the publishers below its threshold. Runs once a minute while started.
    */
   protected async checkBalances(): Promise<void> {
     const [publisherBalances, funderBalances] = await Promise.all([
-      Promise.all(this.publishers.map(entry => this.tryGetBalance(entry.sender))),
+      Promise.all(this.senders.map(publisher => this.tryGetBalance(publisher))),
       Promise.all(this.funders.map(funder => this.tryGetBalance(funder))),
     ]);
-    const entriesWithBalance = this.publishers.flatMap((entry, i) => {
+    const withBalance = this.senders.flatMap((publisher, i) => {
       const balance = publisherBalances[i];
-      return balance === undefined ? [] : [{ entry, publisher: entry.sender, balance }];
+      return balance === undefined ? [] : [{ publisher, balance }];
     });
     const cost = await this.tryGetReferenceCost();
     const required = cost !== undefined && cost.required > 0n ? cost.required : undefined;
 
     const snapshot: PublisherBalanceSnapshot = {
-      publishers: entriesWithBalance.map(({ publisher, balance }) => ({
+      publishers: withBalance.map(({ publisher, balance }) => ({
         address: publisher.getSenderAddress().toString(),
         balance,
         sendsAffordable:
@@ -467,36 +525,27 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
               ? 0
               : Number(balance / required),
       })),
-      funders: this.funders.flatMap((sender, i) => {
-        const balance = funderBalances[i];
-        return balance === undefined ? [] : [{ address: sender.getSenderAddress().toString(), balance }];
-      }),
+      funders: compactArray(
+        this.funders.map((funder, i) => {
+          const balance = funderBalances[i];
+          return balance === undefined ? undefined : { address: funder.getSenderAddress().toString(), balance };
+        }),
+      ),
       required,
     };
     this.metrics?.recordBalanceSnapshot(snapshot);
 
-    this.logBalances(entriesWithBalance, snapshot, cost?.fees);
+    this.logBalances(withBalance, snapshot, cost?.fees);
     if (required !== undefined) {
-      this.warnOnLowBalances(entriesWithBalance, required);
+      this.warnOnLowBalances(withBalance, required);
     }
 
-    const groups = Map.groupBy(entriesWithBalance, ({ entry }) => entry.funder);
-    await allToCompletion(
-      this.funders.map((funder, i) => this.fundIfNeeded(funder, groups.get(funder) ?? [], funderBalances[i])),
-    );
-  }
-
-  private getBalances(publishers: UtilsType[]): Promise<PublisherWithBalance<UtilsType>[]> {
-    return Promise.all(publishers.map(async publisher => ({ publisher, balance: await publisher.getSenderBalance() })));
-  }
-
-  /** Returns the publishers that can afford the requirement, or throws NoAffordablePublisherError if none. */
-  private async getAffordable(
-    publishers: PublisherWithBalance<UtilsType>[],
-    requirement: SendCostRequirement,
-  ): Promise<PublisherWithBalance<UtilsType>[]> {
-    if (publishers.length === 0) {
-      throw new Error(`Failed to find an available publisher.`);
+    for (const [funder, group] of Map.groupBy(withBalance, ({ publisher }) => this.payer.get(publisher))) {
+      const threshold = funder?.threshold;
+      if (funder && threshold !== undefined) {
+        const low = group.filter(({ balance }) => balance < threshold);
+        funder.request(low.map(({ publisher }) => publisher.getSenderAddress()).filter(this.canFund));
+      }
     }
   }
 
@@ -570,7 +619,9 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     return publishers;
   }
 
-  private async tryGetBalance(utils: L1TxUtils): Promise<bigint | undefined> {
+  private async tryGetBalance(
+    utils: Pick<UtilsType, 'getSenderAddress' | 'getSenderBalance'>,
+  ): Promise<bigint | undefined> {
     try {
       return await utils.getSenderBalance();
     } catch (err) {
@@ -584,13 +635,11 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
   private async tryGetReferenceCost(): Promise<SendCost | undefined> {
     const { referenceSend } = this;
-    if (referenceSend === undefined || this.publishers.length === 0) {
+    if (referenceSend === undefined || this.senders.length === 0) {
       return undefined;
     }
     try {
-      // All publishers share the L1 network, so fees are fetched once rather than per publisher.
-      const fees = await this.publishers[0].sender.getFeesPerGas(undefined, referenceSend.requirement.blobCount > 0, 0);
-      return { fees, required: computeSendCost(fees, referenceSend.requirement) };
+      return await this.getSendCost(this.senders[0], referenceSend.requirement);
     } catch (err) {
       if (this.shouldWarn('fee-read')) {
         this.log.warn(`Failed to read L1 fees to check whether publishers can afford a ${referenceSend.name}`, { err });
@@ -612,7 +661,6 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     this.loggedBalanceSummary = true;
     const { referenceSend } = this;
     const { required } = snapshot;
-    const funders = snapshot.funders.map(({ address, balance }) => ({ address, balance: formatEther(balance) }));
     const context = {
       publishers: snapshot.publishers.map(p => ({
         address: p.address,
@@ -621,10 +669,10 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       })),
       referenceSend: referenceSend?.name,
       required: required === undefined ? undefined : formatEther(required),
-      ...(funders.length > 1 ? { funders } : { funder: funders[0] }),
+      funders: snapshot.funders.map(({ address, balance }) => ({ address, balance: formatEther(balance) })),
     };
 
-    const allRead = publishers.length === this.publishers.length;
+    const allRead = publishers.length === this.senders.length;
     const noneAffordable =
       referenceSend !== undefined &&
       required !== undefined &&
@@ -680,9 +728,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       }
     }
 
-    const publisherFundingThreshold = this.funder?.threshold;
+    const publisherFundingThreshold = this.funders[0]?.threshold;
     if (
-      this.funders.length > 0 &&
       publisherFundingThreshold !== undefined &&
       publisherFundingThreshold < warningLevel &&
       this.shouldWarn('funding-threshold')
@@ -704,57 +751,5 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     }
     this.lastLowBalanceWarningAt.set(key, now);
     return true;
-  }
-
-  /** Funds the publishers below the funding threshold, using the balances read in the same balance check. */
-  private async fundIfNeeded(
-    funder: L1TxUtils,
-    publishers: PublisherWithBalance<UtilsType>[],
-    funderBalance: bigint | undefined,
-  ): Promise<void> {
-    const { publisherFundingThreshold, publisherFundingAmount: fundingAmount } = this.config;
-    if (publisherFundingThreshold === undefined || fundingAmount === undefined) {
-      return;
-    }
-
-    const lowBalance = publishers.filter(p => p.balance < publisherFundingThreshold);
-    if (lowBalance.length === 0 || funderBalance === undefined) {
-      return;
-    }
-
-    const address = funder.getSenderAddress().toString();
-    if (funderBalance < 10n * fundingAmount) {
-      this.log.warn(`Funding account balance is low`, { address, funderBalance, threshold: 10n * fundingAmount });
-    }
-    const affordableCount = Number(funderBalance / fundingAmount);
-    if (affordableCount === 0) {
-      this.log.error(`Funding account balance too low to fund any publisher`, {
-        address,
-        funderBalance,
-        fundingAmount,
-      });
-      return;
-    }
-    if (affordableCount < lowBalance.length) {
-      this.log.warn(`Funder can only afford ${affordableCount}/${lowBalance.length} publishers`, {
-        address,
-        funderBalance,
-        fundingAmount,
-      });
-    }
-
-    const toFund = lowBalance.slice(0, affordableCount).map(p => p.publisher);
-    await this.fundPublishers(funder, toFund, fundingAmount);
-  }
-
-  /** Fund publishers via a single Multicall3 aggregate3Value transaction. */
-  private async fundPublishers(funder: L1TxUtils, publishers: UtilsType[], fundingAmount: bigint): Promise<void> {
-    const calls = publishers.map(pub => ({
-      to: pub.getSenderAddress().toString(),
-      value: fundingAmount,
-    }));
-
-    await Multicall3.forwardValue(calls, funder, this.log);
-    this.log.info(`Funded ${publishers.length} publishers`, { address: funder.getSenderAddress().toString() });
   }
 }

@@ -7,15 +7,11 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { extname, join } from 'path';
-import { isDeepStrictEqual } from 'util';
 import { privateKeyToAddress } from 'viem/accounts';
 import { ZodError } from 'zod';
 
 import { keystoreSchema } from './schemas.js';
 import type { KeyStore } from './types.js';
-
-/** Where each keystore comes from, to name the files in errors about more than one. */
-const filePaths = new WeakMap<KeyStore, string>();
 
 /**
  * Error thrown when keystore loading fails
@@ -44,7 +40,6 @@ export function loadKeystoreFile(filePath: string): KeyStore {
 
     // Parse JSON and validate with Zod schema (following Aztec patterns)
     const keystore: KeyStore = keystoreSchema.parse(JSON.parse(content));
-    filePaths.set(keystore, filePath);
     return keystore;
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -190,6 +185,7 @@ export function mergeKeystores(keystores: readonly KeyStore[]): MergedKeyStore {
   const schemaVersion: 1 | 2 = keystores.some(ks => ks.schemaVersion === 2) ? 2 : 1;
 
   let hasProver = false;
+  let hasRelayer = false;
   for (let i = 0; i < keystores.length; i++) {
     const keystore = keystores[i];
 
@@ -235,6 +231,16 @@ export function mergeKeystores(keystores: readonly KeyStore[]): MergedKeyStore {
         );
       }
       hasProver = true;
+    }
+
+    if (keystore.relayer) {
+      if (hasRelayer) {
+        throw new KeyStoreLoadError(
+          'Multiple relayer configurations found across keystore files. Only one relayer configuration is allowed.',
+          `keystores[${i}].relayer`,
+        );
+      }
+      hasRelayer = true;
     }
   }
 
@@ -290,12 +296,4 @@ function extractAttesterAddresses(attester: unknown): string[] {
 
   // mnemonic, encrypted file just disable early duplicates checking
   return [];
-}
-
-/** Gives an account that is only an address the remote signer of its own file, since that of another one can replace it. */
-function withRemoteSigner(account: EthAccount, remoteSigner: EthRemoteSignerConfig | undefined): EthAccount {
-  if (!(account instanceof EthAddress) || !remoteSigner) {
-    return account;
-  }
-  return { address: account, ...(typeof remoteSigner === 'string' ? { remoteSignerUrl: remoteSigner } : remoteSigner) };
 }

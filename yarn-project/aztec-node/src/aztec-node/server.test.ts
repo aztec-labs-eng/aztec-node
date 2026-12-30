@@ -3,7 +3,6 @@ import { TestCircuitVerifier } from '@aztec-labs/bb-prover';
 import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
-import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -13,7 +12,6 @@ import {
 } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
-import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { BadRequestError } from '@aztec-labs/foundation/json-rpc';
@@ -35,6 +33,7 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
+import { RelayerService } from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1603,6 +1602,7 @@ describe('aztec node', () => {
           sequencer?: SequencerClient;
           proverNode?: ProverNode;
           publisherFunders?: { stop(): Promise<void> }[];
+          relayer?: RelayerService;
         } = {},
       ) {
         const keyStoreManager = new KeystoreManager(keyStore);
@@ -1618,6 +1618,7 @@ describe('aztec node', () => {
           worldStateSynchronizer: mock<WorldStateSynchronizer>({ getCommitted: () => merkleTreeOps }),
           sequencer: opts.sequencer,
           proverNode: opts.proverNode,
+          relayer: opts.relayer,
           publisherFunders: opts.publisherFunders,
           slasherClient,
           validatorsSentinel: undefined,
@@ -1636,7 +1637,11 @@ describe('aztec node', () => {
           validatorClient,
           keystore: {
             manager: keyStoreManager,
-            startup: keyStoreManager.createPublisherAccounts({ validators: true, prover: !!opts.proverNode }).snapshot,
+            startup: keyStoreManager.createPublisherAccounts({
+              validators: true,
+              prover: !!opts.proverNode,
+              relayer: !!opts.relayer,
+            }).snapshot,
           },
         });
       }
@@ -1648,6 +1653,30 @@ describe('aztec node', () => {
       it('reloads keystore from disk and calls validatorClient.reloadKeystore', async () => {
         await nodeWithValidator.reloadKeystore();
         expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+      });
+
+      it('keeps live relay accounts unchanged on incompatible reload and accepts a compatible replacement', async () => {
+        const attester = ethPrivateKeySchema.parse(validatorPrivateKey);
+        const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
+        const fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        const relayer = { publisher, payee: EthAddress.random() };
+        const keyStore = { ...makeKeyStore({ attester }), relayer, fundingAccount };
+        const service = createValidatorNode(keyStore, { relayer: mock<RelayerService>() });
+        service['config'].relayerMode = 'execute';
+        const startup = service['keystore']!.manager;
+        for (const change of [
+          { relayer: undefined },
+          { relayer: { ...relayer, publisher: generatePrivateKey() } },
+          { relayer: { ...relayer, publisher: attester } },
+          { fundingAccount: generatePrivateKey() },
+        ]) {
+          writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify({ ...keyStore, ...change }));
+          await expect(service.reloadKeystore()).rejects.toThrow();
+          expect(service['keystore']!.manager).toBe(startup);
+        }
+        writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(keyStore));
+        await service.reloadKeystore();
+        expect(service['keystore']!.manager.createRelayerSigners()?.payee).toEqual(relayer.payee);
       });
 
       it('keeps funders running until both roles have stopped', async () => {

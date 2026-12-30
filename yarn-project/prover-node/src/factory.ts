@@ -2,7 +2,7 @@ import type { Archiver } from '@aztec-labs/archiver';
 import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
-import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
+import { type L1TxUtils, defaultL1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { type Publisher, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
@@ -62,12 +62,8 @@ export type ProverNodeDeps = {
   proofOffers?: ProofOffers;
   /** Counts the proofs that L1 accepts, if the node has a relayer. */
   publishedProofCounter?: PublishedProofCounter;
-  /** Is told of the L1 transactions that the prover signs. */
-  l1TxObserver?: IL1TxObserver;
   /** Whether the operator runs without proofs that need their exits, which lets them go again in a later run. */
   clearsSplits?: boolean;
-  /** Tops up the publishers of the prover. Whoever creates it starts and stops it. */
-  funder?: PublisherFunder;
 };
 
 /** Creates a new prover node subsystem given a config and dependencies */
@@ -124,6 +120,8 @@ export async function createProverNode(
     new ProverPublisherFactory(config, {
       rollupContract,
       proofSubmissionTarget: config.proofSubmissionTargetAddress,
+      relayProofForwarder: config.relayProofForwarderAddress,
+      relayVault: config.relayerVaultAddress?.isZero() ? undefined : config.relayerVaultAddress,
       publisherManager: new PublisherManager(publishers, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
         metrics: new PublisherManagerMetrics(telemetry, 'prover'),
