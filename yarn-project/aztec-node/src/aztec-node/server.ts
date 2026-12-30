@@ -23,7 +23,7 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { count } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
-import { KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
+import { KeystoreError, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
@@ -168,6 +168,7 @@ export interface AztecNodeServiceDeps {
   blobClient?: BlobClientInterface;
   validatorClient?: ValidatorClient;
   keyStoreManager?: KeystoreManager;
+  fundingAssignments?: ReadonlySet<string>;
   debugLogStore?: DebugLogStore;
   automineSequencer?: AutomineSequencer;
   // AVM execution backend for public simulation. Wired in production (factory.ts); absent in unit/TXE nodes
@@ -222,6 +223,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   private blobClient?: BlobClientInterface;
   private validatorClient?: ValidatorClient;
   private keyStoreManager?: KeystoreManager;
+  private readonly fundingAssignments: ReadonlySet<string>;
   private debugLogStore: DebugLogStore;
   private readonly automineSequencer?: AutomineSequencer;
   private readonly avmSimulator?: AvmSimulator & AsyncDisposable;
@@ -256,6 +258,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.blobClient = deps.blobClient;
     this.validatorClient = deps.validatorClient;
     this.keyStoreManager = deps.keyStoreManager;
+    this.fundingAssignments = deps.fundingAssignments ?? new Set();
     this.debugLogStore = deps.debugLogStore ?? new NullDebugLogStore();
     this.automineSequencer = deps.automineSequencer;
     this.avmSimulator = deps.avmSimulator;
@@ -1156,6 +1159,27 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     const newManager = new KeystoreManager(mergeKeystores(keyStores));
     await newManager.validateSigners();
     ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
+
+    // The running balance loops keep their startup senders, even when the validator adapter changes.
+    let assignments: Set<string>;
+    try {
+      assignments = newManager.createPublisherAccounts({
+        validators: true,
+        prover: !!this.proverNode,
+      }).fundingAssignments;
+    } catch (err) {
+      if (err instanceof KeystoreError) {
+        throw new BadRequestError(
+          'Cannot reload keystore: invalid publisher funding. Check the accounts and restart the node.',
+        );
+      }
+      throw err;
+    }
+    if (assignments.size !== this.fundingAssignments.size || !assignments.isSubsetOf(this.fundingAssignments)) {
+      throw new BadRequestError(
+        'Cannot reload keystore: publisher funding assignments changed. Please restart the node.',
+      );
+    }
 
     // Validate that every validator's publisher keys overlap with the L1 signers
     // that were initialized at startup. Publishers cannot be hot-reloaded, so a

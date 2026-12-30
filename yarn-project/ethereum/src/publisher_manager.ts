@@ -158,29 +158,39 @@ type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint }
 
 /** A sequencer and prover using the same funding account share its nonce and pending transaction monitors. */
 export class PublisherFunder {
-  private users = 0;
+  private readonly users = new Set<PublisherFunding>();
   private loading?: Promise<void>;
 
   constructor(public readonly sender: L1TxUtils) {}
 
   /** Start monitoring only for the first manager using this account. */
-  public async start(): Promise<void> {
+  public async start(funding: PublisherFunding): Promise<void> {
     if (!this.loading) {
       this.sender.restart();
       this.loading = this.sender.loadStateAndResumeMonitoring();
     }
     try {
       await this.loading;
-      this.users++;
+      this.users.add(funding);
     } catch (err) {
       this.loading = undefined;
       throw err;
     }
   }
 
+  /** Only the first active manager assigned to a publisher may top it up. */
+  public owns(funding: PublisherFunding, publisher: string): boolean {
+    for (const active of this.users) {
+      if (active.get(publisher) === this) {
+        return active === funding;
+      }
+    }
+    return false;
+  }
+
   /** Interrupt the sender after its last manager stops. */
-  public async stop(): Promise<void> {
-    if (--this.users === 0) {
+  public async stop(funding: PublisherFunding): Promise<void> {
+    if (this.users.delete(funding) && this.users.size === 0) {
       this.loading = undefined;
       this.sender.interrupt();
       await this.sender.waitMonitoringStopped();
@@ -220,7 +230,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       referenceSend?: ReferenceSend;
     },
   ) {
-    this.funding = opts?.funding ?? new Map();
+    this.funding = new Map(opts?.funding);
     this.metrics = opts?.metrics;
     this.referenceSend = opts?.referenceSend;
     this.log = createLogger('publisher:manager', opts?.bindings);
@@ -279,11 +289,11 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     const started: PublisherFunder[] = [];
     try {
       for (const funder of this.funders) {
-        await funder.start();
+        await funder.start(this.funding);
         started.push(funder);
       }
     } catch (err) {
-      await Promise.all(started.map(funder => funder.stop()));
+      await Promise.all(started.map(funder => funder.stop(this.funding)));
       throw err;
     }
 
@@ -300,7 +310,6 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    * afterwards via {@link start}, which clears the interrupted flag.
    */
   public async stop(): Promise<void> {
-    const wasStarted = this.started;
     this.started = false;
     await this.balanceCheckPromise.stop();
     this.metrics?.recordBalanceSnapshot(undefined);
@@ -309,7 +318,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     // being issued after shutdown (e.g. against an anvil instance a test is about to tear down).
     await Promise.all([
       ...this.publishers.map(pub => pub.waitMonitoringStopped()),
-      ...(wasStarted ? this.funders.map(funder => funder.stop()) : []),
+      ...this.funders.map(funder => funder.stop(this.funding)),
     ]);
   }
 
@@ -385,6 +394,8 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    * if funding is configured. Runs once a minute while started.
    */
   protected async checkBalances(): Promise<void> {
+    // Decide ownership before reading balances so a handoff cannot spend against a stale balance.
+    const owners = new Map([...this.funding].filter(([address, funder]) => funder.owns(this.funding, address)));
     const [publisherBalances, funderBalances] = await Promise.all([
       Promise.all(this.publishers.map(publisher => this.tryGetBalance(publisher))),
       Promise.all(this.funders.map(funder => this.tryGetBalance(funder.sender))),
@@ -420,9 +431,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       this.warnOnLowBalances(withBalance, required);
     }
 
-    const groups = Map.groupBy(withBalance, ({ publisher }) =>
-      this.funding.get(publisher.getSenderAddress().toString()),
-    );
+    const groups = Map.groupBy(withBalance, ({ publisher }) => owners.get(publisher.getSenderAddress().toString()));
     await allToCompletion(
       this.funders.map((funder, i) => this.fundIfNeeded(funder.sender, groups.get(funder) ?? [], funderBalances[i])),
     );

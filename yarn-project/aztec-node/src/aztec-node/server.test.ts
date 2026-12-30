@@ -21,7 +21,13 @@ import type { Hex } from '@aztec-labs/foundation/string';
 import { DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import { SiblingPath } from '@aztec-labs/foundation/trees';
 import { unfreeze } from '@aztec-labs/foundation/types';
-import { type KeyStore, KeystoreManager, RemoteSigner, type ValidatorKeyStore } from '@aztec-labs/node-keystore';
+import {
+  type KeyStore,
+  KeystoreManager,
+  RemoteSigner,
+  type ValidatorKeyStore,
+  ethPrivateKeySchema,
+} from '@aztec-labs/node-keystore';
 import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree';
 import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
@@ -1540,9 +1546,14 @@ describe('aztec node', () => {
         validatorClient = mock<ValidatorClient>();
         slasherClient = mock<SlasherClientInterface>();
 
+        nodeWithValidator = createValidatorNode(keyStore);
+      });
+
+      function createValidatorNode(keyStore: KeyStore) {
+        const keyStoreManager = new KeystoreManager(keyStore);
         const validatorNodeConfig = { ...nodeConfig, keyStoreDirectory: keyStoreDir };
 
-        nodeWithValidator = new AztecNodeService({
+        return new AztecNodeService({
           config: validatorNodeConfig,
           p2pClient: p2p,
           blockSource: l2BlockSource,
@@ -1567,9 +1578,11 @@ describe('aztec node', () => {
           peerProofVerifier: new TestCircuitVerifier(),
           rpcProofVerifier: new TestCircuitVerifier(),
           validatorClient,
-          keyStoreManager: new KeystoreManager(keyStore),
+          keyStoreManager,
+          fundingAssignments: keyStoreManager.createPublisherAccounts({ validators: true, prover: false })
+            .fundingAssignments,
         });
-      });
+      }
 
       afterEach(() => {
         rmSync(keyStoreDir, { recursive: true, force: true });
@@ -1578,6 +1591,45 @@ describe('aztec node', () => {
       it('reloads keystore from disk and calls validatorClient.reloadKeystore', async () => {
         await nodeWithValidator.reloadKeystore();
         expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+      });
+
+      it('requires a restart to add publisher funding on reload', async () => {
+        const keyStore = makeKeyStore({ attester: validatorPrivateKey as Hex<32> });
+        writeFileSync(
+          join(keyStoreDir, 'keystore.json'),
+          JSON.stringify({ ...keyStore, fundingAccount: generatePrivateKey() }),
+        );
+        await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(/funding.*restart/i);
+      });
+
+      it.each(['remove', 'replace', 'conflict'])('rejects a reload that would %s an existing payer', async change => {
+        const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
+        const fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        const keyStore = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher });
+        const service = createValidatorNode({ ...keyStore, fundingAccount });
+        const updated = makeKeyStore({ attester: ethPrivateKeySchema.parse(generatePrivateKey()), publisher });
+        if (change !== 'remove') {
+          updated.fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        }
+        if (change === 'conflict') {
+          updated.validators!.push({ ...keyStore.validators![0], fundingAccount });
+        }
+        writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(updated));
+        await expect(service.reloadKeystore()).rejects.toThrow(/funding.*restart/i);
+        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(validatorPrivateKey);
+      });
+
+      it('accepts a new attester when the same publisher keeps its payer through an override', async () => {
+        const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
+        const fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        const keyStore = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher });
+        const service = createValidatorNode({ ...keyStore, fundingAccount });
+        const attester = ethPrivateKeySchema.parse(generatePrivateKey());
+        const updated = makeKeyStore({ attester, publisher });
+        updated.validators![0].fundingAccount = fundingAccount;
+        writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(updated));
+        await service.reloadKeystore();
+        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(attester);
       });
 
       it('adds new validators to slasher dont-slash-self list on reload', async () => {

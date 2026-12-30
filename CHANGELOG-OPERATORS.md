@@ -36,7 +36,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 Previously, loading several keystore files disabled automatic top-ups, and a single file’s default paid for all validators even when they specified another account. When a funding account is configured, publishers now stay with their source file. Each validator block uses its own funding account or its file’s default. The prover uses only its file’s default. A publisher assigned to two different funding accounts prevents startup.
 
-**Migration**: Before upgrading, review `fundingAccount` and publisher assignments in every file. If both `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, previously unused accounts may start spending ETH. Unset either variable to disable automatic top-ups.
+**Migration**: Before upgrading, review `fundingAccount` and publisher assignments in every file. If both `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, previously unused accounts may start spending ETH. Unset either variable to disable automatic top-ups. Restart the node to add, remove or change a publisher’s funding account. A hot reload that would change funding assignments is rejected.
 
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 

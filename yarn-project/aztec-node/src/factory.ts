@@ -768,6 +768,7 @@ export async function createAztecNodeService(
       blobClient,
       validatorClient,
       keyStoreManager,
+      fundingAssignments: accounts?.fundingAssignments,
       debugLogStore,
       automineSequencer,
       avmSimulator,

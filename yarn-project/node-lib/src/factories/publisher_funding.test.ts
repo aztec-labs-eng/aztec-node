@@ -14,8 +14,8 @@ import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 import { createPublisherFunding } from './l1_tx_utils.js';
 
 class TestPublisherManager extends PublisherManager {
-  public override checkBalances() {
-    return super.checkBalances();
+  public trigger() {
+    return this.balanceCheckPromise.trigger();
   }
 }
 
@@ -49,7 +49,7 @@ describe('publisher funding from keystores', () => {
     return keystore.createPublisherAccounts({ validators: true, prover: true });
   }
 
-  async function topUps(files: unknown[], emptyFunder?: string) {
+  async function managers(files: unknown[], emptyFunder?: string) {
     const sender = ({ address }: EthSigner) =>
       mock<L1TxUtils>({
         getSenderAddress: () => address,
@@ -64,14 +64,21 @@ describe('publisher funding from keystores', () => {
     const accounts = resolve(files);
     const funding = await createPublisherFunding(accounts, signers => Promise.resolve(signers.map(sender)));
     const config = { publisherFundingThreshold: 20n, publisherFundingAmount: 5n };
-    await new TestPublisherManager(accounts.validators.map(sender), config, {
+    const sequencer = new TestPublisherManager(accounts.validators.map(sender), config, {
       funding: funding.validators,
-    }).checkBalances();
-    if (accounts.prover) {
-      await new TestPublisherManager(accounts.prover.signers.map(sender), config, {
-        funding: funding.prover,
-      }).checkBalances();
-    }
+    });
+    const prover = new TestPublisherManager(accounts.prover?.signers.map(sender) ?? [], config, {
+      funding: funding.prover,
+    });
+    return { sequencer, prover, transfers };
+  }
+
+  async function topUps(files: unknown[], emptyFunder?: string) {
+    const { sequencer, prover, transfers } = await managers(files, emptyFunder);
+    await sequencer.start();
+    await prover.start();
+    await prover.stop();
+    await sequencer.stop();
     return transfers;
   }
 
@@ -138,6 +145,37 @@ describe('publisher funding from keystores', () => {
     expect(funding.validators.get(publisherA)).toBe(funding.prover.get(publisherB));
   });
 
+  it('does not spend the dormant prover’s funds for an unfunded validator using the same publisher', async () => {
+    const { sequencer, prover, transfers } = await managers([
+      { ...fileA, fundingAccount: undefined },
+      { schemaVersion: 2, remoteSigner: fileA.remoteSigner, prover: publisherA, fundingAccount: funderA },
+    ]);
+    await sequencer.start();
+    await sequencer.stop();
+    expect(transfers).toEqual([]);
+    await prover.start();
+    await prover.stop();
+    expect(transfers).toEqual([paymentA]);
+  });
+
+  it('funds a shared publisher from whichever manager is running', async () => {
+    const { sequencer, prover, transfers } = await managers([{ ...fileA, prover: publisherA }]);
+    await prover.start();
+    await prover.stop();
+    expect(transfers).toEqual([paymentA]);
+
+    transfers.length = 0;
+    await sequencer.start();
+    await prover.start();
+    await prover.trigger();
+    await sequencer.stop();
+    const whileBothRunning = [...transfers];
+    await prover.trigger();
+    await prover.stop();
+    expect(whileBothRunning).toEqual([paymentA]);
+    expect(transfers).toEqual([paymentA, paymentA]);
+  });
+
   it('rejects different payers for one resolved publisher before sending any transfers', () => {
     const key = generatePrivateKey();
     const files = [
@@ -172,8 +210,10 @@ describe('publisher funding from keystores', () => {
       },
     ]);
     const message = Buffer32.random();
-    await expect(accounts.funders.get(publisherA)!.signMessage(message)).rejects.toThrow(fileA.remoteSigner);
-    await expect(accounts.funders.get(publisherB)!.signMessage(message)).rejects.toThrow('http://override.test');
+    await expect(accounts.funders.validators.get(publisherA)!.signMessage(message)).rejects.toThrow(fileA.remoteSigner);
+    await expect(accounts.funders.validators.get(publisherB)!.signMessage(message)).rejects.toThrow(
+      'http://override.test',
+    );
     const missing = {
       ...fileA,
       remoteSigner: undefined,

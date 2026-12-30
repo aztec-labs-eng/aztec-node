@@ -177,7 +177,11 @@ export async function createForwarderL1TxUtilsFromSigners(
 
 /** Share a single sender per funding address, including when both roles use the same account. */
 export async function createPublisherFunding(
-  accounts: { validators: EthSigner[]; prover?: { signers: EthSigner[] }; funders: Map<string, EthSigner> },
+  accounts: {
+    validators: EthSigner[];
+    prover?: { signers: EthSigner[] };
+    funders: { validators: Map<string, EthSigner>; prover: Map<string, EthSigner> };
+  },
   createSenders: (signers: EthSigner[], scope: 'sequencer' | 'prover') => Promise<L1TxUtils[]>,
   logger = createLogger('publisher:manager'),
 ) {
@@ -188,17 +192,8 @@ export async function createPublisherFunding(
   const validators = new Map<string, PublisherFunder>();
   const prover = new Map<string, PublisherFunder>();
   for (const scope of ['sequencer', 'prover'] as const) {
-    const publishers = scope === 'sequencer' ? accounts.validators : (accounts.prover?.signers ?? []);
-    const assignments = publishers.flatMap(publisher => {
-      const address = publisher.address.toString();
-      const signer = accounts.funders.get(address);
-      // Only one balance loop should top up a publisher shared by both roles.
-      return signer && !validators.has(address) ? [{ address, signer }] : [];
-    });
-    const signers = uniqueBy(
-      assignments.map(a => a.signer),
-      s => s.address.toString(),
-    ).filter(s => {
+    const assignments = scope === 'sequencer' ? accounts.funders.validators : accounts.funders.prover;
+    const signers = uniqueBy([...assignments.values()], s => s.address.toString()).filter(s => {
       const address = s.address.toString();
       if (allPublishers.has(address)) {
         logger.error('Funding account is also a publisher, disabling this account to avoid self-funding', { address });
@@ -212,7 +207,7 @@ export async function createPublisherFunding(
       }
     }
     const group = scope === 'sequencer' ? validators : prover;
-    for (const { address, signer } of assignments) {
+    for (const [address, signer] of assignments) {
       const funder = byAddress.get(signer.address.toString());
       if (funder) {
         group.set(address, funder);

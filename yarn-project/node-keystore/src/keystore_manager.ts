@@ -264,18 +264,19 @@ export class KeystoreManager {
   /** Resolve publisher roles and funding together so conflicts fail before any top-ups can start. */
   public createPublisherAccounts(roles: { validators: boolean; prover: boolean }) {
     const validators = new Map<string, EthSigner>();
-    const funders = new Map<string, EthSigner>();
+    const funders = { validators: new Map<string, EthSigner>(), prover: new Map<string, EthSigner>() };
     const defaults = new Map<EthAccount, EthSigner>();
 
-    const assign = (publisher: EthSigner, funder: EthSigner | undefined) => {
+    const assign = (role: keyof typeof funders, publisher: EthSigner, funder: EthSigner | undefined) => {
+      if (!funder) {
+        return;
+      }
       const address = publisher.address.toString();
-      const previous = funders.get(address);
-      if (previous && funder && !previous.address.equals(funder.address)) {
+      const previous = funders.validators.get(address) ?? funders.prover.get(address);
+      if (previous && !previous.address.equals(funder.address)) {
         throw new KeystoreError(`Conflicting funding accounts for publisher ${address}`);
       }
-      if (funder) {
-        funders.set(address, funder);
-      }
+      funders[role].set(address, funder);
     };
 
     if (roles.validators) {
@@ -295,7 +296,7 @@ export class KeystoreManager {
           defaults.set(file.fundingAccount, funder);
         }
         for (const publisher of this.createPublisherSigners(i)) {
-          assign(publisher, funder);
+          assign('validators', publisher, funder);
           if (!validators.has(publisher.address.toString())) {
             validators.set(publisher.address.toString(), publisher);
           }
@@ -306,10 +307,20 @@ export class KeystoreManager {
     if (prover) {
       const funder = this.createFundingSigner();
       for (const publisher of prover.signers) {
-        assign(publisher, funder);
+        assign('prover', publisher, funder);
       }
     }
-    return { validators: [...validators.values()], prover, funders };
+    const publishers = new Set([...validators.keys(), ...(prover?.signers ?? []).map(s => s.address.toString())]);
+    // Reload compares addresses, never secrets or the contents of a previously opened key file.
+    const fundingAssignments = new Set<string>();
+    for (const role of ['validators', 'prover'] as const) {
+      for (const [publisher, signer] of funders[role]) {
+        const payer = signer.address.toString();
+        const disabled = publishers.has(payer);
+        fundingAssignments.add(`${role}:${publisher}:${payer}:${disabled}`);
+      }
+    }
+    return { validators: [...validators.values()], prover, funders, fundingAssignments };
   }
 
   private get proverDefaults() {

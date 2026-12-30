@@ -522,7 +522,8 @@ describe('PublisherManager', () => {
         config: { publisherFundingThreshold: 100n, publisherFundingAmount: 50n },
       });
 
-      await manager.checkBalances();
+      await manager.start();
+      await manager.stop();
 
       expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
         to: MULTI_CALL_3_ADDRESS,
