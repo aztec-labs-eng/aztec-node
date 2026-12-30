@@ -142,6 +142,7 @@ export class MockL2BlockSource implements L2BlockSource, ContractDataSource {
       const slotNumber = SlotNumber(Number(checkpointNum));
       const checkpoint = await Checkpoint.random(checkpointNum, {
         numBlocks: blocksPerCheckpoint,
+        previousArchive: (this.l2Blocks.at(-1) ?? this.getGenesisBlock()).archive,
         startBlockNumber: startBlockNum,
         slotNumber,
         checkpointNumber: checkpointNum,
