@@ -71,7 +71,8 @@ interface IRelayExecutor {
    * @dev Only accepts requests that committed to `REQUIRE_PROVEN_FLAG`, with a valid unconsumed payment witness.
    * Reverts atomically if execution or vault settlement fails. Leaves no persistent receipt, so `getReceipt` returns
    * zeros after it returns. The calldata has to be the canonical ABI encoding of the arguments, with nothing after
-   * them.
+   * them. Replay protection relies on one payment message per request and stable Outbox leaf IDs across roots.
+   * Reimbursement uses the same overhead allowance as `execute`. The caller pays for settlement.
    * @param _relayCall - The request and its inputs
    * @param _payee - The account that the vault has to pay
    */

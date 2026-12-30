@@ -13,7 +13,7 @@ Solidity contracts that belong to this repository. The ones of the protocol, suc
 
 `execute` stores a receipt for later settlement. Use it for exits checked by `SubmissionGuard`, which reads the receipt.
 For requests committed with `REQUIRE_PROVEN_FLAG`, `executeAndSettle` can use the same payment witness to execute and settle in one call.
-The caller budgets separately for settlement gas. If settlement fails, the target call rolls back too.
+The reimbursement formula keeps the receipt allowance from `execute`, which helps pay for settlement. The caller budgets separately for settlement gas. If settlement fails, the target call rolls back too.
 After success, `getReceipt` returns zeros. Check the Outbox for consumption and the vault's `RequestSettled` event for payment details.
 
 ## Commands
