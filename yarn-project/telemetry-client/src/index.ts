@@ -1,4 +1,5 @@
 export * from './telemetry.js';
+export * from './client_with_attributes.js';
 export * as Metrics from './metrics.js';
 export * as Attributes from './attributes.js';
 export * from './with_tracer.js';

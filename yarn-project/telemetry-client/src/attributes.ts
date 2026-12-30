@@ -213,3 +213,18 @@ export const BOT_INBOX_ANCHOR_POLICY = 'aztec.bot.inbox.anchor_policy';
 
 /** Chain tip a message must reach to count as completed (proposed, checkpointed, proven) */
 export const BOT_INBOX_COMPLETION_POLICY = 'aztec.bot.inbox.completion_policy';
+
+/** Name that all the metrics of a relayer have, the same for the nodes of an operator that work for one relayer */
+export const RELAYER_ID = 'aztec.relayer.id';
+
+/** What a node does in some role, with a value of a small set */
+export const ROLE = 'aztec.role';
+
+/** The time that a sum is over, up to some moment, such as `7d` */
+export const WINDOW = 'aztec.window';
+
+/** A part of an amount */
+export const COMPONENT = 'aztec.component';
+
+/** How something is sent */
+export const ROUTE = 'aztec.route';
