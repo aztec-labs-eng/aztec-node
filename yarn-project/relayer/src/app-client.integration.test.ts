@@ -6,6 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type QuotedRequest, RelayClient, type RelayClientOptions, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import {
+  DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
   RELAY_VAULT_ABI,
   type RelayDepositRecord,
   type RelayRequestDraft,
@@ -69,6 +70,8 @@ describeWithAnvil('client of apps', () => {
     await setVaultFunds(l1, 1_000_000n * AZTEC);
     await setTokens(l1, depositor, 100n * AZTEC);
     target = await deployRelayTarget(l1.client);
+    // Forge's deployment tips can dominate the fee history when deployment spans several blocks.
+    await mine(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount);
     snapshot = await takeSnapshot();
   });
 
