@@ -177,6 +177,16 @@ describe('publisher funding and address ownership from keystores', () => {
     expect(await topUps([file])).toEqual([paymentA]);
   });
 
+  it('ignores a repeated publisher in a disabled role', () => {
+    const manager = new KeystoreManager(keystoreSchema.parse({ ...fileA, prover: publisherA }));
+    const proverOnly = manager.createPublisherAccounts({ validators: false, prover: true });
+    expect(proverOnly.validators).toEqual([]);
+    expect(proverOnly.prover!.publishers[0].signer.address.toString()).toBe(publisherA);
+    const sequencerOnly = manager.createPublisherAccounts({ validators: true, prover: false });
+    expect(sequencerOnly.prover).toBeUndefined();
+    expect(sequencerOnly.validators[0].signer.address.toString()).toBe(publisherA);
+  });
+
   it('rejects a publisher used by both sequencer and prover, including implicit publishers', () => {
     expect(() => resolve([{ ...fileA, prover: publisherA }])).toThrow(/sequencer.*prover/i);
     const validator = { ...fileA, publisher: undefined, validators: [{ attester: publisherA, feeRecipient }] };

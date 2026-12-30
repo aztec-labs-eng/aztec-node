@@ -343,7 +343,7 @@ export class RemoteSigner implements EthSigner {
 
   /**
    * Returns an opaque, credential-free fingerprint of this remote signer's URL and client-certificate settings.
-   * Used to verify signing-source equivalence when interning shared senders or validating keystore reloads.
+   * Used to verify signing-source equivalence when resolving repeated accounts or validating keystore reloads.
    */
   public getSourceFingerprint(): string {
     const url = typeof this.config === 'string' ? this.config : this.config.remoteSignerUrl;
