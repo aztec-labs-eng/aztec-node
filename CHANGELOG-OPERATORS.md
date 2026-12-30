@@ -32,11 +32,13 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### Breaking change — review every keystore file before upgrading
+### Each keystore file now supplies its own validator defaults and funding accounts
 
 > **Warning** — Even a single keystore can now prevent startup. The sequencer and prover must use separate publishers, and a funding account cannot also publish. Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset either `PUBLISHER_FUNDING_THRESHOLD` or `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
 
 Each file now supplies its own defaults, even with top-ups disabled. Previously, the node pooled top-level publishers, used the last configured reward addresses and remote signer across files, and dropped funding accounts when it loaded more than one file. With one file, it ignored validator funding overrides.
+
+**Example** — Two v2 files each define one validator. File A sets publisher P1 and funding account F1. File B sets P2 and F2. Previously, either validator could publish with P1 or P2, and neither funder paid for top-ups. Now A uses only P1 and B uses only P2. With top-ups enabled, F1 refills P1 and F2 refills P2. If B omits its publisher, B uses its own attester. If B omits its funder, B gets no automatic top-ups.
 
 **Migration**:
 
