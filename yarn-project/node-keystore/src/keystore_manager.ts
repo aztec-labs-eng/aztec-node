@@ -5,7 +5,7 @@
  */
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
-import { compactArray, times } from '@aztec-labs/foundation/collection';
+import { compactArray, times, uniqueBy } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -494,11 +494,12 @@ export class KeystoreManager {
 
   /** Return the effective payers of all configured roles, excluding fully overridden defaults. */
   public createFundingSigners(): EthSigner[] {
-    return compactArray([
+    const funders = compactArray([
       ...this.validatorBlocks.map(block => this.validatorFunder(block)),
       this.proverEntry && this.fileFunder(this.proverEntry),
       this.relayerEntry && this.fileFunder(this.relayerEntry),
     ]);
+    return uniqueBy(funders, signer => signer.address.toString());
   }
 
   /** Resolve each publisher and its optional payer once across the enabled roles. */

@@ -654,7 +654,13 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
         prover: { id: EthAddress.random().toString(), publisher: [publisher] },
       };
       await writeFile(join(keyStoreDirectory, 'keystore.json'), JSON.stringify(keyStore));
-      const roles = { ...proverRole, keyStoreDirectory, publisherFundingThreshold: 1n, publisherFundingAmount: 7n };
+      const roles = {
+        enableProverNode: true,
+        proverAgentCount: 0,
+        keyStoreDirectory,
+        publisherFundingThreshold: 1n,
+        publisherFundingAmount: 7n,
+      };
       const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
       const getBalance = () => client.getBalance({ address: privateKeyToAddress(publisher) });
 
