@@ -21,12 +21,8 @@ pub(crate) global DOM_SEP__HYBRID_SHARED_SECRET: u32 = 2111733946;
 
 /// A hybrid shared secret a sender created with a recipient.
 ///
-/// Recipients cannot compute this secret, as doing so would require performing ECDH and decapsulation with their
-/// post-quantum secret keys, and PXE only exposes the result of these operations app-siloed (via
-/// [`get_hybrid_shared_secret`](crate::oracle::hybrid_shared_secret::get_hybrid_shared_secret)) to prevent contracts
-/// from learning global secrets that they could then use to learn about private activity of other contracts.
-///
-/// Instead, contracts use [`AppSiloedHybridSharedSecret`].
+/// Recipients only get it siloed to a contract (see [`HybridKeyShare`]), so contracts use
+/// [`AppSiloedHybridSharedSecret`] instead.
 struct HybridSharedSecret {
     // The unsiloed hybrid shared secret.
     secret: Field,
@@ -85,13 +81,8 @@ pub unconstrained fn create_app_siloed_hybrid_shared_secret(
             }
         })
         .unwrap_or_else(|| {
-            // The registry does not validate the public keys that accounts register, so recipients can cause a key
-            // exchange failure. Failing here would let them keep anyone from creating a secret with them, and would
-            // force callers to check validity of the recipient's keys before attempting a key exchange. Instead, we
-            // produce a random shared secret with an invalid key share, which looks no different from valid ones to
-            // anyone unable to break the recipient's address key due to masking. The recipient's keys being invalid and
-            // the fact that someone made a handshake with them is public information anyway to someone who knows their
-            // address.
+            // The registry does not validate the public keys that accounts register, so failing would let recipients
+            // keep anyone from creating a secret with them by registering an invalid key.
             aztecnr_warn_log_format!(
                 "Using a random hybrid shared secret with {0}, as its address or post-quantum public key is invalid",
             )(

@@ -1,8 +1,8 @@
 /// The minimum message type ID that custom message handlers may use.
 ///
 /// IDs below this value are reserved for current and future aztec.nr built-in message types (notes, partial notes,
-/// events, etc). If a message is received with a type ID below this threshold that aztec.nr doesn't recognize as its
-/// own, processing will fail with an error instructing the developer to use a higher ID.
+/// events, etc). A received message with a type ID below this value that aztec.nr doesn't recognize as its own is
+/// ignored, with a warning in the logs.
 pub global MIN_CUSTOM_MSG_TYPE_ID: u64 = 2.pow_32(16) as u64;
 
 /// Creates a custom message type ID from a local index.

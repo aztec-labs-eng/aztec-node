@@ -103,7 +103,7 @@ pub type ComputeNoteHashAndNullifier<Env> = unconstrained fn[Env](/* packed_note
 ///
 /// Contracts that emit custom messages (i.e. any with a message type that is not in [`crate::messages::msg_type`])
 /// need to use [`crate::macros::AztecConfig::custom_message_handler`] with a function of this type in order to
-/// process them. They will otherwise be **silently ignored**.
+/// process them. They will otherwise be **ignored**, with a warning in the logs.
 pub type CustomMessageHandler = unconstrained fn(
 /* contract_address */AztecAddress,
 /* msg_type_id */ u64,

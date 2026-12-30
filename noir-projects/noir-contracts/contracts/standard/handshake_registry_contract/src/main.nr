@@ -74,18 +74,17 @@ pub contract HandshakeRegistry {
     /// Performs a non-interactive handshake from `sender` to `recipient`.
     ///
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for the calling contract. The recipient
-    /// does not participate: they discover the handshake later from the [`NonInteractiveHandshakeMessage`](
-    /// crate::non_interactive_handshake_message::NonInteractiveHandshakeMessage) emitted here.
-    /// [`HandshakeRegistry::interactive_handshake`] is the variant the recipient signs.
+    /// does not participate: they discover the handshake later from the
+    /// [`NonInteractiveHandshakeMessage`](crate::non_interactive_handshake_message::NonInteractiveHandshakeMessage)
+    /// emitted here. [`HandshakeRegistry::interactive_handshake`] is the variant the recipient signs.
     ///
     /// If `recipient` is not a valid address, the handshake is established with a random secret.
     ///
     /// ## Privacy
     ///
-    /// Anyone who knows `recipient`'s address can tell that the transaction establishes a handshake with them, though
-    /// not who `sender` is: the recipient finds the message by a tag derived from their address alone, which anyone can
-    /// compute. They can also tell that the handshake is not post-quantum. An
-    /// [interactive handshake][`HandshakeRegistry::interactive_handshake`] reveals neither.
+    /// Anyone who knows `recipient`'s address can tell that the transaction establishes a handshake with them (see
+    /// [what it reveals](aztec::messages::delivery::OnchainUnconstrainedDelivery::via_non_interactive_handshake)). An
+    /// [interactive handshake][`HandshakeRegistry::interactive_handshake`] does not reveal this.
     ///
     /// ## Panics
     ///
@@ -103,11 +102,12 @@ pub contract HandshakeRegistry {
     ///
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for the calling contract. Like
     /// [`HandshakeRegistry::non_interactive_handshake`], but the handshake secret derives from a hybrid shared secret
-    /// with the recipient (see [`create_app_siloed_hybrid_shared_secret`](
-    /// aztec::keys::hybrid_shared_secret::create_app_siloed_hybrid_shared_secret)), so it stays private even to someone
-    /// able to break `sender`'s or `recipient`'s address key, for example with a quantum computer. The recipient does
-    /// not participate: they discover the handshake later from the [`PostQuantumNonInteractiveHandshakeMessage`](
-    /// crate::post_quantum_non_interactive_handshake_message::PostQuantumNonInteractiveHandshakeMessage) emitted here.
+    /// with the recipient (see
+    /// [how it is created](aztec::keys::hybrid_shared_secret::create_app_siloed_hybrid_shared_secret)), so it is
+    /// [post-quantum](aztec::keys::post_quantum#post-quantum-and-classical-secrets). The recipient does not
+    /// participate: they discover the handshake later from the
+    /// [message](crate::post_quantum_non_interactive_handshake_message::PostQuantumNonInteractiveHandshakeMessage)
+    /// emitted here.
     ///
     /// The handshake does not support constrained delivery.
     ///
@@ -116,9 +116,8 @@ pub contract HandshakeRegistry {
     ///
     /// ## Privacy
     ///
-    /// As with [`HandshakeRegistry::non_interactive_handshake`], anyone who knows `recipient`'s address can tell that
-    /// the transaction establishes a handshake with them, though not who `sender` is. They can also tell that the
-    /// handshake is post-quantum.
+    /// The same as for [`HandshakeRegistry::non_interactive_handshake`], except that it shows that the handshake is
+    /// post-quantum.
     ///
     /// ## Panics
     ///
@@ -241,6 +240,9 @@ pub contract HandshakeRegistry {
     /// `recipient` signs the message along with `shared_secret`, the shared secret of the handshake. The sender emits
     /// it when they establish the handshake, and `recipient` later discovers the handshake from it.
     ///
+    /// `shared_secret` is assumed to be [post-quantum](aztec::keys::post_quantum#post-quantum-and-classical-secrets)
+    /// (see the [signature request](aztec::messages::delivery::handshake::INTERACTIVE_HANDSHAKE_REQUEST_KIND)).
+    ///
     /// `index` and `expiration_timestamp` must come from a tagging index reservation that `recipient`'s wallet made in
     /// PXE for this contract. Each reservation must be used for a single message: see
     /// [`InteractiveHandshakeMessage::new`].
@@ -265,7 +267,7 @@ pub contract HandshakeRegistry {
     ///
     /// PXE authorizes this read for any calling contract without consulting the wallet's `authorizeUtilityCall`
     /// hook, so any contract executing for `recipient` can see how many handshakes that account discovered, and the
-    /// details of each. As with every function here, the secrets are siloed to the caller.
+    /// details of each.
     #[external("utility")]
     unconstrained fn get_incoming_handshakes(recipient: AztecAddress) -> EphemeralArray<IncomingHandshake> {
         let caller = self.msg_sender();
@@ -280,9 +282,6 @@ pub contract HandshakeRegistry {
     /// Stores a handshake from `sender` to `recipient` with `handshake_secret` and `details`.
     ///
     /// Returns the app-siloed secrets for the caller (`msg_sender()`).
-    ///
-    /// Emits the nullifier of `handshake_secret`, so a transaction that stores a handshake secret that was already
-    /// stored is invalid.
     #[internal("private")]
     fn _store(
         sender: AztecAddress,
@@ -313,13 +312,14 @@ pub contract HandshakeRegistry {
 
         // We deliver onchain unconstrained rather than offchain so the note is discoverable via normal PXE sync. This
         // is a self-send (the note is owned by and delivered to `sender`), so a secret derived from `sender`'s tagging
-        // key needs no handshake. Unlike one derived from their address key, it also keeps the handshake secret private
-        // from someone able to break that key, for example with a quantum computer. Pinning that derivation here at
-        // compile time, rather than leaving it to the wallet, keeps a wallet that picks a handshake for this delivery
-        // from recursing into the registry. It also lets this contract, the handshake registry itself, skip the default
-        // flow's runtime registry check, which would otherwise embed the registry's own address in its bytecode and
-        // make its deploy address depend on itself. The tagging key derivation uses no sender, but delivery still needs
-        // one: `with_sender` keeps it from depending on the wallet supplying a default.
+        // key needs no handshake. That secret is also post-quantum, unlike one derived from their address key: a
+        // post-quantum handshake would not be so if its note were delivered with a classical secret. Pinning that
+        // derivation here at compile time, rather than leaving it to the wallet, keeps a wallet that picks a handshake
+        // for this delivery from recursing into the registry. It also lets this contract, the handshake registry
+        // itself, skip the default flow's runtime registry check, which would otherwise embed the registry's own
+        // address in its bytecode and make its deploy address depend on itself. The tagging key derivation uses no
+        // sender, but delivery still needs one: `with_sender` keeps it from depending on the wallet supplying a
+        // default.
         self.storage.handshakes.at(recipient).at(sender).insert(note).deliver(MessageDelivery::onchain_unconstrained()
             .with_sender(sender)
             .via_recipient_tsk_secret());

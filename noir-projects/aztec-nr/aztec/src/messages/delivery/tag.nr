@@ -84,9 +84,8 @@ fn tag_from_secret_and_index(secret: Field, index: u32, mode: OnchainDeliveryMod
 ///
 /// A raw tag is not safe to emit as is, since it is not domain-separated. It is meant for messages that one party
 /// creates and another emits: the creator computes the raw tag, and the emitter domain-separates it, for example into
-/// the tag of an unconstrained message with [`unconstrained_log_tag_from_raw_tag`]. As the emitter applies the domain
-/// separation, the creator cannot make them emit the tag of another delivery mode, such as that of a constrained
-/// message, which could interfere with a constrained sequence.
+/// the tag of an unconstrained message with [`unconstrained_log_tag_from_raw_tag`] (see
+/// [`PrivateContext::emit_private_log_unsafe`] for why).
 pub fn raw_tag_from_secret_and_index(secret: Field, index: u32) -> Field {
     poseidon2_hash([secret, index as Field])
 }

@@ -43,7 +43,8 @@
 //!   which only about half of all fields are. Masked, they look uniformly random, so later kinds of offchain messages
 //!   can carry anything in their place.
 //!
-//! A message therefore does not reveal the length of its contents, nor whether it carries a key share.
+//! A message therefore does not reveal the length of its contents, nor whether it carries a key share. Someone able to
+//! break the recipient's address key can however compute the masking secret, and with it tell whether there is one.
 
 pub mod encryption;
 pub mod masking;

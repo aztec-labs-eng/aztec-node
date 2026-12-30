@@ -69,8 +69,7 @@ pub(crate) unconstrained fn process_message_plaintext(
     resolved_tx: ResolvedTx,
     recipient: AztecAddress,
 ) {
-    // The first thing to do after decrypting the message is to determine what type of message we're processing. We
-    // have 3 message types: private notes, partial notes and events.
+    // The first thing to do after decrypting the message is to determine what type of message we're processing.
 
     // We decode the message to obtain the message type id, metadata and content.
     let decoded = decode_message(message_plaintext);

@@ -52,8 +52,7 @@ pub type ResolvedTaggingStrategy = ResolvedMessagingSecretStrategy;
 ///
 /// ## Privacy
 ///
-/// The emitted log always has the same length regardless of `MESSAGE_PLAINTEXT_LEN`, because all message ciphertexts
-/// also have the same length. This prevents accidental privacy leakage via the log length.
+/// The delivered message does not reveal `MESSAGE_PLAINTEXT_LEN` (see [message privacy](crate::messages#privacy)).
 pub fn do_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32, D>(
     context: &mut PrivateContext,
     encode_into_message_plaintext: fn[Env]() -> [Field; MESSAGE_PLAINTEXT_LEN],
@@ -140,7 +139,7 @@ unconstrained fn create_offchain_messaging_secret(
             create_app_siloed_hybrid_shared_secret(recipient, post_quantum_public_key, contract_address)
         })
     } else {
-        // For the reason `OnchainDeliverySecrets::resolve` gives, we use a random secret instead of failing.
+        // For the reasons `MessageDelivery` gives, we use a random secret instead of failing.
         aztecnr_warn_log_format!(
             "Using a random secret for an offchain message to {0}, as its address is invalid",
         )(

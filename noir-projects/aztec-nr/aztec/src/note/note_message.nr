@@ -44,11 +44,8 @@ where
     ///
     /// ## Invalid Recipients
     ///
-    /// If the note's owner is an invalid address, then the message is encrypted with a random secret, whatever the
-    /// delivery mode, and message delivery continues as normal. This prevents both 'king of the hill' attacks (where a
-    /// sender would otherwise fail to deliver a note to an invalid recipient) and forced privacy leaks (where an
-    /// invalid recipient results in a unique transaction fingerprint, e.g. one lacking the private logs that would
-    /// correspond to message delivery).
+    /// If the note's owner is an invalid address, the delivery does not fail, but nobody can decrypt the message (see
+    /// [`MessageDelivery`](crate::messages::delivery::MessageDelivery#invalid-recipients)).
     pub fn deliver<D>(self, delivery_mode: D)
     where
         D: MessageDeliveryBuilder,

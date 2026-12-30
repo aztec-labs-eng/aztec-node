@@ -12,6 +12,10 @@ import { INTERACTIVE_HANDSHAKE_REQUEST_KIND } from './constants.js';
 /**
  * The decoded payload of the registry's interactive-handshake signature request. Note it never carries the sender,
  * so the recipient authorizes the handshake without learning who initiated it.
+ *
+ * The recipient signs the handshake's shared secret, which the sender's and the recipient's wallets agree on. It must
+ * be post-quantum, as every interactive handshake is treated as such: the wallets must either pick it at random and
+ * share it over a post-quantum channel, or derive it from a post-quantum key exchange.
  */
 export type InteractiveHandshakeRequest = {
   /** The handshake registry that issued the request. */

@@ -23,13 +23,12 @@ pub(crate) fn compute_interactive_handshake_secret(shared_secret: Field, recipie
 
 /// Computes the nullifier the registry emits when it stores a handshake with `handshake_secret`.
 ///
-/// Each handshake secret can therefore be stored only once, by either an interactive or a non-interactive handshake.
-/// The preimage leaves out the handshake's type because both types share [`compute_handshake_pre_messaging_secret`]:
-/// two handshakes with the same secret would share their tags whatever their types.
+/// Each handshake secret can therefore be stored only once, whatever the kind of handshake.
 pub(crate) fn compute_handshake_secret_nullifier(handshake_secret: Field) -> Field {
-    // A second handshake with the same secret would have the same tags but (possibly) a different sender-only secret.
-    // Its sender could then send constrained messages at indexes the first sender has yet to use: once the recipient
-    // found them, it'd stop looking at those indexes, and would miss the first sender's messages there.
+    // A second handshake with the same secret would have the same tags, whatever the kind of either, but (possibly) a
+    // different sender-only secret. Its sender could then send constrained messages at indexes the first sender has yet
+    // to use: once the recipient found them, it'd stop looking at those indexes, and would miss the first sender's
+    // messages there.
     poseidon2_hash_with_separator([handshake_secret], DOM_SEP__HANDSHAKE_SECRET_NULLIFIER)
 }
 

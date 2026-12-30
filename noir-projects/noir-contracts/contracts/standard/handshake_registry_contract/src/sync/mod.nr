@@ -43,7 +43,7 @@ pub(crate) unconstrained fn handshake_registry_sync(
 ) {
     // Handshakes are delivered to their recipients via two different mechanisms:
     //  - non-interactive ones, post-quantum or not, are placed by the sender in logs with public tags (i.e. with no
-    //    secrets other than the recipient's address). This is what makes them less private.
+    //    secrets other than the recipient's address).
     //  - interactive ones are encrypted and tagged by the recipient, who hands the raw payload to the sender, and are
     //    processed as standard custom messages.
     //

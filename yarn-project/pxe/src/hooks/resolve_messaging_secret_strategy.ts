@@ -1,6 +1,8 @@
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Point } from '@aztec-labs/foundation/curves/grumpkin';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
+import type { PostQuantumPublicKey } from '@aztec-labs/stdlib/keys';
 import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
@@ -17,6 +19,8 @@ import type { ResolveCustomRequest } from './resolve_custom_request.js';
  * which the contract derives the messaging secret from.
  *
  * Not every strategy is usable for every message: see {@link isMessagingSecretStrategyAvailable}.
+ *
+ * See {@link PostQuantumPublicKey} for what makes a secret post-quantum or classical.
  */
 export type MessagingSecretStrategy =
   | {
@@ -37,8 +41,7 @@ export type MessagingSecretStrategy =
        * handshake with them, though not who, and that the handshake is not post-quantum. As the handshake is
        * established in the transaction that delivers the message, it also reveals that this transaction likely carries
        * a message for them, though nothing about the contents of that or any later message.
-       * Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
-       * unlike that of a `new-post-quantum-non-interactive-handshake`.
+       * The handshake is classical, unlike a `new-post-quantum-non-interactive-handshake`.
        * A `new-interactive-handshake` reveals nothing, but requires the recipient's cooperation.
        */
       type: 'new-non-interactive-handshake';
@@ -48,8 +51,6 @@ export type MessagingSecretStrategy =
        * Establish a new post-quantum non-interactive handshake through the onchain handshake registry.
        * Establishing it reveals as much as a `new-non-interactive-handshake` does, except that it shows the handshake
        * is post-quantum.
-       * Unlike that of a `new-non-interactive-handshake`, its secret stays private even to someone able to break the
-       * recipient's address key, for example with a quantum computer.
        *
        * Only usable for unconstrained delivery, and when
        * {@link MessagingSecretStrategyRequest.recipientHasPostQuantumPublicKey} is set.
@@ -63,14 +64,15 @@ export type MessagingSecretStrategy =
        * Establishing it reveals nothing about the sender or the recipient, unlike a `new-non-interactive-handshake`,
        * but requires the recipient to sign the handshake (served through the {@link ResolveCustomRequest} hook), so
        * the send fails when that request cannot be served.
+       * The handshake is post-quantum.
        */
       type: 'new-interactive-handshake';
     }
   | {
       /**
        * Derive the secret from the sender's and the recipient's address keys, via Diffie-Hellman. Reveals nothing about
-       * the sender or the recipient, and needs no handshake. Anyone able to break either party's address key, for
-       * example with a quantum computer, can however compute the secret, unlike that of a `recipient-tsk` one.
+       * the sender or the recipient, and needs no handshake. The secret is however classical, unlike that of
+       * `recipient-tsk`.
        *
        * Only usable for unconstrained delivery. The recipient only finds the message if their PXE looks for messages
        * from the sender, which it does for its own accounts and for the senders registered with
@@ -81,8 +83,7 @@ export type MessagingSecretStrategy =
   | {
       /**
        * Derive the secret from the recipient's tagging key, regardless of the sender. Supports both constrained and
-       * unconstrained delivery modes. Reveals nothing about the sender or the recipient, even to someone able to break
-       * the recipient's address key, for example with a quantum computer, as the tagging key is independent of it.
+       * unconstrained delivery modes. Reveals nothing about the sender or the recipient. The secret is post-quantum.
        *
        * Only usable when {@link MessagingSecretStrategyRequest.recipientTskAvailable} is set, typically for a local
        * account such as the sender itself. Contracts compiled against Aztec.nr prior to 6.3 cannot use it: they get an
@@ -93,7 +94,8 @@ export type MessagingSecretStrategy =
   | {
       /**
        * A raw shared secret point the two parties already share offchain (e.g. coordinated out-of-band), supplied by
-       * the wallet. Reveals nothing about the sender or the recipient.
+       * the wallet. Reveals nothing about the sender or the recipient. The secret is not considered post-quantum,
+       * regardless of how the parties agreed on it.
        *
        * Only usable for unconstrained delivery, since nothing onchain proves the recipient knows it.
        */
@@ -124,9 +126,8 @@ export type MessagingSecretStrategyRequest = {
   existingHandshake:
     | {
         /**
-         * Whether the handshake's secret stays private from someone able to break elliptic curve keys, for example with
-         * a quantum computer. This is `true` for a post-quantum non-interactive handshake and for an interactive one,
-         * and `false` for a non-interactive handshake that is not post-quantum.
+         * Whether the handshake is post-quantum (see {@link PostQuantumPublicKey}). This is `true` for a post-quantum
+         * non-interactive handshake and for an interactive one, and `false` for any other.
          */
         postQuantum: boolean;
       }
@@ -207,8 +208,8 @@ export function firstAvailableMessagingSecretStrategy(
  * The strategy PXE applies when no {@link ResolveMessagingSecretStrategy} hook is configured, for a hook to fall back
  * to.
  *
- * It prefers the strategies whose secret stays private from someone able to break elliptic curve keys, for example with
- * a quantum computer, to those whose secret does not. It is the first available of:
+ * It prefers the strategies whose secret is post-quantum to those whose secret is classical. It is the first available
+ * of:
  *
  * 1. `recipient-tsk`.
  * 2. `existing-handshake`, if the handshake is post-quantum.

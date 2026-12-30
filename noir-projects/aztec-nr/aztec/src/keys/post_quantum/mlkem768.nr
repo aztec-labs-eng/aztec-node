@@ -43,8 +43,10 @@ global KEM_CIPHERTEXT_SIZE_IN_FIELDS: u32 = div_ceil(KEM_CIPHERTEXT_SIZE_IN_BYTE
 
 /// The ciphertext of an ML-KEM-768 encapsulation.
 ///
-/// The owner of the [`KemPublicKey`] can perform decapsulation on this to recover [`KemSharedSecret`]. It reveals
-/// nothing about the secret to anyone else, including an attacker with a quantum computer.
+/// The owner of the [`KemPublicKey`] can perform decapsulation on this to recover [`KemSharedSecret`].
+///
+/// The secret is [post-quantum](crate::keys::post_quantum#post-quantum-and-classical-secrets), so the ciphertext can
+/// be sent over a public channel: it reveals nothing about the secret to anyone else.
 #[derive(Eq, Packable)]
 pub struct KemCiphertext {
     pub fields: [Field; KEM_CIPHERTEXT_SIZE_IN_FIELDS],

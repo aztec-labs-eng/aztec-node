@@ -38,9 +38,8 @@
 //! Within a kind, sequences rely on each pre messaging secret being globally unique for each contract, which each
 //! derivation ensures its own way, as each kind below says.
 //!
-//! Unconstrained delivery produces different sequences, so that reusing messaging secrets (and therefore tags and
-//! encryption keys) of constrained delivery sequences is not possible.
-//!
+//! Unconstrained delivery with the same messaging secret forms a separate sequence, with different tags (see
+//! [`super::tag`]).
 //!
 //! ### Handshake Sequences
 //!
@@ -53,7 +52,7 @@
 //! - **Who can take the next index:** only the handshake's sender, as the sequence nullifiers include the handshake's
 //!   sender-only secret, which only they know (see [`compute_handshake_sequence_nullifier`]).
 //! - **A single sequence per messaging secret:** relies on the handshake registry storing each handshake secret only
-//!   once, whatever the handshake's type (see the HandshakeRegistry contract's `compute_handshake_secret_nullifier`).
+//!   once, whatever the kind of handshake (see the HandshakeRegistry contract's `compute_handshake_secret_nullifier`).
 //!
 //! ### Recipient-tsk Sequences
 //!
@@ -112,12 +111,7 @@ pub(crate) global DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER: u32 = 3135815231;
 /// Domain separator for the nullifiers of constrained delivery to an invalid recipient.
 pub(crate) global DOM_SEP__INVALID_RECIPIENT_NULLIFIER: u32 = 2121519011;
 
-/// Anchors a pre-existing handshake's untrusted `(secrets, index)` to the registry before its constrained tag is
-/// emitted.
-///
-/// - at index 0: `validate_handshake_for_constrained_delivery` binds the oracle-supplied secrets to a stored handshake
-///   that supports constrained delivery.
-/// - at index > 0: the prior sequence nullifier must exist, anchoring back to the index-0 check.
+/// Constrains a pre-existing handshake's untrusted `(secrets, index)`, as this module's documentation describes.
 pub(crate) fn constrain_preexisting_handshake_secrets(
     context: &mut PrivateContext,
     registry: AztecAddress,
@@ -167,12 +161,7 @@ pub(crate) fn compute_handshake_sequence_nullifier(
     )
 }
 
-/// Anchors an untrusted recipient-tsk `(pre_messaging_secret, index)` before its constrained tag is emitted.
-///
-/// - at index 0: the pre messaging secret must be the one derived from `recipient`'s app-siloed tagging key, which the
-///   kernel validates against the tagging public key in `recipient`'s address preimage.
-/// - at index > 0: the prior sequence nullifier for `recipient` must exist, anchoring back to the index-0 check for
-///   that same recipient.
+/// Constrains an untrusted recipient-tsk `(pre_messaging_secret, index)`, as this module's documentation describes.
 pub(crate) fn constrain_recipient_tsk_secret(
     context: &mut PrivateContext,
     recipient: AztecAddress,
@@ -206,11 +195,9 @@ pub(crate) fn emit_recipient_tsk_sequence_nullifier(
 
 /// Computes the nullifier at `index` of the recipient-tsk sequence of `pre_messaging_secret`.
 ///
-/// The sequence's messaging secret is the one only the sequence's senders know (see this module's documentation), as
-/// deriving it takes the recipient's tagging key. The nullifier binds no sender, so every sender to the recipient
-/// extends one sequence. It does bind the recipient, as nothing checks the secret against the recipient after index 0:
-/// without it, a sender could continue the sequence of another account whose keys it holds, tagging the message for
-/// that account so that the recipient never discovers it.
+/// The nullifier binds the recipient, as nothing checks the secret against them after index 0: without it, a sender
+/// could continue the sequence of another account whose keys it holds, tagging the message for that account so that the
+/// recipient never discovers it.
 pub(crate) fn compute_recipient_tsk_sequence_nullifier(
     recipient: AztecAddress,
     pre_messaging_secret: Field,
