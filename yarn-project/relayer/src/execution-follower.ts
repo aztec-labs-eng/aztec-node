@@ -4,19 +4,23 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayCodecError, type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { Hex } from 'viem';
 
+import { aztecToWei } from './call-price.js';
 import { describeError } from './errors.js';
 import { readExecutionPayment } from './execution-payment.js';
 import type { CanonicalL1State } from './l1-state.js';
+import type { MessageWitnessFinder } from './message-witnesses.js';
 import type { AccountUsage, ExecutionOutcome, RelaySenderMetrics } from './metrics.js';
 import type { ProofLatency } from './proof-latency.js';
 import type { RelayAttempts, RelayPublisherPool } from './publisher-pool.js';
+import { RelayRejectedError } from './rejection.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
-import type { RelayCandidate, RelayRequest } from './request.js';
+import { type RelayCandidate, type RelayRequest, isIncluded } from './request.js';
 import { isAttemptFor } from './work-keys.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
@@ -38,6 +42,10 @@ export type ExecutionFollowerDeps = {
   tracker: { readonly requests: Pick<RelayRequestStore, 'get' | 'getExecutable' | 'closeExecution'> };
   /** Takes the state of the last L1 block. */
   getL1State: () => Promise<CanonicalL1State>;
+  /** Finds the canonical payment witness of included requests to detect external atomic settlements and refunds. */
+  witnessFinder?: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
+  /** Used to bound canonical settlement log scans by the L1 block where the request's checkpoint was proposed. */
+  blockSource?: Pick<L2BlockSource, 'getCheckpointData'>;
   /** Needs to know what became of the transactions before they are forgotten. */
   inFlight: { recordOutcomes(id: Fr, attempts: L1Attempt[]): Promise<void> };
   metrics: Pick<RelaySenderMetrics, 'recordOutcome'>;
@@ -48,10 +56,18 @@ export type ExecutionFollowerDeps = {
   pollIntervalMs?: number;
 };
 
-/** What L1 says about a request. */
-type Execution = { status: 'none' | 'reversible' | 'final'; /** In wei. */ income: bigint };
+/** What L1 says about a request across storage receipts, canonical atomic settlements, and refunds. */
+type Execution = {
+  status: 'none' | 'reversible' | 'final';
+  /** True when the request was executed (by storage receipt or nonzero-payee settlement). False for refunds. */
+  wasExecuted: boolean;
+  /** Realized execution income for our matching successful attempt, in wei. Zero for refunds or others' executions. */
+  income: bigint;
+  /** Transaction hash of our verified successful execution attempt, when income belongs to it. */
+  attributedHash?: Hex;
+};
 
-const NOT_EXECUTED: Execution = { status: 'none', income: 0n };
+const NOT_EXECUTED: Execution = { status: 'none', wasExecuted: false, income: 0n };
 
 /**
  * Follows the transactions that execute requests until their outcome is final, and warns about accounts that need the
@@ -155,7 +171,7 @@ export class ExecutionFollower implements RelayerComponent {
       if (state && (head === undefined || state.block.number < head)) {
         return;
       }
-      const execution = request && state ? await readExecution(request, state) : NOT_EXECUTED;
+      const execution = request && state ? await this.readExecution(request, attempts, state) : NOT_EXECUTED;
       const wasIncluded = attempts.some(attempt => getMinedStatus(attempt) === 'success');
       // The final block is read apart from the one in the journal, so it can be a little behind.
       if (execution.status === 'reversible' || (request && wasIncluded && execution.status === 'none')) {
@@ -178,9 +194,12 @@ export class ExecutionFollower implements RelayerComponent {
       await pool.attempts.forget(forgotten);
 
       for (const attempt of pending) {
-        const outcome = getOutcome(attempt, execution.status === 'final' && !wasIncluded);
+        const outcome = getOutcome(attempt, execution.status === 'final' && execution.wasExecuted && !wasIncluded);
         const cost = attempt.state.type === 'mined' ? attempt.state.cost : 0n;
-        const income = outcome === 'included' ? execution.income : 0n;
+        const isAttributed =
+          outcome === 'included' &&
+          (execution.attributedHash === undefined || execution.attributedHash === attempt.hash);
+        const income = isAttributed ? execution.income : 0n;
         metrics.recordOutcome(outcome, { cost, income });
         this.reported.add(attempt.hash);
         const context = { id, hash: attempt.hash, outcome, cost, income };
@@ -240,6 +259,80 @@ export class ExecutionFollower implements RelayerComponent {
     [...this.warnedNonces].filter(key => !nonces.has(key)).forEach(key => this.warnedNonces.delete(key));
   }
 
+  private async readExecution(
+    request: RelayRequest,
+    attempts: L1Attempt[],
+    state: CanonicalL1State,
+  ): Promise<Execution> {
+    const terms = unpackRelayTerms(request.core);
+    const executor = await state.getExecutor(terms.executionAuthorityId);
+    if (!executor) {
+      return NOT_EXECUTED;
+    }
+    const storageStatus = await state.getExecution(executor, request.id);
+    if (storageStatus !== 'none') {
+      const payment = await readExecutionPayment(request.id, terms, state);
+      const successful = attempts.find(attempt => getMinedStatus(attempt) === 'success');
+      const attributed = successful && payment?.payee.equals(successful.payee) ? successful.hash : undefined;
+      return {
+        status: storageStatus,
+        wasExecuted: true,
+        income: attributed ? (payment?.amount ?? 0n) : 0n,
+        attributedHash: attributed,
+      };
+    }
+
+    if (!isIncluded(request) || !this.deps.witnessFinder) {
+      return NOT_EXECUTED;
+    }
+    let witness;
+    try {
+      witness = await this.deps.witnessFinder.findPaymentWitness(request, state);
+    } catch (err) {
+      if (err instanceof RelayRejectedError || err instanceof RelayCodecError) {
+        return NOT_EXECUTED;
+      }
+      throw err;
+    }
+    if (!(await state.isConsumed(witness))) {
+      return NOT_EXECUTED;
+    }
+    if (!(await state.isConsumedFinalized(witness))) {
+      return { status: 'reversible', wasExecuted: false, income: 0n };
+    }
+    // Finalized consumption closes the request even if the RPC has pruned the transaction.
+    const successful = attempts.find(attempt => getMinedStatus(attempt) === 'success');
+    if (successful?.state.type === 'mined') {
+      const { blockNumber, blockHash } = successful.state;
+      const match = await state
+        .getAtomicExecutionAtTx(request.id, request.core.app, executor, successful.hash, blockNumber, blockHash)
+        .catch(err => {
+          this.deps.log.warn(`Cannot attribute payment for relay request ${request.id}: ${describeError(err)}`);
+          return undefined;
+        });
+      if (match?.status === 'found') {
+        const { settlement } = match.event;
+        const isOurs = settlement.payee.equals(successful.payee);
+        const income = isOurs ? aztecToWei(settlement.gasPayment + settlement.netRelayTip, state.ethPerFeeAsset) : 0n;
+        return { status: 'final', wasExecuted: true, income, attributedHash: successful.hash };
+      }
+      return { status: 'final', wasExecuted: false, income: 0n };
+    }
+    const checkpoint = await this.deps.blockSource?.getCheckpointData({ number: request.inclusion.checkpointNumber });
+    if (checkpoint) {
+      try {
+        const match = await state.getCanonicalSettlement(request.id, request.core.app, checkpoint.l1.blockNumber);
+        if (match.status === 'found') {
+          // Nonzero payee is an external atomic execution ('lost'); zero payee is a refund (closes work with 0 income).
+          return { status: 'final', wasExecuted: !match.event.payee.isZero(), income: 0n };
+        }
+      } catch {
+        // History unavailable: finalized consumption still closes execution work without falsely attributing execution.
+      }
+    }
+    return { status: 'final', wasExecuted: false, income: 0n };
+  }
+
   private onError(err: unknown): void {
     const message = `Could not follow the executions of the relayer: ${describeError(err)}`;
     if (!this.isFailing) {
@@ -273,19 +366,6 @@ function getUnresolvedAttempts(
     .getAttempts()
     .filter(({ state }) => state.type === 'missed' || state.type === 'live')
     .map(attempt => ({ attempt, age: head - attempt.target.blockNumber }));
-}
-
-async function readExecution(request: RelayRequest, state: CanonicalL1State): Promise<Execution> {
-  const terms = unpackRelayTerms(request.core);
-  const executor = await state.getExecutor(terms.executionAuthorityId);
-  if (!executor) {
-    return NOT_EXECUTED;
-  }
-  const [status, payment] = await Promise.all([
-    state.getExecution(executor, request.id),
-    readExecutionPayment(request.id, terms, state),
-  ]);
-  return { status, income: payment?.amount ?? 0n };
 }
 
 function getOutcome(attempt: L1Attempt, wasExecutedByOther: boolean): ExecutionOutcome {

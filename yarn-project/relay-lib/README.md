@@ -97,6 +97,14 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 - Only the app can withdraw from its balance, so it needs a function that calls `withdraw` in the ledger. Without one, its funds can only pay for requests.
 - An app that leaves for good cannot pay for a request with what it withdraws. It can withdraw everything, and anyone can finish it on L1. That needs what it kept of the withdrawal: see "Recovering a withdrawal".
 
+### Execute and settle together
+
+Set `requireProven` when building the request if it must wait for its own payment proof. This changes the request ID. An existing request cannot acquire that requirement later. Include the payment witness as `requestWitness` in `buildRelayCall`, separately from any withdrawal or other message witnesses.
+
+On a supporting executor, `encodeExecuteAndSettleCalldata(call, payee)` executes the target and pays the relayer in one transaction. Both steps roll back if either fails. Use `encodeExecuteCalldata` for an exit that contributes to a guarded proof, which needs a persistent receipt.
+
+After atomic success, `getReceipt` is empty. Use `getRequestStatus` to check execution and settlement. The Outbox establishes settlement. A nonzero payee in the vault’s `RequestSettled` event establishes execution, even with zero gas payment. Keep the deployment block or supply `fromBlock` so the client can recover this event.
+
 ## What a request costs
 
 | Question | Function |

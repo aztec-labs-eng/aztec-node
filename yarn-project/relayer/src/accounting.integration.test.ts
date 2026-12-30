@@ -16,6 +16,7 @@ import { foundry } from 'viem/chains';
 import { type AccountingTotals, FEE_ROUTES, FEE_STATUSES, FEE_TYPES } from './accounting-ledger.js';
 import type { TestOperator } from './test/operator.js';
 import { TestProverJobs } from './test/prover_jobs.js';
+import { setVaultFunds } from './test/relay_l1.js';
 import { TestNetworkL1, type TestRelayNetwork, splitTip } from './test/relay_network.js';
 
 const AZTEC = 10n ** 18n;
@@ -82,6 +83,46 @@ describeWithAnvil('the accounting of an operator', () => {
     const { earned } = await network.getBalances();
     return sumBigint(names.map(name => earned[name] ?? 0n));
   };
+
+  it('waits for vault funds instead of signing an unpaid execution after settlement reverts', async () => {
+    const alice = await addOperator('alice', { atomicExecution: true });
+    const request = await network.addRequest(
+      'execution',
+      { relayTip: 5000n * AZTEC },
+      { flags: RelayFlag.REQUIRE_PROVEN },
+    );
+    await network.checkpoint();
+    await setVaultFunds(network.l1, 0n);
+    await network.prove(network.addParty('prover'));
+    await network.mine(3);
+    await expect(alice.getActions()).resolves.toEqual([]);
+    await network.fundVault(100_000n * AZTEC);
+    await network.mineUntil(() => network.isSettled(request), 'the atomic execution');
+    await expect(alice.getActions()).resolves.toEqual(['executeAndSettle']);
+  });
+
+  it('settles an atomic execution once and keeps its earnings across a restart', async () => {
+    const alice = await addOperator('alice', { atomicExecution: true });
+    const request = await network.addRequest(
+      'execution',
+      { relayTip: 5000n * AZTEC },
+      { flags: RelayFlag.REQUIRE_PROVEN },
+    );
+    await network.checkpoint();
+    await network.act();
+    await expect(alice.getActions()).resolves.toEqual([]);
+    await network.prove(network.addParty('prover'));
+    await network.mine(6);
+    await expect(alice.getActions()).resolves.toEqual(['executeAndSettle']);
+    await expect(network.isSettled(request)).resolves.toBe(true);
+    await alice.restart();
+    const totals = await getTotals(alice);
+    await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    expect(alice.getAttempts()).toEqual([]);
+    expect(getEarned(totals)).toBe((await network.getShares(request)).payment);
+    expect(totals.getFees('settle', 'ordinary', 'success')).toBe(0n);
+    expect(getAllFees(totals)).toBe(await getSpent(alice));
+  });
 
   it('matches the balances of an operator that executes, proves, settles and collects, also after a restart', async () => {
     const latencyTip = 500n * AZTEC;

@@ -17,6 +17,7 @@ const EXECUTION_SETTINGS: Setting[] = [
   'relayerExecutionTiming',
   'relayerExecutionTimingByApp',
   'relayerMonitoringWindowS',
+  'relayerAtomicExecutionEnabled',
   'relayerVanillaEnabled',
   'relayerL1ResolversEnabled',
   'relayerCcipReadEnabled',

@@ -13,7 +13,8 @@ export type ExecutionPayment = {
 };
 
 /**
- * Returns what the execution of a request earned, or undefined if L1 does not have one.
+ * Returns the unpaid settlement proceeds owed for a stored execution receipt, or undefined if the executor holds no
+ * receipt. Does not include already-settled atomic executions, which have no pending settlement payout.
  * @param ethPerFeeAsset - Price of the fee asset, if it is not the one of the state.
  */
 export async function readExecutionPayment(

@@ -64,6 +64,12 @@ export type PartialProofsL1State = ProofPricingState &
   Pick<
     CanonicalL1State,
     'block' | 'isLatest' | 'getProvenCheckpoint' | 'getFirstProver' | 'getArchiveRoot' | 'getEpoch'
+  > &
+  Partial<
+    Pick<
+      CanonicalL1State,
+      'getOutboxRoot' | 'isConsumed' | 'isConsumedFinalized' | 'getCanonicalSettlement' | 'getTransactionCost'
+    >
   >;
 
 /** The first checkpoints of an epoch, up to one of them. */

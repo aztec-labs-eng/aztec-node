@@ -112,6 +112,19 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     return Promise.all(hashes.map(hash => publicClient.getTransactionReceipt({ hash })));
   };
 
+  it('can settle an ordinary exit in the block of the proof', async () => {
+    const atomic = await network.addOperator('bob', { provingJobs: jobs, atomicExecution: true });
+    const [request] = await addExits({ relayTip: 5000n * AZTEC });
+    const exits = await atomic.exitPlanner.planExits(makeProof(), await getBundle(), new AbortController().signal);
+    expect(exits).toHaveLength(1);
+    const [receipt] = await mineWithProof(exits);
+    expect(receipt.status).toBe('success');
+    await expect(network.isSettled(request)).resolves.toBe(true);
+    await network.mine(6);
+    await expect(network.getExecutions(request)).resolves.toHaveLength(1);
+    expect(atomic.getAttempts().filter(isFor(request))).toEqual([]);
+  });
+
   it('works in the block of the proof, and nothing sends it before', async () => {
     const [request] = await addExits({});
     const bundle = await getBundle();

@@ -1,4 +1,5 @@
 export * from './bindings.js';
+export { type DeployedCode, RELEASE_CODE, findCodeMismatch, isAtomicExecutorCode } from './code.js';
 export * from './deploy.js';
 export * from './errors.js';
 export * from './find.js';

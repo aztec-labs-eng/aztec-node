@@ -5,12 +5,12 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
-import { assertOuterGasLimit } from '@aztec-labs/relay-lib';
+import { type RelayExecutionMode, assertOuterGasLimit } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 
 import type { AccountClaims } from './account-claims.js';
 import type { AssembledRelayCall, RelayCall } from './call-assembler.js';
-import type { RelayPayment, RelayPrice } from './call-price.js';
+import { type RelayPayment, type RelayPrice, estimateRelayPrice } from './call-price.js';
 import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State, L1Fees } from './l1-state.js';
 import type { RelaySenderMetrics } from './metrics.js';
@@ -38,13 +38,14 @@ import {
   assertWindowCanEarnEnough,
   assertWindowWorthIt,
   countWindowBlocks,
+  getAtomicExtraGas,
   selectExecutionWindow,
   shortenExecutionWindow,
 } from './relay-window.js';
 import type { RelayRequestStore } from './request-store.js';
 import type { RelayRequestInclusion } from './request.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
-import { type SettlementCost, estimateSettlementCost } from './vault-costs.js';
+import { type SettlementCost, VAULT_GAS, ZERO_SETTLEMENT_COST, estimateSettlementCost } from './vault-costs.js';
 import { getExecutionWorkKey } from './work-keys.js';
 
 /** Time to simulate a call once it has an account, before the account goes back to the others. */
@@ -180,8 +181,15 @@ export class L1RelaySender implements RelaySender {
    */
   public estimateProfit(payment: RelayPayment, account?: EthAddress): Promise<RelayResult<bigint>> {
     return toRelayResult(async () => {
-      const { fees, settlement } = await this.getCosts(payment.state, account);
-      return this.assertCanEarnEnough(payment, fees, settlement);
+      const { fees, settlement } = await this.getCosts(payment.state, account, payment.mode);
+      const profit = this.assertCanEarnEnough(payment, fees, settlement);
+      // Rank candidates with a settlement allowance at the execution price. Only the simulation can tell
+      // how much of that work is covered by the executor's existing gas charge.
+      if (payment.mode === 'execute-and-settle') {
+        const { gasPrice } = estimateRelayPrice(payment, fees);
+        return profit - VAULT_GAS.settle.marginal * gasPrice;
+      }
+      return profit;
     });
   }
 
@@ -235,11 +243,15 @@ export class L1RelaySender implements RelaySender {
     }
     try {
       const fees = getFees(lease.address);
-      const settlement = this.estimateSettlement(market, nextBlock.baseFee);
+      const settlement = this.getSettlementCost(call.mode, market, nextBlock.baseFee);
       this.assertCanEarnEnough(call, fees, settlement);
       this.checkSpend(call, lease.address, fees, plannedSpend);
       const assertWorthIt = (price: RelayPrice) => {
         this.assertProfit(price, call.state, settlement);
+        const extraGas = getAtomicExtraGas(call, price);
+        if (extraGas > 0n) {
+          this.assertCanEarnEnough(call, fees, settlement, extraGas);
+        }
       };
       return {
         account: lease.address,
@@ -249,7 +261,8 @@ export class L1RelaySender implements RelaySender {
         sign: (prepared, signal) =>
           toRelayResult(async () => {
             assertWorthIt(prepared.price);
-            this.assertCanEarnEnough(prepared.projected.call, fees, settlement);
+            const extraGas = getAtomicExtraGas(prepared.projected.call, prepared.price);
+            this.assertCanEarnEnough(prepared.projected.call, fees, settlement, extraGas);
             return await this.signForBundle(lease, prepared, bundle, signal);
           }),
         [Symbol.dispose]: () => lease[Symbol.dispose](),
@@ -326,7 +339,7 @@ export class L1RelaySender implements RelaySender {
         market,
         state: call.state,
         replaced: this.getReplaced(lease.address, call.state.block.number),
-        settlement: this.estimateSettlement(market, call.state.nextBlock.baseFee),
+        settlement: this.getSettlementCost(call.mode, market, call.state.nextBlock.baseFee),
         minProfitWei: this.deps.minProfitWei,
       };
       // The simulator checks the balance for a single block.
@@ -410,13 +423,25 @@ export class L1RelaySender implements RelaySender {
    * Returns what an execution in the next L1 block has to pay.
    * @param account - Has to pay more than its transactions that may still be in the mempool, if there is one.
    */
-  private async getCosts({ block, nextBlock }: RelayPayment['state'], account?: EthAddress): Promise<ExecutionCosts> {
+  private async getCosts(
+    { block, nextBlock }: RelayPayment['state'],
+    account?: EthAddress,
+    mode?: RelayExecutionMode,
+  ): Promise<ExecutionCosts> {
     const replaced = account ? this.getReplaced(account, block.number) : [];
     const market = await this.getMarket(block.hash);
     return {
       fees: computeExecutionFees(market, nextBlock.baseFee, replaced),
-      settlement: this.estimateSettlement(market, nextBlock.baseFee),
+      settlement: this.getSettlementCost(mode, market, nextBlock.baseFee),
     };
+  }
+
+  private getSettlementCost(
+    mode: RelayExecutionMode | undefined,
+    market: L1FeeMarket,
+    baseFee: bigint,
+  ): SettlementCost {
+    return mode === 'execute-and-settle' ? ZERO_SETTLEMENT_COST : this.estimateSettlement(market, baseFee);
   }
 
   private estimateSettlement(market: L1FeeMarket, baseFee: bigint): SettlementCost {
@@ -439,8 +464,8 @@ export class L1RelaySender implements RelaySender {
     }
   }
 
-  private assertCanEarnEnough(payment: RelayPayment, fees: L1Fees, settlement: SettlementCost): bigint {
-    return assertCanEarnEnough(payment, fees, settlement, this.deps.minProfitWei);
+  private assertCanEarnEnough(payment: RelayPayment, fees: L1Fees, settlement: SettlementCost, extraGas = 0n): bigint {
+    return assertCanEarnEnough(payment, fees, settlement, this.deps.minProfitWei, extraGas);
   }
 
   /** Returns the profit of a call, in wei. */
@@ -508,7 +533,7 @@ export class L1RelaySender implements RelaySender {
     // Can take a while, so it goes before the rest.
     await this.confirmRequest(call);
     this.checkBeforeSigning(call);
-    assertWindowCanEarnEnough(call, window, pricing);
+    assertWindowCanEarnEnough(call, window, pricing, getAtomicExtraGas(call, price));
     assertRelayProfit(price, call.state, pricing.settlement, pricing.minProfitWei);
     assertWindowWorthIt(price, call, window, pricing);
     // The answers of the screener can be old, and time has passed since the window was chosen.

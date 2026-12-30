@@ -50,6 +50,7 @@ export function describeRelayerSettings(settings: RelayerSettings, vault: Relaye
 
 function describeExecution({
   policy,
+  worker,
   sender: { route },
   lookups,
   proofBundles,
@@ -82,6 +83,14 @@ function describeExecution({
         `The servers that strangers choose can be ${hosts}`,
     },
   ];
+  if (worker.atomicExecutionEnabled) {
+    lines.push({
+      message:
+        'Atomic execution via executeAndSettle is enabled for eligible REQUIRE_PROVEN requests on verified executors; ' +
+        'guarded proof exits stay on execute',
+      context: { atomicExecutionEnabled: true },
+    });
+  }
   if (unused.length > 0) {
     lines.push({
       message: `RELAYER_EXECUTION_TIMING_BY_APP does nothing for these apps, which are not in RELAYER_ALLOWED_APPS: ${unused.join(', ')}`,

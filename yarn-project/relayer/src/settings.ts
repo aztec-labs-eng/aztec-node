@@ -185,6 +185,7 @@ function resolveExecutionSettings(
     worker: resolveRelayWorkerConfig({
       monitoringWindowS: config.relayerMonitoringWindowS,
       executionAuthorityIds: config.relayerExecutionAuthorityIds,
+      atomicExecutionEnabled: config.relayerAtomicExecutionEnabled ?? false,
     }),
     sender,
     lookups: {

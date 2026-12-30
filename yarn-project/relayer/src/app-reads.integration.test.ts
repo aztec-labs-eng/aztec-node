@@ -13,6 +13,7 @@ import {
   buildVanillaRequest,
   computeMaxCost,
   createRelayRequestRecord,
+  encodeExecuteAndSettleCalldata,
   encodeExecuteCalldata,
   encodePushCredits,
   encodeSettle,
@@ -88,11 +89,11 @@ describeWithAnvil('reads of apps', () => {
     anchorTimestamp: await now(),
   });
 
-  const buildCall = async (terms: Partial<ExecutionTerms> = {}) => {
+  const buildCall = async (terms: Partial<ExecutionTerms> = {}, requireProven = false) => {
     const context = await makeContext();
     return buildVanillaRequest(
       context,
-      { target, calldata: '0x12345678' },
+      { target, calldata: '0x12345678', requireProven },
       {
         targetGas: 300_000,
         maxAztecPerGas: 10n ** 12n,
@@ -137,6 +138,29 @@ describeWithAnvil('reads of apps', () => {
   const read = (record: RelayRequestRecord, client: RelayL1Client = l1.publicClient) =>
     getRequestStatus(record, { l1: client, node: l2.node });
 
+  it('reports an atomic payment without a stored receipt and preserves uncertainty without history', async () => {
+    const request = await buildCall({}, true);
+    const [record] = await issue(request);
+    await prove();
+    const { txHash, messageHash } = getSettlementMessage(record);
+    const witness = await l2.node.getL2ToL1MembershipWitness(txHash, messageHash);
+    const call = buildRelayCall(request.core, request.payload!, {
+      witnesses: [],
+      requestWitness: toOutboxWitness(witness!),
+    });
+    const hash = await send(EthAddress.fromString(l1.executor), encodeExecuteAndSettleCalldata(call, PAYEE));
+    expect(await read(record)).toMatchObject({
+      execution: { status: 'executed', payee: PAYEE, transactionHash: hash },
+      settlement: { status: 'settled', transactionHash: hash },
+    });
+    expect(
+      await read(record, { ...l1.publicClient, getLogs: () => Promise.reject(new Error('No history')) }),
+    ).toMatchObject({
+      execution: { status: 'unknown' },
+      settlement: { status: 'settled' },
+    });
+  });
+
   it('follows a request that is executed and proven in time until it is settled', async () => {
     const deadline = (await now()) + 3600n;
     const request = await buildCall({ latencyTip: 5n, latencyDeadline: deadline });
@@ -165,6 +189,17 @@ describeWithAnvil('reads of apps', () => {
 
     const settlement = await settle(record);
     const settled = await read(record);
+    const withoutReceipt = await read(record, {
+      ...l1.publicClient,
+      readContract: (args => {
+        if (args.functionName === 'getReceipt') {
+          throw new Error('Receipt read failed');
+        }
+        return l1.publicClient.readContract(args);
+      }) as RelayL1Client['readContract'],
+    });
+    expect(withoutReceipt.execution).toMatchObject({ status: 'executed', payee: PAYEE });
+    expect(withoutReceipt.execution).not.toMatchObject({ transactionHash: settlement });
     expect(settled).toMatchObject({ latency: { status: 'earned' }, settlement: { transactionHash: settlement } });
     const { gasPayment } = settled.execution as Extract<typeof settled.execution, { status: 'executed' }>;
     const credit = computeMaxCost(request.terms).gasPayment - gasPayment;

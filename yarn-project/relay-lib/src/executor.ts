@@ -1,5 +1,5 @@
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { bufferToHex } from '@aztec-labs/foundation/string';
+import { bufferToHex, hexToBuffer } from '@aztec-labs/foundation/string';
 import { Buffer } from 'buffer';
 import { type Hex, encodeFunctionData } from 'viem';
 
@@ -7,6 +7,7 @@ import { RELAY_EXECUTOR_ABI } from './abi.js';
 import { type AbiRelayRequest, type RelayCore, getRelayMode, relayCoreToAbi, unpackRelayTerms } from './core.js';
 import { RelayCodecError } from './errors.js';
 import { RelayFlag, hasFlag } from './flags.js';
+import { parseWord } from './integers.js';
 import {
   type ExecutionPayload,
   computePayloadDigests,
@@ -16,7 +17,13 @@ import {
 } from './payload.js';
 import { assertPayloadHash } from './payload_stream.js';
 import { assertTargetArgsLength, computeTargetArgsLength } from './target_args.js';
-import { type OutboxWitness, packWitness, packWitnesses } from './witness.js';
+import { type OutboxWitness, packWitness, packWitnesses, unpackWitnesses } from './witness.js';
+
+/** The executor entrypoints supported by the relayer and SDK. */
+export const RELAY_EXECUTION_MODES = ['execute', 'execute-and-settle'] as const;
+
+/** Selects `RelayExecutor.execute` or atomic `RelayExecutor.executeAndSettle`. */
+export type RelayExecutionMode = (typeof RELAY_EXECUTION_MODES)[number];
 
 /** The struct that the executor takes, as viem encodes it. */
 export type AbiRelayCall = {
@@ -73,7 +80,7 @@ export function buildRelayCall(core: RelayCore, payload: ExecutionPayload, input
 }
 
 /**
- * Encodes a call to the executor.
+ * Encodes a call to `RelayExecutor.execute`.
  * @param payee - Receives the payment. The executor rejects the zero address and the vault.
  */
 export function encodeExecuteCalldata(relayCall: AbiRelayCall, payee: EthAddress): Hex {
@@ -82,6 +89,52 @@ export function encodeExecuteCalldata(relayCall: AbiRelayCall, payee: EthAddress
     functionName: 'execute',
     args: [relayCall, payee.toString()],
   });
+}
+
+/**
+ * Encodes a call to `RelayExecutor.executeAndSettle`, rejecting any call that did not commit `REQUIRE_PROVEN` in its
+ * descriptor or lacks a valid packed payment witness.
+ * @param payee - Receives the payment. The executor rejects the zero address and the vault.
+ */
+export function encodeExecuteAndSettleCalldata(relayCall: AbiRelayCall, payee: EthAddress): Hex {
+  const descriptorWord = parseWord(relayCall.descriptor);
+  if (descriptorWord === undefined || descriptorWord >> 240n !== 0n) {
+    throw new RelayCodecError(
+      'value_out_of_range',
+      `Descriptor is not a valid relay descriptor: ${relayCall.descriptor}`,
+    );
+  }
+  const flags = Number((descriptorWord >> 8n) & 0xffn);
+  if (!hasFlag(flags, RelayFlag.REQUIRE_PROVEN)) {
+    throw new RelayCodecError(
+      'settle_requires_proven',
+      'Atomic execution via executeAndSettle requires the REQUIRE_PROVEN flag in the descriptor',
+    );
+  }
+  const requestWitness = hexToBuffer(relayCall.requestWitness);
+  if (requestWitness.length === 0) {
+    throw new RelayCodecError(
+      'missing_request_witness',
+      'Atomic execution via executeAndSettle requires a witness of the request payment message',
+    );
+  }
+  unpackWitnesses(requestWitness, 1);
+  return encodeFunctionData({
+    abi: RELAY_EXECUTOR_ABI,
+    functionName: 'executeAndSettle',
+    args: [relayCall, payee.toString()],
+  });
+}
+
+/** Encodes a call to the executor for the selected execution mode. */
+export function encodeRelayExecutionCalldata(
+  mode: RelayExecutionMode,
+  relayCall: AbiRelayCall,
+  payee: EthAddress,
+): Hex {
+  return mode === 'execute-and-settle'
+    ? encodeExecuteAndSettleCalldata(relayCall, payee)
+    : encodeExecuteCalldata(relayCall, payee);
 }
 
 function assertRelayerInputs(payload: ExecutionPayload, inputs: RelayerInputs): void {

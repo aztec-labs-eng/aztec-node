@@ -7,7 +7,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { backoffGenerator } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayCodecError, type RelayExecutionMode, RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockId, L2BlockSource, L2Tips } from '@aztec-labs/stdlib/block';
 import type { RelayerTimingConfig } from '@aztec-labs/stdlib/interfaces/server';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
@@ -15,16 +15,17 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
-import type { AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
+import type { AssembleCallOptions, AssembledRelayCall, RelayCallAssembler } from './call-assembler.js';
 import { checkRequestPayment } from './call-price.js';
 import type { RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State } from './l1-state.js';
+import type { MessageWitnessFinder } from './message-witnesses.js';
 import { RelayWorkerMetrics } from './metrics.js';
 import { PendingRequestIds } from './pending-request-ids.js';
 import type { PendingRequests } from './pending-requests.js';
-import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
+import { RelayRejectedError, type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelaySendQuote, RelaySendResult, RelaySendSlot, RelaySender } from './relay-sender.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
 import type { ExecutionHistory, RequestReservation, RequestReservations } from './request-reservations.js';
@@ -33,7 +34,6 @@ import {
   type AnyRelayCandidate,
   type IncludedRelayRequest,
   type RelayCandidate,
-  type RelayRequest,
   isIncluded,
   isIncludedInChain,
   isMarkedRequestExecutable,
@@ -59,7 +59,9 @@ export type RelayWorkerDeps = {
   reservations: RequestReservations;
   /** Says which requests the relayer executes. The others never get in the queue, which others read too. */
   policy: ExecutionPolicy;
-  assembler: Pick<RelayCallAssembler, 'assemble' | 'prepareLookup'>;
+  assembler: Pick<RelayCallAssembler, 'assemble' | 'prepareLookup'> & Partial<Pick<RelayCallAssembler, 'canUseAtomic'>>;
+  /** Finds the payment witness of included requests to detect atomic settlement or refund independently of local mode. */
+  witnessFinder?: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
   /** Finds the arguments of the requests that leave some to the relayer. */
   lookups: ArgsLookups;
   simulator: Pick<RelayCallSimulator, 'check' | 'simulate'>;
@@ -567,6 +569,7 @@ export class RelayWorker implements RelayerComponent {
     state: CanonicalL1State,
     provenBlock: BlockNumber,
     history: ExecutionHistory | undefined,
+    options: AssembleCallOptions = {},
   ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
     const { queue } = this;
     const { tracker, assembler, lookups } = this.deps;
@@ -599,13 +602,27 @@ export class RelayWorker implements RelayerComponent {
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     }
-    if (!(await this.checkBeforeAssembly(item, candidate, request.attempted, history, state))) {
+    if (!(await this.checkBeforeAssembly(item, candidate, request.attempted, history, state, options))) {
       return undefined;
     }
-    if (!needsLookup) {
-      return this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
+    const reserved = needsLookup
+      ? await this.prepareWithLookup(item, candidate, state, history, options)
+      : await this.reserveSlot(item, await assembler.assemble(candidate, state, undefined, options), state, history);
+    if (reserved === 'fallback-legacy' && options.allowAtomic !== false && !this.isStopping) {
+      const freshState = await this.getL1State();
+      return this.prepare(item, freshState, provenBlock, history, { allowAtomic: false });
     }
-    const result = await this.assembleWithLookup(item, candidate, state);
+    return reserved === 'fallback-legacy' ? undefined : reserved;
+  }
+
+  private async prepareWithLookup(
+    item: WorkItem,
+    candidate: RelayCandidate,
+    state: CanonicalL1State,
+    history: ExecutionHistory | undefined,
+    options: AssembleCallOptions,
+  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | 'fallback-legacy' | undefined> {
+    const result = await this.assembleWithLookup(item, candidate, state, options);
     return result && this.reserveSlot(item, result.assembled, state, history, result.argsEndAtMs);
   }
 
@@ -634,7 +651,8 @@ export class RelayWorker implements RelayerComponent {
     if (!(await this.checkBeforeAssembly(item, candidate, stored?.attempted ?? false, history, state))) {
       return undefined;
     }
-    return this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
+    const reserved = await this.reserveSlot(item, await assembler.assemble(candidate, state), state, history);
+    return reserved === 'fallback-legacy' ? undefined : reserved;
   }
 
   /** Checks what does not need the call of a request. If it cannot be executed, says when to try again. */
@@ -644,6 +662,7 @@ export class RelayWorker implements RelayerComponent {
     isAttempted: boolean,
     history: ExecutionHistory | undefined,
     state: CanonicalL1State,
+    options: AssembleCallOptions = {},
   ): Promise<boolean> {
     if (isAttempted || history) {
       this.work.done++;
@@ -651,8 +670,13 @@ export class RelayWorker implements RelayerComponent {
         return false;
       }
     }
-    const payment = await checkRequestPayment(this.deps.sender, unpackRelayTerms(request.core), state, {
+    const terms = unpackRelayTerms(request.core);
+    const mode: RelayExecutionMode = (await this.deps.assembler.canUseAtomic?.(terms, payload, state, options))
+      ? 'execute-and-settle'
+      : 'execute';
+    const payment = await checkRequestPayment(this.deps.sender, terms, state, {
       account: history?.account,
+      mode,
       onBeforeFeeRead: () => this.work.done++,
     });
     if (payment.status === 'rejected') {
@@ -673,7 +697,7 @@ export class RelayWorker implements RelayerComponent {
     state: CanonicalL1State,
     history: ExecutionHistory | undefined,
     argsEndAtMs?: number,
-  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | undefined> {
+  ): Promise<{ call: AssembledRelayCall; slot: RelaySendSlot } | 'fallback-legacy' | undefined> {
     const { queue } = this;
     if (assembled.status === 'rejected') {
       await this.handleRejection(item, assembled.rejection, state);
@@ -691,9 +715,15 @@ export class RelayWorker implements RelayerComponent {
       givesWay: item.misses > 0,
     });
     if (reserved.status === 'busy') {
+      if (call.mode === 'execute-and-settle') {
+        return 'fallback-legacy';
+      }
       queue.waitForL1Block(item, state.block.number, { isUnlucky: true });
       return undefined;
     } else if (reserved.status === 'rejected') {
+      if (call.mode === 'execute-and-settle' && isAtomicFallbackEligible(reserved.rejection)) {
+        return 'fallback-legacy';
+      }
       await this.handleRejection(item, reserved.rejection, state);
       return undefined;
     }
@@ -708,9 +738,10 @@ export class RelayWorker implements RelayerComponent {
     item: WorkItem,
     candidate: RelayCandidate,
     state: CanonicalL1State,
+    options?: AssembleCallOptions,
   ): Promise<{ assembled: RelayResult<AssembledRelayCall>; argsEndAtMs?: number } | undefined> {
     const { assembler, lookups } = this.deps;
-    const prepared = await assembler.prepareLookup(candidate, state);
+    const prepared = await assembler.prepareLookup(candidate, state, options);
     if (prepared.status === 'rejected') {
       return { assembled: prepared };
     }
@@ -777,7 +808,8 @@ export class RelayWorker implements RelayerComponent {
   ): Promise<void> {
     let wasRecorded = false;
     try {
-      using _ = slot;
+      let currentCall = call;
+      let currentSlot = slot;
       const attempts = reservation.getHistory()?.attempts ?? 0;
       // Capture the view that admitted this attempt, before a later poll can advance it.
       const executionStage =
@@ -786,10 +818,39 @@ export class RelayWorker implements RelayerComponent {
           : item.blockNumber <= this.l2!.checkpointedBlock
             ? 'l1-checkpoint'
             : 'l2-block';
-      const result = await this.simulateAndSend(item, call, slot, reservation);
+      let outcomeResult: { result: RelaySendResult | undefined; didSend: boolean };
+      try {
+        outcomeResult = await this.simulateAndSend(item, currentCall, currentSlot, reservation);
+      } finally {
+        currentSlot[Symbol.dispose]();
+      }
+      // Only fall back to legacy execute after a pre-sign atomic rejection; never on an ambiguous send.
+      if (
+        !outcomeResult.didSend &&
+        !this.isStopping &&
+        currentCall.mode === 'execute-and-settle' &&
+        outcomeResult.result?.status === 'rejected' &&
+        isAtomicFallbackEligible(outcomeResult.result.rejection)
+      ) {
+        const freshState = await this.getL1State();
+        const fallback = await this.prepare(item, freshState, this.l2!.provenBlock, reservation.getHistory(), {
+          allowAtomic: false,
+        });
+        if (!fallback) {
+          return;
+        }
+        currentCall = fallback.call;
+        currentSlot = fallback.slot;
+        try {
+          outcomeResult = await this.simulateAndSend(item, currentCall, currentSlot, reservation);
+        } finally {
+          currentSlot[Symbol.dispose]();
+        }
+      }
+      const { result } = outcomeResult;
       wasRecorded = result?.status === 'recorded';
       if (result?.status === 'rejected') {
-        await this.handleRejection(item, result.rejection, call.state);
+        await this.handleRejection(item, result.rejection, currentCall.state);
       } else if (result && (reservation.getHistory()?.attempts ?? 0) <= attempts) {
         this.log.error(`Relay request ${item.id} was sent without a record, so it is not tried again`, undefined, {
           id: item.id,
@@ -799,7 +860,8 @@ export class RelayWorker implements RelayerComponent {
         const { outcome, lastBlock } = result;
         this.log.info(`Signed an L1 transaction for relay request ${item.id}`, {
           id: item.id,
-          account: slot.account,
+          account: currentSlot.account,
+          mode: currentCall.mode,
           executionStage,
           outcome,
           lastBlock,
@@ -818,16 +880,16 @@ export class RelayWorker implements RelayerComponent {
     }
   }
 
-  /** Returns undefined if the relayer is stopping. */
+  /** Returns undefined result if the relayer is stopping. `didSend` is true once mark/send begins. */
   private async simulateAndSend(
     item: WorkItem,
     call: AssembledRelayCall,
     slot: RelaySendSlot,
     reservation: RequestReservation,
-  ): Promise<RelaySendResult | undefined> {
+  ): Promise<{ result: RelaySendResult | undefined; didSend: boolean }> {
     const { signal } = this.stopping;
     if (signal.aborted) {
-      return undefined;
+      return { result: undefined, didSend: false };
     }
     const simulate = (quote: RelaySendQuote) =>
       this.deps.simulator.simulate(call, slot.account, quote.fees, {
@@ -843,7 +905,7 @@ export class RelayWorker implements RelayerComponent {
       simulated = await simulate(quote);
     }
     if (signal.aborted || simulated.status === 'reprice') {
-      return undefined;
+      return { result: undefined, didSend: false };
     }
     if (simulated.status === 'ok' || simulated.rejection.retry !== 'after-error') {
       this.cannotSimulate = false;
@@ -852,20 +914,23 @@ export class RelayWorker implements RelayerComponent {
       this.unscreenedId = undefined;
     }
     if (simulated.status === 'rejected') {
-      return simulated;
+      return { result: simulated, didSend: false };
     }
 
     const pending = item.pendingTx && this.getCaptured(item.id, item.pendingTx);
     const request = item.pendingTx && !pending ? undefined : await reservation.mark(pending);
     if (!(await isMarkedRequestExecutable(request, item.inclusionKey, this.deps.blockSource))) {
       const message = 'The request changed during its simulation, or it is already being executed';
-      return { status: 'rejected', rejection: { code: 'stale', retry: 'new-state', message } };
+      return {
+        result: { status: 'rejected', rejection: { code: 'stale', retry: 'new-state', message } },
+        didSend: false,
+      };
     }
     if (signal.aborted) {
-      return undefined;
+      return { result: undefined, didSend: false };
     }
     try {
-      return await quote.send(simulated.value, signal);
+      return { result: await quote.send(simulated.value, signal), didSend: true };
     } catch (err) {
       // It may have been sent or not. The journal knows, and the request is not tried while it could be mined.
       this.log.warn(`Error sending the execution of relay request ${item.id}`, {
@@ -873,8 +938,11 @@ export class RelayWorker implements RelayerComponent {
         reason: describeError(err),
       });
       return {
-        status: 'rejected',
-        rejection: { code: 'unavailable', retry: 'after-error', message: describeError(err) },
+        result: {
+          status: 'rejected',
+          rejection: { code: 'unavailable', retry: 'after-error', message: describeError(err) },
+        },
+        didSend: true,
       };
     }
   }
@@ -896,23 +964,35 @@ export class RelayWorker implements RelayerComponent {
    */
   private async canRetry(
     item: WorkItem,
-    request: Pick<RelayRequest, 'core'>,
+    request: AnyRelayCandidate['request'],
     history: ExecutionHistory | undefined,
     state: CanonicalL1State,
   ): Promise<boolean> {
     const executor = await state.getExecutor(unpackRelayTerms(request.core).executionAuthorityId);
-    const execution = executor ? await state.getExecution(executor, item.id) : undefined;
+    const execution = executor ? await state.getExecution(executor, item.id) : 'none';
     if (execution === 'final') {
       await this.deps.tracker.requests.closeExecution([item.id]);
       this.queue.stop(item);
       return false;
     }
-    if (execution !== 'none') {
-      return true;
+    if (execution === 'reversible') {
+      this.queue.waitForL1Block(item, state.block.number);
+      return false;
+    }
+    const consumed = await this.checkPaymentConsumed(request, state);
+    if (consumed === 'final') {
+      await this.deps.tracker.requests.closeExecution([item.id]);
+      this.queue.stop(item);
+      return false;
+    }
+    if (consumed === 'reversible') {
+      // Keep pending across potential reorgs rather than closing or replaying.
+      this.queue.waitForL1Block(item, state.block.number);
+      return false;
     }
     if (history?.wasMined) {
-      // Its target may only work in simulations, and each transaction that fails costs gas.
-      this.log.warn(`Relay request ${item.id} failed on L1, so it is not tried again`, { id: item.id });
+      // Only the follower can attribute a mined transaction if the payment witness is unavailable.
+      this.log.verbose(`Relay request ${item.id} has a mined attempt and will not be retried`, { id: item.id });
       this.queue.stop(item);
       return false;
     }
@@ -920,6 +1000,28 @@ export class RelayWorker implements RelayerComponent {
       await this.deps.tracker.requests.release(item.id);
     }
     return true;
+  }
+
+  /** Checks Outbox payment consumption for an included request independently of whether atomic sending is enabled. */
+  private async checkPaymentConsumed(
+    request: AnyRelayCandidate['request'],
+    state: CanonicalL1State,
+  ): Promise<'none' | 'reversible' | 'final'> {
+    if (!isIncluded(request) || !this.deps.witnessFinder) {
+      return 'none';
+    }
+    try {
+      const witness = await this.deps.witnessFinder.findPaymentWitness(request, state);
+      if (!(await state.isConsumed(witness))) {
+        return 'none';
+      }
+      return (await state.isConsumedFinalized(witness)) ? 'final' : 'reversible';
+    } catch (err) {
+      if (err instanceof RelayRejectedError || err instanceof RelayCodecError) {
+        return 'none';
+      }
+      throw err;
+    }
   }
 
   /** Decides when to try again a request that cannot be executed now. Throws if it is L1 that does not work. */
@@ -968,5 +1070,18 @@ export class RelayWorker implements RelayerComponent {
     } else {
       this.queue.waitForProof(item, blockNumber);
     }
+  }
+}
+
+/** Returns whether a pre-sign atomic rejection may still succeed on legacy `execute`. */
+function isAtomicFallbackEligible({ code }: RelayRejection): boolean {
+  switch (code) {
+    case 'unprofitable':
+    case 'insufficient-funds':
+    case 'spend-limit':
+    case 'fee-cap-too-low':
+      return true;
+    default:
+      return false;
   }
 }

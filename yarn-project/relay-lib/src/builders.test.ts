@@ -199,6 +199,15 @@ describe('request builders', () => {
   describe('withdrawals', () => {
     const withdrawal = { app: context.app, salt: new Fr(6), amount: 100n, recipient: EthAddress.fromNumber(11) };
 
+    it('quotes the extra payment proof without changing the withdrawal', () => {
+      const ordinary = buildFinalizeWithdrawalRequest(context, withdrawal, terms);
+      const proven = buildFinalizeWithdrawalRequest(context, withdrawal, terms, { requireProven: true });
+      expect(proven.id).not.toEqual(ordinary.id);
+      expect(proven.terms.maxTotalGasLimit).toBeGreaterThan(ordinary.terms.maxTotalGasLimit);
+      expect(proven.payload!.messages).toEqual(ordinary.payload!.messages);
+      expect(proven.payload!.fixedArgs).toEqual(ordinary.payload!.fixedArgs);
+    });
+
     it('can finalize one of an earlier transaction', () => {
       const txHash = TxHash.random();
       const { payload } = buildFinalizeWithdrawalRequest(context, withdrawal, terms, { txHash });

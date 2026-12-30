@@ -99,6 +99,8 @@ export type RelayerConfig = {
   relayerMonitoringWindowS: number;
   /** IDs of the executors in the vault that the relayer uses. */
   relayerExecutionAuthorityIds: number[];
+  /** Whether to opt eligible `REQUIRE_PROVEN` requests into atomic `executeAndSettle` on verified executors. */
+  relayerAtomicExecutionEnabled: boolean;
   /** L2 apps whose requests the relayer executes. All of them if it is not set. */
   relayerAllowedApps?: AztecAddress[];
   /** Whether to execute the requests that leave no arguments to the relayer. */
@@ -350,6 +352,14 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
     description: 'IDs of the executors in the vault that the relayer uses. It ignores the requests for others.',
     parseEnv: (val: string) => val.split(',').map(parseExecutionAuthorityId),
     defaultValue: DEFAULT_RELAY_WORKER_CONFIG.executionAuthorityIds,
+  },
+  relayerAtomicExecutionEnabled: {
+    env: 'RELAYER_ATOMIC_EXECUTION_ENABLED',
+    description:
+      'Whether to execute and settle eligible requests in one transaction via executeAndSettle when the request ' +
+      'commits REQUIRE_PROVEN and the registered executor is verified to support atomic execution. Guarded proof ' +
+      'exits always use execute. Defaults to false.',
+    ...booleanConfigHelper(false),
   },
   relayerAllowedApps: {
     env: 'RELAYER_ALLOWED_APPS',

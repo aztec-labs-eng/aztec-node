@@ -3,8 +3,8 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { type Log, encodeAbiParameters, encodeEventTopics, parseAbiParameters } from 'viem';
 
-import { RELAY_VAULT_ABI } from './abi.js';
-import { decodeSettlementLogs, findSettledRequest } from './settlement.js';
+import { RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from './abi.js';
+import { decodeAtomicExecution, decodeSettlementLogs, findSettledRequest } from './settlement.js';
 
 describe('settlement log decoding', () => {
   const app = AztecAddress.fromNumberUnsafe(4);
@@ -36,6 +36,42 @@ describe('settlement log decoding', () => {
       }),
       data: encodeAbiParameters(parseAbiParameters('uint80'), [netTip]),
     }) as Log;
+
+  it('attributes a zero gas payment only to matching execution and settlement logs in the same transaction', () => {
+    const id = new Fr(42);
+    const executor = EthAddress.fromNumber(5);
+    const identity = { id, app, executor, vault: deployment.vault };
+    const tx = { transactionHash: new Fr(2).toString(), blockHash: new Fr(3).toString(), blockNumber: 5n };
+    const execution = {
+      ...tx,
+      address: executor.toString(),
+      topics: encodeEventTopics({
+        abi: RELAY_EXECUTOR_ABI,
+        eventName: 'CallExecuted',
+        args: { requestId: id.toString(), app: app.toString(), payee: payee.toString() },
+      }),
+      data: encodeAbiParameters(parseAbiParameters('address, uint32, uint96'), [payee.toString(), 100_000, 0n]),
+    } as Log;
+    const payment = { ...settled(id, payee, [0n, 5n, 0n]), ...tx };
+    expect(decodeAtomicExecution([execution, payment], identity)).toMatchObject({
+      status: 'found',
+      event: { settlement: { payee, gasPayment: 0n, netRelayTip: 5n } },
+    });
+    const other = new Fr(4).toString();
+    for (const change of [
+      { transactionHash: other },
+      { blockHash: other },
+      { blockNumber: 6n },
+      settled(id, prover, [0n, 5n, 0n]),
+      settled(id, payee, [1n, 5n, 0n]),
+    ]) {
+      expect(decodeAtomicExecution([execution, { ...payment, ...change }], identity).status).toBe('conflict');
+    }
+    expect(decodeAtomicExecution([execution, { ...payment, address: executor.toString() }], identity).status).toBe(
+      'missing',
+    );
+    expect(decodeAtomicExecution([execution, payment, payment], identity).status).toBe('conflict');
+  });
 
   it('uses the first settlement and tip in either order and ignores other vaults and tip-only requests', () => {
     const [first, second, otherVault, tipOnly] = [new Fr(1), new Fr(2), new Fr(3), new Fr(4)];

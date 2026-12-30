@@ -111,6 +111,7 @@ export type TestOperatorOptions = {
   signTimeoutMs?: number;
   /** Whether its prover can send exits with a proof, which is the default. */
   hasProofBundles?: boolean;
+  atomicExecution?: boolean;
   /** Decides which calls are safe to send, in place of `screening`. */
   screener?: RelayCallScreener;
   /** How often its pool looks at L1, which is all the time by default. */
@@ -401,7 +402,7 @@ export class TestOperator {
     } = this.options;
     const policy = makeExecutionPolicy({ timing, ...rules });
     const { payloadTypes, hosts: allowedHosts } = policy.rules;
-    const worker = resolveRelayWorkerConfig();
+    const worker = resolveRelayWorkerConfig({ atomicExecutionEnabled: this.options.atomicExecution ?? false });
     const publishers = signers.map(({ address }) => address);
     await using stores = new AsyncDisposableStack();
     const relayer = await assembleRelayer(

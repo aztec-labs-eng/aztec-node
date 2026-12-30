@@ -41,6 +41,7 @@ import {
   type Hex,
   MethodNotFoundRpcError,
   concatHex,
+  decodeFunctionData,
   encodeFunctionData,
   hexToNumber,
   isAddressEqual,
@@ -68,7 +69,7 @@ import { ScreeningService } from './screening-service.js';
 import { callCode } from './test/bytecode.js';
 import { FakeScreeningService } from './test/fake_screening_service.js';
 import { TestL2Chain } from './test/l2_chain.js';
-import { startRelayL1 } from './test/relay_l1.js';
+import { type RelayL1, setVaultFunds, startRelayL1 } from './test/relay_l1.js';
 
 const TARGET_GAS = 300_000;
 const FEES = { maxFeePerGas: parseGwei('100'), maxPriorityFeePerGas: parseGwei('1') };
@@ -84,6 +85,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   const payee = EthAddress.random();
   const app = AztecAddress.fromNumberUnsafe(4);
 
+  let l1: RelayL1;
   let anvil: Anvil;
   let rpcUrl: string;
   let client: ExtendedViemWalletClient;
@@ -222,8 +224,8 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
   };
 
   beforeAll(async () => {
-    ({ anvil, rpcUrl, client, publicClient, cheatCodes, rollupCheatCodes, contracts, deployment, executor } =
-      await startRelayL1());
+    l1 = await startRelayL1();
+    ({ anvil, rpcUrl, client, publicClient, cheatCodes, rollupCheatCodes, contracts, deployment, executor } = l1);
     sender = EthAddress.fromString(client.account.address);
 
     const effectiveAt = (await client.getBlock()).timestamp + 8n * DAY;
@@ -438,7 +440,7 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       const results = getValue(await simulateAll([first, failing, last, first]));
       expect([results[0], results[2]].map(result => getValue(result).projected)).toEqual([first, last]);
       expect(getRejection(results[1]).code).toMatch(/reverted/);
-      expect(getRejection(results[3]).code).toMatch(/reverted/);
+      expect(getRejection(results[3])).toMatchObject({ code: 'already-executed', retry: 'new-state' });
     });
 
     it('screens each one alone', async () => {
@@ -483,6 +485,31 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
         code: 'unknown-executor',
         retry: 'new-state',
       });
+    });
+
+    it('stops after another relayer settles atomically and can retry if that block is orphaned', async () => {
+      await setVaultFunds(l1, 10n ** 27n);
+      const candidate = addRequest(makePayload({ flags: RelayFlag.REQUIRE_PROVEN }));
+      await proveOnL1();
+      const { data } = await assemble(candidate);
+      const decoded = decodeFunctionData({ abi: RelayExecutorAbi, data });
+      if (decoded.functionName !== 'execute') {
+        throw new Error('Atomic sending should be disabled by default');
+      }
+      const atomic = encodeFunctionData({
+        abi: RelayExecutorAbi,
+        functionName: 'executeAndSettle',
+        args: decoded.args,
+      });
+      const before = await cheatCodes.rpcCall<Hex>('evm_snapshot', []);
+      await waitForSuccess(await client.sendTransaction({ to: executor, data: atomic }));
+      expect(getRejection(await assembler.assemble(candidate, await getState()))).toMatchObject({
+        code: 'already-executed',
+        retry: 'new-state',
+      });
+      await cheatCodes.rpcCall('evm_revert', [before]);
+      await cheatCodes.evmMine();
+      expect((await assemble(candidate)).data).toBe(data);
     });
 
     it('rejects a request that was executed, for good once that is final', async () => {
@@ -868,6 +895,23 @@ describeAcrossL1Forks('execution of relay requests on L1', () => {
       };
 
       describe.each(['simulateV1', 'trace'] as const)('with the addresses of %s', method => {
+        it('screens an atomic call including its settlement', async () => {
+          await setVaultFunds(l1, 10n ** 27n);
+          assembler = new RelayCallAssembler(
+            chain,
+            payee,
+            { ...deployment, rollupAddress: contracts.rollup },
+            { atomicExecutionEnabled: true },
+          );
+          const candidate = addRequest(makePayload({ flags: RelayFlag.REQUIRE_PROVEN }));
+          await proveOnL1();
+          expect((await assemble(candidate)).mode).toBe('execute-and-settle');
+          const checks = { denylist: [contracts.vault.toString()] };
+          expect(getRejection(await screen(makeScreener(method, checks), candidate)).code).toBe('screened-out');
+          const prepared = getValue(await screen(makeScreener(method, { hasService: true }), candidate));
+          await send(prepared);
+        });
+
         it('accepts a call if the list and the service do, after asking about each address once', async () => {
           const candidate = await addTransfer();
           const checks = { denylist: [EthAddress.random().toString()], hasService: true };

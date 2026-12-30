@@ -35,6 +35,7 @@ import {
 } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import {
+  DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
   type ExecutionPayload,
   RelayFlag,
   RelayPayloadType,
@@ -235,6 +236,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       resolver = await getContract(
         await client.deployContract({ abi: RelayResolverMockAbi, bytecode: RelayResolverMockBytecode }),
       );
+      // Start with a stable fee market, without the priority fees from deploying the contracts.
+      await l1.cheatCodes.mine(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount);
       await l1.cheatCodes.setAutomine(false);
       snapshot = await l1.cheatCodes.rpcCall<Hex>('evm_snapshot', []);
     });
@@ -1836,6 +1839,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
           );
 
           it('asks for no more than the blocks that the account can pay for', async () => {
+            await setNextBaseFee(parseGwei('20'));
+            await mineOnly();
             options.maxBlocks = 25;
             await restart();
             setBehavior('drops');

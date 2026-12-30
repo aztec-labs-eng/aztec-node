@@ -119,6 +119,7 @@ describe('relayer configuration', () => {
         const keys = { relayerPublisherPrivateKeys: [new SecretValue(randomKey())] };
         const read = pick(
           getConfigFromMappings(relayerConfigMappings),
+          'relayerAtomicExecutionEnabled',
           'relayerVanillaEnabled',
           'relayerL1ResolversEnabled',
           'relayerCcipReadEnabled',
@@ -131,6 +132,11 @@ describe('relayer configuration', () => {
         process.env = original;
       }
     };
+
+    it('only sends atomic transactions when enabled', () => {
+      expect(resolveEnv({}).worker.atomicExecutionEnabled).toBe(false);
+      expect(resolveEnv({ RELAYER_ATOMIC_EXECUTION_ENABLED: 'true' }).worker.atomicExecutionEnabled).toBe(true);
+    });
 
     it('are all by default, with any gateway and portal', () => {
       const { policy, lookups } = resolveEnv({});

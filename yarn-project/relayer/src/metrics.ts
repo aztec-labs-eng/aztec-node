@@ -704,7 +704,7 @@ function toPayer(needsExits: boolean): string {
 }
 
 export const EXIT_SCOPES = ['all', 'would_expire'] as const;
-const MEASURED_EXIT_OUTCOMES = ['earned', 'earned_less', 'others', 'expired', 'dropped'] as const;
+const MEASURED_EXIT_OUTCOMES = ['earned', 'earned_less', 'others', 'expired', 'dropped', 'unknown'] as const;
 
 /** Which exits can pay for a proof: all of them, or only those that would expire before the proof of their epoch. */
 export type ExitScope = (typeof EXIT_SCOPES)[number];

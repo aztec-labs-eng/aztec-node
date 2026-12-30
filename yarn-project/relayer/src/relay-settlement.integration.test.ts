@@ -699,7 +699,10 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
 
     it('counts the gas that its executions return and the tips together', async () => {
       const request = await addRequest('execution', withGasPayment);
+      // As for the gas-only case, make the settlement profitable independently of deployment fees.
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('100'));
       await execute(request);
+      await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei('1'));
       await markExecuted(request);
       await prove();
       await act();

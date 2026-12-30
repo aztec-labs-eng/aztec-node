@@ -93,6 +93,15 @@ describe('withdrawals from Oxide', () => {
   const build = (withdrawal: OxideWithdrawal, overrides: Partial<Parameters<typeof buildOxideRequest>[1]> = {}) =>
     buildOxideRequest(context, { withdrawal, message: { hash: new Fr(9) }, fleetUrl: FLEET_URL, ...overrides }, terms);
 
+  it('quotes the extra payment proof without changing the withdrawal', () => {
+    const ordinary = build(parseWithdrawal(plain));
+    const proven = build(parseWithdrawal(plain), { requireProven: true });
+    expect(proven.id).not.toEqual(ordinary.id);
+    expect(proven.terms.maxTotalGasLimit).toBeGreaterThan(ordinary.terms.maxTotalGasLimit);
+    expect(proven.payload!.messages).toEqual(ordinary.payload!.messages);
+    expect(proven.payload!.fixedArgs).toEqual(ordinary.payload!.fixedArgs);
+  });
+
   it.each(fixtures.withdrawals)('build the request whose execution makes the call to the adapter: $name', testCase => {
     const { witness, finalization, expected } = testCase;
     const message = { hash: Fr.fromHexString(finalization.messageHash) };

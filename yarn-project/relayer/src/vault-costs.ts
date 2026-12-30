@@ -38,6 +38,9 @@ export type SettlementCost = Readonly<{
   maxBaseFee: bigint;
 }>;
 
+/** Separate settlement cost for an atomic execution, which settles in the same transaction. */
+export const ZERO_SETTLEMENT_COST: SettlementCost = Object.freeze({ gas: 0n, cost: 0n, maxBaseFee: 0n });
+
 /** The base fees that say what the relayer will pay to settle and collect, in wei. */
 export type SettlementBaseFees = {
   /** The one of the next L1 block. */
