@@ -77,6 +77,7 @@ import type {
   PeerInfo,
   ProposalsForSlot,
   SnapshotUploadStatus,
+  SuggestedRelayPrices,
 } from '@aztec-labs/stdlib/interfaces/client';
 import { AztecNodeAdminConfigSchema } from '@aztec-labs/stdlib/interfaces/client';
 import {
@@ -123,6 +124,7 @@ import { NodeBlockProvider } from '../modules/node_block_provider.js';
 import { NodeLogsProvider } from '../modules/node_logs_provider.js';
 import { NodeTxReceiptBuilder } from '../modules/node_tx_receipt.js';
 import { NodeWorldStateQueries } from '../modules/node_world_state_queries.js';
+import type { RelayPricesProvider } from '../modules/relay_prices.js';
 import { UnseenBlockHoldOff } from '../modules/unseen_block_hold_off.js';
 import { Sentinel } from '../sentinel/sentinel.js';
 import type { AztecNodeConfig } from './config.js';
@@ -156,6 +158,8 @@ export interface AztecNodeServiceDeps {
   globalVariableBuilder: GlobalVariableBuilderInterface;
   rollupContract: RollupContract | undefined;
   feeProvider: FeeProvider;
+  /** Reads what relay requests cost from L1. Undefined if the node has no L1. */
+  relayPrices?: Pick<RelayPricesProvider, 'getPrices'>;
   nextBlockPredictor: NextBlockPredictor;
   /** Live rollup fee settings, for the mana limit tx gas limits are derived from. Stopped with the node. */
   feeConfigProvider: RollupFeeConfigProvider;
@@ -211,6 +215,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly globalVariableBuilder: GlobalVariableBuilderInterface;
   protected readonly rollupContract: RollupContract | undefined;
   protected readonly feeProvider: FeeProvider;
+  private readonly relayPrices: Pick<RelayPricesProvider, 'getPrices'> | undefined;
   protected readonly nextBlockPredictor: NextBlockPredictor;
   protected readonly feeConfigProvider: RollupFeeConfigProvider;
   protected readonly epochCache: EpochCacheInterface;
@@ -245,6 +250,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.globalVariableBuilder = deps.globalVariableBuilder;
     this.rollupContract = deps.rollupContract;
     this.feeProvider = deps.feeProvider;
+    this.relayPrices = deps.relayPrices;
     this.nextBlockPredictor = deps.nextBlockPredictor;
     this.feeConfigProvider = deps.feeConfigProvider;
     this.epochCache = deps.epochCache;
@@ -543,6 +549,13 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   public async getMaxPriorityFees(): Promise<GasFees> {
     const tx = await first(this.p2pClient.iteratePendingTxs({ includeProof: false }));
     return tx ? tx.getGasSettings().maxPriorityFeesPerGas : GasFees.from({ feePerDaGas: 0n, feePerL2Gas: 0n });
+  }
+
+  public async getSuggestedRelayPrices(): Promise<SuggestedRelayPrices> {
+    if (!this.relayPrices) {
+      throw new Error('This node does not read L1, so it does not know the prices of relay requests');
+    }
+    return await this.relayPrices.getPrices();
   }
 
   /**
