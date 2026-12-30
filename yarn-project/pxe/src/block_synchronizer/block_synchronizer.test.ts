@@ -146,7 +146,7 @@ describe('BlockSynchronizer', () => {
     const reorgBlock = await L2Block.random(BlockNumber(3));
     await serveBlock(reorgBlock);
 
-    // Anchor sits above the prune target so the prune guard lets the rollback through.
+    // The anchor sits above the prune target, so the prune moves it.
     const anchorBlock = await L2Block.random(BlockNumber(4));
     await anchorBlockStore.setHeader(anchorBlock.header);
 
@@ -200,8 +200,8 @@ describe('BlockSynchronizer', () => {
   });
 
   describe('rollback on prune', () => {
-    // The anchor must sit above the fork for the prune guard to let the rollback through, and the node must still
-    // serve the fork point for the prune to find a header for the new anchor.
+    // The anchor must sit above the fork for the prune to move it, and the node must still serve the fork point for the
+    // prune to find a header for the new anchor.
     const stagePruneTo = async (forkBlock: L2Block, anchorBlockNumber: BlockNumber) => {
       const anchorBlock = await L2Block.random(anchorBlockNumber);
       await anchorBlockStore.setHeader(anchorBlock.header);
@@ -339,6 +339,59 @@ describe('BlockSynchronizer', () => {
       });
       expect(remaining.map(note => note.l2BlockNumber)).toEqual([3]);
       expect(remaining[0].siloedNullifier.equals(noteAtFork.siloedNullifier)).toBe(true);
+    });
+
+    // An L1 reorg can drop the proof of a block without removing the block. The proven tip then moves down with no
+    // prune, and the note found in that block is kept, since the block still exists. The block is only pruned later, if
+    // it is not proven again in time, and by then the anchor is already at the fork point.
+    it('deletes rows above the fork when a dropped proof has already moved the anchor down to it', async () => {
+      synchronizer = createSynchronizer({ syncChainTip: 'proven' }, [noteStore]);
+
+      const contract = await AztecAddress.random();
+      const scope = await AztecAddress.random();
+      const readActiveNotes = () =>
+        readNotes(noteStore, { contractAddress: contract, scopes: [scope], status: NoteStatus.ACTIVE });
+
+      const moveProvenTipTo = async (block: L2Block) => {
+        getBlock.mockResolvedValue(await blockResponse(block));
+        await synchronizer.handleBlockStreamEvent({
+          type: 'chain-proven',
+          block: await blockId(block),
+          checkpoint: makeL2CheckpointId(CheckpointNumber(1), Fr.random().toString()),
+        });
+      };
+
+      const forkBlock = await L2Block.random(BlockNumber(3));
+      const orphanedBlock = await L2Block.random(BlockNumber(4));
+
+      await moveProvenTipTo(orphanedBlock);
+      noteStore.beginChangeSet('note-change-set');
+      await noteStore.addNotes([await noteAt(contract, await blockId(orphanedBlock))], scope, 'note-change-set');
+      await noteStore.commitChangeSet('note-change-set');
+
+      await moveProvenTipTo(forkBlock);
+      expect((await anchorBlockStore.getBlockHeader()).equals(forkBlock.header)).toBe(true);
+      expect((await readActiveNotes()).map(note => note.l2BlockNumber)).toEqual([4]);
+
+      await synchronizer.handleBlockStreamEvent(prunedEvent(await blockId(forkBlock)));
+
+      expect((await anchorBlockStore.getBlockHeader()).equals(forkBlock.header)).toBe(true);
+      expect(await readActiveNotes()).toEqual([]);
+    });
+
+    it('rolls back but keeps the anchor when it is below the prune target', async () => {
+      synchronizer = createSynchronizer({ syncChainTip: 'checkpointed' });
+
+      const anchorBlock = await L2Block.random(BlockNumber(2));
+      await anchorBlockStore.setHeader(anchorBlock.header);
+
+      await synchronizer.handleBlockStreamEvent(prunedEvent({ number: BlockNumber(3), hash: '0x3' }));
+
+      const obtainedHeader = await anchorBlockStore.getBlockHeader();
+      expect(obtainedHeader.equals(anchorBlock.header)).toBe(true);
+      for (const rollbackable of rollbackables) {
+        expect(rollbackable.rollbackToBlock).toHaveBeenCalledWith(3);
+      }
     });
   });
 
@@ -479,24 +532,6 @@ describe('BlockSynchronizer', () => {
 
       const obtainedHeader = await anchorBlockStore.getBlockHeader();
       expect(obtainedHeader.equals(finalizedBlock.header)).toBe(true);
-    });
-
-    it('ignores prune event when anchor is already at or below prune point', async () => {
-      synchronizer = createSynchronizer({ syncChainTip: 'checkpointed' });
-
-      // Set anchor to block 2
-      const anchorBlock = await L2Block.random(BlockNumber(2));
-      await anchorBlockStore.setHeader(anchorBlock.header);
-
-      // Prune to block 3 (above anchor) - should be ignored
-      await synchronizer.handleBlockStreamEvent(prunedEvent({ number: BlockNumber(3), hash: '0x3' }));
-
-      // Anchor should be unchanged, and no store was rolled back
-      const obtainedHeader = await anchorBlockStore.getBlockHeader();
-      expect(obtainedHeader.equals(anchorBlock.header)).toBe(true);
-      for (const rollbackable of rollbackables) {
-        expect(rollbackable.rollbackToBlock).not.toHaveBeenCalled();
-      }
     });
   });
 

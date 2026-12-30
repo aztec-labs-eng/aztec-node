@@ -113,34 +113,41 @@ export class BlockSynchronizer implements L2BlockStreamEventHandler {
       case 'chain-pruned': {
         const currentAnchorBlockHeader = await this.anchorBlockStore.getBlockHeader();
         const currentAnchorBlockNumber = currentAnchorBlockHeader.getBlockNumber();
-        if (currentAnchorBlockNumber <= event.block.number) {
-          this.log.verbose(
-            `Ignoring prune event to block ${event.block.number} greater than current anchor block ${currentAnchorBlockNumber}`,
-            { pruneEvent: event, currentAnchorBlockHeader: currentAnchorBlockHeader.toInspect() },
-          );
-          break;
-        }
+        let newAnchorBlockHeader: BlockHeader | undefined;
+        if (currentAnchorBlockNumber > event.block.number) {
+          this.log.warn(`Pruning data after block ${event.block.number} due to reorg`, { pruneBlock: event.block });
 
-        this.log.warn(`Pruning data after block ${event.block.number} due to reorg`, { pruneBlock: event.block });
+          // Note that the following is not necessarily the anchor block that will be used in the transaction - if
+          // the chain has already moved past the reorg, we'll also see blocks-added events that will push the anchor
+          // forward.
+          const newAnchorBlock = await this.node.getBlock(BlockHash.fromString(event.block.hash));
+          newAnchorBlockHeader = newAnchorBlock?.header;
 
-        // Note that the following is not necessarily the anchor block that will be used in the transaction - if
-        // the chain has already moved past the reorg, we'll also see blocks-added events that will push the anchor
-        // forward.
-        const newAnchorBlock = await this.node.getBlock(BlockHash.fromString(event.block.hash));
-        const newAnchorBlockHeader = newAnchorBlock?.header;
-
-        if (!newAnchorBlockHeader) {
-          throw new Error(
-            `Block header for block number ${event.block.number} and hash ${event.block.hash} not found during chain prune. This likely indicates a bug in the node, as we receive block stream events and fetch block headers from the same node.`,
-          );
+          if (!newAnchorBlockHeader) {
+            throw new Error(
+              `Block header for block number ${event.block.number} and hash ${event.block.hash} not found during chain prune. This likely indicates a bug in the node, as we receive block stream events and fetch block headers from the same node.`,
+            );
+          }
+        } else {
+          // The anchor block was not pruned, so the anchor stays. Only the events of the tip PXE follows move it up
+          // (e.g. `chain-proven` for the proven tip), since the prune target can be a block that this tip has not
+          // reached.
+          this.log.verbose(`Pruning data after block ${event.block.number} due to reorg, without moving the anchor`, {
+            pruneBlock: event.block,
+            currentAnchorBlockNumber,
+          });
         }
 
         // Operations are wrapped in a single transaction to ensure atomicity.
         await this.store.transactionAsync(async () => {
+          // The stores can hold data from blocks above the anchor, so they are rolled back even if the anchor stays:
+          // the tip PXE follows can move down without a prune, e.g. when an L1 reorg drops the proof of a block.
           for (const rollbackable of this.rollbackables) {
             await rollbackable.rollbackToBlock(event.block.number);
           }
-          await this.updateAnchorBlockHeader(newAnchorBlockHeader);
+          if (newAnchorBlockHeader) {
+            await this.updateAnchorBlockHeader(newAnchorBlockHeader);
+          }
         });
         break;
       }
