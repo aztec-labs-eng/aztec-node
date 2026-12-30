@@ -20,7 +20,7 @@ export interface HttpFileStoreOptions {
 
 export class HttpFileStore implements ReadOnlyFileStore {
   private readonly axiosInstance: AxiosInstance;
-  private readonly fetch: <T>(config: AxiosRequestConfig) => Promise<AxiosResponse<T>>;
+  private readonly fetch: <T>(config: AxiosRequestConfig, signal?: AbortSignal) => Promise<AxiosResponse<T>>;
 
   constructor(
     private readonly baseUrl: string,
@@ -33,18 +33,19 @@ export class HttpFileStore implements ReadOnlyFileStore {
 
     const retryBackoff = options?.retryBackoff ?? [1, 1, 3];
     if (retryBackoff.length > 0) {
-      this.fetch = async <T>(config: AxiosRequestConfig) => {
+      this.fetch = async <T>(config: AxiosRequestConfig, signal?: AbortSignal) => {
         return await retry(
-          () => this.axiosInstance.request<T>(config),
+          () => this.axiosInstance.request<T>({ ...config, signal }),
           `Fetching ${config.url}`,
           makeBackoff(retryBackoff),
           this.log,
           /*failSilently=*/ true,
+          signal,
         );
       };
     } else {
-      this.fetch = async <T>(config: AxiosRequestConfig) => {
-        return await this.axiosInstance.request<T>(config);
+      this.fetch = async <T>(config: AxiosRequestConfig, signal?: AbortSignal) => {
+        return await this.axiosInstance.request<T>({ ...config, signal });
       };
     }
   }
@@ -57,6 +58,21 @@ export class HttpFileStore implements ReadOnlyFileStore {
     } catch (error) {
       throw new Error(`Error fetching file from ${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** Checks for and reads a file within a shared cancellation signal, treating HTTP 404 as missing. */
+  public async readIfExists(pathOrUrl: string, signal: AbortSignal): Promise<Buffer | undefined> {
+    const url = this.getUrl(pathOrUrl);
+    const validateStatus = (status: number) => (status >= 200 && status < 300) || status === 404;
+    const head = await this.fetch<unknown>({ url, method: 'HEAD', validateStatus }, signal);
+    if (head.status === 404) {
+      return undefined;
+    }
+    const response = await this.fetch<ArrayBuffer>(
+      { url, method: 'GET', responseType: 'arraybuffer', validateStatus },
+      signal,
+    );
+    return response.status === 404 ? undefined : Buffer.from(response.data);
   }
 
   public async download(pathOrUrl: string, destPath: string): Promise<void> {

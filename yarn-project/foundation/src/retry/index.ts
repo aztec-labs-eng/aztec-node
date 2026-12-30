@@ -1,7 +1,7 @@
 import { TimeoutError } from '../error/index.js';
 import { type Logger, createLogger } from '../log/index.js';
-import { sleep } from '../sleep/index.js';
-import { type DateProvider, Timer } from '../timer/index.js';
+import { InterruptibleSleep, sleep } from '../sleep/index.js';
+import { type DateProvider, Timer, execWithSignal } from '../timer/index.js';
 
 /** An error that indicates that the operation should not be retried. */
 export class NoRetryError extends Error {}
@@ -52,6 +52,7 @@ export function* makeBackoff(retries: number[]) {
  * {@link backoffGenerator}, which never ends.
  * @param log - Logger to use for logging.
  * @param failSilently - Do not log errors while retrying.
+ * @param signal - Stops retry attempts and interrupts backoff. Pass it to `fn` to also cancel work in progress.
  * @returns A Promise that resolves with the successful result of the provided function, or rejects if backoff generator ends.
  * @throws If `NoRetryError` is thrown by the `fn`, it is rethrown.
  */
@@ -61,11 +62,14 @@ export async function retry<Result>(
   backoff = backoffGenerator(),
   log: Logger = createLogger('foundation:retry'),
   failSilently = false,
+  signal?: AbortSignal,
 ) {
   while (true) {
+    signal?.throwIfAborted();
     try {
       return await fn();
     } catch (err: any) {
+      signal?.throwIfAborted();
       if (err instanceof NoRetryError) {
         // A special error that indicates that the operation should not be retried. Rethrow it.
         throw err;
@@ -76,7 +80,16 @@ export async function retry<Result>(
       }
       log?.debug(`${name} failed. Will retry in ${s}s...`);
       !failSilently && log?.error(`Error while retrying ${name}`, err);
-      await sleep(s * 1000);
+      if (signal) {
+        const sleeper = new InterruptibleSleep();
+        try {
+          await execWithSignal(() => sleeper.sleep(s * 1000), signal);
+        } finally {
+          sleeper.interrupt();
+        }
+      } else {
+        await sleep(s * 1000);
+      }
       continue;
     }
   }

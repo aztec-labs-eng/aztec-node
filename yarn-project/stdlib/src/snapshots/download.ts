@@ -17,20 +17,28 @@ import {
   SnapshotsIndexSchema,
 } from './types.js';
 
+/** Reads the snapshot index with cancellation when the store supports it. */
 export async function getSnapshotIndex(
   metadata: SnapshotsIndexMetadata,
   store: ReadOnlyFileStore,
+  signal?: AbortSignal,
 ): Promise<SnapshotsIndex | undefined> {
-  const basePath = getBasePath(metadata);
-  const snapshotIndexPath = `${basePath}/index.json`;
+  const snapshotIndexPath = getSnapshotIndexPath(metadata);
   try {
-    if (await store.exists(snapshotIndexPath)) {
-      const snapshotIndexData = await store.read(snapshotIndexPath);
-      const buf = maybeGunzip(snapshotIndexData);
-      return jsonParseWithSchema(buf.toString('utf-8'), SnapshotsIndexSchema);
-    } else {
+    signal?.throwIfAborted();
+    let snapshotIndexData: Buffer | undefined;
+    if (signal && store.readIfExists) {
+      snapshotIndexData = await store.readIfExists(snapshotIndexPath, signal);
+    } else if (await store.exists(snapshotIndexPath)) {
+      signal?.throwIfAborted();
+      snapshotIndexData = await store.read(snapshotIndexPath);
+    }
+    signal?.throwIfAborted();
+    if (snapshotIndexData === undefined) {
       return undefined;
     }
+    const buf = maybeGunzip(snapshotIndexData);
+    return jsonParseWithSchema(buf.toString('utf-8'), SnapshotsIndexSchema);
   } catch (err) {
     throw new Error(`Error reading snapshot index from ${snapshotIndexPath}: ${err}`);
   }

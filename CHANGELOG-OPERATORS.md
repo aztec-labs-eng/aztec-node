@@ -32,6 +32,10 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Snapshot index lookups have a startup deadline
+
+Nodes now check configured snapshot indexes in parallel. Each source has up to 10 seconds to return its index, including retries. Nodes can use a snapshot from a responsive source when another index times out. If no compatible snapshot is available, startup continues with normal sync. No operator action is required.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

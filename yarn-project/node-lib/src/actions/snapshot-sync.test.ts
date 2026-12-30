@@ -1,4 +1,4 @@
-import { ARCHIVER_DB_VERSION, createArchiverStore } from '@aztec-labs/archiver';
+import { ARCHIVER_DB_VERSION, ARCHIVER_STORE_NAME, createArchiverStore } from '@aztec-labs/archiver';
 import { makePublishedCheckpoint } from '@aztec-labs/archiver/test';
 import { getPublicClient } from '@aztec-labs/ethereum/client';
 import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test';
@@ -7,13 +7,17 @@ import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-ty
 import { fromEntries } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
-import { DateProvider } from '@aztec-labs/foundation/timer';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { sleep } from '@aztec-labs/foundation/sleep';
+import { DateProvider, withTimeout } from '@aztec-labs/foundation/timer';
 import { GENESIS_BLOCK_HEADER_HASH } from '@aztec-labs/stdlib/block';
 import { createReadOnlyFileStore } from '@aztec-labs/stdlib/file-store';
-import { type SnapshotMetadata, getBasePath } from '@aztec-labs/stdlib/snapshots';
+import { SnapshotDataKeys, type SnapshotMetadata, getBasePath } from '@aztec-labs/stdlib/snapshots';
 import { NATIVE_WORLD_STATE_DBS, WORLD_STATE_DB_VERSION, createWorldState } from '@aztec-labs/world-state';
 import { mockCheckpoint } from '@aztec-labs/world-state/test';
+import { once } from 'events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { type RequestListener, type Server, type ServerResponse, createServer } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -140,6 +144,165 @@ describe('snapshot bootstrap history', () => {
       await worldState.close();
     }
   };
+
+  describe('HTTP snapshot indexes', () => {
+    let server: Server | undefined;
+
+    beforeEach(() => {
+      config.worldStateHistoryRetention = { type: 'rolling', checkpoints: 1 };
+    });
+
+    const serve = async (handler: RequestListener) => {
+      server = createServer(handler).listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const addr = server.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Expected a TCP server address');
+      }
+      return `http://127.0.0.1:${addr.port}`;
+    };
+
+    const snapshotIndex = (block = 8, archiverVersion = ARCHIVER_DB_VERSION) =>
+      JSON.stringify({
+        l1ChainId: config.l1ChainId,
+        rollupVersion: config.rollupVersion,
+        rollupAddress: config.rollupAddress,
+        snapshots: [
+          {
+            l1BlockNumber: 1000 + block,
+            l2BlockNumber: block,
+            l2BlockHash: 'hash',
+            timestamp: block,
+            schemaVersions: { archiver: archiverVersion, worldState: WORLD_STATE_DB_VERSION },
+            dataUrls: fromEntries(SnapshotDataKeys.map(key => [key, `${key}.db`])),
+          },
+        ],
+      });
+
+    afterEach(async () => {
+      if (server?.listening) {
+        const closed = once(server, 'close');
+        server.close();
+        server.closeAllConnections();
+        await closed;
+      }
+    });
+
+    it.each(['HEAD', 'GET'])('syncs from a healthy peer when index %s hangs', async stalledMethod => {
+      const stalledRequestStarted = promiseWithResolvers<ServerResponse>();
+      const stalledConnectionClosed = promiseWithResolvers<void>();
+      let stalledResponse: ServerResponse | undefined;
+      let readHealthyIndexWhilePeerWasPending = false;
+      const url = await serve((req, res) => {
+        if (req.url?.startsWith('/stalled/')) {
+          if (req.method === stalledMethod) {
+            stalledResponse = res;
+            res.once('close', () => stalledConnectionClosed.resolve());
+            if (req.method === 'GET') {
+              res.write('{');
+            }
+            stalledRequestStarted.resolve(res);
+          } else {
+            res.end('{}');
+          }
+        } else if (req.url?.endsWith('/index.json')) {
+          if (req.method === 'GET') {
+            void stalledRequestStarted.promise.then(stalled => {
+              readHealthyIndexWhilePeerWasPending = !stalled.destroyed;
+              res.end(snapshotIndex());
+            });
+          } else {
+            res.end();
+          }
+        } else {
+          res.end('healthy snapshot');
+        }
+      });
+      const sync = trySnapshotSync(
+        { ...config, snapshotsUrls: [`${url}/stalled`, `${url}/healthy`], snapshotIndexTimeoutMs: 500 },
+        l1Client,
+        log,
+      );
+
+      try {
+        await expect(withTimeout(sync, 2000, 'Snapshot sync is stuck on a stalled provider')).resolves.toBe(true);
+        expect(readHealthyIndexWhilePeerWasPending).toBe(true);
+        await withTimeout(stalledConnectionClosed.promise, 2000, 'Stalled index connection was not closed');
+        expect(await readFile(join(config.dataDirectory!, ARCHIVER_STORE_NAME, 'data.mdb'), 'utf8')).toBe(
+          'healthy snapshot',
+        );
+      } finally {
+        stalledResponse?.end();
+        await sync;
+      }
+    });
+
+    it.each(['HEAD', 'GET'])('skips a missing index on %s without retrying', async missingMethod => {
+      const requestsToMissingIndex: (string | undefined)[] = [];
+      const url = await serve((req, res) => {
+        if (req.url?.startsWith('/missing/')) {
+          requestsToMissingIndex.push(req.method);
+          res.writeHead(req.method === missingMethod ? 404 : 200).end();
+        } else if (req.url?.endsWith('/index.json')) {
+          res.end(snapshotIndex());
+        } else {
+          res.end('healthy snapshot');
+        }
+      });
+
+      config.snapshotsUrls = [`${url}/healthy`, `${url}/missing`];
+      await expect(withTimeout(trySnapshotSync(config, l1Client, log), 3000)).resolves.toBe(true);
+      expect(requestsToMissingIndex).toEqual(missingMethod === 'HEAD' ? ['HEAD'] : ['HEAD', 'GET']);
+    });
+
+    it('continues normal sync when no index succeeds within the shared retry budget', async () => {
+      const requestsToFailingIndex: (string | undefined)[] = [];
+      const url = await serve((req, res) => {
+        if (req.url?.startsWith('/unavailable/')) {
+          requestsToFailingIndex.push(req.method);
+          const isRetriedHead = req.method === 'HEAD' && requestsToFailingIndex.length > 1;
+          res.writeHead(isRetriedHead ? 200 : 503).end();
+        } else {
+          res.writeHead(404).end();
+        }
+      });
+
+      const sync = trySnapshotSync(
+        { ...config, snapshotsUrls: [`${url}/unavailable`, `${url}/missing`], snapshotIndexTimeoutMs: 1750 },
+        l1Client,
+        log,
+      );
+      await expect(withTimeout(sync, 3500)).resolves.toBe(false);
+      await sleep(1100);
+      expect(requestsToFailingIndex).toEqual(['HEAD', 'HEAD', 'GET']);
+    });
+
+    it('uses configured source order for the newest compatible indexes with equal heights', async () => {
+      const secondIndexSent = promiseWithResolvers<void>();
+      const url = await serve((req, res) => {
+        const source = req.url?.split('/')[1];
+        if (!req.url?.endsWith('/index.json')) {
+          res.end(source);
+        } else if (req.method === 'HEAD') {
+          res.end();
+        } else if (source === 'preferred') {
+          void secondIndexSent.promise.then(() => {
+            res.end(snapshotIndex());
+          });
+        } else if (source === 'older') {
+          res.end(snapshotIndex(4));
+        } else if (source === 'incompatible') {
+          res.end(snapshotIndex(12, ARCHIVER_DB_VERSION + 1));
+        } else {
+          res.end(snapshotIndex(), () => secondIndexSent.resolve());
+        }
+      });
+
+      config.snapshotsUrls = ['older', 'preferred', 'other', 'incompatible'].map(source => `${url}/${source}`);
+      await expect(withTimeout(trySnapshotSync(config, l1Client, log), 3500)).resolves.toBe(true);
+      expect(await readFile(join(config.dataDirectory!, ARCHIVER_STORE_NAME, 'data.mdb'), 'utf8')).toBe('preferred');
+    });
+  });
 
   it('resolves legacy snapshot block numbers to the newest snapshot in the pinned checkpoint', async () => {
     await writeIndex([await writeSnapshot(5), await writeSnapshot(12), await writeSnapshot(8)]);
