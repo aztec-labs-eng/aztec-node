@@ -1,0 +1,32 @@
+{
+  "extends": "..",
+  "compilerOptions": {
+    "outDir": "dest",
+    "rootDir": "src",
+    "tsBuildInfoFile": ".tsbuildinfo"
+  },
+  "references": [
+    {
+      "path": "../aztec.js"
+    },
+    {
+      "path": "../ethereum"
+    },
+    {
+      "path": "../foundation"
+    },
+    {
+      "path": "../l1-contracts.js"
+    },
+    {
+      "path": "../noir-contracts.js"
+    },
+    {
+      "path": "../relay-lib"
+    },
+    {
+      "path": "../stdlib"
+    }
+  ],
+  "include": ["src"]
+}
