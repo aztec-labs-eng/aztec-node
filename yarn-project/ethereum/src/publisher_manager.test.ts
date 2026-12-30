@@ -1,33 +1,19 @@
 import { times } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
 import { sleep } from '@aztec-labs/foundation/sleep';
+import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { jest } from '@jest/globals';
-import { type Hex, encodeFunctionData } from 'viem';
 
-import { MULTI_CALL_3_ADDRESS, aggregate3ValueAbi } from './contracts/multicall.js';
 import { type FeesPerGas, GAS_PER_BLOB, L1TxUtils, TxUtilsState } from './l1_tx_utils/index.js';
 import {
   type IPublisherManagerMetrics,
   NoAffordablePublisherError,
   type PublisherBalanceSnapshot,
+  PublisherLeaseError,
   PublisherManager,
+  SharedPublisherReads,
 } from './publisher_manager.js';
-
-/** Encode the expected aggregate3Value calldata for the given addresses and funding amount. */
-function expectedFundingData(addresses: EthAddress[], fundingAmount: bigint): Hex {
-  return encodeFunctionData({
-    abi: aggregate3ValueAbi,
-    functionName: 'aggregate3Value',
-    args: [
-      addresses.map(addr => ({
-        target: addr.toString() as `0x${string}`,
-        allowFailure: false,
-        value: fundingAmount,
-        callData: '0x' as Hex,
-      })),
-    ],
-  });
-}
 
 describe('PublisherManager', () => {
   let mockPublishers: (TestL1TxUtils & L1TxUtils)[];
@@ -376,6 +362,306 @@ describe('PublisherManager', () => {
     });
   });
 
+  describe('leases', () => {
+    const requirement = { gasLimit: 100n, blobCount: 0 };
+    const required = 100n;
+    const expiresInMs = 5_000;
+    let dateProvider: ManualDateProvider;
+
+    beforeEach(() => {
+      dateProvider = new ManualDateProvider();
+      setPublishers(3);
+    });
+
+    const setPublishers = (count: number, config: { publisherAllowInvalidStates?: boolean } = {}) => {
+      mockPublishers = createMockPublishers(count);
+      publisherManager = new PublisherManager(mockPublishers, config, { dateProvider });
+    };
+
+    const acquire = (filter?: (utils: L1TxUtils) => boolean) =>
+      publisherManager.tryAcquireLease({ requirement, expiresInMs, filter });
+
+    const acquireOrFail = async (filter?: (utils: L1TxUtils) => boolean) => {
+      const lease = await acquire(filter);
+      if (!lease) {
+        throw new Error('Expected a lease');
+      }
+      return lease;
+    };
+
+    /** Holds the next balance read of a publisher until the returned function is called. */
+    const holdBalanceRead = (publisher: TestL1TxUtils) => {
+      const { promise, resolve } = promiseWithResolvers<void>();
+      const readBalance = publisher.getSenderBalance.bind(publisher);
+      publisher.getSenderBalance = () => {
+        publisher.getSenderBalance = readBalance;
+        return promise.then(readBalance);
+      };
+      return resolve;
+    };
+
+    it('gives a different publisher to each concurrent acquisition, and nothing once exhausted', async () => {
+      const leases = await Promise.all(times(5, () => acquire()));
+
+      const addresses = leases.flatMap(lease => (lease ? [lease.address] : []));
+      expect(addresses).toHaveLength(3);
+      expect(new Set(addresses)).toEqual(new Set(mockPublishers.map(p => p.senderAddress)));
+    });
+
+    it('returns undefined without reading L1 when every publisher is leased', async () => {
+      await Promise.all(times(3, () => acquireOrFail()));
+      const readsBefore = mockPublishers.map(p => p.balanceReads);
+
+      await expect(acquire()).resolves.toBeUndefined();
+
+      expect(mockPublishers.map(p => p.balanceReads)).toEqual(readsBefore);
+    });
+
+    it('says which publishers can be leased', async () => {
+      const getLeasable = () => mockPublishers.filter(p => publisherManager.isLeasable(p));
+      mockPublishers[0].state = TxUtilsState.SENT;
+      expect(getLeasable()).toEqual(mockPublishers.slice(1));
+      const lease = await acquireOrFail();
+      expect(getLeasable()).toHaveLength(1);
+      lease.release();
+      expect(getLeasable()).toEqual(mockPublishers.slice(1));
+    });
+
+    it('rotates through publishers by least recent lease, regardless of balance and release order', async () => {
+      mockPublishers[0].balance = 5000n;
+      const first = await acquireOrFail();
+      const second = await acquireOrFail();
+      const third = await acquireOrFail();
+      const expectedOrder = [first.address, second.address, third.address];
+      expect(new Set(expectedOrder)).toEqual(new Set(mockPublishers.map(p => p.senderAddress)));
+
+      third.release();
+      second.release();
+      first.release();
+
+      const order: EthAddress[] = [];
+      for (let i = 0; i < 3; i++) {
+        const lease = await acquireOrFail();
+        order.push(lease.address);
+        lease.release();
+      }
+      expect(order).toEqual(expectedOrder);
+    });
+
+    it('only leases idle publishers, even when invalid states are allowed', async () => {
+      setPublishers(5, { publisherAllowInvalidStates: true });
+      mockPublishers[0].state = TxUtilsState.SENT;
+      mockPublishers[1].state = TxUtilsState.SPEED_UP;
+      mockPublishers[2].state = TxUtilsState.CANCELLED;
+      mockPublishers[3].state = TxUtilsState.NOT_MINED;
+      mockPublishers[4].state = TxUtilsState.MINED;
+
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[4].senderAddress);
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('only leases publishers that pass the filter and can afford the send', async () => {
+      mockPublishers[0].balance = required - 1n;
+      mockPublishers[1].balance = required;
+      mockPublishers[2].balance = 10n * required;
+      mockPublishers[2].backoffBalance = 10n * required;
+
+      await expect(acquire(p => p !== mockPublishers[1])).resolves.toBeUndefined();
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[1].senderAddress);
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('reads the balances once for several leases that share them, each of another publisher', async () => {
+      mockPublishers[1].balance = required - 1n;
+      const reads = new SharedPublisherReads();
+      const acquireShared = () => publisherManager.tryAcquireLease({ requirement, expiresInMs, reads });
+      const leases = [await acquireShared(), await acquireShared(), await acquireShared()];
+      const { senderAddress: first } = mockPublishers[0];
+      const { senderAddress: last } = mockPublishers[2];
+      expect(leases.map(lease => lease?.address)).toEqual([first, last, undefined]);
+      expect(mockPublishers.map(({ balanceReads }) => balanceReads)).toEqual([1, 1, 1]);
+    });
+
+    it('reads the balance of a publisher again if it was used since, and only that one', async () => {
+      const reads = new SharedPublisherReads();
+      const acquireShared = () => publisherManager.tryAcquireLease({ requirement, expiresInMs, reads });
+      const lease = await acquireShared();
+      expect(lease?.address).toEqual(mockPublishers[0].senderAddress);
+      lease?.release();
+      mockPublishers[0].balance = required - 1n;
+      const leases = [await acquireShared(), await acquireShared(), await acquireShared()];
+      const { senderAddress: second } = mockPublishers[1];
+      const { senderAddress: third } = mockPublishers[2];
+      expect(leases.map(lease => lease?.address)).toEqual([second, third, undefined]);
+      expect(mockPublishers.map(({ balanceReads }) => balanceReads)).toEqual([2, 1, 1]);
+    });
+
+    it.each(['failBalanceRead', 'failFeeRead'] as const)(
+      'reads again what failed for an earlier lease (%s)',
+      async fail => {
+        setPublishers(1);
+        const reads = new SharedPublisherReads();
+        mockPublishers[0][fail] = true;
+        await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs, reads })).rejects.toThrow(
+          'read failed',
+        );
+        mockPublishers[0][fail] = false;
+        await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs, reads })).resolves.toBeDefined();
+      },
+    );
+
+    it('does not lease a publisher that stopped being eligible while reading balances', async () => {
+      setPublishers(2);
+      const excluded = new Set<L1TxUtils>();
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const acquisition = acquire(p => !excluded.has(p));
+
+      mockPublishers[0].state = TxUtilsState.SENT;
+      excluded.add(mockPublishers[1]);
+      releaseRead();
+
+      await expect(acquisition).resolves.toBeUndefined();
+    });
+
+    it.each([{ requirement }, {}])('does not select a publisher leased while reading balances (%o)', async opts => {
+      mockPublishers[0].balance = 5000n;
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const selection = publisherManager.getAvailablePublisher(undefined, opts);
+      const lease = await acquireOrFail(p => p === mockPublishers[0]);
+      releaseRead();
+
+      expect((await selection).getSenderAddress()).not.toEqual(lease.address);
+    });
+
+    it.each([{ requirement }, {}])('does not lease a publisher selected while reading balances (%o)', async opts => {
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const acquisition = acquireOrFail();
+      const selected = await publisherManager.getAvailablePublisher(undefined, opts);
+      releaseRead();
+
+      expect(selected).toBe(mockPublishers[0]);
+      expect((await acquisition).address).not.toEqual(selected.getSenderAddress());
+    });
+
+    it('falls back to busy publishers if the idle ones are leased while reading balances', async () => {
+      setPublishers(2, { publisherAllowInvalidStates: true });
+      mockPublishers[1].state = TxUtilsState.SENT;
+      const releaseRead = holdBalanceRead(mockPublishers[0]);
+      const selection = publisherManager.getAvailablePublisher();
+      await acquireOrFail();
+      releaseRead();
+
+      await expect(selection).resolves.toBe(mockPublishers[1]);
+    });
+
+    it('does not select leased publishers until they are released', async () => {
+      setPublishers(1, { publisherAllowInvalidStates: true });
+      const lease = await acquireOrFail();
+      await expect(publisherManager.getAvailablePublisher()).rejects.toThrow('Failed to find an available publisher.');
+
+      lease.release();
+      await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[0]);
+    });
+
+    it('gives the publisher of an expired reservation to the next acquisition', async () => {
+      setPublishers(1);
+      const expired = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs - 1);
+      await expect(acquire()).resolves.toBeUndefined();
+      expect(expired.state).toBe('reserved');
+
+      dateProvider.advanceTimeMs(1);
+      const current = await acquireOrFail();
+      expect(current.address).toEqual(mockPublishers[0].senderAddress);
+      expect(current.generation).toBeGreaterThan(expired.generation);
+
+      expect(expired.state).toBe('released');
+      expect(() => expired.startSigning()).toThrow(PublisherLeaseError);
+      expect(() => expired.publisher).toThrow(PublisherLeaseError);
+
+      expired.release();
+      expect(current.state).toBe('reserved');
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+
+    it('selects the publisher of an expired reservation', async () => {
+      setPublishers(1);
+      const expired = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs);
+
+      await expect(publisherManager.getAvailablePublisher()).resolves.toBe(mockPublishers[0]);
+      expect(() => expired.startSigning()).toThrow(PublisherLeaseError);
+    });
+
+    it('does not start signing after the expiry even if nobody took the publisher, nor if the clock moves back', async () => {
+      const lease = await acquireOrFail();
+      dateProvider.advanceTimeMs(expiresInMs);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+
+      dateProvider.advanceTimeMs(-expiresInMs);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+    });
+
+    it('only gives access to the publisher while signing', async () => {
+      const lease = await acquireOrFail();
+      expect(() => lease.publisher).toThrow(PublisherLeaseError);
+
+      lease.startSigning();
+      expect(lease.publisher.getSenderAddress()).toEqual(lease.address);
+
+      lease.release();
+      expect(() => lease.publisher).toThrow(PublisherLeaseError);
+    });
+
+    it('releases a reserved lease at the end of its scope, but not a signing one', async () => {
+      const reserve = async () => {
+        using lease = await acquireOrFail();
+        return lease;
+      };
+      const sign = async () => {
+        using lease = await acquireOrFail();
+        lease.startSigning();
+        return lease;
+      };
+
+      expect((await reserve()).state).toBe('released');
+      expect((await sign()).state).toBe('signing');
+    });
+
+    it.each([NaN, Infinity, 0, -1])('rejects an expiry of %s', async expiresInMs => {
+      await expect(publisherManager.tryAcquireLease({ requirement, expiresInMs })).rejects.toThrow(RangeError);
+    });
+
+    it('keeps a signing lease until it is released', async () => {
+      setPublishers(1);
+      const lease = await acquireOrFail();
+      lease.startSigning();
+      dateProvider.advanceTimeMs(1000 * expiresInMs);
+
+      await expect(acquire()).resolves.toBeUndefined();
+      await expect(publisherManager.getAvailablePublisher()).rejects.toThrow('Failed to find an available publisher.');
+      expect(lease.state).toBe('signing');
+      expect(lease.publisher).toBe(mockPublishers[0]);
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+
+      lease.release();
+      expect(() => lease.startSigning()).toThrow(PublisherLeaseError);
+      expect((await acquireOrFail()).address).toEqual(mockPublishers[0].senderAddress);
+    });
+
+    it('keeps leases across a restart of the manager', async () => {
+      setPublishers(1);
+      const lease = await acquireOrFail();
+      lease.startSigning();
+
+      await publisherManager.start();
+      await publisherManager.stop();
+      await publisherManager.start();
+
+      await expect(acquire()).resolves.toBeUndefined();
+    });
+  });
+
   describe('balance check', () => {
     const gwei = 10n ** 9n;
     const requirement = { gasLimit: 1_000_000n, blobCount: 2 };
@@ -383,19 +669,19 @@ describe('PublisherManager', () => {
     const required = 1_000_000n * 2n * gwei + 2n * GAS_PER_BLOB * gwei;
     const referenceSend = { name: 'proposal', requirement };
     let metrics: FakePublisherManagerMetrics;
-    let funder: TestL1TxUtils & L1TxUtils;
+    let funder: FakeFunder;
     let manager: TestPublisherManager;
 
-    const createManager = (opts: {
-      config?: ConstructorParameters<typeof PublisherManager>[1];
-      funder?: TestL1TxUtils & L1TxUtils;
-      referenceSend?: typeof referenceSend;
-    }) => {
-      manager = new TestPublisherManager(mockPublishers, opts.config ?? {}, {
-        metrics,
-        funder: opts.funder,
-        referenceSend: opts.referenceSend,
-      });
+    const createManager = (opts: { funder?: FakeFunder; referenceSend?: typeof referenceSend }) => {
+      manager = new TestPublisherManager(
+        mockPublishers,
+        {},
+        {
+          metrics,
+          funder: opts.funder,
+          referenceSend: opts.referenceSend,
+        },
+      );
       publisherManager = manager;
       return manager;
     };
@@ -408,8 +694,7 @@ describe('PublisherManager', () => {
       mockPublishers.forEach(
         p => (p.fees = { maxFeePerGas: 2n * gwei, maxPriorityFeePerGas: gwei, maxFeePerBlobGas: gwei }),
       );
-      funder = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      funder.balance = 5000n;
+      funder = new FakeFunder(undefined, 5000n);
     });
 
     it('records the balance and affordable sends of every publisher, including ones that never sent', async () => {
@@ -503,27 +788,6 @@ describe('PublisherManager', () => {
       ]);
     });
 
-    it('tops up publishers below the funding threshold using the balances read in the same check', async () => {
-      mockPublishers[0].balance = 50n;
-      mockPublishers[1].balance = 200n;
-      mockPublishers[2].balance = 30n;
-      createManager({
-        referenceSend,
-        funder,
-        config: { publisherFundingThreshold: 100n, publisherFundingAmount: 50n },
-      });
-
-      await manager.checkBalances();
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData([mockPublishers[0].getSenderAddress(), mockPublishers[2].getSenderAddress()], 50n),
-        value: 100n,
-      });
-      expect(mockPublishers.map(p => p.balanceReads)).toEqual([1, 1, 1]);
-      expect(funder.balanceReads).toEqual(1);
-    });
-
     it('does not repeat the no affordable publisher error after a check that could not tell', async () => {
       mockPublishers.forEach(p => (p.balance = 0n));
       createManager({ referenceSend });
@@ -566,227 +830,97 @@ describe('PublisherManager', () => {
   });
 
   describe('publisher funding', () => {
-    let funder: TestL1TxUtils & L1TxUtils;
-    const threshold = 100n;
-    const fundingAmount = 50n;
-
-    const createFundedManager = (
-      publishers: (TestL1TxUtils & L1TxUtils)[],
-      funderInstance?: TestL1TxUtils & L1TxUtils,
-      config?: { publisherFundingThreshold?: bigint; publisherFundingAmount?: bigint },
-    ) => {
-      return new PublisherManager(
-        publishers,
-        { publisherFundingThreshold: threshold, publisherFundingAmount: fundingAmount, ...config },
-        { funder: funderInstance },
-      );
-    };
-
-    /** Start the manager and trigger one funding cycle via the RunningPromise. */
-    const triggerFunding = async (manager: PublisherManager<L1TxUtils>) => {
-      await manager.start();
-      // RunningPromise calls the fn immediately on start, so we just need to wait for it to settle
-      await sleep(10);
-      await manager.stop();
-    };
+    const getAddresses = (...indices: number[]) => indices.map(i => mockPublishers[i].getSenderAddress());
 
     beforeEach(() => {
-      funder = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      funder.balance = 5000n;
+      mockPublishers = createMockPublishers(4);
+      [99n, 100n, 101n, 0n].forEach((balance, i) => (mockPublishers[i].balance = balance));
     });
 
-    it('funds publisher when balance is below threshold', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n; // below threshold
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData([mockPublishers[0].getSenderAddress()], fundingAmount),
-        value: fundingAmount,
-      });
+    it('asks for a top-up of the publishers below the threshold, also of busy ones', async () => {
+      const funder = new FakeFunder(100n);
+      mockPublishers[3].state = TxUtilsState.SENT;
+      const manager = new TestPublisherManager(mockPublishers, {}, { funder });
+      await manager.checkBalances();
+      expect(funder.requested).toEqual([getAddresses(0, 3)]);
     });
 
-    it('does not fund when publisher balance is above threshold', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 200n; // above threshold
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
+    it('does not ask for those that may not get one, or whose balance it cannot read', async () => {
+      const funder = new FakeFunder(101n);
+      const canFund = (address: EthAddress) => !address.equals(mockPublishers[3].getSenderAddress());
+      mockPublishers[1].failBalanceRead = true;
+      const manager = new TestPublisherManager(mockPublishers, {}, { funder, canFund });
+      await manager.checkBalances();
+      expect(funder.requested).toEqual([getAddresses(0)]);
     });
 
-    it('funds multiple publishers, only those below threshold', async () => {
-      mockPublishers = createMockPublishers(3);
-      mockPublishers[0].balance = 50n; // below
-      mockPublishers[1].balance = 200n; // above
-      mockPublishers[2].balance = 30n; // below
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      // Single multicall for both underfunded publishers
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[2].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
+    it('reads shared balances again after a top-up', async () => {
+      const funder = new FakeFunder(100n);
+      const [publisher] = mockPublishers;
+      const manager = new PublisherManager([publisher], {}, { funder });
+      const reads = new SharedPublisherReads();
+      const acquire = () =>
+        manager.tryAcquireLease({ requirement: { gasLimit: 100n, blobCount: 0 }, expiresInMs: 5000, reads });
+      await expect(acquire()).resolves.toBeUndefined();
+      publisher.balance = 1000n;
+      await expect(acquire()).resolves.toBeUndefined();
+      funder.sendCount++;
+      await expect(acquire()).resolves.toBeDefined();
     });
 
-    it('correctly sends the funding transaction', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData([mockPublishers[0].getSenderAddress()], fundingAmount),
-        value: fundingAmount,
-      });
+    it('asks for nothing if the funder has no threshold', async () => {
+      const funder = new FakeFunder(undefined);
+      await new TestPublisherManager(mockPublishers, {}, { funder }).checkBalances();
+      expect(funder.requested).toEqual([]);
     });
 
-    it('handles funding transaction failure gracefully', async () => {
-      mockPublishers = createMockPublishers(2);
-      mockPublishers[0].balance = 50n;
-      mockPublishers[1].balance = 50n;
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      funder.sendAndMonitorTransaction.mockRejectedValueOnce(new Error('tx failed'));
-
-      await triggerFunding(publisherManager);
-
-      // Single multicall attempted and failed — error caught by RunningPromise
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
+    it('asks again at each check after a restart, without starting or stopping the funder', async () => {
+      const funder = new FakeFunder(100n);
+      publisherManager = new PublisherManager(mockPublishers, {}, { funder });
+      for (const checks of [1, 2]) {
+        await publisherManager.start();
+        await retryUntilDefined(() => (funder.requested.length === checks ? true : undefined));
+        await publisherManager.stop();
+      }
+      expect(funder.requested).toEqual([getAddresses(0, 3), getAddresses(0, 3)]);
     });
 
-    it('no funding triggered when no funder configured', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      publisherManager = new PublisherManager(mockPublishers, {
-        publisherFundingThreshold: threshold,
-        publisherFundingAmount: fundingAmount,
-      });
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('no funding triggered when config threshold/amount not set', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      publisherManager = createFundedManager(mockPublishers, funder, {
-        publisherFundingThreshold: undefined,
-        publisherFundingAmount: undefined,
-      });
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('does not fund when funder balance is less than fundingAmount', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n;
-      funder.balance = 30n; // less than fundingAmount (50n)
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('caps funding to affordable number of publishers', async () => {
-      mockPublishers = createMockPublishers(3);
-      mockPublishers[0].balance = 10n;
-      mockPublishers[1].balance = 10n;
-      mockPublishers[2].balance = 10n;
-      funder.balance = 2n * fundingAmount; // enough for 2, not 3
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[1].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
-    });
-
-    it('disables funding when funder address matches a publisher', async () => {
-      const sharedAddress = EthAddress.random();
-      mockPublishers = createMockPublishers(2, [sharedAddress]);
-      mockPublishers[0].balance = 50n; // same address as funder
-      mockPublishers[1].balance = 50n; // different address, also below threshold
-      funder = new TestL1TxUtils(sharedAddress) as TestL1TxUtils & L1TxUtils;
-      funder.balance = 5000n;
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      // Funding is fully disabled because funder overlaps with a publisher
-      expect(funder.sendAndMonitorTransaction).not.toHaveBeenCalled();
-    });
-
-    it('funds publishers in busy states', async () => {
-      mockPublishers = createMockPublishers(2);
-      mockPublishers[0].balance = 50n;
-      mockPublishers[0].state = TxUtilsState.IDLE;
-      mockPublishers[1].balance = 50n;
-      mockPublishers[1].state = TxUtilsState.SENT; // busy
-      publisherManager = createFundedManager(mockPublishers, funder);
-
-      await triggerFunding(publisherManager);
-
-      // Single multicall funds both, even the busy one
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledWith({
-        to: MULTI_CALL_3_ADDRESS,
-        data: expectedFundingData(
-          [mockPublishers[0].getSenderAddress(), mockPublishers[1].getSenderAddress()],
-          fundingAmount,
-        ),
-        value: 2n * fundingAmount,
-      });
+    it('checks balances and selects publishers without a funder as with one', async () => {
+      const requirement = { gasLimit: 100n, blobCount: 0 };
+      const run = async (funder: FakeFunder | undefined) => {
+        const metrics = new FakePublisherManagerMetrics();
+        mockPublishers.forEach(publisher => (publisher.balanceReads = 0));
+        const referenceSend = { name: 'proposal', requirement };
+        const manager = new TestPublisherManager(mockPublishers, {}, { funder, metrics, referenceSend });
+        await manager.checkBalances();
+        const reads = mockPublishers.map(({ balanceReads }) => balanceReads);
+        const lenient = await manager.getAvailablePublisher();
+        const affordable = await manager.getAvailablePublisher(undefined, { requirement });
+        const { funder: _, ...snapshot } = metrics.snapshot!;
+        return { snapshot, reads, lenient, affordable };
+      };
+      const without = await run(undefined);
+      expect(without).toEqual(await run(new FakeFunder(100n)));
+      expect(without.reads).toEqual([1, 1, 1, 1]);
+      expect(without.snapshot.publishers.map(({ sendsAffordable }) => sendsAffordable)).toEqual([0, 1, 1, 0]);
+      expect(without.affordable).toBe(mockPublishers[2]);
     });
   });
 
   describe('lifecycle', () => {
-    let funder: TestL1TxUtils & L1TxUtils;
-
-    beforeEach(() => {
-      funder = new TestL1TxUtils(EthAddress.random()) as TestL1TxUtils & L1TxUtils;
-      funder.balance = 5000n;
-    });
-
-    it('stop interrupts all publishers and the funder', async () => {
+    it('stop interrupts all publishers', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(mockPublishers, {}, { funder });
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
 
       expect(mockPublishers.every(p => p.interrupted)).toBe(true);
-      expect(funder.interrupted).toBe(true);
     });
 
     it('start after stop clears the interrupted flag so publishing works again', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(mockPublishers, {}, { funder });
+      publisherManager = new PublisherManager(mockPublishers, {});
 
       await publisherManager.start();
       await publisherManager.stop();
@@ -796,7 +930,6 @@ describe('PublisherManager', () => {
       await publisherManager.start();
 
       expect(mockPublishers.every(p => !p.interrupted)).toBe(true);
-      expect(funder.interrupted).toBe(false);
     });
 
     it('a second start does not reload state, which would duplicate background monitors', async () => {
@@ -841,27 +974,6 @@ describe('PublisherManager', () => {
 
       expect(mockPublishers.every(p => p.interrupted)).toBe(true);
     });
-
-    it('resumes periodic funding checks after a restart', async () => {
-      mockPublishers = createMockPublishers(1);
-      mockPublishers[0].balance = 50n; // stays below threshold, so every funding check funds it
-      publisherManager = new PublisherManager(
-        mockPublishers,
-        { publisherFundingThreshold: 100n, publisherFundingAmount: 50n },
-        { funder },
-      );
-
-      await publisherManager.start();
-      await sleep(10);
-      await publisherManager.stop();
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(1);
-
-      // The funding loop must be re-armed by the restart, triggering another immediate check.
-      await publisherManager.start();
-      await sleep(10);
-      await publisherManager.stop();
-      expect(funder.sendAndMonitorTransaction).toHaveBeenCalledTimes(2);
-    });
   });
 
   async function retryUntilDefined<T>(fn: () => T | undefined): Promise<T> {
@@ -883,6 +995,30 @@ describe('PublisherManager', () => {
     );
   }
 });
+
+/** Remembers what it is asked for, and sends nothing. */
+class FakeFunder {
+  public sendCount = 0;
+  public readonly requested: EthAddress[][] = [];
+  private readonly address = EthAddress.random();
+
+  constructor(
+    public readonly threshold: bigint | undefined,
+    private readonly balance = 0n,
+  ) {}
+
+  public getSenderAddress() {
+    return this.address;
+  }
+
+  public getSenderBalance() {
+    return Promise.resolve(this.balance);
+  }
+
+  public request(accounts: EthAddress[]) {
+    this.requested.push(accounts);
+  }
+}
 
 /** Exposes the balance check so tests can run it without waiting for the loop. */
 class TestPublisherManager extends PublisherManager<L1TxUtils> {
@@ -918,9 +1054,6 @@ class TestL1TxUtils {
   public balanceReads = 0;
   public failBalanceRead = false;
   public failFeeRead = false;
-  public sendAndMonitorTransaction = jest.fn(() =>
-    Promise.resolve({ receipt: { transactionHash: '0xabc', status: 'success' }, state: {} }),
-  );
 
   constructor(public senderAddress: EthAddress) {}
 

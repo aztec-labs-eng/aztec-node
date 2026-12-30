@@ -272,35 +272,14 @@ export class Multicall3 {
     return { receipt, stats, multicallData: encodedForwarderData, state };
   }
 
-  /** Batch multiple value transfers into a single aggregate3Value call on Multicall3. */
-  static async forwardValue(calls: { to: Address; value: bigint }[], l1TxUtils: L1TxUtils, logger: Logger) {
-    const args = calls.map(c => ({
-      target: c.to,
-      allowFailure: false,
-      value: c.value,
-      callData: '0x' as Hex,
-    }));
-
-    const data = encodeFunctionData({
-      abi: aggregate3ValueAbi,
-      functionName: 'aggregate3Value',
-      args: [args],
-    });
-
-    const totalValue = calls.reduce((sum, c) => sum + c.value, 0n);
-
-    logger.info(`Sending aggregate3Value with ${calls.length} calls`, { totalValue });
-    const { receipt } = await l1TxUtils.sendAndMonitorTransaction({
+  /** Builds a single aggregate3Value call on Multicall3 with multiple value transfers. It reverts if one of them does. */
+  static encodeForwardValue(calls: { to: Address; value: bigint }[]) {
+    const args = calls.map(({ to, value }) => ({ target: to, allowFailure: false, value, callData: '0x' as Hex }));
+    return {
       to: MULTI_CALL_3_ADDRESS,
-      data,
-      value: totalValue,
-    });
-
-    if (receipt.status !== 'success') {
-      throw new Error(`aggregate3Value transaction reverted: ${receipt.transactionHash}`);
-    }
-
-    return { receipt };
+      data: encodeFunctionData({ abi: aggregate3ValueAbi, functionName: 'aggregate3Value', args: [args] }),
+      value: calls.reduce((sum, { value }) => sum + value, 0n),
+    };
   }
 }
 

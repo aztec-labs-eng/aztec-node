@@ -57,6 +57,7 @@
     "relay-deployment",
     "relay-lib",
     "relay-testing",
+    "relayer",
     "scripts",
     "sequencer-client",
     "simulator",

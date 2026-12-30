@@ -70,7 +70,8 @@
     { "path": "relay-client/tsconfig.json" },
     { "path": "relay-deployment/tsconfig.json" },
     { "path": "relay-testing/tsconfig.json" },
-    { "path": "oxide-relay/tsconfig.json" }
+    { "path": "oxide-relay/tsconfig.json" },
+    { "path": "relayer/tsconfig.json" }
   ],
   "files": ["./@types/jest/index.d.ts"],
   "exclude": ["node_modules", "**/node_modules", "**/.*/"]
