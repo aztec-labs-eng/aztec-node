@@ -56,6 +56,14 @@ Each file now supplies its own defaults, even with top-ups disabled. Previously,
 6. When using `KEY_STORE_DIRECTORY`, remove redundant environment variables and CLI flags. The node previously ignored them. Startup and reload now reject settings that disagree with the files or fill in missing fields for an enabled role. Matching settings are allowed. Check `VALIDATOR_PRIVATE_KEYS`, `VALIDATOR_ADDRESSES`, both roles’ publisher keys and addresses, `COINBASE`, `FEE_RECIPIENT` and `WEB3_SIGNER_URL`. Account lists must match the full set and signing method, in any order. For example, `PROVER_PUBLISHER_PRIVATE_KEYS` can repeat the keys in `prover.publisher`. If the file omits the prover or specifies different keys, startup fails. The two funding settings still apply.
 7. Restart after changing publishers, their signing settings or funding assignments. This includes removing the last validator using a funded publisher. You can still reload attesters and reward addresses that use existing senders. A rejected reload leaves the running configuration intact.
 
+### `aztec relay-test wave` runs compatible requests together ([#1089](https://github.com/aztec-labs-eng/aztec-node/pull/1089))
+
+The [live runbook](./spartan/terraform/deploy-relayers/RUNBOOK.md#run-compatible-requests-together) now uses named waves
+on Sepolia and mainnet. Set `--send-until` to a UTC cutoff. Repeat the command to resume. Use `--shared-proof` when
+several tipped requests may share a proof. Each request keeps its own report.
+
+**Migration**: None. `aztec relay-test run` still supports standalone checks.
+
 ### `node.node.relayer` enables relaying in the prover chart ([#1083](https://github.com/aztec-labs-eng/aztec-node/pull/1083))
 
 Set the mode, vault and account settings in `node.node.relayer` or Terraform's `PROVER_RELAYER`. The default is `off`.
