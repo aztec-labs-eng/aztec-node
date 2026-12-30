@@ -15,6 +15,7 @@ unconstrained fn aes128_decrypt_oracle<let N: u32>(
 /// when processing logs and at that point we don't have comptime information about the length of the ciphertext as
 /// the log is not specific to any individual note.
 // TODO(F-498): review naming consistency
+#[deprecated("encrypt with std::aes256 and decrypt with try_aes256_decrypt")]
 pub unconstrained fn try_aes128_decrypt<let N: u32>(
     ciphertext: BoundedVec<u8, N>,
     iv: [u8; 16],
@@ -24,48 +25,23 @@ pub unconstrained fn try_aes128_decrypt<let N: u32>(
 }
 
 mod test {
-    use crate::{
-        keys::ecdh_shared_secret::compute_app_siloed_shared_secret_from_point,
-        messages::encryption::aes128::derive_aes_symmetric_key_and_iv_from_encryption_secret,
-        utils::{array::subarray::subarray, point::point_from_x_coord},
-    };
-    use crate::protocol::address::AztecAddress;
     use crate::test::helpers::test_environment::TestEnvironment;
-    use super::try_aes128_decrypt;
+    use super::aes128_decrypt_oracle;
     use std::aes128::aes128_encrypt;
 
-    global CONTRACT_ADDRESS: AztecAddress = AztecAddress { inner: 42 };
-    global TEST_PLAINTEXT_LENGTH: u32 = 10;
-    global TEST_CIPHERTEXT_LENGTH: u32 = 16;
-    global TEST_PADDING_LENGTH: u32 = TEST_CIPHERTEXT_LENGTH - TEST_PLAINTEXT_LENGTH;
+    global IV: [u8; 16] = [1; 16];
+    global SYM_KEY: [u8; 16] = [2; 16];
+    global PLAINTEXT: [u8; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
     #[test]
     unconstrained fn aes_encrypt_then_decrypt() {
         let env = TestEnvironment::new();
 
         env.utility_context(|_| {
-            let shared_secret_point = point_from_x_coord(1).unwrap();
-            let app_siloed_shared_secret =
-                compute_app_siloed_shared_secret_from_point(shared_secret_point, CONTRACT_ADDRESS);
+            let ciphertext = BoundedVec::<u8, 16>::from_array(aes128_encrypt(PLAINTEXT, IV, SYM_KEY));
 
-            let (sym_key, iv) =
-                derive_aes_symmetric_key_and_iv_from_encryption_secret::<1>(app_siloed_shared_secret)[0];
-
-            let plaintext: [u8; TEST_PLAINTEXT_LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-            let ciphertext: [u8; TEST_CIPHERTEXT_LENGTH] = aes128_encrypt(plaintext, iv, sym_key);
-
-            let ciphertext_bvec = BoundedVec::<u8, TEST_CIPHERTEXT_LENGTH>::from_array(ciphertext);
-
-            let received_plaintext = try_aes128_decrypt(ciphertext_bvec, iv, sym_key).unwrap();
-            assert_eq(received_plaintext.len(), TEST_PLAINTEXT_LENGTH);
-            assert_eq(received_plaintext.max_len(), TEST_CIPHERTEXT_LENGTH);
-            assert_eq(subarray::<_, _, TEST_PLAINTEXT_LENGTH>(received_plaintext.storage(), 0), plaintext);
-            assert_eq(
-                subarray::<_, _, TEST_PADDING_LENGTH>(received_plaintext.storage(), TEST_PLAINTEXT_LENGTH),
-                [0 as u8; TEST_PADDING_LENGTH],
-            );
-        })
+            assert_eq(aes128_decrypt_oracle(ciphertext, IV, SYM_KEY).unwrap(), BoundedVec::from_array(PLAINTEXT));
+        });
     }
 
     #[test]
@@ -73,25 +49,12 @@ mod test {
         let env = TestEnvironment::new();
 
         env.utility_context(|_| {
-            // Decrypting with the wrong key results in garbage data with invalid PKCS#7 padding,
-            // so the oracle returns None.
-            let shared_secret_point = point_from_x_coord(1).unwrap();
-            let app_siloed_shared_secret =
-                compute_app_siloed_shared_secret_from_point(shared_secret_point, CONTRACT_ADDRESS);
+            let ciphertext = BoundedVec::<u8, 16>::from_array(aes128_encrypt(PLAINTEXT, IV, SYM_KEY));
 
-            let (sym_key, iv) =
-                derive_aes_symmetric_key_and_iv_from_encryption_secret::<1>(app_siloed_shared_secret)[0];
-
-            let plaintext: [u8; TEST_PLAINTEXT_LENGTH] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-            let ciphertext: [u8; TEST_CIPHERTEXT_LENGTH] = aes128_encrypt(plaintext, iv, sym_key);
-
-            let mut bad_sym_key = sym_key;
+            let mut bad_sym_key = SYM_KEY;
             bad_sym_key[0] = 0;
 
-            let ciphertext_bvec = BoundedVec::<u8, TEST_CIPHERTEXT_LENGTH>::from_array(ciphertext);
-            // Decryption with wrong key returns None because the garbage output has invalid PKCS#7 padding.
-            let result = try_aes128_decrypt(ciphertext_bvec, iv, bad_sym_key);
-            assert(result.is_none(), "decryption with bad key should return None");
+            assert(aes128_decrypt_oracle(ciphertext, IV, bad_sym_key).is_none());
         });
     }
 }

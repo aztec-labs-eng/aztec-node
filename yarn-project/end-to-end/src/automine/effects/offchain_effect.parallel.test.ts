@@ -149,9 +149,10 @@ describe('automine/effects/offchain_effect', () => {
     });
   });
 
-  // Sends emit_event_as_offchain_message_via_hybrid_secret to an account that registered its post-quantum public key,
-  // delivers the message via offchain_receive, and retrieves the event from PXE via getPrivateEvents.
-  it('should emit event as offchain message via a hybrid secret and process it', async () => {
+  // Sends emit_event_as_offchain_message to an account that registered its post-quantum public key, so that the message
+  // is encrypted with a hybrid secret, delivers it via offchain_receive, and retrieves the event from PXE via
+  // getPrivateEvents.
+  it('should emit event as offchain message to a post-quantum recipient and process it', async () => {
     // The contracts of earlier releases do not have the function this calls.
     if (!COMPILED_WITH_6_3_OR_LATER) {
       return;
@@ -163,7 +164,7 @@ describe('automine/effects/offchain_effect', () => {
 
     const [a, b, c] = [4n, 5n, 6n];
     const { receipt, offchainMessages } = await contract1.methods
-      .emit_event_as_offchain_message_via_hybrid_secret(a, b, c, recipient)
+      .emit_event_as_offchain_message(a, b, c, recipient)
       .send({ from: defaultAccountAddress });
 
     expect(offchainMessages).toHaveLength(1);

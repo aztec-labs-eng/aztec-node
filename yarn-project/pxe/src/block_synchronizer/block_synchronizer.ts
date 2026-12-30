@@ -12,7 +12,6 @@ import {
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { BlockSynchronizerConfig } from '../config/index.js';
-import type { ContractSyncService } from '../contract/contract_sync_service.js';
 import type { CachingAztecNode } from '../node/caching_aztec_node.js';
 import type { AnchorBlockStore } from '../storage/anchor_block_store/index.js';
 import type { Rollbackable } from '../storage/rollbackable.js';
@@ -35,7 +34,6 @@ export class BlockSynchronizer implements L2BlockStreamEventHandler {
     private readonly anchorBlockStore: AnchorBlockStore,
     private readonly rollbackables: Rollbackable[],
     private readonly l2TipsStore: L2TipsKVStore,
-    private readonly contractSyncService: ContractSyncService,
     private readonly config: Partial<BlockSynchronizerConfig> = {},
     bindings?: LoggerBindings,
   ) {
@@ -160,11 +158,6 @@ export class BlockSynchronizer implements L2BlockStreamEventHandler {
 
   /** Updates the anchor block header to the target block */
   private async updateAnchorBlockHeader(blockHeader: BlockHeader) {
-    // Whenever the anchor block header is updated, we need to synchronize the private state of contracts again.
-    // Therefore, we clear the contract synchronization cache here such that the sync is re-triggered upon new
-    // execution.
-    this.contractSyncService.wipe();
-
     // Cached node reads stay correct indefinitely, so this wipe is only about bounding memory growth. An anchor
     // update is the recurring trigger PXE already has.
     this.node.wipeCache();

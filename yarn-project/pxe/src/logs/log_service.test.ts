@@ -31,6 +31,8 @@ import {
 } from '../contract_function_simulator/noir-structs/log_retrieval_request.js';
 import { LEGACY_STREAM_KINDS } from '../contract_function_simulator/noir-structs/messaging_secret_kind.js';
 import { Option } from '../contract_function_simulator/noir-structs/option.js';
+import type { ProvidedSecret } from '../contract_function_simulator/noir-structs/provided_secret.js';
+import { KeyService } from '../keys/key_service.js';
 import { AddressStore } from '../storage/address_store/address_store.js';
 import { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
 import { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
@@ -51,7 +53,8 @@ describe('LogService', () => {
 
     beforeEach(async () => {
       contractAddress = await AztecAddress.random();
-      ({ aztecNode, keyStore, messagingSecretSourcesStore, addressStore, logService } = await createTestLogService());
+      ({ aztecNode, keyStore, messagingSecretSourcesStore, addressStore, logService } =
+        await createTestLogService(contractAddress));
 
       aztecNode.getPrivateLogsByTags.mockReset();
       aztecNode.getPublicLogsByTags.mockReset();
@@ -62,7 +65,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[]]);
       aztecNode.getPublicLogsByTags.mockResolvedValue([[]]);
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
       expect(responses).toEqual([[]]);
     });
 
@@ -74,7 +77,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[]]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0]).toHaveLength(2);
       expect(responses[0][0].txHash).toEqual(scopedLog1.txHash);
@@ -89,7 +92,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[scopedLog1, scopedLog2]]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0]).toHaveLength(2);
       expect(responses[0][0].txHash).toEqual(scopedLog1.txHash);
@@ -105,7 +108,7 @@ describe('LogService', () => {
         .mockResolvedValueOnce([logs.slice(MAX_LOGS_PER_TAG)]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag, LogSource.PRIVATE);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0].map(log => log.txHash)).toEqual(logs.map(log => log.txHash));
     });
@@ -118,7 +121,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[privateLog]]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0]).toHaveLength(2);
       expect(responses[0][0].txHash).toEqual(publicLog.txHash);
@@ -134,7 +137,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[a, b, c, d]]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0].map(log => log.logData)).toEqual([p, q, a, b, c, d].map(log => log.logData));
     });
@@ -147,7 +150,7 @@ describe('LogService', () => {
       aztecNode.getPrivateLogsByTags.mockResolvedValue([[privateLog]]);
 
       const request = makeLogRetrievalRequest(contractAddress, tag);
-      const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+      const responses = await logService.fetchLogsByTag([request]);
 
       expect(responses[0][0].blockNumber).toEqual(publicLog.blockNumber);
       expect(responses[0][0].blockTimestamp).toEqual(publicLog.blockTimestamp);
@@ -162,8 +165,8 @@ describe('LogService', () => {
       const validRequest = makeLogRetrievalRequest(contractAddress, tag);
       const invalidRequest = makeLogRetrievalRequest(differentContract, Tag.random());
 
-      await expect(logService.fetchLogsByTag(contractAddress, [validRequest, invalidRequest])).rejects.toThrow(
-        /Got a log retrieval request from/,
+      await expect(logService.fetchLogsByTag([validRequest, invalidRequest])).rejects.toThrow(
+        `Contract ${contractAddress} is not allowed to act as ${differentContract}`,
       );
     });
 
@@ -184,7 +187,7 @@ describe('LogService', () => {
         makeLogRetrievalRequest(contractAddress, tag3),
       ];
 
-      const responses = await logService.fetchLogsByTag(contractAddress, requests);
+      const responses = await logService.fetchLogsByTag(requests);
 
       expect(responses).toHaveLength(3);
       expect(responses[0]).toHaveLength(1);
@@ -198,7 +201,7 @@ describe('LogService', () => {
     });
 
     it('returns empty array for empty requests', async () => {
-      const responses = await logService.fetchLogsByTag(contractAddress, []);
+      const responses = await logService.fetchLogsByTag([]);
       expect(responses).toEqual([]);
       expect(aztecNode.getPublicLogsByTags).not.toHaveBeenCalled();
       expect(aztecNode.getPrivateLogsByTags).not.toHaveBeenCalled();
@@ -219,7 +222,7 @@ describe('LogService', () => {
           LogSource.PUBLIC_AND_PRIVATE,
           Option.some(BlockNumber(10)),
         );
-        const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+        const responses = await logService.fetchLogsByTag([request]);
 
         expect(aztecNode.getPublicLogsByTags).toHaveBeenCalledWith(
           expect.objectContaining({ fromBlock: BlockNumber(10) }),
@@ -241,7 +244,7 @@ describe('LogService', () => {
           undefined,
           Option.some(BlockNumber(10)),
         );
-        const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+        const responses = await logService.fetchLogsByTag([request]);
 
         expect(aztecNode.getPublicLogsByTags).toHaveBeenCalledWith(
           expect.objectContaining({ toBlock: BlockNumber(10) }),
@@ -263,7 +266,7 @@ describe('LogService', () => {
           Option.some(BlockNumber(10)),
           Option.some(BlockNumber(20)),
         );
-        const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+        const responses = await logService.fetchLogsByTag([request]);
 
         expect(aztecNode.getPublicLogsByTags).toHaveBeenCalledWith(
           expect.objectContaining({ fromBlock: BlockNumber(10), toBlock: BlockNumber(20) }),
@@ -280,7 +283,7 @@ describe('LogService', () => {
         aztecNode.getPublicLogsByTags.mockResolvedValue([[publicLog]]);
 
         const request = makeLogRetrievalRequest(contractAddress, tag, LogSource.PUBLIC);
-        const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+        const responses = await logService.fetchLogsByTag([request]);
 
         expect(responses[0]).toHaveLength(1);
         expect(responses[0][0].txHash).toEqual(publicLog.txHash);
@@ -293,7 +296,7 @@ describe('LogService', () => {
         aztecNode.getPrivateLogsByTags.mockResolvedValue([[privateLog]]);
 
         const request = makeLogRetrievalRequest(contractAddress, tag, LogSource.PRIVATE);
-        const responses = await logService.fetchLogsByTag(contractAddress, [request]);
+        const responses = await logService.fetchLogsByTag([request]);
 
         expect(responses[0]).toHaveLength(1);
         expect(responses[0][0].txHash).toEqual(privateLog.txHash);
@@ -319,7 +322,7 @@ describe('LogService', () => {
           makeLogRetrievalRequest(contractAddress, tag3, LogSource.PUBLIC_AND_PRIVATE),
         ];
 
-        const responses = await logService.fetchLogsByTag(contractAddress, requests);
+        const responses = await logService.fetchLogsByTag(requests);
 
         // Public RPC receives tag1 and tag3, private RPC receives tag2 and tag3
         expect(aztecNode.getPublicLogsByTags).toHaveBeenCalledTimes(1);
@@ -358,6 +361,7 @@ describe('LogService', () => {
       const l2TipsProvider = mock<L2TipsProvider>();
       scopes = [];
       ({ aztecNode, keyStore, messagingSecretSourcesStore, addressStore, logService } = await createTestLogService(
+        contractAddress,
         l2TipsProvider,
         scopes,
       ));
@@ -385,7 +389,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
+      const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(unconstrainedLog.txHash);
@@ -407,7 +411,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
+      const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(directionalLog.txHash);
@@ -428,7 +432,7 @@ describe('LogService', () => {
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
+      const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
       const txHashes = logs.map(l => l.txHash);
       expect(txHashes).toContainEqual(handshakeStreamLog.txHash);
@@ -441,13 +445,7 @@ describe('LogService', () => {
         const log = randomPrivateLogResult({ includeEffects: true });
         servePrivateLogsByTag(aztecNode, new Map([[(await recipientTskTag(recipient, deliveryMode)).toString(), log]]));
 
-        const logs = await logService.fetchTaggedLogs(
-          contractAddress,
-          recipient,
-          STREAM_KINDS,
-          LEGACY_STREAM_KINDS,
-          [],
-        );
+        const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
         expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
       },
@@ -467,56 +465,42 @@ describe('LogService', () => {
         new Map([[(await recipientTskTag(secondAccount.address, OnchainDeliveryMode.UNCONSTRAINED)).toString(), log]]),
       );
 
-      expect(
-        await logService.fetchTaggedLogs(contractAddress, firstAccount.address, STREAM_KINDS, LEGACY_STREAM_KINDS, []),
-      ).toEqual([]);
+      expect(await logService.fetchTaggedLogs(firstAccount.address, STREAM_KINDS, LEGACY_STREAM_KINDS, [])).toEqual([]);
 
-      const logs = await logService.fetchTaggedLogs(
-        contractAddress,
-        secondAccount.address,
-        STREAM_KINDS,
-        LEGACY_STREAM_KINDS,
-        [],
-      );
+      const logs = await logService.fetchTaggedLogs(secondAccount.address, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
       expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
     });
 
     it('returns a log once when a registered secret coincides with a provided one', async () => {
       await messagingSecretSourcesStore.addSharedSecret(recipient, 'handshake', sharedSecret);
-      const providedSecret = await MessagingSecret.computeFromHandshakeSecret(
+      const { secret, deliveryMode: mode } = await MessagingSecret.computeFromHandshakeSecret(
         sharedSecret,
         contractAddress,
         OnchainDeliveryMode.UNCONSTRAINED,
       );
+      const providedSecret: ProvidedSecret = { secret, mode };
 
       const log = randomPrivateLogResult({ includeEffects: true });
-      servePrivateLogsByTag(
-        aztecNode,
-        new Map([[(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), log]]),
-      );
+      servePrivateLogsByTag(aztecNode, new Map([[(await providedSecretTag(providedSecret)).toString(), log]]));
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, [
-        providedSecret,
-      ]);
+      const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, [providedSecret]);
 
       expect(logs.map(l => l.txHash)).toEqual([log.txHash]);
     });
 
     it('returns each log with the messaging secret that found it', async () => {
-      const providedSecret = new MessagingSecret(Fr.random(), contractAddress, OnchainDeliveryMode.UNCONSTRAINED);
+      const providedSecret: ProvidedSecret = { secret: Fr.random(), mode: OnchainDeliveryMode.UNCONSTRAINED };
       const tskLog = randomPrivateLogResult({ includeEffects: true });
       const providedLog = randomPrivateLogResult({ includeEffects: true });
       servePrivateLogsByTag(
         aztecNode,
         new Map([
           [(await recipientTskTag(recipient, OnchainDeliveryMode.UNCONSTRAINED)).toString(), tskLog],
-          [(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), providedLog],
+          [(await providedSecretTag(providedSecret)).toString(), providedLog],
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(contractAddress, recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, [
-        providedSecret,
-      ]);
+      const logs = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, [providedSecret]);
 
       const recipientTskSecret = await MessagingSecret.computeFromRecipientTsk(
         await keyStore.getMasterTaggingSecretKey(recipient),
@@ -527,7 +511,7 @@ describe('LogService', () => {
       expect(logs.map(l => [l.txHash, l.messagingSecret])).toEqual(
         expect.arrayContaining([
           [tskLog.txHash, recipientTskSecret],
-          [providedLog.txHash, providedSecret],
+          [providedLog.txHash, new MessagingSecret(providedSecret.secret, contractAddress, providedSecret.mode)],
         ]),
       );
       expect(logs).toHaveLength(2);
@@ -537,7 +521,7 @@ describe('LogService', () => {
       const keylessRecipient = await AztecAddress.random();
       scopes.push(keylessRecipient);
       await messagingSecretSourcesStore.addSharedSecret(keylessRecipient, 'arbitrary-secret', sharedSecret);
-      const providedSecret = new MessagingSecret(Fr.random(), contractAddress, OnchainDeliveryMode.UNCONSTRAINED);
+      const providedSecret: ProvidedSecret = { secret: Fr.random(), mode: OnchainDeliveryMode.UNCONSTRAINED };
 
       const registeredLog = randomPrivateLogResult({ includeEffects: true });
       const providedLog = randomPrivateLogResult({ includeEffects: true });
@@ -545,17 +529,13 @@ describe('LogService', () => {
         aztecNode,
         new Map([
           [(await directionalTag(sharedSecret, contractAddress, keylessRecipient)).toString(), registeredLog],
-          [(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), providedLog],
+          [(await providedSecretTag(providedSecret)).toString(), providedLog],
         ]),
       );
 
-      const logs = await logService.fetchTaggedLogs(
-        contractAddress,
-        keylessRecipient,
-        STREAM_KINDS,
-        LEGACY_STREAM_KINDS,
-        [providedSecret],
-      );
+      const logs = await logService.fetchTaggedLogs(keylessRecipient, STREAM_KINDS, LEGACY_STREAM_KINDS, [
+        providedSecret,
+      ]);
 
       expect(logs.map(l => l.txHash)).toEqual(expect.arrayContaining([registeredLog.txHash, providedLog.txHash]));
       expect(logs).toHaveLength(2);
@@ -587,13 +567,7 @@ describe('LogService', () => {
           ]),
         );
 
-        const found = await logService.fetchTaggedLogs(
-          contractAddress,
-          recipient,
-          [...secretKinds],
-          [...legacySecretKinds],
-          [],
-        );
+        const found = await logService.fetchTaggedLogs(recipient, [...secretKinds], [...legacySecretKinds], []);
 
         expect(found.map(l => l.txHash)).toEqual([logs[expected].txHash]);
       },
@@ -621,66 +595,64 @@ describe('LogService', () => {
       );
 
       const kind = MessagingSecretKind.ARBITRARY_SECRET;
-      const current = await logService.fetchTaggedLogs(contractAddress, recipient, [kind], [], []);
-      const legacy = await logService.fetchTaggedLogs(contractAddress, recipient, [], [kind], []);
+      const current = await logService.fetchTaggedLogs(recipient, [kind], [], []);
+      const legacy = await logService.fetchTaggedLogs(recipient, [], [kind], []);
 
       expect(current.map(l => l.txHash)).toEqual([currentLog.txHash]);
       expect(legacy.map(l => l.txHash)).toEqual([legacyLog.txHash]);
     });
 
     it('rejects a search of the legacy streams of recipient tsk secrets', async () => {
-      await expect(
-        logService.fetchTaggedLogs(contractAddress, recipient, [], [MessagingSecretKind.RECIPIENT_TSK], []),
-      ).rejects.toThrow('Recipient tsk secrets have no legacy streams');
+      await expect(logService.fetchTaggedLogs(recipient, [], [MessagingSecretKind.RECIPIENT_TSK], [])).rejects.toThrow(
+        'Recipient tsk secrets have no legacy streams',
+      );
     });
 
     it('rejects a search of the current streams of wallet registered handshakes', async () => {
       await expect(
-        logService.fetchTaggedLogs(
-          contractAddress,
-          recipient,
-          [MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE],
-          [],
-          [],
-        ),
+        logService.fetchTaggedLogs(recipient, [MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE], [], []),
       ).rejects.toThrow('only have legacy streams');
     });
 
     it.each([MessagingSecretKind.HANDSHAKE, MessagingSecretKind.HYBRID, MessagingSecretKind.ECDH])(
       'rejects a search with kind %s, whose secrets PXE does not derive or store',
       async kind => {
-        await expect(logService.fetchTaggedLogs(contractAddress, recipient, [kind], [], [])).rejects.toThrow(
+        await expect(logService.fetchTaggedLogs(recipient, [kind], [], [])).rejects.toThrow(
           'PXE does not derive or store',
         );
-        await expect(logService.fetchTaggedLogs(contractAddress, recipient, [], [kind], [])).rejects.toThrow(
+        await expect(logService.fetchTaggedLogs(recipient, [], [kind], [])).rejects.toThrow(
           'PXE does not derive or store',
         );
       },
     );
 
     it('searches with provided secrets when no secret kind is selected', async () => {
-      const providedSecret = new MessagingSecret(Fr.random(), contractAddress, OnchainDeliveryMode.UNCONSTRAINED);
+      const providedSecret: ProvidedSecret = { secret: Fr.random(), mode: OnchainDeliveryMode.UNCONSTRAINED };
       const tskLog = randomPrivateLogResult({ includeEffects: true });
       const providedLog = randomPrivateLogResult({ includeEffects: true });
       servePrivateLogsByTag(
         aztecNode,
         new Map([
           [(await recipientTskTag(recipient, OnchainDeliveryMode.UNCONSTRAINED)).toString(), tskLog],
-          [(await SiloedTag.compute({ extendedSecret: providedSecret, index: 0 })).toString(), providedLog],
+          [(await providedSecretTag(providedSecret)).toString(), providedLog],
         ]),
       );
 
-      const found = await logService.fetchTaggedLogs(contractAddress, recipient, [], [], [providedSecret]);
+      const found = await logService.fetchTaggedLogs(recipient, [], [], [providedSecret]);
 
       expect(found.map(l => l.txHash)).toEqual([providedLog.txHash]);
     });
 
     it('rejects a recipient outside the allowed scopes', async () => {
       const outOfScope = await AztecAddress.random();
-      await expect(
-        logService.fetchTaggedLogs(contractAddress, outOfScope, STREAM_KINDS, LEGACY_STREAM_KINDS, []),
-      ).rejects.toThrow(/not in the allowed scopes/);
+      await expect(logService.fetchTaggedLogs(outOfScope, STREAM_KINDS, LEGACY_STREAM_KINDS, [])).rejects.toThrow(
+        /not in the allowed scopes/,
+      );
     });
+
+    function providedSecretTag({ secret, mode }: ProvidedSecret): Promise<SiloedTag> {
+      return SiloedTag.compute({ extendedSecret: new MessagingSecret(secret, contractAddress, mode), index: 0 });
+    }
 
     function handshakeTags(secret: Point, app: AztecAddress): Promise<SiloedTag[]> {
       return Promise.all(
@@ -724,7 +696,7 @@ describe('LogService', () => {
 
       const l2TipsProvider = mock<L2TipsProvider>();
       const scopes: AztecAddress[] = [];
-      const testContext = await createTestLogService(l2TipsProvider, scopes);
+      const testContext = await createTestLogService(contractAddress, l2TipsProvider, scopes);
       ({ aztecNode, keyStore, messagingSecretSourcesStore, addressStore, logService } = testContext);
       l2TipsProvider.getL2Tips.mockResolvedValue(makeL2Tips(testContext.anchorBlockHeader.globalVariables.blockNumber));
 
@@ -755,26 +727,14 @@ describe('LogService', () => {
     });
 
     it('does not discover messages from an unregistered sender', async () => {
-      const discovered = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        STREAM_KINDS,
-        LEGACY_STREAM_KINDS,
-        [],
-      );
+      const discovered = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
       expect(discovered).toEqual([]);
     });
 
     it('discovers the sender messages once the sender is registered', async () => {
       await messagingSecretSourcesStore.addSender(sender);
 
-      const discovered = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        STREAM_KINDS,
-        LEGACY_STREAM_KINDS,
-        [],
-      );
+      const discovered = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
       expect(discovered).toHaveLength(1);
       expect(discovered[0].txHash).toEqual(senderLog.txHash);
@@ -784,13 +744,7 @@ describe('LogService', () => {
       const selfLog = randomPrivateLogResult({ blockNumber: INITIAL_L2_BLOCK_NUM + 1, includeEffects: true });
       servePrivateLogsByTag(aztecNode, new Map([[(await addressDerivedTag(recipient)).toString(), selfLog]]));
 
-      const discovered = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        STREAM_KINDS,
-        LEGACY_STREAM_KINDS,
-        [],
-      );
+      const discovered = await logService.fetchTaggedLogs(recipient, STREAM_KINDS, LEGACY_STREAM_KINDS, []);
 
       expect(discovered.map(l => l.txHash)).toEqual([selfLog.txHash]);
     });
@@ -799,7 +753,6 @@ describe('LogService', () => {
       await messagingSecretSourcesStore.addSender(sender);
 
       const discovered = await logService.fetchTaggedLogs(
-        contractAddress,
         recipient,
         STREAM_KINDS.filter(kind => kind !== MessagingSecretKind.ADDRESS_DERIVED),
         LEGACY_STREAM_KINDS.filter(kind => kind !== MessagingSecretKind.ADDRESS_DERIVED),
@@ -812,13 +765,7 @@ describe('LogService', () => {
     it('discovers only address-derived messages when that is the only kind selected', async () => {
       await messagingSecretSourcesStore.addSender(sender);
 
-      const discovered = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        [MessagingSecretKind.ADDRESS_DERIVED],
-        [],
-        [],
-      );
+      const discovered = await logService.fetchTaggedLogs(recipient, [MessagingSecretKind.ADDRESS_DERIVED], [], []);
 
       expect(discovered.map(l => l.txHash)).toEqual([senderLog.txHash]);
     });
@@ -845,20 +792,8 @@ describe('LogService', () => {
         ]),
       );
 
-      const current = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        [MessagingSecretKind.ADDRESS_DERIVED],
-        [],
-        [],
-      );
-      const legacy = await logService.fetchTaggedLogs(
-        contractAddress,
-        recipient,
-        [],
-        [MessagingSecretKind.ADDRESS_DERIVED],
-        [],
-      );
+      const current = await logService.fetchTaggedLogs(recipient, [MessagingSecretKind.ADDRESS_DERIVED], [], []);
+      const legacy = await logService.fetchTaggedLogs(recipient, [], [MessagingSecretKind.ADDRESS_DERIVED], []);
 
       expect(current.map(l => l.txHash)).toEqual([currentLog.txHash]);
       expect(legacy.map(l => l.txHash)).toEqual([legacyLog.txHash]);
@@ -882,6 +817,7 @@ describe('LogService', () => {
 const ANCHOR_BLOCK_ABOVE_TEST_RANGES = BlockNumber(1000);
 
 async function createTestLogService(
+  contractAddress: AztecAddress,
   l2TipsProvider: MockProxy<L2TipsProvider> = mock<L2TipsProvider>(),
   scopes: AztecAddress[] = [],
 ) {
@@ -898,11 +834,11 @@ async function createTestLogService(
     aztecNode,
     anchorBlockHeader,
     l2TipsProvider,
-    keyStore,
+    new KeyService(keyStore, addressStore, contractAddress, scopes),
     recipientTaggingStore,
     new SiloedTagCache(),
     messagingSecretSourcesStore,
-    addressStore,
+    contractAddress,
     scopes,
     'test',
   );

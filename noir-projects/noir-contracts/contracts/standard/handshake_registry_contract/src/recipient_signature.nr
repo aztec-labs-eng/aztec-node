@@ -1,5 +1,7 @@
 use crate::interactive_handshake_message::InteractiveHandshakeMessage;
 use aztec::{
+    messages::delivery::handshake::INTERACTIVE_HANDSHAKE_REQUEST_KIND,
+    oracle::resolve_custom_request::resolve_custom_request,
     protocol::{
         address::{AztecAddress, PartialAddress},
         constants::DOM_SEP__INTERACTIVE_HANDSHAKE_SIGNATURE,
@@ -40,6 +42,21 @@ pub struct RecipientSignature {
 }
 
 impl RecipientSignature {
+    /// Requests `recipient`'s authorization of an interactive handshake on the chain `chain_id` and `version`.
+    ///
+    /// Fetches the recipient's response through a
+    /// [`resolve_custom_request`](aztec::oracle::resolve_custom_request::resolve_custom_request) oracle call. The
+    /// request payload carries `recipient` plus the chain context: it doesn't carry `sender`, so the recipient
+    /// authorizes the handshake without learning who initiated it.
+    ///
+    /// The response is unverified: [`verify`][Self::verify] constrains it.
+    pub unconstrained fn request(recipient: AztecAddress, chain_id: Field, version: Field) -> Self {
+        RecipientSignature::deserialize(resolve_custom_request(
+            INTERACTIVE_HANDSHAKE_REQUEST_KIND,
+            [recipient.to_field(), chain_id, version],
+        ))
+    }
+
     /// Verifies that `recipient` authorized a handshake with `shared_secret` on this chain, along with its interactive
     /// handshake message.
     ///

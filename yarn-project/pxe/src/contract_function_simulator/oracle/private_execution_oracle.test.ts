@@ -8,13 +8,14 @@ import { WASMSimulator } from '@aztec-labs/simulator/client';
 import { FunctionSelector } from '@aztec-labs/stdlib/abi';
 import type { AuthWitness } from '@aztec-labs/stdlib/auth-witness';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { BlockHash, type L2TipsProvider } from '@aztec-labs/stdlib/block';
+import { BlockHash } from '@aztec-labs/stdlib/block';
 import { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import { Gas, GasFees, GasSettings } from '@aztec-labs/stdlib/gas';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import { deriveKeys } from '@aztec-labs/stdlib/keys';
 import {
+  DeliveryMode,
   OnchainDeliveryMode,
   computeAddressDerivedPreMessagingSecret,
   computeArbitrarySecretPreMessagingSecret,
@@ -28,9 +29,9 @@ import { type MockProxy, mock } from 'jest-mock-extended';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import type { EventService } from '../../events/event_service.js';
 import type {
-  AuthorizeClassicalOffchainDelivery,
-  ClassicalOffchainDeliveryAuthorizationRequest,
-} from '../../hooks/authorize_classical_offchain_delivery.js';
+  AuthorizeClassicalDelivery,
+  ClassicalDeliveryAuthorizationRequest,
+} from '../../hooks/authorize_classical_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
@@ -38,18 +39,17 @@ import {
   type ResolveMessagingSecretStrategy,
   defaultMessagingSecretStrategy,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
+import { KeyService } from '../../keys/key_service.js';
 import type { LogService } from '../../logs/log_service.js';
 import type { TxResolverService } from '../../messages/tx_resolver_service.js';
 import type { NoteService } from '../../notes/note_service.js';
-import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
 import type { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { FactService } from '../../storage/fact_store/index.js';
-import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
+import type { SenderTaggingIndexService } from '../../tagging/index.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { ExecutionNoteCache } from '../execution_note_cache.js';
-import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import { HashedValuesCache } from '../hashed_values_cache.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { ExistingHandshake } from '../noir-structs/existing_handshake.js';
@@ -109,6 +109,16 @@ describe('PrivateExecutionOracle', () => {
 
       await expect(oracle.getAddressDerivedPreMessagingSecret(outOfScopeSender, recipient)).rejects.toThrow(
         'is not in the allowed scopes list',
+      );
+    });
+
+    it('rejects a sender inside the execution scopes whose keys are not held', async () => {
+      const sender = await AztecAddress.random();
+      const recipient = await AztecAddress.random();
+      const oracle = makeOracle({ scopes: [sender], keyStore: await makeEmptyKeyStore() });
+
+      await expect(oracle.getAddressDerivedPreMessagingSecret(sender, recipient)).rejects.toThrow(
+        `keys of account ${sender}, which are not held`,
       );
     });
 
@@ -229,7 +239,7 @@ describe('PrivateExecutionOracle', () => {
     });
 
     it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
-      'defaults a %s self-send to an existing handshake when there is one',
+      'defaults a %s self-send to the recipient tsk even when there is an existing handshake',
       async deliveryMode => {
         const account = await makeAccount();
         const oracle = makeOracle(account.oracleArgs);
@@ -239,7 +249,26 @@ describe('PrivateExecutionOracle', () => {
             account.address,
             account.address,
             deliveryMode,
-            recipientInfo({ existingHandshake: Option.some({ postQuantum: false }) }),
+            recipientInfo({ existingHandshake: Option.some({ postQuantum: true }) }),
+          ),
+        ).resolves.toEqual({
+          type: 'recipient-tsk',
+          preMessagingSecret: await recipientTskPreMessagingSecret(account),
+        });
+      },
+    );
+
+    it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
+      'defaults to an existing handshake for %s delivery to a recipient outside the execution scopes',
+      async deliveryMode => {
+        const oracle = makeOracle({ scopes: [sender] });
+
+        await expect(
+          oracle.resolveMessagingSecretStrategyV3(
+            sender,
+            recipient,
+            deliveryMode,
+            recipientInfo({ existingHandshake: Option.some({ postQuantum: true }) }),
           ),
         ).resolves.toEqual({ type: 'existing-handshake' });
       },
@@ -573,7 +602,7 @@ describe('PrivateExecutionOracle', () => {
     }: {
       strategy: MessagingSecretStrategy;
       contractClassId?: Fr;
-    } & Partial<PrivateExecutionOracleArgs>) => {
+    } & OracleOverrides) => {
       const requests: MessagingSecretStrategyRequest[] = [];
       const resolveMessagingSecretStrategy: ResolveMessagingSecretStrategy = request => {
         requests.push(request);
@@ -649,31 +678,36 @@ describe('PrivateExecutionOracle', () => {
     });
   });
 
-  describe('authorizeClassicalOffchainDelivery', () => {
+  describe('authorizeClassicalDelivery', () => {
     it('authorizes the delivery when no hook is configured', async () => {
       const recipient = await AztecAddress.random();
       const oracle = makeOracle();
 
-      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+      await expect(
+        oracle.authorizeClassicalDelivery(recipient, DeliveryMode.ONCHAIN_CONSTRAINED),
+      ).resolves.toBeUndefined();
     });
 
     it('authorizes the delivery when the hook does', async () => {
       const recipient = await AztecAddress.random();
       const oracle = makeOracle({
-        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: true }) },
+        hooks: { authorizeClassicalDelivery: () => Promise.resolve({ authorized: true }) },
       });
 
-      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).resolves.toBeUndefined();
+      await expect(
+        oracle.authorizeClassicalDelivery(recipient, DeliveryMode.ONCHAIN_CONSTRAINED),
+      ).resolves.toBeUndefined();
     });
 
     it('throws when the hook denies the delivery', async () => {
       const recipient = await AztecAddress.random();
       const oracle = makeOracle({
-        hooks: { authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false }) },
+        hooks: { authorizeClassicalDelivery: () => Promise.resolve({ authorized: false }) },
       });
 
-      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
-        `Classical offchain delivery denied. ${contractAddress} attempted to deliver a message to ${recipient}`,
+      await expect(oracle.authorizeClassicalDelivery(recipient, DeliveryMode.ONCHAIN_CONSTRAINED)).rejects.toThrow(
+        `Classical delivery denied. ${contractAddress} attempted to deliver a message to ${recipient} with delivery ` +
+          `mode ONCHAIN_CONSTRAINED`,
       );
     });
 
@@ -681,31 +715,33 @@ describe('PrivateExecutionOracle', () => {
       const recipient = await AztecAddress.random();
       const oracle = makeOracle({
         hooks: {
-          authorizeClassicalOffchainDelivery: () => Promise.resolve({ authorized: false, reason: 'post-quantum only' }),
+          authorizeClassicalDelivery: () => Promise.resolve({ authorized: false, reason: 'post-quantum only' }),
         },
       });
 
-      await expect(oracle.authorizeClassicalOffchainDelivery(recipient)).rejects.toThrow(
-        'Classical offchain delivery denied: post-quantum only.',
+      await expect(oracle.authorizeClassicalDelivery(recipient, DeliveryMode.ONCHAIN_CONSTRAINED)).rejects.toThrow(
+        'Classical delivery denied: post-quantum only.',
       );
     });
 
-    it('gives the hook the recipient and the delivering contract', async () => {
+    it('gives the hook the recipient, the delivery mode and the delivering contract', async () => {
       const recipient = await AztecAddress.random();
       const contractClassId = Fr.random();
-      const requests: ClassicalOffchainDeliveryAuthorizationRequest[] = [];
-      const authorizeClassicalOffchainDelivery: AuthorizeClassicalOffchainDelivery = request => {
+      const requests: ClassicalDeliveryAuthorizationRequest[] = [];
+      const authorizeClassicalDelivery: AuthorizeClassicalDelivery = request => {
         requests.push(request);
         return Promise.resolve({ authorized: true });
       };
       const oracle = makeOracle({
-        hooks: { authorizeClassicalOffchainDelivery },
+        hooks: { authorizeClassicalDelivery },
         anchoredContractData: makeAnchoredContractData(contractClassId),
       });
 
-      await oracle.authorizeClassicalOffchainDelivery(recipient);
+      await oracle.authorizeClassicalDelivery(recipient, DeliveryMode.ONCHAIN_CONSTRAINED);
 
-      expect(requests).toEqual([{ contractAddress, contractClassId, recipient }]);
+      expect(requests).toEqual([
+        { contractAddress, contractClassId, recipient, deliveryMode: DeliveryMode.ONCHAIN_CONSTRAINED },
+      ]);
     });
   });
 
@@ -734,6 +770,8 @@ describe('PrivateExecutionOracle', () => {
 
   type Account = Awaited<ReturnType<typeof makeAccount>>;
 
+  type OracleOverrides = Partial<PrivateExecutionOracleArgs> & { keyStore?: KeyStore; addressStore?: AddressStore };
+
   /** An account with its keys in the stores of `oracleArgs`, which also put it in the execution scopes. */
   const makeAccount = async () => {
     const keys = await deriveKeys(Fr.random());
@@ -760,7 +798,12 @@ describe('PrivateExecutionOracle', () => {
     return anchoredContractData;
   };
 
-  const makeOracle = (overrides: Partial<PrivateExecutionOracleArgs> = {}): PrivateExecutionOracle => {
+  const makeOracle = ({
+    keyStore = mock<KeyStore>(),
+    addressStore = mock<AddressStore>(),
+    scopes = [],
+    ...overrides
+  }: OracleOverrides = {}): PrivateExecutionOracle => {
     return new PrivateExecutionOracle({
       argsHash: Fr.ZERO,
       txContext,
@@ -772,23 +815,21 @@ describe('PrivateExecutionOracle', () => {
       capsules: [] as Capsule[],
       executionCache: HashedValuesCache.create([]),
       noteCache: new ExecutionNoteCache(Fr.ZERO),
-      taggingIndexCache: new ExecutionTaggingIndexCache(),
+      senderTaggingIndexService: mock<SenderTaggingIndexService>(),
       anchoredContractData: makeAnchoredContractData(Fr.random()),
-      keyStore: mock<KeyStore>(),
-      addressStore: mock<AddressStore>(),
+      buildServices: address => ({
+        keyService: new KeyService(keyStore, addressStore, address, scopes),
+        noteService: mock<NoteService>(),
+        capsuleService: mock<CapsuleService>(),
+        factService: mock<FactService>(),
+        logService: mock<LogService>(),
+        eventService: mock<EventService>(),
+      }),
       aztecNode: mock<AztecNode>(),
-      senderTaggingStore: mock<SenderTaggingStore>(),
-      caches: createPxeCaches(),
-      noteService: mock<NoteService>(),
-      capsuleService: mock<CapsuleService>(),
-      factService: mock<FactService>(),
-      logService: mock<LogService>(),
-      eventService: mock<EventService>(),
       txResolver: mock<TxResolverService>(),
       contractSyncService: mock<ContractSyncService>(),
-      l2TipsStore: mock<L2TipsProvider>(),
       changeSetId: 'test',
-      scopes: [],
+      scopes,
       simulator: new WASMSimulator(),
       transientArrayService: new TransientArrayService(),
       ephemeralArrayService: new EphemeralArrayService(),

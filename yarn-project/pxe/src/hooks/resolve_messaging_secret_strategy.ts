@@ -6,6 +6,8 @@ import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
 import type { PXE } from '../pxe.js';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
+import type { AuthorizeClassicalDelivery } from './authorize_classical_delivery.js';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
 import type { ResolveCustomRequest } from './resolve_custom_request.js';
 
 /**
@@ -201,22 +203,29 @@ export function firstAvailableMessagingSecretStrategy(
       );
 }
 
-const DEFAULT_MESSAGING_SECRET_STRATEGY_PREFERENCES: MessagingSecretStrategy[] = [
-  { type: 'existing-handshake' },
-  { type: 'recipient-tsk' },
-  { type: 'new-post-quantum-non-interactive-handshake' },
-  { type: 'new-non-interactive-handshake' },
-];
-
 /**
  * The strategy PXE applies when no {@link ResolveMessagingSecretStrategy} hook is configured, for a hook to fall back
- * to: `existing-handshake` when there is one, then `recipient-tsk` when it is available, then
- * `new-post-quantum-non-interactive-handshake` when it is available, and `new-non-interactive-handshake` otherwise.
+ * to.
+ *
+ * It prefers the strategies whose secret stays private from someone able to break elliptic curve keys, for example with
+ * a quantum computer, to those whose secret does not. It is the first available of:
+ *
+ * 1. `recipient-tsk`.
+ * 2. `existing-handshake`, if the handshake is post-quantum.
+ * 3. `new-post-quantum-non-interactive-handshake`. Later unconstrained messages reuse this handshake.
+ * 4. `existing-handshake`, if the handshake is not post-quantum.
+ * 5. `new-non-interactive-handshake`.
  */
 export function defaultMessagingSecretStrategy(
   request: Omit<MessagingSecretStrategyRequest, 'contractClassId'>,
 ): Promise<MessagingSecretStrategy> {
-  return firstAvailableMessagingSecretStrategy(request, DEFAULT_MESSAGING_SECRET_STRATEGY_PREFERENCES);
+  return firstAvailableMessagingSecretStrategy(request, [
+    { type: 'recipient-tsk' },
+    ...(request.existingHandshake?.postQuantum ? [{ type: 'existing-handshake' as const }] : []),
+    { type: 'new-post-quantum-non-interactive-handshake' },
+    { type: 'existing-handshake' },
+    { type: 'new-non-interactive-handshake' },
+  ]);
 }
 
 /** @deprecated Use {@link defaultMessagingSecretStrategy}. */
@@ -232,17 +241,8 @@ export const defaultTaggingSecretStrategy = defaultMessagingSecretStrategy;
  * - Overrides: special-case some messages and return {@link defaultMessagingSecretStrategy} for the rest.
  * - Custom logic, such as asking the user, based on the request's fields.
  *
- * @example Ask the user before establishing a non-interactive handshake that is not post-quantum, whose secret someone
- * able to break elliptic curve keys can compute:
- * ```ts
- * resolveMessagingSecretStrategy: async request => {
- *   const strategy = await defaultMessagingSecretStrategy(request);
- *   if (strategy.type === 'new-non-interactive-handshake' && !(await confirmHandshake(request.recipient))) {
- *     throw new Error(`The user declined a handshake with ${request.recipient}`);
- *   }
- *   return strategy;
- * },
- * ```
+ * To refuse messages whose messaging secret is not post-quantum, use {@link AuthorizeClassicalDelivery} instead, which
+ * PXE calls when such a secret is used.
  */
 export type ResolveMessagingSecretStrategy = (
   request: MessagingSecretStrategyRequest,

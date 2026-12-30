@@ -1,7 +1,7 @@
 use crate::messages::encoding::MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS;
 use crate::protocol::traits::{Deserialize, Serialize};
 
-pub mod aes128;
+pub mod aes256;
 
 /// The encrypted form of a message, which its recipient decrypts.
 ///
@@ -10,7 +10,7 @@ pub mod aes128;
 pub struct EncryptedMessage {
     /// The salt of the encryption, which the recipient needs along with the
     /// [messaging secret](crate::messages::delivery::messaging_secret_derivation) to decrypt `ciphertext` (see
-    /// [`encrypt_with_messaging_secret`](crate::messages::encryption::aes128::encrypt_with_messaging_secret)).
+    /// [`encrypt_with_messaging_secret`](crate::messages::encryption::aes256::encrypt_with_messaging_secret)).
     pub salt: Field,
     pub ciphertext: [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS],
 }

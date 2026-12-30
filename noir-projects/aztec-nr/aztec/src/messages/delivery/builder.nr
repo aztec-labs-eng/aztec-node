@@ -86,10 +86,12 @@ impl MessageDelivery {
     /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private keys in
     /// order to obtain the plaintext.
     ///
-    /// If the recipient has registered a post-quantum public key, the message is post-quantum, as
-    /// [`OffchainDelivery::via_hybrid_secret`] describes. If the recipient has not, the message is encrypted with a
-    /// secret derived from their address key alone, and the delivery fails if the wallet refuses this. The message does
-    /// not reveal which is the case, as all off-chain messages have the same length and format.
+    /// If the recipient has registered a post-quantum public key (see
+    /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)), the message
+    /// is post-quantum: it stays private even if their address key is broken, for example with a quantum computer
+    /// ([`OffchainDelivery`] describes how). If the recipient has not, the message is encrypted with a secret derived
+    /// from their address key alone, and the delivery fails if the wallet refuses this. The message does not reveal
+    /// which is the case, as all off-chain messages have the same length and format.
     pub fn offchain() -> OffchainDelivery {
         OffchainDelivery::new()
     }
@@ -126,7 +128,7 @@ impl MessageDelivery {
     ///
     /// Because the encrypted message is emitted on-chain as transaction private logs, this delivery option results in
     /// transaction fees associated with DA gas. The length of the original message is irrelevant to this cost, since
-    /// all private logs are padded to the same length with random data to enhance privacy.
+    /// all private logs are padded to the same length with random-looking data to enhance privacy.
     ///
     /// However, no circuit gates are introduced when the message is encrypted. Therefore, on-chain unconstrained
     /// messages do not affect proving time at all.
@@ -160,8 +162,9 @@ impl MessageDelivery {
     /// ## Guarantees
     ///
     /// The message will be stored on-chain in a private log, as part of the transaction's effects, and will be
-    /// retrievable in the future without requiring any backups. The recipient is guaranteed to find the message and
-    /// decrypt it, and the sender cannot alter its contents. No third party can make the delivery fail.
+    /// retrievable in the future without requiring any backups. If the recipient's address is valid, they are
+    /// guaranteed to find the message and decrypt it. If it is invalid, the delivery still succeeds, but nobody can
+    /// find the message. The sender cannot alter its contents, and no third party can make the delivery fail.
     ///
     /// ## Concurrent Deliveries
     ///
@@ -174,7 +177,7 @@ impl MessageDelivery {
     ///
     /// Because the encrypted message is emitted on-chain as transaction private logs, this delivery option results in
     /// transaction fees associated with DA gas. The length of the original message is irrelevant to this cost, since
-    /// all private logs are padded to the same length with random data to enhance privacy.
+    /// all private logs are padded to the same length with random-looking data to enhance privacy.
     ///
     /// Additionally, the constraining of the log's tag results in additional DA usage and hence transaction fees due
     /// to the emission of nullifiers.
@@ -202,7 +205,7 @@ pub trait MessageDeliveryBuilder {
 ///
 /// ## Implementation Details
 ///
-/// Every message carries a fresh masking key and a random salt (see the
+/// Every message carries a fresh masking key and a fresh salt (see the
 /// [message layout](crate::messages#message-layout)).
 ///
 /// If the recipient has registered a post-quantum public key, a hybrid messaging secret is created for the message,
@@ -214,26 +217,11 @@ pub trait MessageDeliveryBuilder {
 ///
 /// If the recipient's address or post-quantum public key is invalid, the message is encrypted with a random secret. The
 /// delivery does not fail, but no one can decrypt the message.
-pub struct OffchainDelivery {
-    messaging_secret_derivation: Option<MessagingSecretDerivation>,
-}
+pub struct OffchainDelivery {}
 
 impl OffchainDelivery {
     fn new() -> Self {
-        Self { messaging_secret_derivation: Option::none() }
-    }
-
-    /// Requires the message to be post-quantum.
-    ///
-    /// The message is encrypted with a hybrid messaging secret, established with the post-quantum public key the
-    /// recipient registered (see
-    /// [`get_post_quantum_public_key`](crate::keys::post_quantum::registry::get_post_quantum_public_key)). It therefore
-    /// stays private even if the recipient's address key is broken, for example with a quantum computer.
-    ///
-    /// The delivery fails if the recipient has not registered a post-quantum public key.
-    pub fn via_hybrid_secret(&mut self) -> Self {
-        self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::hybrid());
-        *self
+        Self {}
     }
 }
 
@@ -242,7 +230,7 @@ impl MessageDeliveryBuilder for OffchainDelivery {
         MessageDelivery {
             mode: DeliveryMode::offchain(),
             sender_override: Option::none(),
-            messaging_secret_derivation: self.messaging_secret_derivation,
+            messaging_secret_derivation: Option::none(),
         }
     }
 }
@@ -253,15 +241,23 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 ///
 /// The message is tagged and encrypted with a messaging secret that the sender and the recipient share. The wallet
 /// chooses how to derive the secret, including whether to reuse a handshake the sender has already established with the
-/// recipient. PXE's default is to reuse such a handshake if there is one, then the
-/// [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`] when it can use the recipient's
-/// keys, as it can for the sender itself, then a
-/// [post-quantum non-interactive handshake][`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]
-/// when the recipient has registered a post-quantum public key, and a
-/// [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`] otherwise.
+/// recipient. PXE's default is the first of these that is available:
+///
+/// 1. The [recipient's tagging key][`OnchainUnconstrainedDelivery::via_recipient_tsk_secret`], when PXE can use the
+///    recipient's keys, as it can for the sender itself.
+/// 2. An existing handshake that is post-quantum.
+/// 3. A new post-quantum non-interactive handshake, when the recipient has registered a post-quantum public key.
+/// 4. An existing handshake that is not post-quantum.
+/// 5. A new [non-interactive handshake][`OnchainUnconstrainedDelivery::via_non_interactive_handshake`].
 ///
 /// The `via_*` methods choose the derivation instead, overriding the wallet. Each one describes what it reveals and
 /// what it requires.
+///
+/// Whoever chooses the derivation, the wallet can refuse to deliver a message whose secret someone able to break the
+/// sender's or the recipient's address key, for example with a quantum computer, can compute. The delivery then fails.
+///
+/// If the recipient's address is invalid, the message is delivered with a random secret instead, whatever the
+/// derivation: the delivery does not fail, but nobody can find the message.
 pub struct OnchainUnconstrainedDelivery {
     sender_override: Option<AztecAddress>,
     messaging_secret_derivation: Option<MessagingSecretDerivation>,
@@ -299,8 +295,8 @@ impl OnchainUnconstrainedDelivery {
     /// transaction likely carries a message for them, though nothing about the contents of that or any later message.
     ///
     /// Anyone able to break the recipient's address key, for example with a quantum computer, can compute its secret,
-    /// unlike that of a post-quantum non-interactive handshake
-    /// ([`OnchainUnconstrainedDelivery::via_post_quantum_non_interactive_handshake`]). An interactive handshake
+    /// unlike that of the post-quantum non-interactive handshake that the wallet establishes by default for a recipient
+    /// that registered a post-quantum public key (see [`OnchainUnconstrainedDelivery`]). An interactive handshake
     /// ([`OnchainUnconstrainedDelivery::via_interactive_handshake`]) reveals nothing, but requires the recipient's
     /// cooperation.
     pub fn via_non_interactive_handshake(&mut self) -> Self {
@@ -316,24 +312,6 @@ impl OnchainUnconstrainedDelivery {
     /// recipient's cooperation: they must sign it, so the send fails if they cannot be reached.
     pub fn via_interactive_handshake(&mut self) -> Self {
         self.messaging_secret_derivation = Option::some(MessagingSecretDerivation::interactive_handshake());
-        *self
-    }
-
-    /// Derives the messaging secret from a post-quantum handshake with the recipient, establishing a post-quantum
-    /// non-interactive one if none is registered.
-    ///
-    /// Establishing the handshake reveals as much as a non-interactive handshake
-    /// ([`OnchainUnconstrainedDelivery::via_non_interactive_handshake`]) does, except that it shows the handshake is
-    /// post-quantum.
-    ///
-    /// Unlike that of a non-interactive handshake, its secret stays private even to someone able to break the
-    /// recipient's address key, for example with a quantum computer.
-    ///
-    /// Establishing the handshake fails if the recipient has not registered a post-quantum public key.
-    pub fn via_post_quantum_non_interactive_handshake(&mut self) -> Self {
-        self.messaging_secret_derivation = Option::some(
-            MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
-        );
         *self
     }
 
@@ -529,16 +507,6 @@ mod test {
             Option::some(MessagingSecretDerivation::interactive_handshake()),
         );
 
-        let unconstrained_post_quantum_non_interactive = MessageDelivery::onchain_unconstrained()
-            .via_post_quantum_non_interactive_handshake()
-            .build_message_delivery();
-        assert_eq(
-            unconstrained_post_quantum_non_interactive.messaging_secret_derivation(),
-            Option::some(
-                MessagingSecretDerivation::post_quantum_non_interactive_handshake(),
-            ),
-        );
-
         let constrained_interactive =
             MessageDelivery::onchain_constrained().via_interactive_handshake().build_message_delivery();
         assert_eq(
@@ -559,8 +527,5 @@ mod test {
             constrained_recipient_tsk.messaging_secret_derivation(),
             Option::some(MessagingSecretDerivation::recipient_tsk()),
         );
-
-        let offchain_hybrid = MessageDelivery::offchain().via_hybrid_secret().build_message_delivery();
-        assert_eq(offchain_hybrid.messaging_secret_derivation(), Option::some(MessagingSecretDerivation::hybrid()));
     }
 }

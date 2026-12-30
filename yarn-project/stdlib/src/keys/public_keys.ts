@@ -22,8 +22,15 @@ import { PublicKey, hashPublicKey } from './public_key.js';
 /**
  * A non-owner's view of an account's master public keys.
  *
- * Only `ivpkM` is exposed as a point (since address derivation needs the curve
- * point in-circuit); the other five keys are exposed as their `hashPublicKey` digests.
+ * Five of the keys are exposed only as their `hashPublicKey` digests. Someone able to break elliptic curve keys, for
+ * example with a quantum computer, could obtain the secret key of a public key they learn, but not from its hash. The
+ * hash is still enough to prove which master key an app-siloed secret key derives from.
+ *
+ * `ivpkM` is exposed as a point because an address is the x-coordinate of `preaddress * G + ivpkM`, so a circuit needs
+ * the point to check that the keys belong to an address. The incoming viewing key therefore offers no protection
+ * against a quantum computer, which is why accounts have a separate `PostQuantumPublicKey`. Hiding the point would add
+ * little: the address identifies a point too, and breaking that one would be enough to read messages encrypted only to
+ * the address.
  */
 export class PublicKeys {
   public constructor(

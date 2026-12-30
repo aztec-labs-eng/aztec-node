@@ -35,11 +35,13 @@ import {
   type PublicKeys,
 } from '@aztec-labs/stdlib/keys';
 import {
+  type DeliveryMode,
   type FlatPublicLogs,
   type MessagingSecretKind,
   type OnchainDeliveryMode,
   PrivateLog,
   Tag,
+  deliveryModeFromNumber,
   onchainDeliveryModeFromNumber,
 } from '@aztec-labs/stdlib/logs';
 import type { UnsiloedMessageNullifier } from '@aztec-labs/stdlib/messaging';
@@ -69,6 +71,7 @@ import {
   originBlockStateFromNumber,
 } from '../../storage/fact_store/index.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
+import type { BytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { ContractClassLogData } from '../noir-structs/contract_class_log_data.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
@@ -239,8 +242,15 @@ export const U8: TypeMapping<number> = SCALAR({
   deserialization: { fn: ([reader]) => Number(uintFromField(reader.readField(), 8)) },
 });
 
+export const DELIVERY_MODE: TypeMapping<DeliveryMode> = SCALAR({
+  kind: 'delivery-mode',
+  deserialization: {
+    fn: readers => deliveryModeFromNumber(U8.deserialization!.fn(readers)),
+  },
+});
+
 // Noir passes `MessageDelivery` onchain variants here.
-export const DELIVERY_MODE: TypeMapping<OnchainDeliveryMode> = SCALAR({
+export const ONCHAIN_DELIVERY_MODE: TypeMapping<OnchainDeliveryMode> = SCALAR({
   kind: 'onchain-delivery-mode',
   deserialization: {
     fn: readers => onchainDeliveryModeFromNumber(U8.deserialization!.fn(readers)),
@@ -301,6 +311,11 @@ export const STR: TypeMapping<string> = LEAF({
   },
   shape: ['variable'],
 });
+
+export const BYTES_AS_FIELDS: TypeMapping<BytesAsFields> = STRUCT<BytesAsFields>([
+  { name: 'fields', type: ARRAY(FIELD) },
+  { name: 'numBytes', type: U32 },
+]);
 
 export const AZTEC_ADDRESS: TypeMapping<AztecAddress> = SCALAR({
   kind: 'aztec-address',
@@ -647,7 +662,7 @@ export const FACT_COLLECTION: TypeMapping<FactCollection> = STRUCT([
 
 export const PROVIDED_SECRET: TypeMapping<ProvidedSecret> = STRUCT([
   { name: 'secret', type: FIELD },
-  { name: 'mode', type: DELIVERY_MODE },
+  { name: 'mode', type: ONCHAIN_DELIVERY_MODE },
 ]);
 
 export const MESSAGING_SECRET_KIND: TypeMapping<MessagingSecretKind> = SCALAR({

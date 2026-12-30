@@ -2,7 +2,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { FieldReader } from '@aztec-labs/foundation/serialize';
 import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { MessagingSecretKind, OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
+import { DeliveryMode, MessagingSecretKind, OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
 
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
@@ -19,6 +19,7 @@ import {
   LOG_RETRIEVAL_REQUEST,
   MEMBERSHIP_WITNESS,
   MESSAGING_SECRET_KIND,
+  ONCHAIN_DELIVERY_MODE,
   OPTION,
   POINT,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
@@ -103,19 +104,33 @@ describe('oracle type mappings', () => {
     });
   });
 
-  // DELIVERY_MODE maps Noir's on-chain MessageDelivery variants (2 = unconstrained, 3 = constrained) to an onchain
-  // delivery mode, and rejects any other value.
   describe('DELIVERY_MODE', () => {
+    it.each([
+      [1, DeliveryMode.OFFCHAIN],
+      [2, DeliveryMode.ONCHAIN_UNCONSTRAINED],
+      [3, DeliveryMode.ONCHAIN_CONSTRAINED],
+    ])('deserializes %i', (value, deliveryMode) => {
+      expect(deserialize(DELIVERY_MODE, new Fr(value))).toBe(deliveryMode);
+    });
+
+    it.each([0, 4])('rejects %i, which is not a delivery mode', value => {
+      expect(() => deserialize(DELIVERY_MODE, new Fr(value))).toThrow(`Unrecognized delivery mode: ${value}`);
+    });
+  });
+
+  // ONCHAIN_DELIVERY_MODE maps Noir's on-chain MessageDelivery variants (2 = unconstrained, 3 = constrained) to an
+  // onchain delivery mode, and rejects any other value.
+  describe('ONCHAIN_DELIVERY_MODE', () => {
     it('deserializes unconstrained delivery as unconstrained tagging', () => {
-      expect(deserialize(DELIVERY_MODE, new Fr(2))).toBe(OnchainDeliveryMode.UNCONSTRAINED);
+      expect(deserialize(ONCHAIN_DELIVERY_MODE, new Fr(2))).toBe(OnchainDeliveryMode.UNCONSTRAINED);
     });
 
     it('deserializes constrained delivery as constrained tagging', () => {
-      expect(deserialize(DELIVERY_MODE, new Fr(3))).toBe(OnchainDeliveryMode.CONSTRAINED);
+      expect(deserialize(ONCHAIN_DELIVERY_MODE, new Fr(3))).toBe(OnchainDeliveryMode.CONSTRAINED);
     });
 
     it('rejects an invalid value', () => {
-      expect(() => deserialize(DELIVERY_MODE, new Fr(1))).toThrow('Unrecognized delivery mode for tagging');
+      expect(() => deserialize(ONCHAIN_DELIVERY_MODE, new Fr(1))).toThrow('Unrecognized delivery mode for tagging');
     });
   });
 

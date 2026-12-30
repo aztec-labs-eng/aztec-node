@@ -11,6 +11,8 @@ use crate::protocol::traits::{FromField, Serialize, ToField};
 /// The number of fields in a private event message content that are not the event's serialized representation (1 field
 /// for randomness).
 pub(crate) global PRIVATE_EVENT_MSG_PLAINTEXT_RESERVED_FIELDS_LEN: u32 = 1;
+
+/// The randomness comes first, as [`encode_message`] recommends.
 pub(crate) global PRIVATE_EVENT_MSG_PLAINTEXT_RANDOMNESS_INDEX: u32 = 0;
 
 /// The maximum length of the packed representation of an event's contents. This is limited by private log size,
@@ -123,6 +125,16 @@ mod test {
         assert_eq(event_type_id, MockEvent::get_event_type_id());
         assert_eq(randomness, RANDOMNESS);
         assert_eq(serialized_event, BoundedVec::from_array(event.serialize()));
+    }
+
+    #[test]
+    unconstrained fn randomness_comes_first_in_the_content() {
+        let event = MockEvent::new(VALUE).build_event();
+
+        let message_plaintext = encode_private_event_message(event, RANDOMNESS);
+        let (_, _, msg_content) = decode_message(BoundedVec::from_array(message_plaintext)).unwrap();
+
+        assert_eq(msg_content.get(0), RANDOMNESS);
     }
 
     #[derive(Serialize)]

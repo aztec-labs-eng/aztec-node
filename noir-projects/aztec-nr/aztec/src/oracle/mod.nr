@@ -21,10 +21,13 @@ use crate::macros::oracle_testing::{generate_oracle_tests, generate_oracle_tests
 pub mod avm;
 #[generate_oracle_tests]
 pub mod aes128_decrypt;
+// Not covered by oracle tests, whose generated values set bytes past the length of the plaintext they expect back. The
+// module's own tests run the real oracle on both sides.
+pub mod aes256_decrypt;
 #[generate_oracle_tests]
 pub mod auth_witness;
 #[generate_oracle_tests]
-pub(crate) mod authorize_classical_offchain_delivery;
+pub(crate) mod authorize_classical_delivery;
 #[generate_oracle_tests]
 pub mod block_header;
 pub mod block_reference;
@@ -132,6 +135,8 @@ pub mod random;
 pub mod shared_secret;
 #[generate_oracle_tests]
 pub mod storage;
+#[generate_oracle_tests]
+pub mod tags;
 
 // logging oracle is used by both noir-protocol-circuits and this crate and for this reason we just re-export it
 // here from protocol circuits.

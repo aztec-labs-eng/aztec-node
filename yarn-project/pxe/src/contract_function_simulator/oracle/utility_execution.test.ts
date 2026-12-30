@@ -49,7 +49,6 @@ import {
   deriveKeys,
   deriveP521SharedSecret,
   derivePostQuantumKeyPair,
-  hashPublicKey,
   mlKemDecapsulate,
   mlKemEncapsulate,
   p521Ecdh,
@@ -76,22 +75,19 @@ import {
   TxStatus,
 } from '@aztec-labs/stdlib/tx';
 import { Buffer } from 'buffer';
+import { createCipheriv } from 'crypto';
 import { mock } from 'jest-mock-extended';
 import type { _MockProxy } from 'jest-mock-extended/lib/Mock.js';
 
 import type { ContractClassService } from '../../contract/contract_class_service.js';
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
-import { EventService } from '../../events/event_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
-import { LogService } from '../../logs/log_service.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
-import { NoteService } from '../../notes/note_service.js';
 import { createPxeCaches } from '../../pxe_caches.js';
 import type { AddressStore } from '../../storage/address_store/address_store.js';
-import { CapsuleService } from '../../storage/capsule_store/capsule_service.js';
 import type { CapsuleStore } from '../../storage/capsule_store/capsule_store.js';
 import type { ContractStore } from '../../storage/contract_store/contract_store.js';
-import { FactService, FactStore } from '../../storage/fact_store/index.js';
+import { FactStore } from '../../storage/fact_store/index.js';
 import { type BlockReference, type FactScope, OriginBlockState } from '../../storage/fact_store/index.js';
 import type { NoteStore } from '../../storage/note_store/note_store.js';
 import type { PrivateEventStore } from '../../storage/private_event_store/private_event_store.js';
@@ -100,10 +96,12 @@ import type { RecipientTaggingStore } from '../../storage/tagging_store/recipien
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { STREAM_KINDS } from '../../test_utils.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
+import { buildServices } from '../build_services.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { ExecutionNoteCache } from '../execution_note_cache.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
+import { encodeBytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { EventValidationRequest } from '../noir-structs/event_validation_request.js';
@@ -200,10 +198,18 @@ describe('Utility Execution test suite', () => {
     ownerCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(ownerSecretKey, ownerPartialAddress);
     owner = ownerCompleteAddress.address;
 
-    // Derive keys to get the incoming viewing secret key
-    const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
+    // Derive keys to get the incoming viewing and tagging secret keys
+    const { masterIncomingViewingSecretKey: ownerIvskM, masterTaggingSecretKey: ownerTskM } =
+      await deriveKeys(ownerSecretKey);
 
     keyStore.getAccounts.mockResolvedValue([owner]);
+    keyStore.hasAccount.mockImplementation((account: AztecAddress) => Promise.resolve(account.equals(owner)));
+    keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
+      if (account.equals(owner)) {
+        return Promise.resolve(ownerTskM);
+      }
+      throw new Error(`Unknown account ${account}`);
+    });
 
     // Mock getMasterIncomingViewingSecretKey to return a valid scalar
     // This is needed when LogService tries to compute directional messaging secrets
@@ -654,7 +660,7 @@ describe('Utility Execution test suite', () => {
     });
 
     // `summed_values` asserts that its contract is initialized, then sums the owner's notes. How its initialization
-    // check fails and what it returns show which of the transaction's nullifiers and notes a utility function it calls
+    // check fails and what it returns show which nullifiers and notes a utility function called within a transaction
     // sees.
     describe('utility calls within a transaction', () => {
       const summedValues = {
@@ -667,13 +673,13 @@ describe('Utility Execution test suite', () => {
       let initializationNullifier: Fr;
       let noteCache: ExecutionNoteCache;
 
-      const settledNote = (value: bigint, siloedNullifier = Fr.random()) =>
+      const settledNote = (value: bigint, overrides: { siloedNullifier?: Fr; contractAddress?: AztecAddress } = {}) =>
         NoteDao.random({
           note: buildNote(value),
           contractAddress: instance.address,
           owner,
           storageSlot: notesSlot,
-          siloedNullifier,
+          ...overrides,
         });
 
       const addPendingNote = (value: bigint, counter: number) =>
@@ -692,8 +698,13 @@ describe('Utility Execution test suite', () => {
           counter,
         );
 
-      const callSummedValues = async () => {
-        const oracle = makeOracle({ contractAddress: instance.address, scopes: [owner], noteCache });
+      const callSummedValues = async (caller = instance.address) => {
+        const oracle = makeOracle({
+          contractAddress: caller,
+          scopes: [owner],
+          noteCache,
+          hooks: { authorizeUtilityCall: () => Promise.resolve({ authorized: true }) },
+        });
         const selector = await FunctionSelector.fromNameAndParameters(summedValues.name, summedValues.parameters);
         return oracle.callUtilityFunction(instance.address, selector, encodeArguments(summedValues, [owner]));
       };
@@ -732,13 +743,96 @@ describe('Utility Execution test suite', () => {
         const pendingValue = 4n;
         const nullifiedInner = Fr.random();
         noteStore.getNotes.mockResolvedValue([
-          await settledNote(nullifiedSettledValue, await siloNullifier(instance.address, nullifiedInner)),
+          await settledNote(nullifiedSettledValue, {
+            siloedNullifier: await siloNullifier(instance.address, nullifiedInner),
+          }),
           await settledNote(settledValue),
         ]);
         await noteCache.nullifyNote(instance.address, nullifiedInner, Fr.ZERO);
         addPendingNote(pendingValue, 1);
 
         await expect(callSummedValues()).resolves.toEqual([new Fr(settledValue + pendingValue)]);
+      });
+
+      it('sees the notes of its own contract, and not those of the contract that called it', async () => {
+        aztecNode.findLeavesIndexes.mockImplementation((_referenceBlock, _treeId, leaves) =>
+          Promise.resolve(
+            leaves.map(() => ({ data: 1n, l2BlockNumber: BlockNumber(1), l2BlockHash: BlockHash.random() })),
+          ),
+        );
+        const caller = await AztecAddress.random();
+        const ownValue = 1n;
+        const callerValue = 2n;
+        const notes = [await settledNote(ownValue), await settledNote(callerValue, { contractAddress: caller })];
+        noteStore.getNotes.mockImplementation(filter =>
+          Promise.resolve(notes.filter(note => note.contractAddress.equals(filter.contractAddress))),
+        );
+
+        await expect(callSummedValues(caller)).resolves.toEqual([new Fr(ownValue)]);
+      });
+    });
+
+    describe('getPublicKeysAndPartialAddress', () => {
+      it('returns the public keys and partial address of an account in scope', async () => {
+        const oracle = makeOracle({ scopes: [owner] });
+
+        const { publicKeys, partialAddress } = ownerCompleteAddress;
+        await expect(oracle.getPublicKeysAndPartialAddress(owner)).resolves.toEqual(
+          Option.some({ publicKeys, partialAddress }),
+        );
+      });
+
+      it('returns none for a registered account outside the allowed scopes', async () => {
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getPublicKeysAndPartialAddress(owner)).resolves.toEqual(Option.none());
+      });
+
+      it('returns none for an account in scope that is not registered', async () => {
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getPublicKeysAndPartialAddress(scope)).resolves.toEqual(Option.none());
+      });
+    });
+
+    describe('getContractInstance', () => {
+      const registerInstance = async (address: AztecAddress) => {
+        const instance = { ...(await randomContractInstanceWithAddress()), address };
+        contractStore.getContractInstance.mockImplementation(requested =>
+          Promise.resolve(requested.equals(address) ? instance : undefined),
+        );
+        return instance;
+      };
+
+      it('returns the instance of a contract that is not an account', async () => {
+        const instance = await registerInstance(await AztecAddress.random());
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getContractInstance(instance.address)).resolves.toEqual(instance);
+      });
+
+      it('returns the instance of an account in scope', async () => {
+        const instance = await registerInstance(owner);
+        const oracle = makeOracle({ scopes: [owner] });
+
+        await expect(oracle.getContractInstance(owner)).resolves.toEqual(instance);
+      });
+
+      it('returns the instance of the executing contract if it is an account outside the allowed scopes', async () => {
+        const instance = await registerInstance(owner);
+        const oracle = makeOracle({ contractAddress: owner, scopes: [scope] });
+
+        await expect(oracle.getContractInstance(owner)).resolves.toEqual(instance);
+      });
+
+      it('rejects another account outside the allowed scopes like an address with no instance', async () => {
+        await registerInstance(owner);
+        const oracle = makeOracle({ scopes: [scope] });
+        const unknownAddress = await AztecAddress.random();
+        const errorFor = (address: AztecAddress) => `No contract instance found for address ${address}, or it is`;
+
+        await expect(oracle.getContractInstance(owner)).rejects.toThrow(errorFor(owner));
+        await expect(oracle.getContractInstance(unknownAddress)).rejects.toThrow(errorFor(unknownAddress));
       });
     });
 
@@ -749,16 +843,6 @@ describe('Utility Execution test suite', () => {
         // Generate a deterministic ephemeral public key
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
-
-        // Derive keys so we can mock getMasterSecretKey (used by getSharedSecrets)
-        const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
-        const ownerIvpkMHash = await hashPublicKey(ownerCompleteAddress.publicKeys.ivpkM);
-        keyStore.getMasterSecretKey.mockImplementation((pkMHash: Fr) => {
-          if (pkMHash.equals(ownerIvpkMHash)) {
-            return Promise.resolve(ownerIvskM);
-          }
-          throw new Error(`Unknown pk_m_hash ${pkMHash}`);
-        });
 
         const contractAddressA = await AztecAddress.random();
         const contractAddressB = await AztecAddress.random();
@@ -778,12 +862,20 @@ describe('Utility Execution test suite', () => {
         expect(secretA).not.toEqual(secretB);
       });
 
-      it('rejects when contract address does not match execution context', async () => {
+      it('returns no secrets for a recipient whose keys are not held', async () => {
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
-        const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
-        keyStore.getMasterSecretKey.mockResolvedValue(ownerIvskM);
+        // `scope` is in the allowed scopes of this oracle, but was never registered as an account.
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const secrets = await utilityExecutionOracle.getSharedSecrets(scope, ephPksArray, contractAddress);
+
+        expect(secrets.readAll(service)).toEqual([]);
+      });
+
+      it('rejects when contract address does not match execution context', async () => {
+        const ephSk = GrumpkinScalar.random();
+        const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
         const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
         const wrongAddress = await AztecAddress.random();
@@ -799,6 +891,61 @@ describe('Utility Execution test suite', () => {
         const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
         await expect(utilityExecutionOracle.getSharedSecrets(owner, ephPksArray, contractAddress)).rejects.toThrow(
           /not in the allowed scopes/,
+        );
+      });
+    });
+
+    describe('decryptAes256', () => {
+      const iv = times(16, i => i);
+      const symKey = times(32, i => 16 + i);
+      const plaintext = Buffer.from(times(40, i => 100 + i));
+      const encrypt = () => {
+        const cipher = createCipheriv('aes-256-cbc', Buffer.from(symKey), Buffer.from(iv));
+        return Buffer.concat([cipher.update(plaintext), cipher.final()]);
+      };
+
+      it('decrypts the whole ciphertext from offset zero', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, 0, iv, symKey);
+
+        expect(result).toEqual(Option.some(encodeBytesAsFields(plaintext, 2)));
+      });
+
+      it('ignores the bytes before the offset', async () => {
+        const ciphertext = encodeBytesAsFields(Buffer.concat([Buffer.from([7, 7, 7]), encrypt()]), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, 3, iv, symKey);
+
+        expect(result).toEqual(Option.some(encodeBytesAsFields(plaintext, 2)));
+      });
+
+      it('returns none for the wrong key', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(
+          ciphertext,
+          0,
+          iv,
+          times(32, () => 0),
+        );
+
+        expect(result.isNone()).toBe(true);
+      });
+
+      it('returns none for an empty range', async () => {
+        const ciphertext = encodeBytesAsFields(encrypt(), 2);
+
+        const result = await utilityExecutionOracle.decryptAes256(ciphertext, ciphertext.numBytes, iv, symKey);
+
+        expect(result.isNone()).toBe(true);
+      });
+
+      it('rejects an offset past the end of the ciphertext', async () => {
+        const ciphertext = encodeBytesAsFields(Buffer.alloc(16), 2);
+
+        await expect(utilityExecutionOracle.decryptAes256(ciphertext, 17, iv, symKey)).rejects.toThrow(
+          'Cannot decrypt from byte 17 of a ciphertext of 16 byte(s)',
         );
       });
     });
@@ -902,14 +1049,6 @@ describe('Utility Execution test suite', () => {
 
       beforeEach(async () => {
         const { masterTaggingSecretKey } = await deriveKeys(ownerSecretKey);
-        keyStore.hasAccount.mockImplementation((account: AztecAddress) => Promise.resolve(account.equals(owner)));
-        keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
-          if (account.equals(owner)) {
-            return Promise.resolve(masterTaggingSecretKey);
-          }
-          throw new Error(`Unknown account ${account}`);
-        });
-
         ownerPublicKey = derivePostQuantumKeyPair(masterTaggingSecretKey).publicKey;
         oracle = makeOracle({ contractAddress, scopes: [owner] });
       });
@@ -1839,6 +1978,7 @@ describe('Utility Execution test suite', () => {
       const { contractAddress: contractAddressOverride, ...rest } = overrides ?? {};
       const scopes = rest.scopes ?? [];
       const changeSetId = 'test-change-set-id';
+      const caches = createPxeCaches();
       return new UtilityExecutionOracle({
         callContext: CallContext.from({
           msgSender: AztecAddress.NULL_MSG_SENDER,
@@ -1850,25 +1990,25 @@ describe('Utility Execution test suite', () => {
         capsules: [],
         anchorBlockHeader,
         anchoredContractData: new AnchoredContractData(contractStore, contractClassService, anchorBlockHeader),
-        keyStore,
-        addressStore,
+        buildServices: address =>
+          buildServices({
+            noteStore,
+            capsuleStore,
+            factStore,
+            privateEventStore,
+            recipientTaggingStore,
+            messagingSecretSourcesStore,
+            addressStore,
+            keyStore,
+            l2TipsStore,
+            caches,
+            aztecNode,
+            contractAddress: address,
+            anchorBlockHeader,
+            scopes,
+            changeSetId,
+          }),
         aztecNode,
-        noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, changeSetId),
-        capsuleService: new CapsuleService(capsuleStore, scopes, changeSetId),
-        factService: new FactService(factStore, l2TipsStore, scopes, changeSetId),
-        logService: new LogService(
-          aztecNode,
-          anchorBlockHeader,
-          l2TipsStore,
-          keyStore,
-          recipientTaggingStore,
-          createPxeCaches().siloedTags,
-          messagingSecretSourcesStore,
-          addressStore,
-          scopes,
-          changeSetId,
-        ),
-        eventService: new EventService(anchorBlockHeader, privateEventStore, scopes, changeSetId),
         txResolver,
         contractSyncService,
         changeSetId,

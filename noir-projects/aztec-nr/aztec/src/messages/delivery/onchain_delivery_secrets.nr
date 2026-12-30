@@ -1,13 +1,23 @@
 use crate::context::PrivateContext;
+use crate::keys::post_quantum::registry::get_post_quantum_public_key;
+use crate::logging::aztecnr_warn_log_format;
 use crate::messages::delivery::{
     constrained_delivery::{
         constrain_preexisting_handshake_secrets, constrain_recipient_tsk_secret, emit_handshake_sequence_nullifier,
-        emit_recipient_tsk_sequence_nullifier,
+        emit_invalid_recipient_nullifier, emit_recipient_tsk_sequence_nullifier,
     },
-    handshake::{AppSiloedHandshakeSecrets, create_handshake, HandshakeDetails},
-    messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
+    handshake::{
+        AppSiloedHandshakeSecrets, create_handshake, ExistingHandshake, get_preferred_outgoing_handshake,
+        HandshakeDetails, OutgoingHandshake,
+    },
+    messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
+    OnchainDeliveryMode,
 };
-use crate::protocol::address::AztecAddress;
+use crate::oracle::{
+    random::random,
+    resolve_messaging_secret_strategy::{RecipientInfo, resolve_messaging_secret_strategy},
+};
+use crate::protocol::{address::AztecAddress, traits::ToField};
 use crate::standard_addresses::STANDARD_HANDSHAKE_REGISTRY_ADDRESS;
 
 /// How the sender obtained an [`OnchainDeliverySecrets`].
@@ -40,6 +50,10 @@ impl OnchainDeliverySecretsKind {
         Self { inner: 6 }
     }
 
+    fn invalid_recipient() -> Self {
+        Self { inner: 7 }
+    }
+
     fn is_handshake(self) -> bool {
         (self == Self::existing_handshake()) | (self == Self::new_handshake())
     }
@@ -55,18 +69,50 @@ pub(crate) struct OnchainDeliverySecrets {
     /// The handshake's [sender-only secret][`AppSiloedHandshakeSecrets::sender_only`], for the kinds that are
     /// handshakes.
     sender_only: Option<Field>,
-    /// The details of the handshake, for the kind that establishes a new one.
-    new_handshake_details: Option<HandshakeDetails>,
+    /// The details of the handshake, for the kinds that are handshakes.
+    handshake_details: Option<HandshakeDetails>,
 }
 
 impl OnchainDeliverySecrets {
-    /// Reuses the secrets of a handshake already registered for the pair.
-    pub(crate) fn existing_handshake(secrets: AppSiloedHandshakeSecrets) -> Self {
+    /// Resolves the secrets that an on-chain delivery's messaging secret derives from.
+    ///
+    /// `messaging_secret_derivation` is the contract's choice of messaging secret derivation. If it is `None`, the
+    /// wallet chooses how to derive the secret.
+    ///
+    /// If `recipient` is not a valid address, the secret is random instead, whatever the derivation, and the wallet is
+    /// not consulted.
+    pub(crate) fn resolve(
+        context: &mut PrivateContext,
+        mode: OnchainDeliveryMode,
+        sender: AztecAddress,
+        recipient: AztecAddress,
+        messaging_secret_derivation: Option<MessagingSecretDerivation>,
+    ) -> Self {
+        if recipient.is_valid() {
+            messaging_secret_derivation.map_or_else(
+                || default_messaging_secret(context, sender, recipient, mode),
+                |derivation| derivation.into_onchain_delivery_secrets(context, sender, recipient, mode),
+            )
+        } else {
+            // Failing would let anyone who picks the recipient make the transaction impossible, which is sometimes
+            // called a 'king of the hill' attack. Having proven that the recipient is invalid, we replace the
+            // derivation with the invalid-recipient kind instead.
+            aztecnr_warn_log_format!(
+                "Using a random secret for an onchain message to {0}, as its address is invalid",
+            )(
+                [recipient.to_field()],
+            );
+            Self::invalid_recipient()
+        }
+    }
+
+    /// Reuses a handshake already registered for the pair.
+    pub(crate) fn existing_handshake(handshake: OutgoingHandshake) -> Self {
         Self {
             kind: OnchainDeliverySecretsKind::existing_handshake(),
-            pre_messaging_secret: secrets.pre_messaging_secret,
-            sender_only: Option::some(secrets.sender_only),
-            new_handshake_details: Option::none(),
+            pre_messaging_secret: handshake.secrets.pre_messaging_secret,
+            sender_only: Option::some(handshake.secrets.sender_only),
+            handshake_details: Option::some(handshake.details),
         }
     }
 
@@ -89,7 +135,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::new_handshake(),
             pre_messaging_secret: secrets.pre_messaging_secret,
             sender_only: Option::some(secrets.sender_only),
-            new_handshake_details: Option::some(details),
+            handshake_details: Option::some(details),
         }
     }
 
@@ -102,7 +148,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::address_derived(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -114,7 +160,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::arbitrary_secret(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -125,7 +171,24 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::recipient_tsk(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
+        }
+    }
+
+    /// A marker that the recipient is proven invalid.
+    ///
+    /// Nobody can receive messages for an invalid address, so any secret will do for one, even for constrained
+    /// delivery, and the marker's secret is random. Only [`OnchainDeliverySecrets::resolve`] creates the marker, in
+    /// place of the derivation, once it has proven that the recipient is invalid.
+    fn invalid_recipient() -> Self {
+        // Safety: any secret will do for an invalid recipient, so the sender gains nothing by choosing this one.
+        let pre_messaging_secret = unsafe { random() };
+
+        Self {
+            kind: OnchainDeliverySecretsKind::invalid_recipient(),
+            pre_messaging_secret,
+            sender_only: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -141,6 +204,8 @@ impl OnchainDeliverySecrets {
             MessagingSecretKind::address_derived()
         } else if self.kind == OnchainDeliverySecretsKind::arbitrary_secret() {
             MessagingSecretKind::arbitrary_secret()
+        } else if self.kind == OnchainDeliverySecretsKind::invalid_recipient() {
+            MessagingSecretKind::invalid_recipient()
         } else if self.kind.is_handshake() {
             MessagingSecretKind::handshake()
         } else {
@@ -149,9 +214,29 @@ impl OnchainDeliverySecrets {
         }
     }
 
+    /// Whether the messaging secret is not post-quantum.
+    pub(crate) unconstrained fn is_classical(self) -> bool {
+        if self.kind.is_handshake() {
+            !self.handshake_details.unwrap().is_post_quantum()
+        } else if self.kind == OnchainDeliverySecretsKind::address_derived() {
+            true
+        } else if (self.kind == OnchainDeliverySecretsKind::recipient_tsk())
+            | (self.kind == OnchainDeliverySecretsKind::arbitrary_secret())
+            | (self.kind == OnchainDeliverySecretsKind::invalid_recipient()) {
+            // `false` for an arbitrary secret, as the wallet is expected to have created it via post-quantum means.
+            // Also `false` for an invalid recipient: the secret is random, so nobody can decrypt the message, and
+            // asking the wallet to authorize its delivery would be pointless.
+            false
+        } else {
+            let kind = self.kind.inner;
+            panic(f"unknown onchain delivery secrets kind: {kind}")
+        }
+    }
+
     /// Constrains `(pre messaging secret, index)` for constrained delivery and emits the sequence nullifier, each kind
-    /// proving its secrets its own way. A kind that does not support constrained delivery rejects it here. Only called
-    /// for constrained delivery.
+    /// proving its secrets its own way. A kind that does not support constrained delivery rejects it here, and the
+    /// invalid-recipient kind, whose secret needs no constraints and has no sequence, emits its own nullifier. Only
+    /// called for constrained delivery.
     pub(crate) fn constrain(
         self,
         context: &mut PrivateContext,
@@ -167,6 +252,8 @@ impl OnchainDeliverySecrets {
             panic(
                 "an unconstrained messaging secret does not support constrained delivery",
             );
+        } else if self.kind == OnchainDeliverySecretsKind::invalid_recipient() {
+            emit_invalid_recipient_nullifier(context, self.pre_messaging_secret);
         } else if self.kind.is_handshake() {
             let secrets = self.handshake_secrets();
             if self.kind == OnchainDeliverySecretsKind::existing_handshake() {
@@ -183,7 +270,7 @@ impl OnchainDeliverySecrets {
                 // we only need to verify that the kind of handshake we created supports constrained delivery, and that
                 // the index is 0.
                 assert(
-                    self.new_handshake_details.unwrap().supports_constrained_delivery(),
+                    self.handshake_details.unwrap().supports_constrained_delivery(),
                     "the newly established handshake does not support constrained delivery",
                 );
                 assert(index == 0, "newly established handshake secret must start at index 0");
@@ -208,23 +295,57 @@ impl OnchainDeliverySecrets {
     }
 }
 
+/// Resolves the messaging secret of an on-chain delivery whose contract leaves the derivation to the wallet.
+fn default_messaging_secret(
+    context: &mut PrivateContext,
+    sender: AztecAddress,
+    recipient: AztecAddress,
+    mode: OnchainDeliveryMode,
+) -> OnchainDeliverySecrets {
+    // Safety: constrained delivery validates that the handshake exists, and unconstrained delivery needs no guarantees.
+    let existing_handshake =
+        unsafe { get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode) };
+    // Safety: the choice of strategy is unconstrained and up to the wallet, but constrained delivery verifies the
+    // resulting secret, and rejects those it cannot verify.
+    let strategy = unsafe {
+        resolve_messaging_secret_strategy(
+            sender,
+            recipient,
+            mode,
+            RecipientInfo {
+                existing_handshake: existing_handshake.map(|handshake| {
+                    ExistingHandshake { post_quantum: handshake.details.is_post_quantum() }
+                }),
+                // Looking up the key costs a node request if the recipient had none before (as positive results are
+                // cached), which is worth making: a newly registered key makes a post-quantum handshake possible,
+                // which is preferable to every strategy that is not post-quantum.
+                has_post_quantum_public_key: get_post_quantum_public_key(recipient).is_some(),
+            },
+        )
+    };
+    strategy.into_onchain_delivery_secrets(context, sender, recipient, existing_handshake)
+}
+
 mod test {
     use crate::context::PrivateContext;
     use crate::messages::delivery::constrained_delivery::{
-        compute_handshake_sequence_nullifier, compute_recipient_tsk_sequence_nullifier,
+        compute_handshake_sequence_nullifier, compute_invalid_recipient_nullifier,
+        compute_recipient_tsk_sequence_nullifier,
     };
     use crate::messages::delivery::handshake::{
         AppSiloedHandshakeSecrets, HandshakeDetails, INTERACTIVE_HANDSHAKE_SELECTOR, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
-        POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR, test::mock_handshake_creation,
+        OutgoingHandshake, POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR, test::mock_handshake_creation,
     };
     use crate::messages::delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind};
-    use crate::protocol::{address::AztecAddress, traits::FromField};
+    use crate::protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::FromField};
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::OnchainDeliverySecrets;
     use std::test::OracleMock;
 
     global SENDER: AztecAddress = AztecAddress::from_field(1);
     global RECIPIENT: AztecAddress = AztecAddress::from_field(8);
+    // x = 3 is a non-residue for this curve, resulting in an invalid address
+    global INVALID_RECIPIENT: AztecAddress = AztecAddress::from_field(3);
 
     #[test]
     unconstrained fn existing_handshake_holds_and_constrains_its_secrets() {
@@ -235,12 +356,65 @@ mod test {
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false).times(1);
 
-            let onchain_delivery_secrets = OnchainDeliverySecrets::existing_handshake(secrets);
+            let onchain_delivery_secrets = OnchainDeliverySecrets::existing_handshake(
+                OutgoingHandshake { secrets, details: HandshakeDetails::non_interactive() },
+            );
             assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
 
             onchain_delivery_secrets.constrain(context, SENDER, RECIPIENT, index);
             assert_emitted_sequence_nullifier(context, secrets, index);
         });
+    }
+
+    #[test]
+    unconstrained fn existing_handshake_is_classical_if_it_is_not_post_quantum() {
+        assert(existing_handshake_with(HandshakeDetails::non_interactive()).is_classical());
+        assert(!existing_handshake_with(HandshakeDetails::interactive()).is_classical());
+        assert(!existing_handshake_with(HandshakeDetails::post_quantum_non_interactive()).is_classical());
+    }
+
+    #[test]
+    unconstrained fn new_handshake_is_classical_if_it_is_not_post_quantum() {
+        assert(new_handshake_with(
+            NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            HandshakeDetails::non_interactive(),
+        )
+            .is_classical());
+        assert(
+            !new_handshake_with(
+                INTERACTIVE_HANDSHAKE_SELECTOR,
+                HandshakeDetails::interactive(),
+            )
+                .is_classical(),
+        );
+        assert(
+            !new_handshake_with(
+                POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                HandshakeDetails::post_quantum_non_interactive(),
+            )
+                .is_classical(),
+        );
+    }
+
+    #[test]
+    unconstrained fn address_derived_is_classical() {
+        assert(OnchainDeliverySecrets::address_derived(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn recipient_tsk_is_not_classical() {
+        assert(!OnchainDeliverySecrets::recipient_tsk(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn arbitrary_secret_is_not_classical() {
+        assert(!OnchainDeliverySecrets::arbitrary_secret(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn invalid_recipient_is_not_classical() {
+        let env = TestEnvironment::new();
+        env.private_context(|_| assert(!OnchainDeliverySecrets::invalid_recipient().is_classical()));
     }
 
     #[test]
@@ -428,6 +602,58 @@ mod test {
                 0,
             );
         });
+    }
+
+    #[test]
+    unconstrained fn invalid_recipient_has_a_different_messaging_secret_each_time() {
+        assert(
+            OnchainDeliverySecrets::invalid_recipient().messaging_secret()
+                != OnchainDeliverySecrets::invalid_recipient().messaging_secret(),
+        );
+    }
+
+    #[test]
+    unconstrained fn invalid_recipient_emits_its_nullifier_for_constrained_delivery() {
+        let env = TestEnvironment::new();
+        let pre_messaging_secret = 7;
+
+        env.private_context(|context| {
+            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(pre_messaging_secret).times(1);
+
+            OnchainDeliverySecrets::invalid_recipient().constrain(context, SENDER, INVALID_RECIPIENT, 0);
+
+            assert_eq(context.nullifiers.len(), 1);
+            assert_eq(
+                context.nullifiers.get(0).inner.value,
+                compute_invalid_recipient_nullifier(pre_messaging_secret),
+            );
+        });
+    }
+
+    unconstrained fn existing_handshake_with(details: HandshakeDetails) -> OnchainDeliverySecrets {
+        OnchainDeliverySecrets::existing_handshake(
+            OutgoingHandshake {
+                secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 42, sender_only: 7 },
+                details,
+            },
+        )
+    }
+
+    /// Establishes a handshake with `details`, which the registry function of `selector` does.
+    unconstrained fn new_handshake_with(
+        selector: FunctionSelector,
+        details: HandshakeDetails,
+    ) -> OnchainDeliverySecrets {
+        TestEnvironment::new().private_context(|context| {
+            mock_handshake_creation(
+                context,
+                selector,
+                SENDER,
+                RECIPIENT,
+                AppSiloedHandshakeSecrets { pre_messaging_secret: 42, sender_only: 7 },
+            );
+            OnchainDeliverySecrets::new_handshake(context, SENDER, RECIPIENT, details)
+        })
     }
 
     unconstrained fn assert_emitted_sequence_nullifier(

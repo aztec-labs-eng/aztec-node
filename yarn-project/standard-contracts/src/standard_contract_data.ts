@@ -42,7 +42,7 @@ export const StandardContractAddress = {
   },
   HandshakeRegistry: {
     '6.0.0': AztecAddress.fromStringUnsafe('0x20dfae8b5be70f13680b37dd346752517db43ebfc02bd5686fc11b3c5cba32b9'),
-    unstable: AztecAddress.fromStringUnsafe('0x0340f8b1f2e8b056442c3bfa6c533084ad9ae2be708addf102918cda4816e878'),
+    unstable: AztecAddress.fromStringUnsafe('0x1e8b899c734454fc725dfab1711d2823dcc3369287a6973733d56b2fd2a09414'),
   },
   PostQuantumPublicKeyRegistry: {
     unstable: AztecAddress.fromStringUnsafe('0x29b43a7d21b54043f014f866e7f86b9e4d27b02e7d026b0bc2a026fe9dcf6fba'),
@@ -67,7 +67,7 @@ export const StandardContractClassId = {
   PublicChecks: { '6.0.0': Fr.fromString('0x0bcfd8eb97de32bf835c2202ce8dbbb61db9820c267f4d43200341840590e8b9') },
   HandshakeRegistry: {
     '6.0.0': Fr.fromString('0x2169bdbbeb4bebbf99687e0683f6661028a16a1308bdf58ce0df0cb5c4bed15e'),
-    unstable: Fr.fromString('0x09b12b32c62454d4c348b1ab5680bedc9d5187be607f0c8c3d525839609c930e'),
+    unstable: Fr.fromString('0x0e7c6cf36151a8a0e53be646c5f3f019d8b8ef5974beb69d07845e0e46fd23d7'),
   },
   PostQuantumPublicKeyRegistry: {
     unstable: Fr.fromString('0x27120724df0d186112205061dca058886a00b5e39d7bc5f928b0d467b3a240ad'),
@@ -103,8 +103,8 @@ export const StandardContractClassIdPreimage = {
       publicBytecodeCommitment: Fr.fromString('0x0ce4c618c3ed7f3a20410e618c06bb701e150af7fe28a3e92f68e7733809f33e'),
     },
     unstable: {
-      artifactHash: Fr.fromString('0x14902884cd5dd6492f9d6f16da452b6fb35d99e71cb0aea4efcfa013fd023de6'),
-      privateFunctionsRoot: Fr.fromString('0x0fcf2ecd81b71716ab17aa52b49e455a8a9eae4a395c11566d7b8e8d53e8beb1'),
+      artifactHash: Fr.fromString('0x230617e902e910f3aa986df0dcb3d2ff1b5f8bbdd5ce765e6cd070911815c469'),
+      privateFunctionsRoot: Fr.fromString('0x003c1f85bffa3c8817e4c36506c370867f2205158951b9234818766efb83e2ea'),
       publicBytecodeCommitment: Fr.fromString('0x0ce4c618c3ed7f3a20410e618c06bb701e150af7fe28a3e92f68e7733809f33e'),
     },
   },
@@ -178,7 +178,7 @@ export const StandardContractPrivateFunctions = {
         selector: FunctionSelector.fromField(
           Fr.fromString('0x0000000000000000000000000000000000000000000000000000000019f8b409'),
         ),
-        vkHash: Fr.fromString('0x19d650f363553dd7672693ced2c6983e6551eb8bad4e4af4371ad68368d8a7b1'),
+        vkHash: Fr.fromString('0x1f1298acce4b995baa62ddeedbfe917210adfd0ceb743c926d4a53015ea70ecb'),
       },
       {
         selector: FunctionSelector.fromField(
@@ -190,13 +190,13 @@ export const StandardContractPrivateFunctions = {
         selector: FunctionSelector.fromField(
           Fr.fromString('0x00000000000000000000000000000000000000000000000000000000465efc88'),
         ),
-        vkHash: Fr.fromString('0x28abaa7c710c927c549f1df3102ed1711c5345c9485fb6fa66ef6fb71e2a3714'),
+        vkHash: Fr.fromString('0x16cd4c85a448de632c513dcd72b379aa22f2aeb85c6324ed245c506b6f7a4be9'),
       },
       {
         selector: FunctionSelector.fromField(
           Fr.fromString('0x00000000000000000000000000000000000000000000000000000000db548fcf'),
         ),
-        vkHash: Fr.fromString('0x0e66430a3059cd5420e97eca9da6e8097298a5e15707f7c43364f19a50d5653b'),
+        vkHash: Fr.fromString('0x0a48068ca3bb855faa2a3715317c98b1468ef53ea08392be4872f384156ff1ac'),
       },
     ],
   },

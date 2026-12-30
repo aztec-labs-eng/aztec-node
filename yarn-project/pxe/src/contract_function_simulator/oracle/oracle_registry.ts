@@ -14,6 +14,7 @@ import {
   BLOCK_REFERENCE,
   BOOL,
   BOUNDED_VEC,
+  BYTES_AS_FIELDS,
   CALL_PRIVATE_RESULT,
   CONTRACT_INSTANCE,
   DELIVERY_MODE,
@@ -40,6 +41,7 @@ import {
   NOTE_VALIDATION_REQUEST,
   NULLIFIER_MEMBERSHIP_WITNESS,
   NULLIFIER_STATUS,
+  ONCHAIN_DELIVERY_MODE,
   OPTION,
   type OutputSlot,
   P521_ECDH_RESULT,
@@ -74,6 +76,7 @@ export {
   BOUNDED_VEC,
   U8,
   DELIVERY_MODE,
+  ONCHAIN_DELIVERY_MODE,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
   EPHEMERAL_ARRAY,
   EVENT_VALIDATION_REQUEST,
@@ -373,6 +376,16 @@ export const ORACLE_REGISTRY = {
     returnType: OPTION(BOUNDED_VEC(U8)),
   }),
 
+  aztec_utl_decryptAes256: makeEntry({
+    params: [
+      { name: 'ciphertext', type: BYTES_AS_FIELDS },
+      { name: 'offset', type: U32 },
+      { name: 'iv', type: FIXED_ARRAY(U8, 16) },
+      { name: 'symKey', type: FIXED_ARRAY(U8, 32) },
+    ],
+    returnType: OPTION(BYTES_AS_FIELDS),
+  }),
+
   aztec_utl_getSharedSecrets: makeEntry({
     params: [
       { name: 'address', type: AZTEC_ADDRESS },
@@ -646,7 +659,7 @@ export const ORACLE_REGISTRY = {
   aztec_prv_getNextTaggingIndex: makeEntry({
     params: [
       { name: 'secret', type: FIELD },
-      { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
     ],
     returnType: U32,
   }),
@@ -657,14 +670,17 @@ export const ORACLE_REGISTRY = {
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
-      { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
       { name: 'recipientInfo', type: RECIPIENT_INFO },
     ],
     returnType: RESOLVED_MESSAGING_SECRET_STRATEGY,
   }),
 
-  aztec_prv_authorizeClassicalOffchainDelivery: makeEntry({
-    params: [{ name: 'recipient', type: AZTEC_ADDRESS }],
+  aztec_prv_authorizeClassicalDelivery: makeEntry({
+    params: [
+      { name: 'recipient', type: AZTEC_ADDRESS },
+      { name: 'deliveryMode', type: DELIVERY_MODE },
+    ],
   }),
 
   aztec_prv_resolveCustomRequest: makeEntry({

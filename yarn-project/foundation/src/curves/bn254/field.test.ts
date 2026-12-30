@@ -44,6 +44,34 @@ describe('Fr hex parsing', () => {
   });
 });
 
+describe('string parsing', () => {
+  it.each([
+    ['Fr', Fr],
+    ['Fq', Fq],
+  ])('parses a %s from a string of digits as decimal, and from a 0x prefixed string as hex', (_name, Field) => {
+    expect(Field.fromString('10').toBigInt()).toBe(10n);
+    expect(Field.fromString('0x10').toBigInt()).toBe(16n);
+    expect(Field.fromString('0X10').toBigInt()).toBe(16n);
+  });
+
+  it.each([
+    ['Fr', Fr],
+    ['Fq', Fq],
+  ])('rejects hex digits without a 0x prefix when parsing a %s', (_name, Field) => {
+    expect(() => Field.fromString('abc')).toThrow('from an invalid string: abc');
+    expect(() => Field.fromString('')).toThrow('from an invalid string');
+  });
+
+  it.each([
+    ['Fr', Fr],
+    ['Fq', Fq],
+  ])('rejects a 0x prefix not followed by only hex digits when parsing a %s', (_name, Field) => {
+    expect(() => Field.fromString('0x')).toThrow('Invalid hex-encoded string');
+    expect(() => Field.fromString('0x12g4')).toThrow('Invalid hex-encoded string');
+    expect(() => Field.fromString('0x12\n')).toThrow('Invalid hex-encoded string');
+  });
+});
+
 describe('Fr Modulus Validation', () => {
   it('throws when constructing from bigint >= modulus', () => {
     expect(() => new Fr(Fr.MODULUS)).toThrow('greater or equal to field modulus');

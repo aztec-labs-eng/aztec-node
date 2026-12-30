@@ -7,44 +7,63 @@ import { assertAllowedScope } from '../allowed_scopes.js';
 import type { ChangeSetId } from '../staged_write_coordinator.js';
 import type { FactScope } from './fact_scope.js';
 import type { FactStore } from './fact_store.js';
-import type { BlockReference, FactCollectionKey, FactCollectionTypeKey } from './fact_store_keys.js';
+import { type BlockReference, FactCollectionKey, FactCollectionTypeKey } from './fact_store_keys.js';
 import { type FactCollectionWithOriginState, type FactWithOriginState, toFactWithOriginState } from './origin_state.js';
 import type { Fact } from './stored_fact.js';
 
 /**
- * Wraps a {@link FactStore} with scope-based access control.
+ * Wraps a {@link FactStore} with scope-based access control, limiting every operation to facts of `contractAddress`.
  *
- * Each method asserts scope validity before delegating to FactStore, gating which accounts a contract may record facts
- * under or read facts from. The public scope belongs to no account, so it is always allowed.
+ * Each method asserts scope validity before delegating to FactStore, gating which accounts the contract may record
+ * facts under or read facts from. The public scope belongs to no account, so it is always allowed.
  */
 export class FactService {
   constructor(
     private readonly factStore: FactStore,
     private readonly l2TipsStore: L2TipsProvider,
+    private readonly contractAddress: AztecAddress,
     private readonly allowedScopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
   ) {}
 
   recordFact(
-    factCollectionKey: FactCollectionKey,
+    scope: FactScope,
+    factCollectionTypeId: Fr,
+    factCollectionId: Fr,
     factTypeId: Fr,
     payload: Fr[],
     originBlock: BlockReference | undefined,
   ): Promise<void> {
-    this.#assertAllowedFactScope(factCollectionKey.scope);
-    return this.factStore.recordFact(factCollectionKey, factTypeId, payload, originBlock, this.changeSetId);
+    this.#assertAllowedFactScope(scope);
+    return this.factStore.recordFact(
+      new FactCollectionKey(this.contractAddress, scope, factCollectionTypeId, factCollectionId),
+      factTypeId,
+      payload,
+      originBlock,
+      this.changeSetId,
+    );
   }
 
-  deleteFactCollection(factCollectionKey: FactCollectionKey): Promise<void> {
-    this.#assertAllowedFactScope(factCollectionKey.scope);
-    return this.factStore.deleteFactCollection(factCollectionKey, this.changeSetId);
+  deleteFactCollection(scope: FactScope, factCollectionTypeId: Fr, factCollectionId: Fr): Promise<void> {
+    this.#assertAllowedFactScope(scope);
+    return this.factStore.deleteFactCollection(
+      new FactCollectionKey(this.contractAddress, scope, factCollectionTypeId, factCollectionId),
+      this.changeSetId,
+    );
   }
 
-  async getFactCollection(factCollectionKey: FactCollectionKey): Promise<FactCollectionWithOriginState | undefined> {
-    this.#assertAllowedFactScope(factCollectionKey.scope);
+  async getFactCollection(
+    scope: FactScope,
+    factCollectionTypeId: Fr,
+    factCollectionId: Fr,
+  ): Promise<FactCollectionWithOriginState | undefined> {
+    this.#assertAllowedFactScope(scope);
     const [tips, collection] = await allToCompletion([
       this.l2TipsStore.getL2Tips(),
-      this.factStore.getFactCollection(factCollectionKey, this.changeSetId),
+      this.factStore.getFactCollection(
+        new FactCollectionKey(this.contractAddress, scope, factCollectionTypeId, factCollectionId),
+        this.changeSetId,
+      ),
     ]);
     if (!collection) {
       return undefined;
@@ -52,13 +71,14 @@ export class FactService {
     return { key: collection.key, facts: this.#annotate(collection.facts, tips) };
   }
 
-  async getFactCollectionsByType(
-    factCollectionTypeKey: FactCollectionTypeKey,
-  ): Promise<FactCollectionWithOriginState[]> {
-    this.#assertAllowedFactScope(factCollectionTypeKey.scope);
+  async getFactCollectionsByType(scope: FactScope, factCollectionTypeId: Fr): Promise<FactCollectionWithOriginState[]> {
+    this.#assertAllowedFactScope(scope);
     const [tips, collections] = await allToCompletion([
       this.l2TipsStore.getL2Tips(),
-      this.factStore.getFactCollectionsByType(factCollectionTypeKey, this.changeSetId),
+      this.factStore.getFactCollectionsByType(
+        new FactCollectionTypeKey(this.contractAddress, scope, factCollectionTypeId),
+        this.changeSetId,
+      ),
     ]);
     return collections.map(collection => ({ key: collection.key, facts: this.#annotate(collection.facts, tips) }));
   }

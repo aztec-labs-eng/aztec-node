@@ -38,21 +38,24 @@ describe('automine/accounts/scope_isolation', () => {
   const variants: {
     context: string;
     readNote: (owner: AztecAddress) => ContractFunctionInteraction;
-    getNhk: (owner: AztecAddress) => ContractFunctionInteraction;
+    getNpkMHash: (owner: AztecAddress) => ContractFunctionInteraction;
+    getNhk: (npkMHash: bigint) => ContractFunctionInteraction;
   }[] = [
     {
       context: 'external private',
       readNote: owner => contract.methods.read_note(owner),
-      getNhk: owner => contract.methods.get_nhk(owner),
+      getNpkMHash: owner => contract.methods.get_npk_m_hash(owner),
+      getNhk: npkMHash => contract.methods.get_nhk(npkMHash),
     },
     {
       context: 'external utility',
       readNote: owner => contract.methods.read_note_utility(owner),
-      getNhk: owner => contract.methods.get_nhk_utility(owner),
+      getNpkMHash: owner => contract.methods.get_npk_m_hash_utility(owner),
+      getNhk: npkMHash => contract.methods.get_nhk_utility(npkMHash),
     },
   ];
 
-  describe.each(variants)('$context', ({ readNote, getNhk }) => {
+  describe.each(variants)('$context', ({ readNote, getNpkMHash, getNhk }) => {
     // Alice reads her own note from her own scope; asserts the correct stored value is returned.
     it('owner can read own notes', async () => {
       const { result: value } = await readNote(alice).simulate({ from: alice });
@@ -64,9 +67,18 @@ describe('automine/accounts/scope_isolation', () => {
       await expect(readNote(alice).simulate({ from: bob })).rejects.toThrow('Failed to get a note');
     });
 
-    // Bob attempts to derive Charlie's nullifier hiding key; asserts 'Key validation request denied'.
+    // Bob attempts to read Charlie's public keys; asserts 'Public keys not registered for account'.
+    it('cannot read public keys of a different account', async () => {
+      await expect(getNpkMHash(charlie).simulate({ from: bob })).rejects.toThrow(
+        'Public keys not registered for account',
+      );
+    });
+
+    // Bob attempts to derive Charlie's nullifier hiding key from the public key hash that Charlie can read; asserts
+    // 'Key validation request denied'.
     it('cannot access nullifier hiding key of a different account', async () => {
-      await expect(getNhk(charlie).simulate({ from: bob })).rejects.toThrow('Key validation request denied');
+      const { result: npkMHash } = await getNpkMHash(charlie).simulate({ from: charlie });
+      await expect(getNhk(npkMHash).simulate({ from: bob })).rejects.toThrow('Key validation request denied');
     });
 
     // Both Alice and Bob read their own notes on the shared wallet; asserts each sees only their value.

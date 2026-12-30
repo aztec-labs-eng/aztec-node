@@ -8,13 +8,22 @@ export class EphemeralArrayService {
    */
   #arrays: Map<string, Fr[][]> = new Map();
 
+  #key(slot: Fr): string {
+    // Slot zero comes from a zeroed out Noir struct, such as the value inside `Option::none()`, in which no array was
+    // created. If slot zero could hold an array, the two could not be told apart.
+    if (slot.isZero()) {
+      throw new Error('Ephemeral array slot 0 cannot be used');
+    }
+    return slot.toString();
+  }
+
   /** Returns all elements in the array, or an empty array if uninitialized. */
   readArrayAt(slot: Fr): Fr[][] {
-    return this.#arrays.get(slot.toString()) ?? [];
+    return this.#arrays.get(this.#key(slot)) ?? [];
   }
 
   #setArray(slot: Fr, array: Fr[][]): void {
-    this.#arrays.set(slot.toString(), array);
+    this.#arrays.set(this.#key(slot), array);
   }
 
   /** Returns the number of elements in the array at the given slot. */
@@ -76,7 +85,7 @@ export class EphemeralArrayService {
 
   /** Removes all elements from the array. */
   clear(slot: Fr): void {
-    this.#arrays.delete(slot.toString());
+    this.#arrays.delete(this.#key(slot));
   }
 
   /** Allocates a fresh, unused slot for a new ephemeral array. */
@@ -84,7 +93,7 @@ export class EphemeralArrayService {
     let slot: Fr;
     do {
       slot = Fr.random();
-    } while (this.#arrays.has(slot.toString()));
+    } while (slot.isZero() || this.#arrays.has(this.#key(slot)));
     return slot;
   }
 

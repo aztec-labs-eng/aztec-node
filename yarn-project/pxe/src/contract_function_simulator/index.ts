@@ -18,6 +18,7 @@ export {
   U8,
   CONTRACT_INSTANCE,
   DELIVERY_MODE,
+  ONCHAIN_DELIVERY_MODE,
   EPHEMERAL_ARRAY,
   ETH_ADDRESS,
   EVENT_VALIDATION_REQUEST,
@@ -74,10 +75,10 @@ export {
   type VectorMapping,
 } from './oracle/oracle_type_mappings.js';
 export { ExecutionNoteCache } from './execution_note_cache.js';
-export { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 export { HashedValuesCache } from './hashed_values_cache.js';
 export { pickNotes } from './pick_notes.js';
 export type { IMiscOracle, IUtilityExecutionOracle, IPrivateExecutionOracle } from './oracle/interfaces.js';
+export type { BytesAsFields } from './noir-structs/bytes_as_fields.js';
 export type { FactCollection } from './noir-structs/fact_collection.js';
 export type { FieldChunks } from './noir-structs/field_chunks.js';
 export type { MlKemEncapsulationResultData } from './noir-structs/ml_kem_encapsulation_result_data.js';

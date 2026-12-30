@@ -35,6 +35,13 @@ fn classical_handshake() -> RecipientInfo {
     }
 }
 
+fn post_quantum_handshake() -> RecipientInfo {
+    RecipientInfo {
+        existing_handshake: Option::some(ExistingHandshake { post_quantum: true }),
+        has_post_quantum_public_key: false,
+    }
+}
+
 #[test]
 unconstrained fn an_unset_constrained_mode_falls_back_to_the_default_strategy() {
     // Only the unconstrained mode is configured: the constrained mode falls back to the default non-interactive
@@ -248,7 +255,26 @@ unconstrained fn defaults_a_constrained_external_send_to_a_post_quantum_recipien
 }
 
 #[test]
-unconstrained fn defaults_a_constrained_self_send_to_the_existing_handshake() {
+unconstrained fn defaults_a_constrained_external_send_to_the_existing_handshake() {
+    let mut env = TestEnvironment::new();
+    let app = env.create_contract_account();
+    let sender = env.create_light_account();
+    let recipient = AztecAddress::from_field(8);
+
+    env.private_context_at(app, |_| {
+        let resolved = resolve_messaging_secret_strategy(
+            sender,
+            recipient,
+            OnchainDeliveryMode::onchain_constrained(),
+            classical_handshake(),
+        );
+
+        assert_eq(resolved, ResolvedMessagingSecretStrategy::existing_handshake());
+    });
+}
+
+#[test]
+unconstrained fn defaults_a_constrained_self_send_to_the_recipient_tsk_over_an_existing_handshake() {
     let mut env = TestEnvironment::new();
     let app = env.create_contract_account();
     let sender = env.create_light_account();
@@ -258,10 +284,13 @@ unconstrained fn defaults_a_constrained_self_send_to_the_existing_handshake() {
             sender,
             sender,
             OnchainDeliveryMode::onchain_constrained(),
-            classical_handshake(),
+            post_quantum_handshake(),
         );
 
-        assert_eq(resolved, ResolvedMessagingSecretStrategy::existing_handshake());
+        assert_eq(
+            resolved,
+            ResolvedMessagingSecretStrategy::recipient_tsk(get_recipient_tsk_pre_messaging_secret(sender)),
+        );
     });
 }
 

@@ -12,6 +12,9 @@ unconstrained fn get_contract_instance_internal(address: AztecAddress) -> Contra
 }
 
 /// Returns `address`'s [`ContractInstance`].
+///
+/// Fails if the instance is not registered, or if `address` is an account that is not in the execution's scopes. A
+/// contract can always get its own instance.
 pub fn get_contract_instance(address: AztecAddress) -> ContractInstance {
     // Safety: The to_address function combines all values in the instance object to produce an address, so by checking
     // that we get the expected address we validate the entire struct.

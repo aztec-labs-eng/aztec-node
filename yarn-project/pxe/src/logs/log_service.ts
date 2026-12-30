@@ -1,12 +1,9 @@
 import type { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import type { GrumpkinScalar } from '@aztec-labs/foundation/curves/grumpkin';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
-import type { KeyStore } from '@aztec-labs/key-store';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
-import type { CompleteAddress } from '@aztec-labs/stdlib/contract';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/server';
 import {
   type LogResult,
@@ -14,11 +11,9 @@ import {
   MessagingSecretKind,
   OnchainDeliveryMode,
   SiloedTag,
-  computeAddressDerivedPreMessagingSecret,
   computeAppSiloedSharedSecretFromPoint,
   computeArbitrarySecretPreMessagingSecret,
   computeMessagingSecret,
-  computeRecipientTskPreMessagingSecret,
 } from '@aztec-labs/stdlib/logs';
 import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 import type { UInt64 } from '@aztec-labs/stdlib/types';
@@ -27,9 +22,11 @@ import {
   type LogRetrievalRequest,
   LogSource,
 } from '../contract_function_simulator/noir-structs/log_retrieval_request.js';
+import type { ProvidedSecret } from '../contract_function_simulator/noir-structs/provided_secret.js';
+import type { KeyService } from '../keys/key_service.js';
 import type { TxOnchainContext } from '../messages/tx_resolver_service.js';
-import { AddressStore } from '../storage/address_store/address_store.js';
 import { assertAllowedScope } from '../storage/allowed_scopes.js';
+import { assertOwnContract } from '../storage/assert_own_contract.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 import type {
   MessagingSecretSourcesStore,
@@ -49,18 +46,16 @@ import {
 type RangeKey = string;
 const rangeKey = (fromBlock?: BlockNumber, toBlock?: BlockNumber): RangeKey => `${fromBlock ?? ''}-${toBlock ?? ''}`;
 
-/** The recipient key material that messaging secret derivation needs. */
-type RecipientKeys = { completeAddress: CompleteAddress; ivsk: GrumpkinScalar; tsk: GrumpkinScalar };
-
 /** A pre messaging secret, with the delivery modes it supports. */
 type PreMessagingSecretWithDeliveryModes = { preMessagingSecret: Fr; deliveryModes: OnchainDeliveryMode[] };
 
 /** Store reads that several secret kinds share. Each one runs on first use, at most once per fetch. */
 type SharedStoreReads = {
-  recipientKeys: () => Promise<RecipientKeys | undefined>;
+  hasRecipientKeys: () => Promise<boolean>;
   registeredSecrets: () => Promise<SharedSecret[]>;
 };
 
+/** Fetches the logs of `contractAddress`, either by tag or for a recipient in `scopes`. */
 export class LogService {
   private log: Logger;
 
@@ -68,26 +63,24 @@ export class LogService {
     private readonly aztecNode: AztecNode,
     private readonly anchorBlockHeader: BlockHeader,
     private readonly l2TipsStore: L2TipsProvider,
-    private readonly keyStore: KeyStore,
+    private readonly keyService: KeyService,
     private readonly recipientTaggingStore: RecipientTaggingStore,
     private readonly siloedTagCache: SiloedTagCache,
     private readonly messagingSecretSourcesStore: MessagingSecretSourcesStore,
-    private readonly addressStore: AddressStore,
+    private readonly contractAddress: AztecAddress,
     private readonly scopes: AztecAddress[],
     private readonly changeSetId: ChangeSetId,
   ) {
     this.log = createLogger('pxe:log_service');
   }
 
-  /** Fetches all logs matching each request's tag, returning an array of log arrays (one per request). */
-  public async fetchLogsByTag(
-    contractAddress: AztecAddress,
-    logRetrievalRequests: LogRetrievalRequest[],
-  ): Promise<RetrievedTaggedLog[][]> {
-    for (const request of logRetrievalRequests) {
-      if (!contractAddress.equals(request.contractAddress)) {
-        throw new Error(`Got a log retrieval request from ${request.contractAddress}, expected ${contractAddress}`);
-      }
+  /**
+   * Fetches all logs matching each request's tag, returning an array of log arrays (one per request). The requests must
+   * all be for logs of the contract.
+   */
+  public async fetchLogsByTag(logRetrievalRequests: LogRetrievalRequest[]): Promise<RetrievedTaggedLog[][]> {
+    for (const { contractAddress } of logRetrievalRequests) {
+      assertOwnContract(contractAddress, this.contractAddress);
     }
 
     if (logRetrievalRequests.length === 0) {
@@ -97,7 +90,7 @@ export class LogService {
     const anchor = await this.anchorBlockHeader.toBlockParameter();
 
     const [publicLogsPerRequest, privateLogsPerRequest] = await allToCompletion([
-      this.#fetchPublicLogs(contractAddress, logRetrievalRequests, anchor),
+      this.#fetchPublicLogs(logRetrievalRequests, anchor),
       this.#fetchPrivateLogs(logRetrievalRequests, anchor),
     ]);
 
@@ -107,11 +100,7 @@ export class LogService {
     ]);
   }
 
-  async #fetchPublicLogs(
-    contractAddress: AztecAddress,
-    requests: LogRetrievalRequest[],
-    anchor: LogQueryAnchor,
-  ): Promise<LogResult[][]> {
+  async #fetchPublicLogs(requests: LogRetrievalRequest[], anchor: LogQueryAnchor): Promise<LogResult[][]> {
     const indices = requests.flatMap((r, i) => (r.source !== LogSource.PRIVATE ? [i] : []));
     if (indices.length === 0) {
       return requests.map(() => []);
@@ -123,7 +112,7 @@ export class LogService {
     await allToCompletion(
       Array.from(groups.values()).map(async group => {
         const tags = group.entries.map(e => e.request.tag);
-        const results = await getAllPublicLogsByTagsFromContract(this.aztecNode, contractAddress, tags, anchor, {
+        const results = await getAllPublicLogsByTagsFromContract(this.aztecNode, this.contractAddress, tags, anchor, {
           fromBlock: group.fromBlock,
           toBlock: group.toBlock,
           includeEffects: true,
@@ -149,7 +138,7 @@ export class LogService {
     await allToCompletion(
       Array.from(groups.values()).map(async group => {
         const siloedTags = await allToCompletion(
-          group.entries.map(e => SiloedTag.computeFromTagAndApp(e.request.tag, e.request.contractAddress)),
+          group.entries.map(e => SiloedTag.computeFromTagAndApp(e.request.tag, this.contractAddress)),
         );
         const results = await getAllPrivateLogsByTags(this.aztecNode, siloedTags, anchor, {
           fromBlock: group.fromBlock,
@@ -221,32 +210,34 @@ export class LogService {
    * the recipient's keys and those registered for the recipient.
    */
   public async fetchTaggedLogs(
-    contractAddress: AztecAddress,
     recipient: AztecAddress,
     secretKinds: MessagingSecretKind[],
     legacySecretKinds: MessagingSecretKind[],
-    providedSecrets: MessagingSecret[],
+    providedSecrets: ProvidedSecret[],
   ): Promise<RetrievedTaggedLogWithMessagingSecret[]> {
     assertAllowedScope(recipient, this.scopes);
 
     this.log.verbose(
-      `Fetching tagged logs for contract ${contractAddress.toString()} and recipient ${recipient.toString()}`,
+      `Fetching tagged logs for contract ${this.contractAddress.toString()} and recipient ${recipient.toString()}`,
     );
 
     const l2Tips = await this.l2TipsStore.getL2Tips();
 
     const storeReads: SharedStoreReads = {
-      recipientKeys: once(() => this.#getRecipientKeys(recipient, contractAddress)),
+      hasRecipientKeys: once(() => this.#hasRecipientKeys(recipient)),
       registeredSecrets: once(() => this.messagingSecretSourcesStore.getSharedSecretsForRecipient(recipient)),
     };
     const secretsPerKind = await allToCompletion([
-      ...secretKinds.map(kind => this.#getSecretsOfKind(kind, 'current', recipient, contractAddress, storeReads)),
-      ...legacySecretKinds.map(kind => this.#getSecretsOfKind(kind, 'legacy', recipient, contractAddress, storeReads)),
+      ...secretKinds.map(kind => this.#getSecretsOfKind(kind, 'current', recipient, storeReads)),
+      ...legacySecretKinds.map(kind => this.#getSecretsOfKind(kind, 'legacy', recipient, storeReads)),
     ]);
 
     // These can overlap (a sender that is also a PXE account, or a registered secret that coincides with a key-derived
     // or provided one), so we deduplicate the combined set.
-    const combinedSecrets = [...secretsPerKind.flat(), ...providedSecrets];
+    const combinedSecrets = [
+      ...secretsPerKind.flat(),
+      ...providedSecrets.map(({ secret, mode }) => new MessagingSecret(secret, this.contractAddress, mode)),
+    ];
     const secrets = Array.from(new Map(combinedSecrets.map(secret => [secret.toString(), secret])).values());
 
     const logs = await syncTaggedPrivateLogs(
@@ -271,23 +262,16 @@ export class LogService {
     kind: MessagingSecretKind,
     stream: 'current' | 'legacy',
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<MessagingSecret[]> {
-    const preMessagingSecrets = await this.#getPreMessagingSecretsOfKind(
-      kind,
-      stream,
-      recipient,
-      contractAddress,
-      storeReads,
-    );
+    const preMessagingSecrets = await this.#getPreMessagingSecretsOfKind(kind, stream, recipient, storeReads);
     return allToCompletion(
       preMessagingSecrets.flatMap(({ preMessagingSecret, deliveryModes }) =>
         deliveryModes.map(
           async deliveryMode =>
             new MessagingSecret(
               stream === 'legacy' ? preMessagingSecret : await computeMessagingSecret(kind, preMessagingSecret),
-              contractAddress,
+              this.contractAddress,
               deliveryMode,
             ),
         ),
@@ -299,7 +283,6 @@ export class LogService {
     kind: MessagingSecretKind,
     stream: 'current' | 'legacy',
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<PreMessagingSecretWithDeliveryModes[]> {
     switch (kind) {
@@ -307,19 +290,20 @@ export class LogService {
         if (stream === 'legacy') {
           throw new Error('Recipient tsk secrets have no legacy streams');
         }
-        return this.#getRecipientTskPreMessagingSecrets(recipient, contractAddress, storeReads);
+        return this.#getRecipientTskPreMessagingSecrets(recipient, storeReads);
       case MessagingSecretKind.ADDRESS_DERIVED:
-        return this.#getAddressDerivedPreMessagingSecrets(recipient, contractAddress, storeReads);
+        return this.#getAddressDerivedPreMessagingSecrets(recipient, storeReads);
       case MessagingSecretKind.ARBITRARY_SECRET:
-        return this.#getRegisteredArbitraryPreMessagingSecrets(recipient, contractAddress, storeReads);
+        return this.#getRegisteredArbitraryPreMessagingSecrets(recipient, storeReads);
       case MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE:
         if (stream === 'current') {
           throw new Error('Wallet registered handshakes only have legacy streams');
         }
-        return this.#getWalletRegisteredHandshakePreMessagingSecrets(contractAddress, storeReads);
+        return this.#getWalletRegisteredHandshakePreMessagingSecrets(storeReads);
       case MessagingSecretKind.HANDSHAKE:
       case MessagingSecretKind.HYBRID:
       case MessagingSecretKind.ECDH:
+      case MessagingSecretKind.INVALID_RECIPIENT:
         throw new Error(`PXE does not derive or store messaging secrets of kind ${MessagingSecretKind[kind]}`);
       default: {
         const _exhaustive: never = kind;
@@ -333,16 +317,14 @@ export class LogService {
    */
   async #getRecipientTskPreMessagingSecrets(
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<PreMessagingSecretWithDeliveryModes[]> {
-    const recipientKeys = await storeReads.recipientKeys();
-    if (!recipientKeys) {
+    if (!(await storeReads.hasRecipientKeys())) {
       return [];
     }
     return [
       {
-        preMessagingSecret: await computeRecipientTskPreMessagingSecret(recipientKeys.tsk, contractAddress, recipient),
+        preMessagingSecret: await this.keyService.getRecipientTskPreMessagingSecret(recipient),
         deliveryModes: [OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED],
       },
     ];
@@ -351,11 +333,9 @@ export class LogService {
   /** Computes one address-derived pre messaging secret per registered sender. Needs the recipient's keys. */
   async #getAddressDerivedPreMessagingSecrets(
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<PreMessagingSecretWithDeliveryModes[]> {
-    const recipientKeys = await storeReads.recipientKeys();
-    if (!recipientKeys) {
+    if (!(await storeReads.hasRecipientKeys())) {
       return [];
     }
 
@@ -363,35 +343,30 @@ export class LogService {
     // those an account sends to itself (recipient = us, sender = us).
     const allSenders = [
       ...(await this.messagingSecretSourcesStore.getSenders()),
-      ...(await this.keyStore.getAccounts()),
+      ...(await this.keyService.getAccounts()),
     ];
 
-    return allToCompletion(
-      allSenders.map(async sender => {
-        const preMessagingSecret = await computeAddressDerivedPreMessagingSecret({
-          localAddress: recipientKeys.completeAddress,
-          localIvsk: recipientKeys.ivsk,
-          externalAddress: sender,
-          app: contractAddress,
-          recipient,
-        });
-
-        if (!preMessagingSecret) {
-          // Note that all senders originate from either the MessagingSecretSourcesStore or the KeyStore.
-          throw new Error(
-            `Failed to compute a messaging secret for sender ${sender} - this implies this is an invalid address, which should not happen as they have been previously registered in PXE.`,
-          );
-        }
-
-        return { preMessagingSecret, deliveryModes: [OnchainDeliveryMode.UNCONSTRAINED] };
-      }),
+    const preMessagingSecrets = await this.keyService.getAddressDerivedPreMessagingSecrets(
+      recipient,
+      allSenders,
+      recipient,
     );
+
+    return preMessagingSecrets.map((preMessagingSecret, i) => {
+      if (!preMessagingSecret) {
+        // Note that all senders originate from either the MessagingSecretSourcesStore or the KeyStore.
+        throw new Error(
+          `Failed to compute a messaging secret for sender ${allSenders[i]} - this implies this is an invalid address, which should not happen as they have been previously registered in PXE.`,
+        );
+      }
+
+      return { preMessagingSecret, deliveryModes: [OnchainDeliveryMode.UNCONSTRAINED] };
+    });
   }
 
   /** Computes one pre messaging secret per registered arbitrary secret. */
   async #getRegisteredArbitraryPreMessagingSecrets(
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<PreMessagingSecretWithDeliveryModes[]> {
     const registeredSecrets = await storeReads.registeredSecrets();
@@ -399,7 +374,7 @@ export class LogService {
       registeredSecrets
         .filter(({ kind }) => MESSAGING_SECRET_KIND_OF_SHARED_SECRET[kind] === MessagingSecretKind.ARBITRARY_SECRET)
         .map(async ({ secret }) => ({
-          preMessagingSecret: await computeArbitrarySecretPreMessagingSecret(secret, contractAddress, recipient),
+          preMessagingSecret: await computeArbitrarySecretPreMessagingSecret(secret, this.contractAddress, recipient),
           deliveryModes: [OnchainDeliveryMode.UNCONSTRAINED],
         })),
     );
@@ -410,7 +385,6 @@ export class LogService {
    * delivery modes.
    */
   async #getWalletRegisteredHandshakePreMessagingSecrets(
-    contractAddress: AztecAddress,
     storeReads: SharedStoreReads,
   ): Promise<PreMessagingSecretWithDeliveryModes[]> {
     const registeredSecrets = await storeReads.registeredSecrets();
@@ -421,27 +395,22 @@ export class LogService {
             MESSAGING_SECRET_KIND_OF_SHARED_SECRET[kind] === MessagingSecretKind.WALLET_REGISTERED_HANDSHAKE,
         )
         .map(async ({ secret }) => ({
-          preMessagingSecret: await computeAppSiloedSharedSecretFromPoint(secret, contractAddress),
+          preMessagingSecret: await computeAppSiloedSharedSecretFromPoint(secret, this.contractAddress),
           deliveryModes: [OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED],
         })),
     );
   }
 
-  /** The recipient's key material. Warns and returns undefined if PXE does not hold it. */
-  async #getRecipientKeys(recipient: AztecAddress, contractAddress: AztecAddress): Promise<RecipientKeys | undefined> {
-    const completeAddress = await this.addressStore.getCompleteAddress(recipient);
-    if (!completeAddress || !(await this.keyStore.hasAccount(recipient))) {
+  /** Whether PXE holds the recipient's keys. Warns if it does not. */
+  async #hasRecipientKeys(recipient: AztecAddress): Promise<boolean> {
+    const hasRecipientKeys = await this.keyService.hasAccountKeys(recipient);
+    if (!hasRecipientKeys) {
       this.log.warn(`Skipping messaging secrets derived from the keys of ${recipient}, which are not held`, {
         recipient,
-        contractAddress,
+        contractAddress: this.contractAddress,
       });
-      return undefined;
     }
-    return {
-      completeAddress,
-      ivsk: await this.keyStore.getMasterIncomingViewingSecretKey(recipient),
-      tsk: await this.keyStore.getMasterTaggingSecretKey(recipient),
-    };
+    return hasRecipientKeys;
   }
 }
 

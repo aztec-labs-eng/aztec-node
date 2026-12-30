@@ -10,8 +10,10 @@ use crate::protocol::{address::AztecAddress, traits::{FromField, Packable, ToFie
 
 /// The number of fields in a private note message content that are not the note's packed representation.
 pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_RESERVED_FIELDS_LEN: u32 = 3;
-pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_OWNER_INDEX: u32 = 0;
-pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_RANDOMNESS_INDEX: u32 = 1;
+
+/// The randomness comes first, as [`encode_message`] recommends.
+pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_RANDOMNESS_INDEX: u32 = 0;
+pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_OWNER_INDEX: u32 = 1;
 pub(crate) global PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_NOTE_COMPLETION_LOG_TAG_INDEX: u32 = 2;
 
 /// Partial notes have a maximum packed length of their private fields bound by extra content in their private message
@@ -42,8 +44,8 @@ where
 
     let mut msg_content =
         [0; PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_RESERVED_FIELDS_LEN + <PartialNotePrivateContent as Packable>::N];
-    msg_content[PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_OWNER_INDEX] = owner.to_field();
     msg_content[PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_RANDOMNESS_INDEX] = randomness;
+    msg_content[PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_OWNER_INDEX] = owner.to_field();
     msg_content[PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_NOTE_COMPLETION_LOG_TAG_INDEX] = note_completion_log_tag;
 
     for i in 0..packed_private_content.len() {
@@ -83,8 +85,8 @@ pub(crate) unconstrained fn decode_partial_note_private_message(
             "unexpected value for PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_NON_NOTE_FIELDS_LEN",
         );
 
-        // We currently have three fields that are not the partial note's packed representation, which are the owner,
-        // the randomness, and the note completion log tag.
+        // We currently have three fields that are not the partial note's packed representation, which are the
+        // randomness, the owner, and the note completion log tag.
         let owner = AztecAddress::from_field(
             msg_content.get(PARTIAL_NOTE_PRIVATE_MSG_PLAINTEXT_OWNER_INDEX),
         );
@@ -139,6 +141,16 @@ mod test {
         assert_eq(randomness, RANDOMNESS);
         assert_eq(note_completion_log_tag, NOTE_COMPLETION_LOG_TAG);
         assert_eq(packed_note, BoundedVec::from_array(note.pack()));
+    }
+
+    #[test]
+    unconstrained fn randomness_comes_first_in_the_content() {
+        let note = MockNote::new(VALUE).build_note();
+
+        let message_plaintext = encode_partial_note_private_message(note, OWNER, RANDOMNESS, NOTE_COMPLETION_LOG_TAG);
+        let (_, _, msg_content) = decode_message(BoundedVec::from_array(message_plaintext)).unwrap();
+
+        assert_eq(msg_content.get(0), RANDOMNESS);
     }
 
     #[test]

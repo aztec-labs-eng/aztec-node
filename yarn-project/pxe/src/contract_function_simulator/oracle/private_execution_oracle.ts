@@ -11,18 +11,16 @@ import {
   countArgumentsSize,
 } from '@aztec-labs/stdlib/abi';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import type { L2TipsProvider } from '@aztec-labs/stdlib/block';
 import { siloNullifier } from '@aztec-labs/stdlib/hash';
 import { PrivateContextInputs } from '@aztec-labs/stdlib/kernel';
 import {
   ContractClassLog,
   ContractClassLogFields,
+  DeliveryMode,
   MessagingSecret,
   OnchainDeliveryMode,
   type TaggingIndexRange,
-  computeAddressDerivedPreMessagingSecret,
   computeArbitrarySecretPreMessagingSecret,
-  computeRecipientTskPreMessagingSecret,
 } from '@aztec-labs/stdlib/logs';
 import { Note } from '@aztec-labs/stdlib/note';
 import {
@@ -33,7 +31,7 @@ import {
   type TxContext,
 } from '@aztec-labs/stdlib/tx';
 
-import type { AuthorizeClassicalOffchainDelivery } from '../../hooks/authorize_classical_offchain_delivery.js';
+import type { AuthorizeClassicalDelivery } from '../../hooks/authorize_classical_delivery.js';
 import type { ResolveCustomRequest } from '../../hooks/resolve_custom_request.js';
 import {
   type MessagingSecretStrategy,
@@ -42,13 +40,10 @@ import {
   defaultMessagingSecretStrategy,
   isMessagingSecretStrategyAvailable,
 } from '../../hooks/resolve_messaging_secret_strategy.js';
-import type { PxeCaches } from '../../pxe_caches.js';
-import { assertAllowedScope, isAllowedScope } from '../../storage/allowed_scopes.js';
-import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
-import { getNextTaggingIndex } from '../../tagging/index.js';
+import { isAllowedScope } from '../../storage/allowed_scopes.js';
+import type { SenderTaggingIndexService } from '../../tagging/index.js';
 import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import type { ExecutionNoteCache } from '../execution_note_cache.js';
-import { ExecutionTaggingIndexCache } from '../execution_tagging_index_cache.js';
 import type { HashedValuesCache } from '../hashed_values_cache.js';
 import { Option } from '../noir-structs/option.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
@@ -64,10 +59,7 @@ export type PrivateExecutionOracleArgs = UtilityExecutionOracleArgs & {
   protocolNullifier: Fr;
   executionCache: HashedValuesCache;
   noteCache: ExecutionNoteCache;
-  taggingIndexCache: ExecutionTaggingIndexCache;
-  senderTaggingStore: SenderTaggingStore;
-  caches: PxeCaches;
-  l2TipsStore: L2TipsProvider;
+  senderTaggingIndexService: SenderTaggingIndexService;
   totalPublicCalldataCount?: number;
   sideEffectCounter?: number;
   senderForTags?: AztecAddress;
@@ -97,10 +89,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   private readonly protocolNullifier: Fr;
   private readonly executionCache: HashedValuesCache;
   declare protected readonly noteCache: ExecutionNoteCache;
-  private readonly taggingIndexCache: ExecutionTaggingIndexCache;
-  private readonly senderTaggingStore: SenderTaggingStore;
-  private readonly caches: PxeCaches;
-  private readonly l2TipsStore: L2TipsProvider;
+  private readonly senderTaggingIndexService: SenderTaggingIndexService;
   private totalPublicCalldataCount: number;
   private readonly initialSideEffectCounter: number;
   /** Sender for tags passed in at oracle construction time. Returned by `getSenderForTags`. */
@@ -115,10 +104,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     this.txContext = args.txContext;
     this.protocolNullifier = args.protocolNullifier;
     this.executionCache = args.executionCache;
-    this.taggingIndexCache = args.taggingIndexCache;
-    this.senderTaggingStore = args.senderTaggingStore;
-    this.caches = args.caches;
-    this.l2TipsStore = args.l2TipsStore;
+    this.senderTaggingIndexService = args.senderTaggingIndexService;
     this.totalPublicCalldataCount = args.totalPublicCalldataCount ?? 0;
     this.initialSideEffectCounter = args.sideEffectCounter ?? 0;
     this.defaultSenderForTags = args.senderForTags;
@@ -181,7 +167,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    * Returns the tagging index ranges that were used in this execution (and that need to be stored in the db).
    */
   public getUsedTaggingIndexRanges(): TaggingIndexRange[] {
-    return this.taggingIndexCache.getUsedTaggingIndexRanges();
+    return this.senderTaggingIndexService.getUsedTaggingIndexRanges();
   }
 
   /**
@@ -215,24 +201,24 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Asks the wallet's {@link AuthorizeClassicalOffchainDelivery} hook to authorize delivering a message to `recipient`
-   * offchain with no post-quantum secret. Authorizes it when no hook is configured.
+   * Asks the wallet's {@link AuthorizeClassicalDelivery} hook to authorize delivering a message to `recipient` in
+   * `deliveryMode` with a messaging secret that is not post-quantum. Authorizes it when no hook is configured.
    *
    * @throws If the hook denies the authorization.
    */
-  public async authorizeClassicalOffchainDelivery(recipient: AztecAddress): Promise<void> {
-    const hook: AuthorizeClassicalOffchainDelivery | undefined = this.hooks?.authorizeClassicalOffchainDelivery;
+  public async authorizeClassicalDelivery(recipient: AztecAddress, deliveryMode: DeliveryMode): Promise<void> {
+    const hook: AuthorizeClassicalDelivery | undefined = this.hooks?.authorizeClassicalDelivery;
     if (!hook) {
       return;
     }
 
     const contractClassId = await this.#getCurrentContractClassId(this.contractAddress);
-    const response = await hook({ contractAddress: this.contractAddress, contractClassId, recipient });
+    const response = await hook({ contractAddress: this.contractAddress, contractClassId, recipient, deliveryMode });
     if (!response.authorized) {
       const reason = response.reason ? `: ${response.reason}` : '';
       throw new Error(
-        `Classical offchain delivery denied${reason}. ${this.contractAddress} attempted to deliver a message to ` +
-          `${recipient}, who has not registered a post-quantum public key. ` +
+        `Classical delivery denied${reason}. ${this.contractAddress} attempted to deliver a message to ${recipient} ` +
+          `with delivery mode ${DeliveryMode[deliveryMode]} and a messaging secret that is not post-quantum. ` +
           `See https://docs.aztec.network/errors/16`,
       );
     }
@@ -255,7 +241,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       recipient,
       deliveryMode,
       existingHandshake: existingHandshake.value,
-      recipientTskAvailable: isAllowedScope(recipient, this.scopes) && (await this.keyStore.hasAccount(recipient)),
+      recipientTskAvailable:
+        isAllowedScope(recipient, this.scopes) && (await this.keyService.hasAccountKeys(recipient)),
       recipientHasPostQuantumPublicKey: hasPostQuantumPublicKey,
     });
     return this.#toResolvedMessagingSecretStrategy(strategy, sender, recipient);
@@ -348,18 +335,11 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
         }
         return { type: 'address-derived', preMessagingSecret };
       }
-      case 'recipient-tsk': {
-        assertAllowedScope(recipient, this.scopes);
-        const recipientTsk = await this.keyStore.getMasterTaggingSecretKey(recipient);
+      case 'recipient-tsk':
         return {
           type: 'recipient-tsk',
-          preMessagingSecret: await computeRecipientTskPreMessagingSecret(
-            recipientTsk,
-            this.contractAddress,
-            recipient,
-          ),
+          preMessagingSecret: await this.keyService.getRecipientTskPreMessagingSecret(recipient),
         };
-      }
       case 'arbitrary-secret':
         // App-silo the raw arbitrary secret point here so wallets never replicate the derivation.
         return {
@@ -409,17 +389,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     sender: AztecAddress,
     recipient: AztecAddress,
   ): Promise<Fr | undefined> {
-    assertAllowedScope(sender, this.scopes);
-
-    const senderCompleteAddress = await this.getCompleteAddressOrFail(sender);
-    const senderIvsk = await this.keyStore.getMasterIncomingViewingSecretKey(sender);
-    return computeAddressDerivedPreMessagingSecret({
-      localAddress: senderCompleteAddress,
-      localIvsk: senderIvsk,
-      externalAddress: recipient,
-      app: this.contractAddress,
-      recipient,
-    });
+    const [secret] = await this.keyService.getAddressDerivedPreMessagingSecrets(sender, [recipient], recipient);
+    return secret;
   }
 
   /**
@@ -431,26 +402,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    */
   public async getNextTaggingIndex(secret: Fr, deliveryMode: OnchainDeliveryMode): Promise<number> {
     const messagingSecret = new MessagingSecret(secret, this.contractAddress, deliveryMode);
-    const index = await this.#reserveNextIndexForSecret(messagingSecret);
+    const index = await this.senderTaggingIndexService.getNextTaggingIndex(messagingSecret);
     this.logger.debug(
       `Incrementing ${deliveryMode} tagging index for secret in contract ${this.contractAddress} to ${index}`,
     );
-    return index;
-  }
-
-  /** Resolves the next index for a given messaging secret, syncing from chain if it is missing from the in-tx cache. */
-  async #reserveNextIndexForSecret(secret: MessagingSecret): Promise<number> {
-    const index = await getNextTaggingIndex(
-      secret,
-      this.aztecNode,
-      this.senderTaggingStore,
-      this.caches.siloedTags,
-      this.l2TipsStore,
-      this.anchorBlockHeader,
-      this.changeSetId,
-      this.taggingIndexCache,
-    );
-    this.taggingIndexCache.setLastUsedIndex(secret, index);
     return index;
   }
 
@@ -662,18 +617,10 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       capsules: this.capsules,
       executionCache: this.executionCache,
       noteCache: this.noteCache,
-      taggingIndexCache: this.taggingIndexCache,
+      senderTaggingIndexService: this.senderTaggingIndexService,
       anchoredContractData: this.anchoredContractData,
-      keyStore: this.keyStore,
-      addressStore: this.addressStore,
+      buildServices: this.buildServices,
       aztecNode: this.aztecNode,
-      senderTaggingStore: this.senderTaggingStore,
-      caches: this.caches,
-      noteService: this.noteService,
-      capsuleService: this.capsuleService,
-      factService: this.factService,
-      logService: this.logService,
-      eventService: this.eventService,
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId: this.changeSetId,
@@ -684,7 +631,6 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       senderForTags: this.defaultSenderForTags,
       simulator: this.simulator,
       hooks: this.hooks,
-      l2TipsStore: this.l2TipsStore,
       transientArrayService: this.transientArrayService,
       ephemeralArrayService: new EphemeralArrayService(),
     });

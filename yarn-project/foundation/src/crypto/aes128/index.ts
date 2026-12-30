@@ -2,6 +2,8 @@ import { BarretenbergSync } from '@aztec-foundation/bb.js';
 
 import { Buffer } from 'buffer';
 
+import { removePkcs7Padding } from '../pkcs7/index.js';
+
 /**
  * AES-128-CBC encryption/decryption.
  */
@@ -62,16 +64,6 @@ export class Aes128 {
    * @throws If the decrypted buffer has invalid PKCS#7 padding.
    */
   public async decryptBufferCBC(data: Uint8Array, iv: Uint8Array, key: Uint8Array) {
-    const paddedBuffer = await this.decryptBufferCBCKeepPadding(data, iv, key);
-    const paddingLen = paddedBuffer[paddedBuffer.length - 1];
-    if (paddingLen === 0 || paddingLen > 16) {
-      throw new Error(`Invalid PKCS#7 padding length: ${paddingLen}`);
-    }
-    for (let i = paddedBuffer.length - paddingLen; i < paddedBuffer.length; i++) {
-      if (paddedBuffer[i] !== paddingLen) {
-        throw new Error('Invalid PKCS#7 padding');
-      }
-    }
-    return paddedBuffer.subarray(0, paddedBuffer.length - paddingLen);
+    return removePkcs7Padding(await this.decryptBufferCBCKeepPadding(data, iv, key));
   }
 }

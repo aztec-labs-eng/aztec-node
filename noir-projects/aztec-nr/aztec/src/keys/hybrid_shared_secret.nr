@@ -93,7 +93,7 @@ pub unconstrained fn create_app_siloed_hybrid_shared_secret(
             // the fact that someone made a handshake with them is public information anyway to someone who knows their
             // address.
             aztecnr_warn_log_format!(
-                "Using a random hybrid shared secret with {0}, whose address or post-quantum public key is invalid",
+                "Using a random hybrid shared secret with {0}, as its address or post-quantum public key is invalid",
             )(
                 [recipient.to_field()],
             );
@@ -103,8 +103,8 @@ pub unconstrained fn create_app_siloed_hybrid_shared_secret(
 
 /// Returns an [`AppSiloedHybridSharedSecret`] that no recipient can derive.
 ///
-/// Every call returns a different secret, each with [`EMPTY_KEY_SHARE`] as its key share.
-unconstrained fn random_app_siloed_hybrid_shared_secret() -> AppSiloedHybridSharedSecret {
+/// Every call returns a different secret, all with the same key share.
+pub unconstrained fn random_app_siloed_hybrid_shared_secret() -> AppSiloedHybridSharedSecret {
     AppSiloedHybridSharedSecret { secret: random(), key_share: EMPTY_KEY_SHARE }
 }
 
@@ -602,6 +602,21 @@ mod test {
             compute_app_siloed_hybrid_shared_secret(7, AztecAddress::from_field(42))
                 != compute_app_siloed_hybrid_shared_secret(8, AztecAddress::from_field(42)),
         );
+    }
+
+    #[test]
+    unconstrained fn recipient_does_not_derive_a_random_secret() {
+        let mut env = TestEnvironment::new();
+        let recipient = env.create_light_account();
+
+        env.utility_context(|context| {
+            let random = random_app_siloed_hybrid_shared_secret();
+
+            assert(
+                get_hybrid_shared_secret(recipient, random.key_share, context.this_address())
+                    != Option::some(random.secret),
+            );
+        });
     }
 
     #[test]
