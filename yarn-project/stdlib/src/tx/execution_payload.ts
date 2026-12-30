@@ -18,7 +18,7 @@ export class ExecutionPayload {
     public authWitnesses: AuthWitness[],
     /** Data passed through an oracle for this execution. */
     public capsules: Capsule[],
-    /** Extra hashed values to be injected in the execution cache */
+    /** Extra hashed values that the execution can look up by their hash */
     public extraHashedArgs: HashedValues[] = [],
     /**
      * The address that is paying for the fee in this execution payload (if any).

@@ -3,7 +3,7 @@ import { allToCompletion } from '@aztec-labs/foundation/promise';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { computeNoteHashNonce, computeUniqueNoteHash, siloNoteHash, siloNullifier } from '@aztec-labs/stdlib/hash';
 
-import type { NoteData } from './noir-structs/note_data.js';
+import type { NoteData } from '../noir-structs/note_data.js';
 
 interface PendingNote {
   note: NoteData;
@@ -14,7 +14,7 @@ interface PendingNote {
 /**
  * Data that's accessible by all the function calls in an execution.
  */
-export class ExecutionNoteCache {
+export class PendingNotes {
   /**
    * New notes created in this transaction.
    * They are pushed to this array in the same order as they are emitted.
@@ -95,7 +95,7 @@ export class ExecutionNoteCache {
   }
 
   /**
-   * Add a new note to cache.
+   * Add a new note.
    * @param note - New note created during execution.
    */
   public addNewNote(note: NoteData, counter: number) {
@@ -110,7 +110,7 @@ export class ExecutionNoteCache {
   }
 
   /**
-   * Add a nullifier to cache. It could be for a db note or a new note created during execution.
+   * Add a nullifier. It could be for a db note or a new note created during execution.
    * @param contractAddress - Contract address of the note.
    * @param innerNullifier - Inner nullifier of the note.
    * @param noteHash - A hash of the note. If this value equals 0, it means the note being nullified is from a previous
@@ -144,7 +144,7 @@ export class ExecutionNoteCache {
   }
 
   /**
-   * Adds a nullifier to the cache. Note cache needs to track all nullifiers to decide which nullifier to use for note siloing.
+   * Adds a nullifier that a contract emitted, so that the rest of the transaction sees it as pending.
    * @param contractAddress - Contract address that emitted the nullifier.
    * @param innerNullifier
    */

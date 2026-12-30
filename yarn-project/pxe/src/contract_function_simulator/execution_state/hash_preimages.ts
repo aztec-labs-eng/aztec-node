@@ -2,25 +2,21 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { HashedValues } from '@aztec-labs/stdlib/tx';
 
 /**
- * A cache for hashed values (arguments, returns) during transaction execution.
+ * The preimages of hashed values (arguments, returns) during transaction execution.
  */
-export class HashedValuesCache {
-  private cache: Map<bigint, Fr[]>;
+export class HashPreimages {
+  private preimages: Map<bigint, Fr[]>;
 
   constructor(initialArguments: HashedValues[] = []) {
-    this.cache = new Map();
+    this.preimages = new Map();
     for (const initialArg of initialArguments) {
-      this.cache.set(initialArg.hash.toBigInt(), initialArg.values);
+      this.preimages.set(initialArg.hash.toBigInt(), initialArg.values);
     }
   }
 
-  /**
-   * Creates a new hashed values cache.
-   * @param initialArguments - The initial arguments to add to the cache.
-   * @returns The new hashed values cache.
-   */
+  /** Creates a `HashPreimages` holding the preimages of `initialArguments`. */
   public static create(initialArguments: HashedValues[] = []) {
-    return new HashedValuesCache(initialArguments);
+    return new HashPreimages(initialArguments);
   }
 
   /**
@@ -32,16 +28,16 @@ export class HashedValuesCache {
     if (hash.isEmpty()) {
       return [];
     } else {
-      return this.cache.get(hash.toBigInt());
+      return this.preimages.get(hash.toBigInt());
     }
   }
 
   /**
-   * Stores values in cache and returns its hash.
+   * Stores values as the preimage of a hash.
    * @param values - The values to store.
-   * @returns The hash of the values.
+   * @param hash - The hash of the values.
    */
   public store(values: Fr[], hash: Fr) {
-    this.cache.set(hash.toBigInt(), values);
+    this.preimages.set(hash.toBigInt(), values);
   }
 }

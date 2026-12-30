@@ -98,8 +98,9 @@ import { STREAM_KINDS } from '../../test_utils.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
 import { buildServices } from '../build_services.js';
 import { ContractFunctionSimulator } from '../contract_function_simulator.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
-import { ExecutionNoteCache } from '../execution_note_cache.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
+import { PendingNotes } from '../execution_state/pending_notes.js';
+import { TransientArrays } from '../execution_state/transient_arrays.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { encodeBytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
@@ -110,7 +111,6 @@ import { NoteValidationRequest } from '../noir-structs/note_validation_request.j
 import { Option } from '../noir-structs/option.js';
 import type { ProvidedSecret } from '../noir-structs/provided_secret.js';
 import { SortOrder } from '../pick_notes.js';
-import { TransientArrayService } from '../transient_array_service.js';
 import { ORACLE_REGISTRY } from './oracle_registry.js';
 import { FACT } from './oracle_type_mappings.js';
 import { UtilityExecutionOracle, type UtilityExecutionOracleArgs } from './utility_execution_oracle.js';
@@ -596,11 +596,11 @@ describe('Utility Execution test suite', () => {
           NestedUtilityContractArtifact,
           'push_100_and_sum',
         );
-        const ephemeralArrayService = new EphemeralArrayService();
+        const ephemeralArrays = new EphemeralArrays();
         const requests: UtilityCallAuthorizationRequest[] = [];
         utilityExecutionOracle = makeOracle({
           simulator: nestedSimulator,
-          ephemeralArrayService,
+          ephemeralArrays,
           hooks: {
             authorizeUtilityCall: request => {
               requests.push(request);
@@ -608,7 +608,7 @@ describe('Utility Execution test suite', () => {
             },
           },
         });
-        const slot = ephemeralArrayService.newArray([[new Fr(7)], [new Fr(8)]]);
+        const slot = ephemeralArrays.newArray([[new Fr(7)], [new Fr(8)]]);
 
         await utilityExecutionOracle.callUtilityFunction(targetContractAddress, selector, [slot]);
 
@@ -671,7 +671,7 @@ describe('Utility Execution test suite', () => {
 
       let instance: ContractInstanceWithAddress;
       let initializationNullifier: Fr;
-      let noteCache: ExecutionNoteCache;
+      let pendingNotes: PendingNotes;
 
       const settledNote = (value: bigint, overrides: { siloedNullifier?: Fr; contractAddress?: AztecAddress } = {}) =>
         NoteDao.random({
@@ -683,7 +683,7 @@ describe('Utility Execution test suite', () => {
         });
 
       const addPendingNote = (value: bigint, counter: number) =>
-        noteCache.addNewNote(
+        pendingNotes.addNewNote(
           {
             contractAddress: instance.address,
             owner,
@@ -702,7 +702,7 @@ describe('Utility Execution test suite', () => {
         const oracle = makeOracle({
           contractAddress: caller,
           scopes: [owner],
-          noteCache,
+          pendingNotes,
           hooks: { authorizeUtilityCall: () => Promise.resolve({ authorized: true }) },
         });
         const selector = await FunctionSelector.fromNameAndParameters(summedValues.name, summedValues.parameters);
@@ -718,7 +718,7 @@ describe('Utility Execution test suite', () => {
         );
         contractStore.getContractInstance.mockResolvedValue(instance);
         contractStore.getFunctionArtifactWithDebugMetadata.mockResolvedValue(summedValues);
-        noteCache = new ExecutionNoteCache(Fr.ZERO);
+        pendingNotes = new PendingNotes(Fr.ZERO);
       });
 
       // The initialization check requires a settled initialization nullifier, and fails with `Not initialized` instead
@@ -727,7 +727,7 @@ describe('Utility Execution test suite', () => {
         aztecNode.findLeavesIndexes.mockImplementation((_referenceBlock, _treeId, leaves) =>
           Promise.resolve(leaves.map(() => undefined)),
         );
-        await noteCache.nullifierCreated(instance.address, initializationNullifier);
+        await pendingNotes.nullifierCreated(instance.address, initializationNullifier);
 
         await expect(callSummedValues()).rejects.toThrow('Contract initialization is not yet settled');
       });
@@ -748,7 +748,7 @@ describe('Utility Execution test suite', () => {
           }),
           await settledNote(settledValue),
         ]);
-        await noteCache.nullifyNote(instance.address, nullifiedInner, Fr.ZERO);
+        await pendingNotes.nullifyNote(instance.address, nullifiedInner, Fr.ZERO);
         addPendingNote(pendingValue, 1);
 
         await expect(callSummedValues()).resolves.toEqual([new Fr(settledValue + pendingValue)]);
@@ -837,7 +837,7 @@ describe('Utility Execution test suite', () => {
     });
 
     describe('getSharedSecrets', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
 
       it('returns different shared secrets for different contract addresses', async () => {
         // Generate a deterministic ephemeral public key
@@ -850,12 +850,12 @@ describe('Utility Execution test suite', () => {
         const oracleA = makeOracle({ contractAddress: contractAddressA, scopes: [owner] });
         const oracleB = makeOracle({ contractAddress: contractAddressB, scopes: [owner] });
 
-        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(ephemeralArrays, [ephPk]);
         const responseA = await oracleA.getSharedSecrets(owner, ephPksArray, contractAddressA);
-        const [secretA] = responseA.readAll(service);
+        const [secretA] = responseA.readAll(ephemeralArrays);
 
         const responseB = await oracleB.getSharedSecrets(owner, ephPksArray, contractAddressB);
-        const [secretB] = responseB.readAll(service);
+        const [secretB] = responseB.readAll(ephemeralArrays);
 
         // After app-siloing, different contracts must get different shared secrets for the same
         // (address, ephPk) pair. This prevents cross-contract decryption attacks.
@@ -867,17 +867,17 @@ describe('Utility Execution test suite', () => {
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
         // `scope` is in the allowed scopes of this oracle, but was never registered as an account.
-        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(ephemeralArrays, [ephPk]);
         const secrets = await utilityExecutionOracle.getSharedSecrets(scope, ephPksArray, contractAddress);
 
-        expect(secrets.readAll(service)).toEqual([]);
+        expect(secrets.readAll(ephemeralArrays)).toEqual([]);
       });
 
       it('rejects when contract address does not match execution context', async () => {
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
-        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(ephemeralArrays, [ephPk]);
         const wrongAddress = await AztecAddress.random();
         await expect(utilityExecutionOracle.getSharedSecrets(owner, ephPksArray, wrongAddress)).rejects.toThrow(
           `Contract ${contractAddress} is not allowed to act as ${wrongAddress}`,
@@ -888,7 +888,7 @@ describe('Utility Execution test suite', () => {
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
-        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(ephemeralArrays, [ephPk]);
         await expect(utilityExecutionOracle.getSharedSecrets(owner, ephPksArray, contractAddress)).rejects.toThrow(
           /not in the allowed scopes/,
         );
@@ -1175,7 +1175,7 @@ describe('Utility Execution test suite', () => {
     });
 
     describe('getPendingTaggedLogsV6', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
 
       it("uses the provided secret's delivery mode when querying pending log tags", async () => {
         const sharedSecret = Fr.random();
@@ -1216,7 +1216,7 @@ describe('Utility Execution test suite', () => {
         const result = await oracle.getPendingTaggedLogsV6(
           owner,
           ALL_STREAM_KINDS,
-          EphemeralArray.fromValues(service, providedSecrets),
+          EphemeralArray.fromValues(ephemeralArrays, providedSecrets),
         );
 
         const queried = aztecNode.getPrivateLogsByTags.mock.calls.flatMap(([query]) =>
@@ -1224,7 +1224,7 @@ describe('Utility Execution test suite', () => {
         );
         expect(queried).toContain(constrainedModeTag.value.toString());
         expect(queried).not.toContain(sameSecretUnconstrainedModeTag.value.toString());
-        const resultLogs = result.readAll(service);
+        const resultLogs = result.readAll(ephemeralArrays);
         expect(resultLogs).toEqual([
           {
             log: log.logData,
@@ -1246,7 +1246,7 @@ describe('Utility Execution test suite', () => {
           utilityExecutionOracle.getPendingTaggedLogsV6(
             outOfScope,
             ALL_STREAM_KINDS,
-            EphemeralArray.fromValues<ProvidedSecret>(service, []),
+            EphemeralArray.fromValues<ProvidedSecret>(ephemeralArrays, []),
           ),
         ).rejects.toThrow(/not in the allowed scopes/);
       });
@@ -1281,19 +1281,19 @@ describe('Utility Execution test suite', () => {
           ),
         );
         const oracle = makeOracle({ scopes: [owner] });
-        const noProvidedSecrets = EphemeralArray.fromValues<ProvidedSecret>(service, []);
+        const noProvidedSecrets = EphemeralArray.fromValues<ProvidedSecret>(ephemeralArrays, []);
 
         const fromCurrentStreams = await oracle.getPendingTaggedLogsV6(owner, ALL_STREAM_KINDS, noProvidedSecrets);
         const fromLegacyStreams = await oracle.getPendingTaggedLogsFromLegacyStreams(owner, noProvidedSecrets);
 
-        expect(fromCurrentStreams.readAll(service)).toEqual([]);
-        expect(fromLegacyStreams.readAll(service).map(found => found.context.txHash)).toEqual([log.txHash]);
+        expect(fromCurrentStreams.readAll(ephemeralArrays)).toEqual([]);
+        expect(fromLegacyStreams.readAll(ephemeralArrays).map(found => found.context.txHash)).toEqual([log.txHash]);
       });
     });
 
     describe('areBlockHashesInArchive', () => {
       it('maps archive membership to booleans by position', async () => {
-        const service = new EphemeralArrayService();
+        const ephemeralArrays = new EphemeralArrays();
         const referenceBlockHash = await anchorBlockHeader.hash();
         const presentBlockHash = BlockHash.random();
         const missingBlockHash = BlockHash.random();
@@ -1305,21 +1305,21 @@ describe('Utility Execution test suite', () => {
 
         const result = await utilityExecutionOracle.areBlockHashesInArchive(
           referenceBlockHash,
-          EphemeralArray.fromValues(service, [presentBlockHash, missingBlockHash, presentBlockHash]),
+          EphemeralArray.fromValues(ephemeralArrays, [presentBlockHash, missingBlockHash, presentBlockHash]),
         );
 
-        expect(result.readAll(service)).toEqual([true, false, true]);
+        expect(result.readAll(ephemeralArrays)).toEqual([true, false, true]);
       });
     });
 
     describe('getAllNotes', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
       const storageSlot = new Fr(13);
       const storedValues = [5, 11, 0, 8, 3, 1, 10, 7, 2, 9, 4, 6];
       const wholeField = Fr.SIZE_IN_BYTES;
 
       const valuesOf = (notes: EphemeralArray<NoteData>) =>
-        notes.readAll(service).map(({ note }) => Number(note.items[0].toBigInt()));
+        notes.readAll(ephemeralArrays).map(({ note }) => Number(note.items[0].toBigInt()));
 
       beforeEach(async () => {
         noteStore.getNotes.mockResolvedValue(
@@ -1373,15 +1373,15 @@ describe('Utility Execution test suite', () => {
     });
 
     describe('getNullifierStatuses', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
       const settled = new Fr(1);
       const missing = new Fr(2);
       const settledBlock = { l2BlockNumber: BlockNumber(7), l2BlockHash: BlockHash.random() };
 
       const getNullifierStatuses = async (innerNullifiers: Fr[]) =>
         (
-          await utilityExecutionOracle.getNullifierStatuses(EphemeralArray.fromValues(service, innerNullifiers))
-        ).readAll(service);
+          await utilityExecutionOracle.getNullifierStatuses(EphemeralArray.fromValues(ephemeralArrays, innerNullifiers))
+        ).readAll(ephemeralArrays);
 
       beforeEach(async () => {
         const settledSiloed = await siloNullifier(contractAddress, settled);
@@ -1499,40 +1499,43 @@ describe('Utility Execution test suite', () => {
       describe('getTxEffects', () => {
         const getEffects = (
           oracle: ReturnType<typeof makeOracle>,
-          service: EphemeralArrayService,
+          ephemeralArrays: EphemeralArrays,
           txHashes: TxHash[],
-        ) => oracle.getTxEffects(EphemeralArray.fromValues(service, txHashes)).then(result => result.readAll(service));
+        ) =>
+          oracle
+            .getTxEffects(EphemeralArray.fromValues(ephemeralArrays, txHashes))
+            .then(result => result.readAll(ephemeralArrays));
 
         it('reuses tx-effect reads within a utility execution', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
           const txHash = TxHash.random();
           aztecNode.getTxReceipt.mockResolvedValue(makeMinedReceipt(txHash));
 
-          const [first] = await getEffects(oracle, service, [txHash]);
-          const [second] = await getEffects(oracle, service, [txHash]);
+          const [first] = await getEffects(oracle, ephemeralArrays, [txHash]);
+          const [second] = await getEffects(oracle, ephemeralArrays, [txHash]);
 
           expect(first).toEqual(second);
           expect(aztecNode.getTxReceipt).toHaveBeenCalledTimes(1);
         });
 
         it('does not cache failed tx-effect reads', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
           const txHash = TxHash.random();
           aztecNode.getTxReceipt.mockRejectedValueOnce(new Error('temporary failure'));
           aztecNode.getTxReceipt.mockResolvedValueOnce(makeMinedReceipt(txHash));
 
-          await expect(getEffects(oracle, service, [txHash])).rejects.toThrow('temporary failure');
+          await expect(getEffects(oracle, ephemeralArrays, [txHash])).rejects.toThrow('temporary failure');
 
-          const [result] = await getEffects(oracle, service, [txHash]);
+          const [result] = await getEffects(oracle, ephemeralArrays, [txHash]);
 
           expect(result.isSome()).toBe(true);
           expect(aztecNode.getTxReceipt).toHaveBeenCalledTimes(2);
         });
 
         it('returns aligned tx-effect options for tx hash batches', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
           const presentTxHash = TxHash.random();
           const pendingTxHash = TxHash.random();
@@ -1550,7 +1553,7 @@ describe('Utility Execution test suite', () => {
             return Promise.resolve(new DroppedTxReceipt(txHash));
           });
 
-          const options = await getEffects(oracle, service, [
+          const options = await getEffects(oracle, ephemeralArrays, [
             presentTxHash,
             pendingTxHash,
             futureTxHash,
@@ -1564,26 +1567,26 @@ describe('Utility Execution test suite', () => {
         });
 
         it('rejects a batch containing a zero tx hash', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
 
-          await expect(getEffects(oracle, service, [TxHash.random(), TxHash.zero()])).rejects.toThrow(
+          await expect(getEffects(oracle, ephemeralArrays, [TxHash.random(), TxHash.zero()])).rejects.toThrow(
             'aztec_utl_getTxEffects oracle handler',
           );
         });
 
         it('does not share batched tx-effect reads across utility executions', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const txHash = TxHash.random();
           aztecNode.getTxReceipt.mockResolvedValue(makeMinedReceipt(txHash));
 
           const firstOracle = makeOracle({ scopes: [scope] });
           const secondOracle = makeOracle({ scopes: [scope] });
 
-          await firstOracle.getTxEffects(EphemeralArray.fromValues(service, [txHash, txHash]));
+          await firstOracle.getTxEffects(EphemeralArray.fromValues(ephemeralArrays, [txHash, txHash]));
           expect(aztecNode.getTxReceipt).toHaveBeenCalledTimes(1);
 
-          await secondOracle.getTxEffects(EphemeralArray.fromValues(service, [txHash]));
+          await secondOracle.getTxEffects(EphemeralArray.fromValues(ephemeralArrays, [txHash]));
           expect(aztecNode.getTxReceipt).toHaveBeenCalledTimes(2);
         });
       });
@@ -1591,15 +1594,15 @@ describe('Utility Execution test suite', () => {
       describe('getTxEffectsWithBlock', () => {
         const getEffects = (
           oracle: ReturnType<typeof makeOracle>,
-          service: EphemeralArrayService,
+          ephemeralArrays: EphemeralArrays,
           txHashes: TxHash[],
         ) =>
           oracle
-            .getTxEffectsWithBlock(EphemeralArray.fromValues(service, txHashes))
-            .then(result => result.readAll(service));
+            .getTxEffectsWithBlock(EphemeralArray.fromValues(ephemeralArrays, txHashes))
+            .then(result => result.readAll(ephemeralArrays));
 
         it('pairs each present effect with its block, aligned to the request order', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
           const presentTxHash = TxHash.random();
           const pendingTxHash = TxHash.random();
@@ -1618,7 +1621,7 @@ describe('Utility Execution test suite', () => {
             return Promise.resolve(new DroppedTxReceipt(txHash));
           });
 
-          const options = await getEffects(oracle, service, [
+          const options = await getEffects(oracle, ephemeralArrays, [
             presentTxHash,
             pendingTxHash,
             futureTxHash,
@@ -1636,10 +1639,10 @@ describe('Utility Execution test suite', () => {
         });
 
         it('rejects a batch containing a zero tx hash', async () => {
-          const service = new EphemeralArrayService();
+          const ephemeralArrays = new EphemeralArrays();
           const oracle = makeOracle({ scopes: [scope] });
 
-          await expect(getEffects(oracle, service, [TxHash.random(), TxHash.zero()])).rejects.toThrow(
+          await expect(getEffects(oracle, ephemeralArrays, [TxHash.random(), TxHash.zero()])).rejects.toThrow(
             'aztec_utl_getTxEffectsWithBlock oracle handler',
           );
         });
@@ -1647,7 +1650,7 @@ describe('Utility Execution test suite', () => {
     });
 
     describe('validateAndStoreEnqueuedNotesAndEvents', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
 
       it('validates notes of a tx seen by log retrieval without reading its receipt', async () => {
         const oracle = makeOracle({ contractAddress, scopes: [owner] });
@@ -1678,11 +1681,11 @@ describe('Utility Execution test suite', () => {
         await oracle.getPendingTaggedLogsV6(
           owner,
           ALL_STREAM_KINDS,
-          EphemeralArray.fromValues<ProvidedSecret>(service, [{ secret, mode }]),
+          EphemeralArray.fromValues<ProvidedSecret>(ephemeralArrays, [{ secret, mode }]),
         );
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
-          EphemeralArray.fromValues(service, [request]),
-          EphemeralArray.fromValues<EventValidationRequest>(service, []),
+          EphemeralArray.fromValues(ephemeralArrays, [request]),
+          EphemeralArray.fromValues<EventValidationRequest>(ephemeralArrays, []),
           owner,
         );
 
@@ -1706,8 +1709,8 @@ describe('Utility Execution test suite', () => {
         );
 
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
-          EphemeralArray.fromValues(service, [first.request, second.request]),
-          EphemeralArray.fromValues<EventValidationRequest>(service, []),
+          EphemeralArray.fromValues(ephemeralArrays, [first.request, second.request]),
+          EphemeralArray.fromValues<EventValidationRequest>(ephemeralArrays, []),
           owner,
         );
 
@@ -1731,8 +1734,8 @@ describe('Utility Execution test suite', () => {
 
         await expect(
           oracle.validateAndStoreEnqueuedNotesAndEvents(
-            EphemeralArray.fromValues(service, [own.request, foreign.request]),
-            EphemeralArray.fromValues<EventValidationRequest>(service, []),
+            EphemeralArray.fromValues(ephemeralArrays, [own.request, foreign.request]),
+            EphemeralArray.fromValues<EventValidationRequest>(ephemeralArrays, []),
             owner,
           ),
         ).rejects.toThrow(`Contract ${contractAddress} is not allowed to act as ${otherContract}`);
@@ -1748,8 +1751,8 @@ describe('Utility Execution test suite', () => {
         );
 
         await oracle.validateAndStoreEnqueuedNotesAndEvents(
-          EphemeralArray.fromValues<NoteValidationRequest>(service, []),
-          EphemeralArray.fromValues(service, [request]),
+          EphemeralArray.fromValues<NoteValidationRequest>(ephemeralArrays, []),
+          EphemeralArray.fromValues(ephemeralArrays, [request]),
           owner,
         );
 
@@ -1781,8 +1784,8 @@ describe('Utility Execution test suite', () => {
 
         await expect(
           oracle.validateAndStoreEnqueuedNotesAndEvents(
-            EphemeralArray.fromValues<NoteValidationRequest>(service, []),
-            EphemeralArray.fromValues(service, [own.request, foreign.request]),
+            EphemeralArray.fromValues<NoteValidationRequest>(ephemeralArrays, []),
+            EphemeralArray.fromValues(ephemeralArrays, [own.request, foreign.request]),
             owner,
           ),
         ).rejects.toThrow(`Contract ${contractAddress} is not allowed to act as ${otherContract}`);
@@ -1828,12 +1831,12 @@ describe('Utility Execution test suite', () => {
     });
 
     describe('fact store', () => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
       const typeId = new Fr(10);
       const collectionId = new Fr(20);
       const factTypeId = new Fr(30);
       const noBlock = Option.none<BlockReference>();
-      const payloadOf = (value: number) => EphemeralArray.fromValues(service, [new Fr(value)]);
+      const payloadOf = (value: number) => EphemeralArray.fromValues(ephemeralArrays, [new Fr(value)]);
       const accountScope = (): FactScope => ({ type: 'account', account: scope });
 
       it('records a fact and reads it back via getFactCollection', async () => {
@@ -1855,10 +1858,10 @@ describe('Utility Execution test suite', () => {
         expect(collection.scope).toEqual(accountScope());
         expect(collection.factCollectionTypeId).toEqual(typeId);
         expect(collection.factCollectionId).toEqual(collectionId);
-        const facts = collection.facts.readAll(service);
+        const facts = collection.facts.readAll(ephemeralArrays);
         expect(facts).toHaveLength(1);
         expect(facts[0].factTypeId).toEqual(factTypeId);
-        expect(facts[0].payload.readAll(service)).toEqual([new Fr(7)]);
+        expect(facts[0].payload.readAll(ephemeralArrays)).toEqual([new Fr(7)]);
         expect(facts[0].originBlock.isNone()).toBe(true);
         // The None origin still occupies its discriminant and the origin's three fields on the wire, zero-filled.
         expect(FACT.serialization!.fn(facts[0]).slice(-4)).toEqual(times(4, () => Fr.ZERO));
@@ -1897,7 +1900,7 @@ describe('Utility Execution test suite', () => {
         await oracle.deleteFactCollection(contractAddress, accountScope(), typeId, new Fr(4));
 
         const collections = (await oracle.getFactCollectionsByType(contractAddress, accountScope(), typeId)).readAll(
-          service,
+          ephemeralArrays,
         );
 
         // Exactly the survivors come back (order is not guaranteed, so compare as a set).
@@ -1924,7 +1927,7 @@ describe('Utility Execution test suite', () => {
 
         const result = await oracle.getFactCollection(contractAddress, accountScope(), typeId, collectionId);
         expect(result.isSome()).toBe(true);
-        const facts = result.value!.facts.readAll(service);
+        const facts = result.value!.facts.readAll(ephemeralArrays);
         expect(facts).toHaveLength(1);
         expect(facts[0].originBlock.isSome()).toBe(true);
         expect(facts[0].originBlock.value!).toEqual({
@@ -1941,10 +1944,12 @@ describe('Utility Execution test suite', () => {
 
         const collection = (await oracle.getFactCollection(contractAddress, publicScope, typeId, collectionId)).value!;
         expect(collection.scope).toEqual(publicScope);
-        expect(collection.facts.readAll(service).map(fact => fact.payload.readAll(service))).toEqual([[new Fr(7)]]);
+        expect(collection.facts.readAll(ephemeralArrays).map(fact => fact.payload.readAll(ephemeralArrays))).toEqual([
+          [new Fr(7)],
+        ]);
 
         const collections = (await oracle.getFactCollectionsByType(contractAddress, publicScope, typeId)).readAll(
-          service,
+          ephemeralArrays,
         );
         expect(collections.map(c => c.scope)).toEqual([publicScope]);
       });
@@ -2012,12 +2017,12 @@ describe('Utility Execution test suite', () => {
         txResolver,
         contractSyncService,
         changeSetId,
-        noteCache: undefined,
+        pendingNotes: undefined,
         scopes,
         simulator,
         utilityExecutor: () => Promise.resolve(),
-        transientArrayService: new TransientArrayService(),
-        ephemeralArrayService: new EphemeralArrayService(),
+        transientArrays: new TransientArrays(),
+        ephemeralArrays: new EphemeralArrays(),
         ...rest,
       });
     };

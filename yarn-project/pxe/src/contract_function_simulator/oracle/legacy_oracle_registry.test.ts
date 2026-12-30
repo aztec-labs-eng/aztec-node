@@ -8,7 +8,7 @@ import { TxHash } from '@aztec-labs/stdlib/tx';
 import { mock } from 'jest-mock-extended';
 
 import { STREAM_KINDS } from '../../test_utils.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import { Option } from '../noir-structs/option.js';
 import type { PendingTaggedLog } from '../noir-structs/pending_tagged_log.js';
@@ -263,7 +263,7 @@ describe('legacy oracle dispatch', () => {
   );
 
   it('serves the retired getPendingTaggedLogsV2 name with the V6 wire minus the messaging secret', async () => {
-    const service = new EphemeralArrayService();
+    const ephemeralArrays = new EphemeralArrays();
     const pendingTaggedLog: PendingTaggedLog = {
       log: [Fr.random(), Fr.random()],
       context: {
@@ -277,12 +277,12 @@ describe('legacy oracle dispatch', () => {
     };
     const handler = mock<UtilityHandler>({
       isUtility: true,
-      getPendingTaggedLogsV6: () => Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
+      getPendingTaggedLogsV6: () => Promise.resolve(EphemeralArray.fromValues(ephemeralArrays, [pendingTaggedLog])),
       getPendingTaggedLogsFromLegacyStreams: () =>
-        Promise.resolve(EphemeralArray.fromValues(service, [pendingTaggedLog])),
+        Promise.resolve(EphemeralArray.fromValues(ephemeralArrays, [pendingTaggedLog])),
     });
     const scope = [toACVMField(await AztecAddress.random())];
-    const providedSecrets = [toACVMField(service.newArray([]))];
+    const providedSecrets = [toACVMField(ephemeralArrays.newArray([]))];
     const noKinds = [STREAM_KINDS.map(() => toACVMField(0)), [toACVMField(0)]];
     const inputs = [scope, providedSecrets];
 
@@ -292,7 +292,7 @@ describe('legacy oracle dispatch', () => {
       if (Array.isArray(slot)) {
         throw new Error(`Expected an ephemeral array slot, got ${slot}`);
       }
-      const [element] = service.readArrayAt(Fr.fromString(slot));
+      const [element] = ephemeralArrays.readArrayAt(Fr.fromString(slot));
       return element;
     };
     const modernElement = readOnlyElement(
@@ -307,7 +307,7 @@ describe('legacy oracle dispatch', () => {
   it.each(['aztec_utl_getPendingTaggedLogs', 'aztec_utl_getPendingTaggedLogsV2'])(
     'serves the retired %s name from the legacy streams of its scope',
     async retiredName => {
-      const service = new EphemeralArrayService();
+      const ephemeralArrays = new EphemeralArrays();
       const scope = await AztecAddress.random();
       const pendingTaggedLog: PendingTaggedLog = {
         log: [Fr.random()],
@@ -323,15 +323,17 @@ describe('legacy oracle dispatch', () => {
       const handler = mock<UtilityHandler>({
         isUtility: true,
         getPendingTaggedLogsFromLegacyStreams: (calledScope: AztecAddress) =>
-          Promise.resolve(EphemeralArray.fromValues(service, calledScope.equals(scope) ? [pendingTaggedLog] : [])),
+          Promise.resolve(
+            EphemeralArray.fromValues(ephemeralArrays, calledScope.equals(scope) ? [pendingTaggedLog] : []),
+          ),
       });
 
       const [slot] = await buildACIRCallback(handler)[retiredName](
         [toACVMField(scope)],
-        [toACVMField(service.newArray([]))],
+        [toACVMField(ephemeralArrays.newArray([]))],
       );
 
-      expect(service.readArrayAt(Fr.fromString(slot as string))).toHaveLength(1);
+      expect(ephemeralArrays.readArrayAt(Fr.fromString(slot as string))).toHaveLength(1);
     },
   );
 

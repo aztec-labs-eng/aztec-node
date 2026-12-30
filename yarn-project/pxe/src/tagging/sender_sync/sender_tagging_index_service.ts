@@ -10,8 +10,8 @@ import type { UInt64 } from '@aztec-labs/stdlib/types';
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import type { SiloedTagCache } from '../siloed_tag_cache.js';
-import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { syncSenderTaggingIndexes } from './sync_sender_tagging_indexes.js';
+import { UsedTaggingIndexes } from './used_tagging_indexes.js';
 
 /**
  * An index of the stream of a recipient's recipient-tsk secret in a contract, reserved so that no log emitted with the
@@ -31,7 +31,7 @@ export type TaggingIndexReservation = {
  * get the same tag, which would link them.
  */
 export class SenderTaggingIndexService {
-  private readonly taggingIndexCache = new ExecutionTaggingIndexCache();
+  private readonly usedTaggingIndexes = new UsedTaggingIndexes();
 
   constructor(
     private readonly aztecNode: AztecNode,
@@ -49,9 +49,9 @@ export class SenderTaggingIndexService {
    * The secret's used indexes are synced the first time that the tx uses it.
    */
   public async getNextTaggingIndex(secret: MessagingSecret): Promise<number> {
-    const lastUsedIndex = this.taggingIndexCache.getLastUsedIndex(secret) ?? (await this.#syncLastUsedIndex(secret));
+    const lastUsedIndex = this.usedTaggingIndexes.getLastUsedIndex(secret) ?? (await this.#syncLastUsedIndex(secret));
     const index = lastUsedIndex === undefined ? 0 : lastUsedIndex + 1;
-    this.taggingIndexCache.setLastUsedIndex(secret, index);
+    this.usedTaggingIndexes.setLastUsedIndex(secret, index);
     return index;
   }
 
@@ -93,7 +93,7 @@ export class SenderTaggingIndexService {
 
   /** Returns the ranges of tagging indexes that the tx has used so far. */
   public getUsedTaggingIndexRanges(): TaggingIndexRange[] {
-    return this.taggingIndexCache.getUsedTaggingIndexRanges();
+    return this.usedTaggingIndexes.getUsedTaggingIndexRanges();
   }
 
   /** Syncs the used indexes of a messaging secret, and returns the last one that the sender tagging store knows of. */

@@ -4,13 +4,13 @@ import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 /**
  * In-memory store for transient arrays.
  *
- * Unlike {@link EphemeralArrayService} (one instance per call frame), a single `TransientArrayService` instance is shared
- * across all frames of one top-level PXE call (a transaction simulation or utility call), so arrays survive across nested
+ * Unlike {@link EphemeralArrays} (one instance per call frame), a single `TransientArrays` instance is shared across
+ * all frames of one top-level PXE call (a transaction simulation or utility call), so arrays survive across nested
  * private and utility calls. Entries are keyed by `(contract address, slot)`; the contract address is supplied by the
  * oracle from its execution context, so a contract can only ever name its own arrays. The store is purely in-memory and
  * is discarded when the top-level PXE call completes — it is never persisted.
  */
-export class TransientArrayService {
+export class TransientArrays {
   /** Maps a `(contract address, slot)` key to the serialized elements stored there. */
   #arrays: Map<string, Fr[][]> = new Map();
 

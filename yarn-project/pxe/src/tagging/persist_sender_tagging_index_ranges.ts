@@ -12,10 +12,10 @@ import type { SiloedTagCache } from './siloed_tag_cache.js';
  * Persists the tagging index ranges that a tx used as a sender, after reconciling them against the kernel's surviving
  * private logs.
  *
- * The tagging index cache reserves an index for every log emission attempted during private execution, but the kernel
- * may then squash some of those logs (e.g. when a note is created and nullified within the same tx). This function
- * shrinks the recorded ranges to match the actual on-chain footprint before writing them, so that what we persist is
- * consistent with what the network will see.
+ * An index is reserved for every log emission attempted during private execution, but the kernel may then squash some
+ * of those logs (e.g. when a note is created and nullified within the same tx). This function shrinks the recorded
+ * ranges to match the actual on-chain footprint before writing them, so that what we persist is consistent with what
+ * the network will see.
  *
  * @remarks Storing the recorded ranges in the DB may not be seen as necessary because we sync from chain before sending
  * new logs, but the sync can only see logs already included in blocks. If we sent another transaction before this one

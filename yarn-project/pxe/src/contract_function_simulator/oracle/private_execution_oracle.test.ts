@@ -48,14 +48,14 @@ import type { CapsuleService } from '../../storage/capsule_store/capsule_service
 import type { FactService } from '../../storage/fact_store/index.js';
 import type { SenderTaggingIndexService } from '../../tagging/index.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
-import { ExecutionNoteCache } from '../execution_note_cache.js';
-import { HashedValuesCache } from '../hashed_values_cache.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
+import { HashPreimages } from '../execution_state/hash_preimages.js';
+import { PendingNotes } from '../execution_state/pending_notes.js';
+import { TransientArrays } from '../execution_state/transient_arrays.js';
 import { EphemeralArray } from '../noir-structs/ephemeral_array.js';
 import type { ExistingHandshake } from '../noir-structs/existing_handshake.js';
 import { Option } from '../noir-structs/option.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
-import { TransientArrayService } from '../transient_array_service.js';
 import { PrivateExecutionOracle, type PrivateExecutionOracleArgs } from './private_execution_oracle.js';
 
 const INVALID_ADDRESS = makeInvalidAztecAddress();
@@ -635,17 +635,19 @@ describe('PrivateExecutionOracle', () => {
     const missing = new Fr(3);
     const settledBlock = { l2BlockNumber: BlockNumber(7), l2BlockHash: BlockHash.random() };
 
-    const service = new EphemeralArrayService();
-    let noteCache: ExecutionNoteCache;
+    const ephemeralArrays = new EphemeralArrays();
+    let pendingNotes: PendingNotes;
     let aztecNode: MockProxy<AztecNode>;
     let oracle: PrivateExecutionOracle;
 
     const getNullifierStatuses = async (innerNullifiers: Fr[]) =>
-      (await oracle.getNullifierStatuses(EphemeralArray.fromValues(service, innerNullifiers))).readAll(service);
+      (await oracle.getNullifierStatuses(EphemeralArray.fromValues(ephemeralArrays, innerNullifiers))).readAll(
+        ephemeralArrays,
+      );
 
     beforeEach(async () => {
-      noteCache = new ExecutionNoteCache(Fr.ZERO);
-      await noteCache.nullifierCreated(contractAddress, pending);
+      pendingNotes = new PendingNotes(Fr.ZERO);
+      await pendingNotes.nullifierCreated(contractAddress, pending);
 
       const settledSiloed = await siloNullifier(contractAddress, settled);
       aztecNode = mock<AztecNode>();
@@ -653,7 +655,7 @@ describe('PrivateExecutionOracle', () => {
         Promise.resolve(leaves.map(leaf => (leaf.equals(settledSiloed) ? { data: 0n, ...settledBlock } : undefined))),
       );
 
-      oracle = makeOracle({ noteCache, aztecNode, anchorBlockHeader: BlockHeader.empty() });
+      oracle = makeOracle({ pendingNotes, aztecNode, anchorBlockHeader: BlockHeader.empty() });
     });
 
     it('reports a nullifier emitted in this transaction as existing with no origin block, without querying the node', async () => {
@@ -813,8 +815,8 @@ describe('PrivateExecutionOracle', () => {
       utilityExecutor: () => Promise.resolve(),
       authWitnesses: [] as AuthWitness[],
       capsules: [] as Capsule[],
-      executionCache: HashedValuesCache.create([]),
-      noteCache: new ExecutionNoteCache(Fr.ZERO),
+      hashPreimages: HashPreimages.create([]),
+      pendingNotes: new PendingNotes(Fr.ZERO),
       senderTaggingIndexService: mock<SenderTaggingIndexService>(),
       anchoredContractData: makeAnchoredContractData(Fr.random()),
       buildServices: address => ({
@@ -831,8 +833,8 @@ describe('PrivateExecutionOracle', () => {
       changeSetId: 'test',
       scopes,
       simulator: new WASMSimulator(),
-      transientArrayService: new TransientArrayService(),
-      ephemeralArrayService: new EphemeralArrayService(),
+      transientArrays: new TransientArrays(),
+      ephemeralArrays: new EphemeralArrays(),
       ...overrides,
     });
   };

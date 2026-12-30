@@ -1,7 +1,7 @@
 import { MessagingSecret, type TaggingIndexRange } from '@aztec-labs/stdlib/logs';
 
 /** A map that stores the tagging index range for a given messaging secret. */
-export class ExecutionTaggingIndexCache {
+export class UsedTaggingIndexes {
   private taggingIndexMap: Map<string, { lowestIndex: number; highestIndex: number }> = new Map();
 
   public getLastUsedIndex(secret: MessagingSecret): number | undefined {

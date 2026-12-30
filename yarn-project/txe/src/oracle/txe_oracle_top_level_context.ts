@@ -31,13 +31,13 @@ import {
 } from '@aztec-labs/pxe/server';
 import {
   CONTRACT_INSTANCE,
-  EphemeralArrayService,
-  ExecutionNoteCache,
-  HashedValuesCache,
+  EphemeralArrays,
+  HashPreimages,
   type IMiscOracle,
   type Option,
+  PendingNotes,
   PrivateExecutionOracle,
-  TransientArrayService,
+  TransientArrays,
   UtilityExecutionOracle,
   buildACIRCallback,
   computeSimulatedMaxExpirationTimestamp,
@@ -143,7 +143,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
   private messagingSecretStrategies: TXEMessagingSecretStrategies;
   private authorizeAllUtilityCallTargets: boolean;
   private signInteractiveHandshakes: boolean;
-  private readonly ephemeralArrayService: EphemeralArrayService;
+  private readonly ephemeralArrays: EphemeralArrays;
   private readonly artifactResolver: TXEArtifactResolver;
   private readonly rootPath: string;
   private readonly packageName: string;
@@ -169,7 +169,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     this.messagingSecretStrategies = args.messagingSecretStrategies;
     this.authorizeAllUtilityCallTargets = args.authorizeAllUtilityCallTargets;
     this.signInteractiveHandshakes = args.signInteractiveHandshakes;
-    this.ephemeralArrayService = args.ephemeralArrayService;
+    this.ephemeralArrays = args.ephemeralArrays;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
@@ -224,31 +224,31 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
   }
 
   pushEphemeral(slot: Fr, elements: Fr[]): number {
-    return this.ephemeralArrayService.push(slot, elements);
+    return this.ephemeralArrays.push(slot, elements);
   }
 
   popEphemeral(slot: Fr): Fr[] {
-    return this.ephemeralArrayService.pop(slot);
+    return this.ephemeralArrays.pop(slot);
   }
 
   getEphemeral(slot: Fr, index: number): Fr[] {
-    return this.ephemeralArrayService.get(slot, index);
+    return this.ephemeralArrays.get(slot, index);
   }
 
   setEphemeral(slot: Fr, index: number, elements: Fr[]): void {
-    this.ephemeralArrayService.set(slot, index, elements);
+    this.ephemeralArrays.set(slot, index, elements);
   }
 
   getEphemeralLen(slot: Fr): number {
-    return this.ephemeralArrayService.len(slot);
+    return this.ephemeralArrays.len(slot);
   }
 
   removeEphemeral(slot: Fr, index: number): void {
-    this.ephemeralArrayService.remove(slot, index);
+    this.ephemeralArrays.remove(slot, index);
   }
 
   clearEphemeral(slot: Fr): void {
-    this.ephemeralArrayService.clear(slot);
+    this.ephemeralArrays.clear(slot);
   }
 
   getDefaultAddress(): AztecAddress {
@@ -569,12 +569,12 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     const txContext = new TxContext(this.chainId, this.version, gasSettings);
 
     const protocolNullifier = await computeProtocolNullifier(getSingleTxBlockRequestHash(blockNumber));
-    const noteCache = new ExecutionNoteCache(protocolNullifier);
+    const pendingNotes = new PendingNotes(protocolNullifier);
     // In production, the account contract sets the min revertible counter before calling the app function.
     // Since TXE bypasses the account contract, we simulate this by setting minRevertibleSideEffectCounter to 1,
     // marking all side effects as revertible.
     const minRevertibleSideEffectCounter = 1;
-    await noteCache.setMinRevertibleSideEffectCounter(minRevertibleSideEffectCounter);
+    await pendingNotes.setMinRevertibleSideEffectCounter(minRevertibleSideEffectCounter);
     const senderTaggingIndexService = new SenderTaggingIndexService(
       this.stateMachine.node,
       blockHeader,
@@ -587,7 +587,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
 
     const simulator = new WASMSimulator();
 
-    const transientArrayService = new TransientArrayService();
+    const transientArrays = new TransientArrays();
     const privateExecutionOracle = new PrivateExecutionOracle({
       argsHash,
       txContext,
@@ -597,8 +597,8 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       utilityExecutor,
       authWitnesses: Array.from(this.authwits.values()),
       capsules: [],
-      executionCache: HashedValuesCache.create([new HashedValues(args, argsHash)]),
-      noteCache,
+      hashPreimages: HashPreimages.create([new HashedValues(args, argsHash)]),
+      pendingNotes,
       senderTaggingIndexService,
       anchoredContractData,
       aztecNode: this.stateMachine.node,
@@ -629,8 +629,8 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
             })
           : undefined,
       }),
-      transientArrayService,
-      ephemeralArrayService: new EphemeralArrayService(),
+      transientArrays,
+      ephemeralArrays: new EphemeralArrays(),
     });
 
     // Note: This is a slight modification of simulator.run without any of the checks. Maybe we should modify simulator.run with a boolean value to skip checks.
@@ -658,7 +658,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         }),
       );
 
-      const nonceGenerator = noteCache.getNonceGenerator();
+      const nonceGenerator = pendingNotes.getNonceGenerator();
       result = new PrivateExecutionResult(executionResult, nonceGenerator, publicFunctionsCalldata);
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during private execution'));
@@ -1038,7 +1038,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       const utilityExecutor = async (syncCall: FunctionCall, execScopes: AztecAddress[]) => {
         await this.executeUtilityCall(syncCall, { scopes: execScopes, changeSetId });
       };
-      const calleeEphemeralArrayService = new EphemeralArrayService();
+      const calleeEphemeralArrays = new EphemeralArrays();
       const oracle = new UtilityExecutionOracle({
         callContext: CallContext.from({
           msgSender: from,
@@ -1055,7 +1055,7 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
         changeSetId,
-        noteCache: undefined,
+        pendingNotes: undefined,
         scopes,
         simulator,
         hooks: composeHooks({
@@ -1063,15 +1063,15 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
         }),
         utilityExecutor,
         // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
-        transientArrayService: new TransientArrayService(),
-        ephemeralArrayService: calleeEphemeralArrayService,
+        transientArrays: new TransientArrays(),
+        ephemeralArrays: calleeEphemeralArrays,
       });
       // The test's top level passes and receives ephemeral arrays in its own store.
       const args = copyEphemeralArrays(
         getParameterTypes(entryPointArtifact),
         call.args,
-        this.ephemeralArrayService,
-        calleeEphemeralArrayService,
+        this.ephemeralArrays,
+        calleeEphemeralArrays,
       );
       // Running utility functions of protocol contracts is not currently supported: the callback is built without a
       // contract address, so it does not serve the protocol oracles.
@@ -1094,8 +1094,8 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
       return copyEphemeralArrays(
         getReturnTypes(entryPointArtifact),
         witnessMapToFields(acirExecutionResult.returnWitness),
-        calleeEphemeralArrayService,
-        this.ephemeralArrayService,
+        calleeEphemeralArrays,
+        this.ephemeralArrays,
       );
     } catch (err) {
       throw createSimulationError(err instanceof Error ? err : new Error('Unknown error during utility execution'));
@@ -1200,7 +1200,7 @@ type TXEOracleTopLevelContextCtorArgs = {
   authorizeAllUtilityCallTargets: boolean;
   signInteractiveHandshakes: boolean;
   /** Holds the ephemeral arrays of the test's top level. */
-  ephemeralArrayService: EphemeralArrayService;
+  ephemeralArrays: EphemeralArrays;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;

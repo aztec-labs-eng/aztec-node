@@ -119,20 +119,20 @@ import type { SenderTaggingStore } from '../storage/tagging_store/sender_tagging
 import { SenderTaggingIndexService } from '../tagging/index.js';
 import { AnchoredContractData } from './anchored_contract_data.js';
 import { buildServices } from './build_services.js';
-import { EphemeralArrayService } from './ephemeral_array_service.js';
 import {
   extractEphemeralArrayContents,
   getParameterTypes,
   getReturnTypes,
   storeEphemeralArrayContents,
 } from './ephemeral_array_values.js';
-import { ExecutionNoteCache } from './execution_note_cache.js';
-import { HashedValuesCache } from './hashed_values_cache.js';
+import { EphemeralArrays } from './execution_state/ephemeral_arrays.js';
+import { HashPreimages } from './execution_state/hash_preimages.js';
+import { PendingNotes } from './execution_state/pending_notes.js';
+import { TransientArrays } from './execution_state/transient_arrays.js';
 import { buildACIRCallback } from './oracle/acir_callback.js';
 import { executePrivateFunction } from './oracle/private_execution.js';
 import { PrivateExecutionOracle } from './oracle/private_execution_oracle.js';
 import { UtilityExecutionOracle } from './oracle/utility_execution_oracle.js';
-import { TransientArrayService } from './transient_array_service.js';
 
 /** Options for ContractFunctionSimulator.run. */
 export type ContractSimulatorRunOpts = {
@@ -279,12 +279,12 @@ export class ContractFunctionSimulator {
       );
     }
     const protocolNullifier = await request.toTxRequest().computeProtocolNullifier();
-    const noteCache = new ExecutionNoteCache(protocolNullifier);
+    const pendingNotes = new PendingNotes(protocolNullifier);
 
     // One shared transient store for the whole execution tree rooted at this transaction. Threaded into every child
     // private oracle and inherited by nested utility frames, so that frames of the same contract see each other's
     // transient arrays, then discarded when run() returns.
-    const transientArrayService = new TransientArrayService();
+    const transientArrays = new TransientArrays();
 
     const privateExecutionOracle = new PrivateExecutionOracle({
       argsHash: request.firstCallArgsHash,
@@ -297,8 +297,8 @@ export class ContractFunctionSimulator {
       },
       authWitnesses: request.authWitnesses,
       capsules: request.capsules,
-      executionCache: HashedValuesCache.create(request.argsOfCalls),
-      noteCache,
+      hashPreimages: HashPreimages.create(request.argsOfCalls),
+      pendingNotes,
       senderTaggingIndexService: new SenderTaggingIndexService(
         this.aztecNode,
         anchorBlockHeader,
@@ -320,8 +320,8 @@ export class ContractFunctionSimulator {
       senderForTags,
       simulator: this.simulator,
       hooks: this.hooks,
-      transientArrayService,
-      ephemeralArrayService: new EphemeralArrayService(),
+      transientArrays,
+      ephemeralArrays: new EphemeralArrays(),
     });
 
     const setupTime = simulatorSetupTimer.ms();
@@ -340,7 +340,7 @@ export class ContractFunctionSimulator {
       );
       const simulatorTeardownTimer = new Timer();
 
-      const firstNullifierHint = noteCache.getNonceGenerator();
+      const firstNullifierHint = pendingNotes.getNonceGenerator();
 
       const publicCallRequests = collectNested([executionResult], r =>
         r.publicInputs.publicCallRequests
@@ -406,7 +406,7 @@ export class ContractFunctionSimulator {
       await this.runUtility(syncCall, [], anchorBlockHeader, execScopes, changeSetId);
     };
 
-    const ephemeralArrayService = new EphemeralArrayService();
+    const ephemeralArrays = new EphemeralArrays();
     const oracle = new UtilityExecutionOracle({
       callContext: CallContext.from({
         msgSender: AztecAddress.NULL_MSG_SENDER,
@@ -423,14 +423,14 @@ export class ContractFunctionSimulator {
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId,
-      noteCache: undefined,
+      pendingNotes: undefined,
       scopes,
       simulator: this.simulator,
       hooks: this.hooks,
       utilityExecutor,
       // Execution-tree root (top-level utility run or contract sync): own store; nested frames inherit it.
-      transientArrayService: new TransientArrayService(),
-      ephemeralArrayService,
+      transientArrays: new TransientArrays(),
+      ephemeralArrays,
     });
 
     try {
@@ -439,7 +439,7 @@ export class ContractFunctionSimulator {
         selector: call.selector,
       });
 
-      const args = storeEphemeralArrayContents(getParameterTypes(entryPointArtifact), call.args, ephemeralArrayService);
+      const args = storeEphemeralArrayContents(getParameterTypes(entryPointArtifact), call.args, ephemeralArrays);
       const initialWitness = toACVMWitness(0, args);
       const acirExecutionResult = await this.simulator
         .executeUserCircuit(initialWitness, entryPointArtifact, buildACIRCallback(oracle, { contractAddress: call.to }))
@@ -461,7 +461,7 @@ export class ContractFunctionSimulator {
         result: extractEphemeralArrayContents(
           getReturnTypes(entryPointArtifact),
           witnessMapToFields(acirExecutionResult.returnWitness),
-          ephemeralArrayService,
+          ephemeralArrays,
         ),
         offchainEffects: oracle.getOffchainEffects(),
       };

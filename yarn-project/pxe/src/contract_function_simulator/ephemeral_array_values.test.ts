@@ -2,12 +2,12 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { AbiType } from '@aztec-labs/stdlib/abi';
 import { ephemeralArrayOf } from '@aztec-labs/stdlib/testing';
 
-import { EphemeralArrayService } from './ephemeral_array_service.js';
 import {
   copyEphemeralArrays,
   extractEphemeralArrayContents,
   storeEphemeralArrayContents,
 } from './ephemeral_array_values.js';
+import { EphemeralArrays } from './execution_state/ephemeral_arrays.js';
 
 const field: AbiType = { kind: 'field' };
 
@@ -32,12 +32,12 @@ const boundedVecOf = (element: AbiType, maxLength: number): AbiType => ({
 const fields = (...values: number[]) => values.map(value => new Fr(value));
 
 describe('ephemeral array values', () => {
-  let from: EphemeralArrayService;
-  let to: EphemeralArrayService;
+  let from: EphemeralArrays;
+  let to: EphemeralArrays;
 
   beforeEach(() => {
-    from = new EphemeralArrayService();
-    to = new EphemeralArrayService();
+    from = new EphemeralArrays();
+    to = new EphemeralArrays();
   });
 
   describe('copyEphemeralArrays', () => {

@@ -9,7 +9,7 @@ import {
   getFunctionReturnType,
 } from '@aztec-labs/stdlib/abi';
 
-import type { EphemeralArrayService } from './ephemeral_array_service.js';
+import type { EphemeralArrays } from './execution_state/ephemeral_arrays.js';
 
 /** Returns the types of `fn`'s arguments, as `types` for the functions in this module. */
 export function getParameterTypes(fn: Pick<FunctionAbi, 'parameters'>): AbiType[] {
@@ -28,12 +28,7 @@ export function getReturnTypes(fn: Pick<FunctionAbi, 'returnType' | 'returnTypes
  *
  * Returns the values with each array's slot replaced by the slot of its copy in `to`.
  */
-export function copyEphemeralArrays(
-  types: AbiType[],
-  fields: Fr[],
-  from: EphemeralArrayService,
-  to: EphemeralArrayService,
-): Fr[] {
+export function copyEphemeralArrays(types: AbiType[], fields: Fr[], from: EphemeralArrays, to: EphemeralArrays): Fr[] {
   return replaceEphemeralArrays(types, fields, reader => {
     const slot = reader.readField();
     // Slot zero comes from a zeroed out Noir struct, such as the value inside `Option::none()`, in which no array was
@@ -52,7 +47,7 @@ export function copyEphemeralArrays(
  *
  * Returns the values with each array's slot replaced by its contents.
  */
-export function extractEphemeralArrayContents(types: AbiType[], fields: Fr[], from: EphemeralArrayService): Fr[] {
+export function extractEphemeralArrayContents(types: AbiType[], fields: Fr[], from: EphemeralArrays): Fr[] {
   return replaceEphemeralArrays(types, fields, (reader, elementType) => {
     const slot = reader.readField();
     // Slot zero comes from a zeroed out Noir struct, such as the value inside `Option::none()`, in which no array was
@@ -79,7 +74,7 @@ export function extractEphemeralArrayContents(types: AbiType[], fields: Fr[], fr
  *
  * Returns the values with each array's contents replaced by the slot it is stored at in `to`.
  */
-export function storeEphemeralArrayContents(types: AbiType[], fields: Fr[], to: EphemeralArrayService): Fr[] {
+export function storeEphemeralArrayContents(types: AbiType[], fields: Fr[], to: EphemeralArrays): Fr[] {
   return replaceEphemeralArrays(types, fields, (reader, elementType) => {
     const length = reader.readU32();
     const elementSize = abiTypeSize(elementType);

@@ -27,15 +27,15 @@ import {
 import type { ChangeSetId, OperationContributor, PxeCaches } from '@aztec-labs/pxe/server';
 import {
   EphemeralArray,
-  EphemeralArrayService,
-  ExecutionNoteCache,
-  HashedValuesCache,
+  EphemeralArrays,
+  HashPreimages,
   type IMiscOracle,
   type IPrivateExecutionOracle,
   type IUtilityExecutionOracle,
   LEGACY_ORACLE_REGISTRY,
   Option,
-  TransientArrayService,
+  PendingNotes,
+  TransientArrays,
   UtilityExecutionOracle,
   buildACIRCallback,
 } from '@aztec-labs/pxe/simulator';
@@ -107,7 +107,7 @@ type SessionState =
   | {
       name: 'PRIVATE';
       nextBlockGlobalVariables: GlobalVariables;
-      noteCache: ExecutionNoteCache;
+      pendingNotes: PendingNotes;
     }
   /**
    * The public state is entered via the `public_context` function. In this state the AVM opcodes that `#[external("public")]`
@@ -267,7 +267,7 @@ export class TXESession implements TXESessionStateHandler {
    * Holds the ephemeral arrays of the test's top level, shared by every top-level oracle handler of the session and by
    * the private and utility contexts of the test's closures. Contract functions the test calls get one per call frame.
    */
-  private readonly topLevelEphemeralArrayService: EphemeralArrayService;
+  private readonly topLevelEphemeralArrays: EphemeralArrays;
 
   private logger: Logger;
   private sessionStore: AztecAsyncKVStore;
@@ -323,7 +323,7 @@ export class TXESession implements TXESessionStateHandler {
     this.chainId = args.chainId;
     this.version = args.version;
     this.nextBlockTimestamp = args.nextBlockTimestamp;
-    this.topLevelEphemeralArrayService = args.topLevelEphemeralArrayService;
+    this.topLevelEphemeralArrays = args.topLevelEphemeralArrays;
     this.artifactResolver = args.artifactResolver;
     this.rootPath = args.rootPath;
     this.packageName = args.packageName;
@@ -393,7 +393,7 @@ export class TXESession implements TXESessionStateHandler {
       const chainId = new Fr(await stateMachine.node.getChainId());
 
       const initialChangeSetId = stagedWriteCoordinator.begin();
-      const topLevelEphemeralArrayService = new EphemeralArrayService();
+      const topLevelEphemeralArrays = new EphemeralArrays();
 
       const topLevelOracleHandler = new TXEOracleTopLevelContext({
         stateMachine,
@@ -416,7 +416,7 @@ export class TXESession implements TXESessionStateHandler {
         messagingSecretStrategies: new Map(),
         authorizeAllUtilityCallTargets: false,
         signInteractiveHandshakes: false,
-        ephemeralArrayService: topLevelEphemeralArrayService,
+        ephemeralArrays: topLevelEphemeralArrays,
         artifactResolver,
         rootPath,
         packageName,
@@ -447,7 +447,7 @@ export class TXESession implements TXESessionStateHandler {
         chainId,
         version,
         nextBlockTimestamp,
-        topLevelEphemeralArrayService,
+        topLevelEphemeralArrays,
         artifactResolver,
         rootPath,
         packageName,
@@ -594,7 +594,7 @@ export class TXESession implements TXESessionStateHandler {
     this.lastCallInfo.queried = true;
     const effects = this.lastCallInfo.offchainEffects;
 
-    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, effects);
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrays, effects);
   }
 
   getLastCallContext(): { txHash: Option<Fr>; anchorBlockTimestamp: bigint } {
@@ -711,7 +711,7 @@ export class TXESession implements TXESessionStateHandler {
     await handler.syncContractNonOracleMethod(contractAddress, scope, this.currentChangeSetId);
     const events = await handler.getPrivateEvents(selector, contractAddress, scope, this.currentChangeSetId);
     await this.cycleOperation();
-    return EphemeralArray.fromValues(this.topLevelEphemeralArrayService, events);
+    return EphemeralArray.fromValues(this.topLevelEphemeralArrays, events);
   }
 
   private handlerAsTxe(): ITxeExecutionOracle {
@@ -782,7 +782,7 @@ export class TXESession implements TXESessionStateHandler {
       messagingSecretStrategies: this.messagingSecretStrategies,
       authorizeAllUtilityCallTargets: this.authorizeAllUtilityCallTargets,
       signInteractiveHandshakes: this.signInteractiveHandshakes,
-      ephemeralArrayService: this.topLevelEphemeralArrayService,
+      ephemeralArrays: this.topLevelEphemeralArrays,
       artifactResolver: this.artifactResolver,
       rootPath: this.rootPath,
       packageName: this.packageName,
@@ -820,7 +820,7 @@ export class TXESession implements TXESessionStateHandler {
 
     const txRequestHash = getSingleTxBlockRequestHash(nextBlockGlobalVariables.blockNumber);
     const protocolNullifier = await computeProtocolNullifier(txRequestHash);
-    const noteCache = new ExecutionNoteCache(protocolNullifier);
+    const pendingNotes = new PendingNotes(protocolNullifier);
     const senderTaggingIndexService = new SenderTaggingIndexService(
       this.stateMachine.node,
       anchorBlock!,
@@ -832,7 +832,7 @@ export class TXESession implements TXESessionStateHandler {
     );
 
     const utilityExecutor = this.utilityExecutorForContractSync(anchorBlock);
-    const transientArrayService = new TransientArrayService();
+    const transientArrays = new TransientArrays();
     const anchoredContractData = new AnchoredContractData(
       this.contractStore,
       this.stateMachine.contractClassService,
@@ -847,8 +847,8 @@ export class TXESession implements TXESessionStateHandler {
       utilityExecutor,
       authWitnesses: [],
       capsules: [],
-      executionCache: new HashedValuesCache(),
-      noteCache,
+      hashPreimages: new HashPreimages(),
+      pendingNotes,
       senderTaggingIndexService,
       anchoredContractData,
       aztecNode: this.stateMachine.node,
@@ -859,16 +859,16 @@ export class TXESession implements TXESessionStateHandler {
       txResolver: this.stateMachine.txResolver,
       simulator: new WASMSimulator(),
       hooks: this.buildExecutionHooks(anchorBlock!, senderTaggingIndexService),
-      transientArrayService,
+      transientArrays,
       // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
-      ephemeralArrayService: this.topLevelEphemeralArrayService,
+      ephemeralArrays: this.topLevelEphemeralArrays,
     });
 
-    // We store the note cache fed into the PrivateExecutionOracle (along with some other auxiliary data) in order to
+    // We store the pending notes fed into the PrivateExecutionOracle (along with some other auxiliary data) in order to
     // refer to it later, mimicking the way this object is used by the ContractFunctionSimulator. The difference resides
     // in that the simulator has all information needed in order to run the simulation, while ours will be ongoing as
     // the different oracles will be invoked from the Noir test, until eventually the private execution finishes.
-    this.state = { name: 'PRIVATE', nextBlockGlobalVariables, noteCache };
+    this.state = { name: 'PRIVATE', nextBlockGlobalVariables, pendingNotes };
     this.logger.debug(`Entered state ${this.state.name}`);
 
     // Record the *resolved* anchor's timestamp — if the caller pinned the anchor to a past block
@@ -944,15 +944,15 @@ export class TXESession implements TXESessionStateHandler {
       txResolver: this.stateMachine.txResolver,
       contractSyncService: this.stateMachine.contractSyncService,
       changeSetId: this.currentChangeSetId,
-      noteCache: undefined,
+      pendingNotes: undefined,
       scopes,
       simulator: new WASMSimulator(),
       utilityExecutor: this.utilityExecutorForContractSync(anchorBlockHeader),
       hooks: this.buildExecutionHooks(anchorBlockHeader, undefined),
       // Execution-tree root (top-level utility run): own store; nested frames inherit it.
-      transientArrayService: new TransientArrayService(),
+      transientArrays: new TransientArrays(),
       // Shares the top level's ephemeral arrays, so that they pass into and out of the closure.
-      ephemeralArrayService: this.topLevelEphemeralArrayService,
+      ephemeralArrays: this.topLevelEphemeralArrays,
     });
 
     this.state = { name: 'UTILITY' };
@@ -997,10 +997,10 @@ export class TXESession implements TXESessionStateHandler {
       blockNumber: this.state.nextBlockGlobalVariables.blockNumber,
     });
 
-    // We rely on the note cache to determine the effects of the transaction. This is incomplete as it doesn't private
-    // logs (other effects like enqueued public calls don't need to be considered since those are not allowed).
+    // We rely on the pending notes to determine the effects of the transaction. This is incomplete as it doesn't
+    // private logs (other effects like enqueued public calls don't need to be considered since those are not allowed).
 
-    const txEffect = await makeTxEffect(this.state.noteCache, this.state.nextBlockGlobalVariables.blockNumber);
+    const txEffect = await makeTxEffect(this.state.pendingNotes, this.state.nextBlockGlobalVariables.blockNumber);
 
     // We build a block holding just this transaction
     const forkedWorldTrees = await this.stateMachine.synchronizer.nativeWorldStateService.fork();
@@ -1077,14 +1077,14 @@ export class TXESession implements TXESessionStateHandler {
         txResolver: this.stateMachine.txResolver,
         contractSyncService: this.stateMachine.contractSyncService,
         changeSetId: this.currentChangeSetId,
-        noteCache: undefined,
+        pendingNotes: undefined,
         scopes,
         simulator,
         utilityExecutor: this.utilityExecutorForContractSync(anchorBlock),
         hooks: this.buildExecutionHooks(anchorBlock, undefined),
         // Top-level utility entrypoint: gets a fresh store. Nested frames inherit it via UtilityExecutionOracle.
-        transientArrayService: new TransientArrayService(),
-        ephemeralArrayService: new EphemeralArrayService(),
+        transientArrays: new TransientArrays(),
+        ephemeralArrays: new EphemeralArrays(),
       });
       // Running utility functions of protocol contracts is not currently supported: the callback is built without a
       // contract address, so it does not serve the protocol oracles.
@@ -1185,7 +1185,7 @@ type TXESessionCtorArgs = {
   chainId: Fr;
   version: Fr;
   nextBlockTimestamp: bigint;
-  topLevelEphemeralArrayService: EphemeralArrayService;
+  topLevelEphemeralArrays: EphemeralArrays;
   artifactResolver: TXEArtifactResolver;
   rootPath: string;
   packageName: string;

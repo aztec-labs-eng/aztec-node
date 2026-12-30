@@ -4,7 +4,7 @@ import { MembershipWitness } from '@aztec-labs/foundation/trees';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { DeliveryMode, MessagingSecretKind, OnchainDeliveryMode, Tag } from '@aztec-labs/stdlib/logs';
 
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { type LogRetrievalRequest, LogSource } from '../noir-structs/log_retrieval_request.js';
 import { Option } from '../noir-structs/option.js';
@@ -414,10 +414,10 @@ describe('oracle type mappings', () => {
 
     /** Reads an input-mode EphemeralArray backed by `rows`, as the registry does when deserializing a param. */
     function readEphemeralArray<T>(element: TypeMapping<T>, rows: Fr[][]): T[] {
-      const service = new EphemeralArrayService();
-      const slot = service.newArray(rows);
+      const ephemeralArrays = new EphemeralArrays();
+      const slot = ephemeralArrays.newArray(rows);
       const array = EPHEMERAL_ARRAY(element).deserialization!.fn([new FieldReader([slot])]);
-      return array.readAll(service);
+      return array.readAll(ephemeralArrays);
     }
 
     /** Serializes a value to a single flat field row, the way an EphemeralArray stores each element. */

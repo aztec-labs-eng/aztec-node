@@ -23,9 +23,9 @@ import type { ContractStore } from '../../storage/contract_store/contract_store.
 import type { FactService } from '../../storage/fact_store/index.js';
 import type { NoteStore } from '../../storage/note_store/note_store.js';
 import { AnchoredContractData } from '../anchored_contract_data.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import { containsEphemeralArray, getParameterTypes, getReturnTypes } from '../ephemeral_array_values.js';
-import { TransientArrayService } from '../transient_array_service.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
+import { TransientArrays } from '../execution_state/transient_arrays.js';
 import { buildACIRCallback } from './acir_callback.js';
 import { UtilityExecutionOracle } from './utility_execution_oracle.js';
 
@@ -159,12 +159,12 @@ describe('Oracle Version Check test suite', () => {
         txResolver,
         contractSyncService,
         changeSetId: 'test',
-        noteCache: undefined,
+        pendingNotes: undefined,
         scopes: [],
         simulator,
         utilityExecutor: () => Promise.resolve(),
-        transientArrayService: new TransientArrayService(),
-        ephemeralArrayService: new EphemeralArrayService(),
+        transientArrays: new TransientArrays(),
+        ephemeralArrays: new EphemeralArrays(),
       });
     });
 

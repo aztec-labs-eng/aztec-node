@@ -2,7 +2,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 
 import type { FactScope, FactWithOriginState, RetractableFactOrigin } from '../../storage/fact_store/index.js';
-import type { EphemeralArrayService } from '../ephemeral_array_service.js';
+import type { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
 import { EphemeralArray } from './ephemeral_array.js';
 import type { Fact } from './fact.js';
 import { Option } from './option.js';
@@ -22,7 +22,7 @@ export type FactCollection = {
  * Builds the Noir-facing `FactCollection` from stored facts.
  */
 export function toNoirFactCollection(
-  service: EphemeralArrayService,
+  ephemeralArrays: EphemeralArrays,
   contractAddress: AztecAddress,
   scope: FactScope,
   factCollectionTypeId: Fr,
@@ -35,11 +35,11 @@ export function toNoirFactCollection(
     factCollectionTypeId,
     factCollectionId,
     facts: EphemeralArray.fromValues(
-      service,
+      ephemeralArrays,
       facts.map(
         (fact: FactWithOriginState): Fact => ({
           factTypeId: fact.factTypeId,
-          payload: EphemeralArray.fromValues(service, fact.payload),
+          payload: EphemeralArray.fromValues(ephemeralArrays, fact.payload),
           originBlock: fact.originBlock ? Option.some(fact.originBlock) : Option.none<RetractableFactOrigin>(),
         }),
       ),
