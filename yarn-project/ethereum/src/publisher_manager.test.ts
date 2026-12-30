@@ -1075,6 +1075,20 @@ describe('PublisherManager', () => {
       funder.balance = 5000n;
     });
 
+    it('drains publishers when stopped during startup', async () => {
+      mockPublishers = createMockPublishers(1);
+      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      await Promise.all([publisherManager.start(), publisherManager.stop()]);
+      expect(mockPublishers[0].interrupted).toBe(true);
+    });
+
+    it('interrupts publishers even if periodic balance checks never started', async () => {
+      mockPublishers = createMockPublishers(1);
+      publisherManager = new PublisherManager(withFunder(mockPublishers), {});
+      await publisherManager.stop();
+      expect(mockPublishers[0].interrupted).toBe(true);
+    });
+
     it('manages publishers without starting or stopping the node’s funder', async () => {
       mockPublishers = createMockPublishers(3);
       publisherManager = new PublisherManager(withFunder(mockPublishers, funder), {});

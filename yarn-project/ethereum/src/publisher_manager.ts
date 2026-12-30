@@ -1,6 +1,7 @@
 import { compactArray, maxBy, pick, unique } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { allToCompletion } from '@aztec-labs/foundation/promise';
+import { ReadWriteLock } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { formatEther } from 'viem';
@@ -176,7 +177,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private readonly funders: L1TxUtils[];
   private config: PublisherManagerConfig;
   protected readonly balanceCheckPromise: RunningPromise;
-  private started = false;
+  private readonly lifecycle = new ReadWriteLock();
   private readonly metrics?: IPublisherManagerMetrics;
   private readonly referenceSend?: ReferenceSend;
   /** Whether the balance check has run since the last start, so the first one logs a summary of all balances. */
@@ -233,37 +234,35 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   }
 
   /** Resume publisher transactions and periodically check balances. */
-  public async start(): Promise<void> {
-    if (this.started) {
-      return;
-    }
-    try {
-      await allToCompletion(
-        this.publishers.map(async ({ sender }) => {
-          sender.restart();
-          await sender.loadStateAndResumeMonitoring();
-        }),
-      );
-    } catch (err) {
-      await this.stopPublishers();
-      throw err;
-    }
-    this.loggedBalanceSummary = false;
-    this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
-    this.balanceCheckPromise.start();
-    // Marked started only once fully up, so a start that failed to load state can be retried.
-    this.started = true;
+  public start(): Promise<void> {
+    return this.lifecycle.runExclusive(async () => {
+      if (this.balanceCheckPromise.isRunning()) {
+        return;
+      }
+      try {
+        await allToCompletion(
+          this.publishers.map(async ({ sender }) => {
+            sender.restart();
+            await sender.loadStateAndResumeMonitoring();
+          }),
+        );
+      } catch (err) {
+        await this.stopPublishers();
+        throw err;
+      }
+      this.loggedBalanceSummary = false;
+      this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
+      this.balanceCheckPromise.start();
+    });
   }
 
   /** Drain the balance check before shutting down publisher monitors. */
-  public async stop(): Promise<void> {
-    if (!this.started) {
-      return;
-    }
-    this.started = false;
-    await this.balanceCheckPromise.stop();
-    this.metrics?.recordBalanceSnapshot(undefined);
-    await this.stopPublishers();
+  public stop(): Promise<void> {
+    return this.lifecycle.runExclusive(async () => {
+      await this.balanceCheckPromise.stop();
+      this.metrics?.recordBalanceSnapshot(undefined);
+      await this.stopPublishers();
+    });
   }
 
   private async stopPublishers() {

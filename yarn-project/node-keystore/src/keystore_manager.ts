@@ -108,48 +108,20 @@ export class KeystoreError extends Error {
   constructor(
     message: string,
     public override cause?: Error,
+    public readonly filePath?: string,
   ) {
     super(message);
     this.name = 'KeystoreError';
   }
 }
 
-/** Addresses that each remote signer has to hold, by the URL of the signer. */
-type RemoteSignersByUrl = Map<string, Set<string>>;
-
-/** Adds to `remoteSignersByUrl` the accounts that sign remotely. Skips those without a remote signer URL. */
-function collectRemoteSigners(
-  remoteSignersByUrl: RemoteSignersByUrl,
-  accounts: SlasherAccounts,
-  defaultRemoteSigner?: EthRemoteSignerConfig,
-): void {
-  if (Array.isArray(accounts)) {
-    accounts.forEach(account => collectRemoteSigners(remoteSignersByUrl, account, defaultRemoteSigner));
-    return;
-  }
-  if (typeof accounts === 'string' || 'path' in accounts || 'mnemonic' in accounts) {
-    return;
-  }
-
-  const address = 'address' in accounts ? accounts.address : accounts;
-  const accountUrl = 'remoteSignerUrl' in accounts ? accounts.remoteSignerUrl : undefined;
-  const defaultUrl =
-    typeof defaultRemoteSigner === 'string' ? defaultRemoteSigner : defaultRemoteSigner?.remoteSignerUrl;
-  const url = accountUrl || defaultUrl;
-  if (!url) {
-    return;
-  }
-
-  const addresses = remoteSignersByUrl.get(url) ?? new Set();
-  addresses.add(address.toString());
-  remoteSignersByUrl.set(url, addresses);
-}
+/** An account conflict described only by public addresses, safe to return on reload. */
+export class KeystoreConflictError extends KeystoreError {}
 
 /**
  * Keystore Manager - coordinates signing operations based on independently scoped keystore files.
  */
 export class KeystoreManager {
-  private readonly keystores: readonly KeyStore[];
   private readonly validatorBlocks: readonly ScopedValidatorBlock[];
   private readonly slasherEntries: readonly ScopedSlasherEntry[];
   private readonly proverEntry?: ScopedProverEntry;
@@ -160,13 +132,13 @@ export class KeystoreManager {
    * @param keystore Parsed keystore configuration(s)
    */
   constructor(keystore: KeystoreManagerInput) {
-    this.keystores = 'keystores' in keystore ? keystore.keystores : [keystore];
+    const keystores = 'keystores' in keystore ? keystore.keystores : [keystore];
 
     const validatorBlocks: ScopedValidatorBlock[] = [];
     const slasherEntries: ScopedSlasherEntry[] = [];
     let proverEntry: ScopedProverEntry | undefined;
 
-    for (const file of this.keystores) {
+    for (const file of keystores) {
       const defaults: FileSigners = {};
       if (file.validators) {
         for (const validator of file.validators) {
@@ -320,7 +292,7 @@ export class KeystoreManager {
       for (const addr of addresses) {
         const address = addr.toString().toLowerCase();
         if (seenAddresses.has(address)) {
-          throw new KeystoreError(
+          throw new KeystoreConflictError(
             `Duplicate attester address found: ${addr.toString()}. An attester address may only appear once across all configuration blocks.`,
           );
         }
@@ -462,12 +434,12 @@ export class KeystoreManager {
       }
       if (existing.role !== role) {
         if (existing.role === 'funder' || role === 'funder') {
-          throw new KeystoreError(`Funding account ${address} cannot also be a publisher`);
+          throw new KeystoreConflictError(`Funding account ${address} cannot also be a publisher`);
         }
-        throw new KeystoreError(`Publisher ${address} cannot be used by both the sequencer and the prover`);
+        throw new KeystoreConflictError(`Publisher ${address} cannot be used by both the sequencer and the prover`);
       }
       if (existing.source !== source) {
-        throw new KeystoreError(`Incompatible signer configurations for account ${address}`);
+        throw new KeystoreConflictError(`Incompatible signer configurations for account ${address}`);
       }
       return { account: existing.account, isNew: false };
     };
@@ -477,7 +449,7 @@ export class KeystoreManager {
       for (const signer of publishers) {
         const { account, isNew } = resolve(signer, role);
         if (funder && account.funder && account.funder !== funder) {
-          throw new KeystoreError(`Conflicting funding accounts for publisher ${signer.address}`);
+          throw new KeystoreConflictError(`Conflicting funding accounts for publisher ${signer.address}`);
         }
         if (!isNew && !!account.funder !== !!funder) {
           logger.warn('Funded and unfunded validators share a publisher balance', {
@@ -520,15 +492,6 @@ export class KeystoreManager {
         fundingAssignments: [...assignments('validators', validators), ...assignments('prover', prover)],
       },
     };
-  }
-
-  /** Create a signer for the prover's file-level funding account (or single keystore's funding account), if configured. */
-  public createFundingSigner(): EthSigner | undefined {
-    const file = this.proverEntry?.file ?? (this.keystores.length === 1 ? this.keystores[0] : undefined);
-    if (!file?.fundingAccount) {
-      return undefined;
-    }
-    return this.createSignerFromEthAccount(file.fundingAccount, file.remoteSigner);
   }
 
   /**
@@ -688,7 +651,7 @@ export class KeystoreManager {
       for (const signer of signers) {
         const address = signer.address.toString().toLowerCase();
         if (seenAddresses.has(address)) {
-          throw new KeystoreError(
+          throw new KeystoreConflictError(
             `Duplicate attester address found after resolving accounts: ${address}. An attester address may only appear once across all configuration blocks.`,
           );
         }
@@ -810,7 +773,11 @@ export class KeystoreManager {
             signers.push(signer);
           } catch (error) {
             // Re-throw with file context
-            throw new KeystoreError(`Failed to load keystore file ${file}: ${error}`, error as Error);
+            throw new KeystoreError(
+              `Failed to load keystore file ${file}: ${error}`,
+              error as Error,
+              join(config.path, file),
+            );
           }
         }
 
@@ -826,7 +793,11 @@ export class KeystoreManager {
       if (error instanceof KeystoreError) {
         throw error;
       }
-      throw new KeystoreError(`Failed to access JSON V3 keystore ${config.path}: ${error}`, error as Error);
+      throw new KeystoreError(
+        `Failed to access JSON V3 keystore ${config.path}: ${error}`,
+        error as Error,
+        config.path,
+      );
     }
   }
 
@@ -853,7 +824,7 @@ export class KeystoreManager {
       return new LocalSigner(privateKey);
     } catch (error) {
       const err = error as Error;
-      throw new KeystoreError(`Failed to decrypt JSON V3 keystore ${filePath}: ${err.message}`, err);
+      throw new KeystoreError(`Failed to decrypt JSON V3 keystore ${filePath}: ${err.message}`, err, filePath);
     }
   }
 
