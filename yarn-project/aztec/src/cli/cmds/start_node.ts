@@ -122,7 +122,7 @@ export async function startNode(
 
   if (!options.sequencer && !nodeConfig.fishermanMode) {
     nodeConfig.disableValidator = true;
-  } else {
+  } else if (!nodeConfig.keyStoreDirectory) {
     const sequencerConfig = {
       ...configFromEnvVars,
       ...extractNamespacedOptions(options, 'sequencer'),

@@ -331,6 +331,9 @@ export class HaFullTestContext {
         ...this.config,
         nodeId,
         keyStoreDirectory: keystoreDir,
+        validatorPrivateKeys: undefined,
+        sequencerPublisherPrivateKeys: undefined,
+        coinbase: undefined,
         // Ensure txs are included in proposals to test full signing path
         publishTxsWithProposals: true,
         dataDirectory,

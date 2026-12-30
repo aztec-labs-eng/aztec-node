@@ -1679,6 +1679,18 @@ describe('aztec node', () => {
         await expect(result).rejects.not.toThrow(/absent\.key|dummy-secret/);
       });
 
+      it('rejects a reload that would silently override an explicit reward setting', async () => {
+        const keyStore = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey) });
+        const service = createValidatorNode(keyStore);
+        service['config'].feeRecipient = AztecAddress.ZERO;
+        const changed = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey) });
+        changed.validators![0].feeRecipient = AztecAddress.fromNumberUnsafe(1);
+        writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(changed));
+
+        await expect(service.reloadKeystore()).rejects.toThrow(/FEE_RECIPIENT.*KEY_STORE_DIRECTORY/);
+        expect(service['keyStoreManager']!.getFeeRecipient(0)).toEqual(AztecAddress.ZERO);
+      });
+
       it('identifies a duplicate attester by address on reload', async () => {
         const attester = ethPrivateKeySchema.parse(validatorPrivateKey);
         const duplicate = makeKeyStore({ attester }, { attester });

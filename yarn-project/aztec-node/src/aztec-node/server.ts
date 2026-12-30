@@ -140,6 +140,7 @@ import type { RelayPricesProvider } from '../modules/relay_prices.js';
 import { UnseenBlockHoldOff } from '../modules/unseen_block_hold_off.js';
 import { Sentinel } from '../sentinel/sentinel.js';
 import type { AztecNodeConfig } from './config.js';
+import { validateKeystoreSettings } from './keystore_config.js';
 import { type NextBlockPredictor, QUOTE_MAX_WAIT_MS } from './next_block/index.js';
 import { NodeMetrics } from './node_metrics.js';
 import { NodePublicCallsSimulator } from './node_public_calls_simulator.js';
@@ -1227,10 +1228,10 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     try {
       newManager = new KeystoreManager(mergeKeystores(files));
       newManager.validateResolvedUniqueAttesterAddresses();
-      candidateSnapshot = newManager.createPublisherAccounts({
-        validators: true,
-        prover: !!this.proverNode,
-      }).snapshot;
+      const roles = { validators: true, prover: !!this.proverNode };
+      const accounts = newManager.createPublisherAccounts(roles);
+      validateKeystoreSettings(this.config, newManager, accounts, roles);
+      candidateSnapshot = accounts.snapshot;
     } catch (err) {
       // Merge and account conflicts identify public addresses. Parser and decryption errors can contain secrets.
       if (err instanceof KeyStoreLoadError || err instanceof KeystoreConflictError) {

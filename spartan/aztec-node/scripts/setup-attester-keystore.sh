@@ -115,4 +115,7 @@ jq -n --argjson remoteSigner "$remoteSigner" \
   validators: $validators
 }' > "$KEY_STORE_DIRECTORY/attesters.json"
 
+# These settings are now in the keystore. Do not pass a second source to the node.
+unset COINBASE WEB3_SIGNER_URL
+
 echo "Generated configuration for $VALIDATORS_PER_NODE validators with $VALIDATOR_PUBLISHERS_PER_REPLICA shared publishers per replica"
