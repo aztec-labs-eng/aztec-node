@@ -214,6 +214,8 @@ pub struct NoteOrigin {
 
 /// Returns where the settled note with the given hash and nonce was created, or `None` if the note is unknown.
 ///
+/// A note created after the anchor block is unknown.
+///
 /// Nullified notes are also returned. Only notes of the executing contract can be looked up.
 pub unconstrained fn get_settled_note_origin(
     note_hash: Field,

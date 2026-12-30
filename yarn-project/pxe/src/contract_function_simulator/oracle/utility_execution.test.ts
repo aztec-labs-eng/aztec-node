@@ -279,7 +279,7 @@ describe('Utility Execution test suite', () => {
             Fr.random(),
             Fr.random(),
             TxHash.random(),
-            BlockNumber(42),
+            anchorBlockHeader.getBlockNumber(),
             BlockHash.random().toString(),
             0,
             0,
@@ -371,7 +371,7 @@ describe('Utility Execution test suite', () => {
             Fr.random(),
             Fr.random(),
             TxHash.random(),
-            BlockNumber(42),
+            anchorBlockHeader.getBlockNumber(),
             BlockHash.random().toString(),
             0,
             0,
@@ -679,6 +679,7 @@ describe('Utility Execution test suite', () => {
           contractAddress: instance.address,
           owner,
           storageSlot: notesSlot,
+          l2BlockNumber: BlockNumber(syncedBlockNumber),
           ...overrides,
         });
 
@@ -1325,7 +1326,12 @@ describe('Utility Execution test suite', () => {
         noteStore.getNotes.mockResolvedValue(
           await Promise.all(
             storedValues.map(value =>
-              NoteDao.random({ contractAddress, storageSlot, note: new Note([new Fr(value)]) }),
+              NoteDao.random({
+                contractAddress,
+                storageSlot,
+                note: new Note([new Fr(value)]),
+                l2BlockNumber: BlockNumber(syncedBlockNumber),
+              }),
             ),
           ),
         );
@@ -1436,7 +1442,11 @@ describe('Utility Execution test suite', () => {
       const blockHash = BlockHash.random();
 
       beforeEach(async () => {
-        const sameHashOtherNonce = await NoteDao.random({ contractAddress, noteHash });
+        const sameHashOtherNonce = await NoteDao.random({
+          contractAddress,
+          noteHash,
+          l2BlockNumber: BlockNumber(syncedBlockNumber),
+        });
         const note = await NoteDao.random({
           contractAddress,
           noteHash,

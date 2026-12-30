@@ -11,12 +11,16 @@ import type { BlockHeader } from '@aztec-labs/stdlib/tx';
 
 import type { NoteOrigin } from '../contract_function_simulator/noir-structs/note_origin.js';
 import type { NoteValidationRequest } from '../contract_function_simulator/noir-structs/note_validation_request.js';
+import type { NotesFilter } from '../notes_filter.js';
 import { assertAllowedScope } from '../storage/allowed_scopes.js';
 import { assertOwnContract } from '../storage/assert_own_contract.js';
 import type { NoteStore } from '../storage/note_store/note_store.js';
 import type { ChangeSetId } from '../storage/staged_write_coordinator.js';
 
-/** Wraps a NoteStore, limiting every operation to the notes of `contractAddress` stored under one of `scopes`. */
+/**
+ * Wraps a NoteStore, limiting every operation to the notes of `contractAddress` stored under one of `scopes` and
+ * created up to the anchor block.
+ */
 export class NoteService {
   constructor(
     private readonly noteStore: NoteStore,
@@ -36,16 +40,7 @@ export class NoteService {
    * @param status - The status of notes to fetch.
    */
   public async getNotes(owner: AztecAddress | undefined, storageSlot: Fr, status: NoteStatus) {
-    const noteDaos = await this.noteStore.getNotes(
-      {
-        contractAddress: this.contractAddress,
-        owner,
-        storageSlot,
-        status,
-        scopes: this.scopes,
-      },
-      this.changeSetId,
-    );
+    const noteDaos = await this.#getNoteDaos({ owner, storageSlot, status });
     return noteDaos.map(
       ({ contractAddress, owner, storageSlot, randomness, noteNonce, note, noteHash, siloedNullifier }) => ({
         contractAddress,
@@ -68,10 +63,7 @@ export class NoteService {
   public async getSettledNoteOrigin(noteHash: Fr, noteNonce: Fr): Promise<NoteOrigin | undefined> {
     // The store is only indexed by contract, so this scans all of the contract's notes. The query is rare enough and
     // stores are small enough that this is not a concern.
-    const notes = await this.noteStore.getNotes(
-      { contractAddress: this.contractAddress, status: NoteStatus.ACTIVE_OR_NULLIFIED, scopes: this.scopes },
-      this.changeSetId,
-    );
+    const notes = await this.#getNoteDaos({ status: NoteStatus.ACTIVE_OR_NULLIFIED });
     const note = notes.find(note => note.noteHash.equals(noteHash) && note.noteNonce.equals(noteNonce));
 
     return (
@@ -97,10 +89,7 @@ export class NoteService {
   public async syncNoteNullifiers(): Promise<void> {
     const anchor = await this.anchorBlockHeader.toBlockParameter();
 
-    const contractNotes = await this.noteStore.getNotes(
-      { contractAddress: this.contractAddress, scopes: this.scopes },
-      this.changeSetId,
-    );
+    const contractNotes = await this.#getNoteDaos({ status: NoteStatus.ACTIVE });
 
     if (contractNotes.length === 0) {
       return;
@@ -254,6 +243,21 @@ export class NoteService {
     if (foundNullifiers.length > 0) {
       await this.noteStore.applyNullifiers(foundNullifiers, this.changeSetId);
     }
+  }
+
+  /**
+   * Retrieves the contract's notes created up to the anchor block.
+   *
+   * A note created after the anchor block is left out, since its existence cannot be proven at that block. A note
+   * counts as nullified once its nullifier has been recorded, even if it was emitted after the anchor block, since a
+   * transaction that nullified it again would be invalid.
+   */
+  async #getNoteDaos(filter: Pick<NotesFilter, 'owner' | 'storageSlot'> & { status: NoteStatus }): Promise<NoteDao[]> {
+    const noteDaos = await this.noteStore.getNotes(
+      { ...filter, contractAddress: this.contractAddress, scopes: this.scopes },
+      this.changeSetId,
+    );
+    return noteDaos.filter(note => note.l2BlockNumber <= this.anchorBlockHeader.getBlockNumber());
   }
 
   async #findNullifierIndexes(anchor: AnchoredBlockParameter, siloedNullifiers: Fr[]) {

@@ -5,7 +5,7 @@ use crate::note::{
     note_viewer_options::NoteViewerOptions,
 };
 use crate::protocol::{address::AztecAddress, constants::MAX_NOTE_HASH_READ_REQUESTS_PER_CALL, traits::FromField};
-use crate::test::{helpers::test_environment::TestEnvironment, mocks::mock_note::MockNote};
+use crate::test::{helpers::test_environment::{PrivateContextOptions, TestEnvironment}, mocks::mock_note::MockNote};
 
 global VALUE: Field = 7;
 global CONTRACT_ADDRESS: AztecAddress = AztecAddress::from_field(12);
@@ -97,6 +97,41 @@ unconstrained fn view_discovered_settled_note() {
         let confirmed_note = view_note::<MockNote>(Option::some(owner), STORAGE_SLOT);
 
         assert_eq(confirmed_note.note, note);
+    });
+}
+
+#[test]
+unconstrained fn get_discovered_settled_note_created_in_anchor_block() {
+    let (env, owner) = setup();
+
+    let note = MockNote::new(VALUE).build_note();
+
+    let note_message = env.private_context(|context| create_note(context, owner, STORAGE_SLOT, note));
+    let creation_block_number = env.last_block_number();
+
+    env.discover_note(note_message);
+    env.mine_block();
+
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(creation_block_number), |context| {
+        let confirmed_note = get_note::<MockNote>(context, Option::some(owner), STORAGE_SLOT);
+
+        assert_eq(confirmed_note.note, note);
+    });
+}
+
+#[test(should_fail_with = "Failed to get a note")]
+unconstrained fn get_discovered_settled_note_created_after_anchor_block_fails() {
+    let (env, owner) = setup();
+
+    let note = MockNote::new(VALUE).build_note();
+
+    let note_message = env.private_context(|context| create_note(context, owner, STORAGE_SLOT, note));
+    let creation_block_number = env.last_block_number();
+
+    env.discover_note(note_message);
+
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(creation_block_number - 1), |context| {
+        let _ = get_note::<MockNote>(context, Option::some(owner), STORAGE_SLOT);
     });
 }
 
@@ -405,6 +440,34 @@ unconstrained fn get_settled_note_with_settled_nullifier_note_fails() {
     });
 
     env.private_context(|context| { let _ = get_note::<MockNote>(context, Option::some(owner), STORAGE_SLOT); });
+}
+
+#[test(should_fail_with = "Failed to get a note")]
+unconstrained fn get_settled_note_with_settled_nullifier_after_anchor_block_fails() {
+    let (env, owner) = setup();
+
+    let note = MockNote::new(VALUE).build_note();
+
+    let note_message = env.private_context(|context| create_note(context, owner, STORAGE_SLOT, note));
+    let creation_block_number = env.last_block_number();
+
+    env.discover_note(note_message);
+
+    env.private_context(|context| {
+        // The aztec-nr API makes it so that in order to destroy the note we need to read it, because we need to know
+        // its note hash (either transient or settled). Conceptually this also forces the application to prove that the
+        // note does exist, and that it's not simply emitting a random nullifier.
+        let confirmed_note = get_note::<MockNote>(context, Option::some(owner), STORAGE_SLOT);
+        destroy_note(context, confirmed_note);
+    });
+
+    // Nullifiers are searched for up to the anchor block when a context is created, so we create one anchored at the
+    // latest block for the note's nullifier to be found.
+    env.private_context(|_| {});
+
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(creation_block_number), |context| {
+        let _ = get_note::<MockNote>(context, Option::some(owner), STORAGE_SLOT);
+    });
 }
 
 #[test(should_fail_with = "Failed to get a note")]
