@@ -32,7 +32,7 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### Each keystore file now supplies its own validator defaults and funding accounts
+### Each keystore file now supplies its own validator defaults and funding accounts (potentially breaking)
 
 > **Warning** — Even a single keystore can now prevent startup. The sequencer and prover must use separate publishers, and a funding account cannot also publish. Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset either `PUBLISHER_FUNDING_THRESHOLD` or `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
 

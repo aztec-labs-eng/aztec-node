@@ -23,16 +23,6 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { count } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
-import {
-  type KeyStore,
-  KeyStoreLoadError,
-  KeystoreConflictError,
-  KeystoreError,
-  KeystoreManager,
-  type PublisherSenderSnapshot,
-  loadKeystores,
-  mergeKeystores,
-} from '@aztec-labs/node-keystore';
 import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
@@ -125,9 +115,8 @@ import {
   getTelemetryClient,
   trackSpan,
 } from '@aztec-labs/telemetry-client';
-import { NodeKeystoreAdapter, ValidatorClient } from '@aztec-labs/validator-client';
+import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { randomUUID } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 
 import { NodeBlockProvider } from '../modules/node_block_provider.js';
 import { NodeLogsProvider } from '../modules/node_logs_provider.js';
@@ -136,7 +125,7 @@ import { NodeWorldStateQueries } from '../modules/node_world_state_queries.js';
 import { UnseenBlockHoldOff } from '../modules/unseen_block_hold_off.js';
 import { Sentinel } from '../sentinel/sentinel.js';
 import type { AztecNodeConfig } from './config.js';
-import { validateKeystoreSettings } from './keystore_config.js';
+import { type NodeKeystore, prepareKeystoreReload } from './keystore_config.js';
 import { type NextBlockPredictor, QUOTE_MAX_WAIT_MS } from './next_block/index.js';
 import { NodeMetrics } from './node_metrics.js';
 import { NodePublicCallsSimulator } from './node_public_calls_simulator.js';
@@ -179,9 +168,7 @@ export interface AztecNodeServiceDeps {
   log?: Logger;
   blobClient?: BlobClientInterface;
   validatorClient?: ValidatorClient;
-  keyStoreManager?: KeystoreManager;
-  /** Immutable startup sender relationships used to validate hot reloads against the original clients. */
-  startupSenderSnapshot?: PublisherSenderSnapshot;
+  keystore?: NodeKeystore;
   debugLogStore?: DebugLogStore;
   automineSequencer?: AutomineSequencer;
   // AVM execution backend for public simulation. Wired in production (factory.ts); absent in unit/TXE nodes
@@ -236,8 +223,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   private log: Logger;
   private blobClient?: BlobClientInterface;
   private validatorClient?: ValidatorClient;
-  private keyStoreManager?: KeystoreManager;
-  private readonly startupSenderSnapshot?: PublisherSenderSnapshot;
+  private readonly keystore?: NodeKeystore;
   private debugLogStore: DebugLogStore;
   private readonly automineSequencer?: AutomineSequencer;
   private readonly avmSimulator?: AvmSimulator & AsyncDisposable;
@@ -272,15 +258,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.log = deps.log ?? createLogger('node');
     this.blobClient = deps.blobClient;
     this.validatorClient = deps.validatorClient;
-    this.keyStoreManager = deps.keyStoreManager;
-    this.startupSenderSnapshot =
-      deps.startupSenderSnapshot ??
-      (deps.validatorClient || deps.sequencer || deps.proverNode
-        ? deps.keyStoreManager?.createPublisherAccounts({
-            validators: !!(deps.validatorClient || deps.sequencer),
-            prover: !!deps.proverNode,
-          }).snapshot
-        : undefined);
+    this.keystore = deps.keystore;
     this.debugLogStore = deps.debugLogStore ?? new NullDebugLogStore();
     this.automineSequencer = deps.automineSequencer;
     this.avmSimulator = deps.avmSimulator;
@@ -1173,140 +1151,28 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
           'Set KEY_STORE_DIRECTORY to use file-based keystores.',
       );
     }
-    if (!this.validatorClient) {
+    if (!this.validatorClient || !this.keystore) {
       throw new BadRequestError('Cannot reload keystore: validator is not enabled.');
     }
 
-    this.log.info('Reloading keystore from disk');
-
-    // Build and validate a fresh candidate with the same resolver before mutating any live state.
-    let files: KeyStore[];
-    try {
-      files = loadKeystores(this.config.keyStoreDirectory);
-    } catch (err) {
-      if (err instanceof KeyStoreLoadError) {
-        this.log.warn('Failed to load keystore file', { filePath: err.filePath });
-        throw new BadRequestError('Cannot reload keystore: invalid keystore file. Check the node log for its path.');
-      }
-      throw err;
-    }
-
-    let newManager: KeystoreManager;
-    let candidateSnapshot: PublisherSenderSnapshot;
-    try {
-      newManager = new KeystoreManager(mergeKeystores(files));
-      newManager.validateResolvedUniqueAttesterAddresses();
-      const roles = { validators: true, prover: !!this.proverNode };
-      const accounts = newManager.createPublisherAccounts(roles);
-      validateKeystoreSettings(this.config, newManager, accounts, roles);
-      candidateSnapshot = accounts.snapshot;
-    } catch (err) {
-      // Merge and account conflicts identify public addresses. Parser and decryption errors can contain secrets.
-      if (err instanceof KeyStoreLoadError || err instanceof KeystoreConflictError) {
-        throw new BadRequestError(`Cannot reload keystore: ${err.message}`);
-      }
-      if (err instanceof KeystoreError) {
-        if (err.filePath) {
-          this.log.warn('Failed to load encrypted keystore', { filePath: err.filePath });
-          throw new BadRequestError(
-            'Cannot reload keystore: check the encrypted key file and password. See the node log for its path.',
-          );
-        }
-        throw new BadRequestError('Cannot reload keystore: check account keys and remote signer settings.');
-      }
-      throw err;
-    }
-
-    await newManager.validateSigners({
-      validators: true,
-      prover: !!this.proverNode,
-      slasher: true,
-    });
-    ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
-
-    const startup = this.startupSenderSnapshot;
-    if (startup) {
-      if (!isDeepStrictEqual(candidateSnapshot.fundingAssignments, startup.fundingAssignments)) {
-        throw new BadRequestError(
-          'Cannot reload keystore: publisher funding assignments changed. Restart the node to apply this change.',
-        );
-      }
-
-      for (const [address, candidateSource] of candidateSnapshot.senderSources) {
-        const startupSource = startup.senderSources.get(address);
-        if (startupSource !== undefined && startupSource !== candidateSource) {
-          throw new BadRequestError(
-            `Cannot reload keystore: signing settings changed for active sender ${address}. Restart the node to apply this change.`,
-          );
-        }
-      }
-
-      if (!isDeepStrictEqual(candidateSnapshot.proverPublishers, startup.proverPublishers)) {
-        throw new BadRequestError(
-          'Cannot reload keystore: prover publisher configuration changed. Restart the node to apply this change.',
-        );
-      }
-
-      // Validate that every validator's publisher keys overlap with the L1 signers
-      // that were initialized at startup. Publishers cannot be hot-reloaded, so a
-      // validator with a publisher key that doesn't match any existing L1 signer
-      // would silently fail on every proposer slot.
-      if (this.sequencer) {
-        const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
-        for (const attester of newAdapter.getAttesterAddresses()) {
-          const pubs = newAdapter.getPublisherAddresses(attester);
-          if (pubs.length > 0 && !pubs.some(p => startup.validatorPublishers.has(p.toString().toLowerCase()))) {
-            throw new BadRequestError(
-              `Cannot reload keystore: validator ${attester} has publisher keys ` +
-                `[${pubs.map(p => p.toString()).join(', ')}] but none match the L1 signers initialized at startup ` +
-                `[${[...startup.validatorPublishers].join(', ')}]. Publishers cannot be hot-reloaded — ` +
-                `use an existing publisher key or restart the node.`,
-            );
-          }
-        }
-      }
-    }
-
-    // Build adapters for old and new keystores to compute diff
-    const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
-    const newAddresses = newAdapter.getAttesterAddresses();
-    const oldAddresses = this.keyStoreManager
-      ? NodeKeystoreAdapter.fromKeyStoreManager(this.keyStoreManager).getAttesterAddresses()
-      : [];
-
-    const oldSet = new Set(oldAddresses.map(a => a.toString()));
-    const newSet = new Set(newAddresses.map(a => a.toString()));
-    const added = newAddresses.filter(a => !oldSet.has(a.toString()));
-    const removed = oldAddresses.filter(a => !newSet.has(a.toString()));
-
-    if (added.length > 0) {
-      this.log.info(`Keystore reload: adding attester keys: ${added.map(a => a.toString()).join(', ')}`);
-    }
-    if (removed.length > 0) {
-      this.log.info(`Keystore reload: removing attester keys: ${removed.map(a => a.toString()).join(', ')}`);
-    }
-    if (added.length === 0 && removed.length === 0) {
-      this.log.info('Keystore reload: attester keys unchanged');
-    }
-
-    // Update the validator client (coinbase, feeRecipient, attester keys)
-    this.validatorClient.reloadKeystore(newManager);
-
-    // Update the publisher factory's keystore so newly-added validators
-    // can be matched to existing publisher keys when proposing blocks.
-    if (this.sequencer) {
-      this.sequencer.updatePublisherNodeKeyStore(newAdapter);
-    }
+    const { manager, adapter } = await prepareKeystoreReload(
+      this.config,
+      this.keystore,
+      { sequencer: !!this.sequencer, prover: !!this.proverNode },
+      this.log,
+    );
+    this.validatorClient.reloadKeystore(manager);
+    this.sequencer?.updatePublisherNodeKeyStore(adapter);
 
     // Update slasher's "don't-slash-self" list with new validator addresses
     if (this.slasherClient && !this.config.slashSelfAllowed) {
       const slashValidatorsNever = unique(
-        [...(this.config.slashValidatorsNever ?? []), ...newAddresses].map(a => a.toString()),
+        [...(this.config.slashValidatorsNever ?? []), ...adapter.getAttesterAddresses()].map(a => a.toString()),
       ).map(EthAddress.fromString);
       this.slasherClient.updateConfig({ slashValidatorsNever });
     }
 
-    this.keyStoreManager = newManager;
+    this.keystore.manager = manager;
     this.log.info('Keystore reloaded: coinbase, feeRecipient, and attester keys updated');
   }
 
