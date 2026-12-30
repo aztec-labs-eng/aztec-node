@@ -21,6 +21,7 @@
 #   1 - Some environment variables are missing from env_var.ts
 
 set -euo pipefail
+export LC_ALL=C
 
 # Colors for output
 RED='\033[0;31m'
@@ -178,6 +179,9 @@ EXCLUDED_VARS_ARRAY=(
 
     # Deployment-specific HA variable (set by terraform, not registered in app config)
     "VALIDATOR_HA_REPLICA_INDEX"
+
+    # Input for the prover pre-start script that sets TX_COLLECTION_NODE_RPC_URLS
+    "NODE_HOSTS"
 )
 
 # Join array elements with | for regex
@@ -187,10 +191,12 @@ EXCLUDED_VARS=$(IFS='|'; echo "${EXCLUDED_VARS_ARRAY[*]}")
 echo "Scanning Helm templates..."
 helm_vars=""
 if [[ -d "$HELM_CHARTS_DIR" ]]; then
-    # Find templates directories in aztec-* charts only
-    helm_vars=$(find "$HELM_CHARTS_DIR" -maxdepth 2 -type d -name templates -path "*/aztec-*/*" | \
-                xargs -I {} find {} -name "*.yaml" -o -name "*.yml" -o -name "*.tpl" 2>/dev/null | \
-                xargs grep -hE "^\s*- name:\s+[A-Z][A-Z0-9_]*\s*$" 2>/dev/null | \
+    # The Oxide template configures separate containers with their own environment variables.
+    helm_vars=$(cd "$HELM_CHARTS_DIR" && \
+                find . -maxdepth 2 -type d -path './aztec-*/templates' \
+                    -exec find {} \( -name '*.yaml' -o -name '*.yml' -o -name '*.tpl' \) \
+                        ! -path './aztec-prover-stack/templates/_oxide-sidecar.tpl' -print0 \; | \
+                xargs -0 grep -hE "^\s*- name:\s+[A-Z][A-Z0-9_]*\s*$" 2>/dev/null | \
                 sed -E 's/.*- name:\s+([A-Z][A-Z0-9_]*).*/\1/' | \
                 sort -u || true)
 fi
@@ -199,16 +205,16 @@ fi
 echo "Scanning Helm values files..."
 values_vars=""
 if [[ -d "$HELM_CHARTS_DIR" ]]; then
-    # Find values.yaml files in aztec-* chart directories only
-    values_vars=$(find "$HELM_CHARTS_DIR" -maxdepth 2 -name "values.yaml" -path "*/aztec-*/*" 2>/dev/null | \
-                  xargs grep -hE "^\s+[A-Z][A-Z0-9_]*:" 2>/dev/null | \
+    values_vars=$(cd "$HELM_CHARTS_DIR" && \
+                  find . -maxdepth 2 -path './aztec-*/values.yaml' -print0 | \
+                  xargs -0 grep -hE "^\s+[A-Z][A-Z0-9_]*:" 2>/dev/null | \
                   sed -E 's/^\s+([A-Z][A-Z0-9_]*):.*/\1/' | \
                   sort -u || true)
 
     # Also scan terraform values files in deploy-aztec-infra
     if [[ -d "$TERRAFORM_DIR/deploy-aztec-infra/values" ]]; then
-        terraform_values_vars=$(find "$TERRAFORM_DIR/deploy-aztec-infra/values" -name "*.yaml" 2>/dev/null | \
-                                xargs grep -hE "^\s+[A-Z][A-Z0-9_]*:" 2>/dev/null | \
+        terraform_values_vars=$(find "$TERRAFORM_DIR/deploy-aztec-infra/values" -name "*.yaml" -print0 2>/dev/null | \
+                                xargs -0 grep -hE "^\s+[A-Z][A-Z0-9_]*:" 2>/dev/null | \
                                 sed -E 's/^\s+([A-Z][A-Z0-9_]*):.*/\1/' | \
                                 sort -u || true)
         values_vars=$(echo -e "$values_vars\n$terraform_values_vars" | grep -v "^$" | sort -u)
@@ -221,8 +227,8 @@ terraform_vars=""
 if [[ -d "$TERRAFORM_DIR/deploy-aztec-infra" ]]; then
     # Extract env vars set through Helm chart values like "node.env.VAR_NAME" or "validator.node.env.VAR_NAME"
     # Only these represent actual environment variables passed to the application
-    terraform_vars=$(find "$TERRAFORM_DIR/deploy-aztec-infra" -name "*.tf" | \
-                     xargs grep -hE '\.env\.[A-Z][A-Z0-9_]*"' 2>/dev/null | \
+    terraform_vars=$(find "$TERRAFORM_DIR/deploy-aztec-infra" -name "*.tf" -print0 | \
+                     xargs -0 grep -hE '\.env\.[A-Z][A-Z0-9_]*"' 2>/dev/null | \
                      sed -E 's/.*\.env\.([A-Z][A-Z0-9_]*).*/\1/' | \
                      sort -u || true)
 fi

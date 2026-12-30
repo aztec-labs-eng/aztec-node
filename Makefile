@@ -181,4 +181,4 @@ aztec-up-tests: aztec-up
 	$(call test,$@,aztec-up)
 
 spartan:
-	$(call build,$@,spartan)
+	$(call build,$@,spartan,build)

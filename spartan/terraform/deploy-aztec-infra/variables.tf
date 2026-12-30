@@ -448,13 +448,6 @@ variable "SEQ_PER_BLOCK_ALLOCATION_MULTIPLIER" {
   default     = null
 }
 
-variable "AZTEC_EPOCHS_LAG" {
-  description = "Epoch lag override for validator nodes"
-  type        = string
-  nullable    = true
-  default     = null
-}
-
 variable "SENTINEL_ENABLED" {
   description = "Whether to enable sentinel"
   type        = string
