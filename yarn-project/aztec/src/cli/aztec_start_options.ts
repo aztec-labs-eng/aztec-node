@@ -17,6 +17,7 @@ import { bootnodeConfigMappings, p2pConfigMappings } from '@aztec-labs/p2p/confi
 import { proverAgentConfigMappings, proverBrokerConfigMappings } from '@aztec-labs/prover-client/broker/config';
 import { proverNodeConfigMappings } from '@aztec-labs/prover-node/config';
 import { allPxeConfigMappings } from '@aztec-labs/pxe/config';
+import { relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { sequencerClientConfigMappings } from '@aztec-labs/sequencer-client/config';
 import { chainConfigMappings, nodeRpcConfigMappings } from '@aztec-labs/stdlib/config';
 import { dataConfigMappings } from '@aztec-labs/stdlib/kv-store';
@@ -28,6 +29,8 @@ import { DefaultMnemonic } from '../mnemonic.js';
 // Define an interface for options
 export interface AztecStartOption {
   flag: string;
+  /** Name of the value among the parsed options. Defaults to that of the flag. */
+  attributeName?: string;
   description: string;
   defaultValue: any;
   printDefault?: (val: any) => string;
@@ -35,13 +38,14 @@ export interface AztecStartOption {
   fallback?: EnvVar[];
   deprecatedFallback?: ConfigMapping<unknown>['deprecatedFallback'];
   parseVal?: (val: string) => any;
+  parseEmptyEnv?: boolean;
 }
 
 export const getOptions = (namespace: string, configMappings: Record<string, ConfigMapping<unknown>>) => {
   const options: AztecStartOption[] = [];
   for (const [
     key,
-    { env, defaultValue: def, parseEnv, description, printDefault, fallback, deprecatedFallback },
+    { env, defaultValue: def, parseEnv, parseEmptyEnv, description, printDefault, fallback, deprecatedFallback },
   ] of Object.entries(configMappings)) {
     if (universalOptions.includes(key)) {
       continue;
@@ -56,6 +60,7 @@ export const getOptions = (namespace: string, configMappings: Record<string, Con
       fallback,
       deprecatedFallback,
       parseVal: parseEnv,
+      parseEmptyEnv,
     });
   }
   return options;
@@ -84,6 +89,18 @@ const configToFlag = (
 
   return flagConfig;
 };
+
+/** Returns the options of the relayer, whose flags do not repeat the `relayer` that starts most keys of its config. */
+function getRelayerOptions(): AztecStartOption[] {
+  return getOptions('relayer', relayerConfigMappings).map(option => {
+    const [attributeName] = option.flag.slice('--'.length).split(' ');
+    const flag = option.flag.replace(
+      /^--relayer\.relayer(.)/,
+      (_, first: string) => `--relayer.${first.toLowerCase()}`,
+    );
+    return { ...option, flag, attributeName };
+  });
+}
 
 // These are options used by multiple modules so should be inputted once
 export const universalOptions = [
@@ -288,6 +305,7 @@ export const aztecStartOptions: { [key: string]: AztecStartOption[] } = {
     },
     ...getOptions('proverAgent', proverAgentConfigMappings),
   ],
+  RELAYER: getRelayerOptions(),
   'P2P SUBSYSTEM': [
     {
       flag: '--p2p-enabled [value]',

@@ -4,10 +4,7 @@ import { z } from 'zod';
 
 import { schemas, zodFor } from '../schemas/schemas.js';
 
-/**
- * What the price of a relay request depends on, as a node read it from L1. It is the same for all relayers: it has no
- * margins or limits of an operator, and no protocol fee, since that one depends on the vault and the deadline.
- */
+/** L1 prices and the execution fee settings behind a node's relay quote. */
 export type SuggestedRelayPrices = {
   /** The L1 block that `baseFee` and `ethPerFeeAsset` are of. Its timestamp is in Unix seconds. */
   l1Block: { number: bigint; hash: Hex; timestamp: bigint };
@@ -18,8 +15,15 @@ export type SuggestedRelayPrices = {
   readAt: bigint;
   /** Base fee of the block, in wei per gas. */
   baseFee: bigint;
-  /** What the L1 RPC of the node suggests to pay on top of the base fee, in wei per gas. */
+  /**
+   * Suggested priority fee for relay executions, in wei per gas: the higher of the L1 RPC suggestion and the median of
+   * recent block rewards at `priorityFeeSettings.percentile` over `priorityFeeSettings.blockCount` blocks.
+   */
   priorityFee: bigint;
+  /** Raw priority fee that the L1 RPC suggests for settlements and collections, in wei per gas. */
+  settlementPriorityFee: bigint;
+  /** Fee history parameters used to compute `priorityFee`. */
+  priorityFeeSettings: { percentile: number; blockCount: number };
   /**
    * The 10th percentile of the base fees of the last 7,168 L1 blocks, or of all of them if the chain is shorter, in wei per
    * gas. Relayers wait for a base fee like this one to settle. It can be five minutes older than the rest. Null if the node
@@ -36,6 +40,8 @@ export const SuggestedRelayPricesSchema = zodFor<SuggestedRelayPrices>()(
     readAt: schemas.BigInt,
     baseFee: schemas.BigInt,
     priorityFee: schemas.BigInt,
+    settlementPriorityFee: schemas.BigInt,
+    priorityFeeSettings: z.object({ percentile: z.number(), blockCount: z.number().int() }),
     historicalBaseFee: schemas.BigInt.nullable(),
     ethPerFeeAsset: schemas.BigInt,
   }),

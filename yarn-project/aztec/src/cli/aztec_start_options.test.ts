@@ -1,10 +1,15 @@
+import { aztecNodeConfigMappings } from '@aztec-labs/aztec-node/config';
 import { SecretValue } from '@aztec-labs/foundation/config';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { DEFAULT_P2P_PORT } from '@aztec-labs/p2p/config';
+import { relayerConfigMappings } from '@aztec-labs/relayer/config';
+import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { Command } from 'commander';
+import { readFile } from 'fs/promises';
 
 import { aztecStartOptions } from './aztec_start_options.js';
-import { addOptions } from './util.js';
+import { addOptions, extractRelevantOptions } from './util.js';
 
 function buildCommandWith(categories: (keyof typeof aztecStartOptions)[]): Command {
   const cmd = new Command('start');
@@ -48,6 +53,143 @@ describe('aztec_start_options commander integration', () => {
     cmd.parse(['node', 'cli', '--p2p.listenAddress', '1.2.3.4']);
     const opts = cmd.opts();
     expect(opts['p2p.listenAddress']).toBe('1.2.3.4');
+  });
+
+  it('has the relayer off by default and lets a flag or the environment choose its mode', () => {
+    const getMode = (...args: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...args]);
+      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node').relayerMode;
+    };
+    expect(getMode()).toBe('off');
+    expect(getMode('--relayer.mode', 'prove')).toBe('prove');
+    expect(() => getMode('--relayer.mode', 'true')).toThrow();
+
+    process.env.RELAYER_MODE = 'both';
+    expect(getMode()).toBe('both');
+    expect(getMode('--relayer.mode', 'collect')).toBe('collect');
+  });
+
+  it('has a flag for each setting of the relayer, whose name does not repeat the one of the section', () => {
+    const cmd = buildCommandWith(['RELAYER']);
+    const flags = cmd.options.map(({ long }) => long!);
+    expect(flags.every(flag => flag.startsWith('--relayer.') && !flag.startsWith('--relayer.relayer'))).toBe(true);
+    expect(new Set(flags).size).toEqual(flags.length);
+    expect(cmd.options.map(option => option.attributeName().split('.')[1]).sort()).toEqual(
+      Object.keys(relayerConfigMappings).sort(),
+    );
+  });
+
+  it('does not give the settings of the relayer to other components', () => {
+    const parse = (...args: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', '--relayer.id', 'name', ...args]);
+      return extractRelevantOptions(cmd.opts(), { id: { description: '' }, mode: { description: '' } }, 'other');
+    };
+    expect(parse('--relayer.mode', 'both')).toEqual({});
+  });
+
+  it('turns on and off with a flag what the relayer does', () => {
+    const cmd = buildCommandWith(['RELAYER']);
+    cmd.parse(['node', 'cli', '--relayer.vanillaEnabled', 'false', '--relayer.oxideEnabled', 'true']);
+    expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
+      relayerVanillaEnabled: false,
+      relayerOxideEnabled: true,
+    });
+  });
+
+  it('tells an operator with an empty list of apps, hosts or portals from one without a list', () => {
+    const getLists = (...args: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...args]);
+      const config = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+      const { relayerAllowedApps, proverLatencyTipsAllowedApps, relayerAllowedHttpHosts, relayerAllowedOxidePortals } =
+        config;
+      return [relayerAllowedApps, proverLatencyTipsAllowedApps, relayerAllowedHttpHosts, relayerAllowedOxidePortals];
+    };
+    const [app, other] = [5, 6].map(AztecAddress.fromNumberUnsafe);
+    const portal = EthAddress.random();
+    const unset = undefined;
+    expect(getLists()).toEqual([unset, unset, unset, unset]);
+    expect(getLists('--relayer.allowedApps', '')).toEqual([[], unset, unset, unset]);
+    expect(getLists('--relayer.proverLatencyTipsAllowedApps', `${app},${other}`)).toEqual([
+      unset,
+      [app, other],
+      unset,
+      unset,
+    ]);
+    expect(getLists('--relayer.allowedHttpHosts', '')).toEqual([unset, unset, [], unset]);
+    expect(getLists('--relayer.allowedOxidePortals', '')).toEqual([unset, unset, unset, []]);
+
+    process.env.RELAYER_ALLOWED_APPS = '';
+    process.env.PROVER_LATENCY_TIPS_ALLOWED_APPS = ' , ';
+    process.env.RELAYER_ALLOWED_HTTP_HOSTS = '';
+    process.env.RELAYER_ALLOWED_OXIDE_PORTALS = '';
+    expect(getLists()).toEqual([[], [], [], []]);
+    expect(getLists('--relayer.allowedApps', app.toString())).toEqual([[app], [], [], []]);
+    expect(getLists('--relayer.allowedOxidePortals', portal.toString())).toEqual([[], [], [], [portal]]);
+  });
+
+  it('passes the relayer flags to the config of the node', () => {
+    const [vault, payee, publisher] = [1, 2, 3].map(() => EthAddress.random());
+    const app = AztecAddress.fromNumberUnsafe(5);
+    process.env.RELAYER_PAYEE_ADDRESS = payee.toString();
+    const cmd = buildCommandWith(['RELAYER']);
+    cmd.parse([
+      ...['node', 'cli', '--relayer.mode', 'both'],
+      ...['--relayer.vaultAddress', vault.toString()],
+      ...['--relayer.publisherAddresses', publisher.toString()],
+      ...['--relayer.executionRoute', 'public'],
+      ...['--relayer.minProfitWei', '1000000000000000000'],
+      ...['--relayer.executionAuthorityIds', '0,2'],
+      ...['--relayer.maxInFlightWei', '2000000000000000000'],
+      ...['--relayer.executionTimingByApp', `${app}:mempool`],
+    ]);
+    expect(extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node')).toMatchObject({
+      relayerMode: 'both',
+      relayerVaultAddress: vault,
+      relayerPayeeAddress: payee,
+      relayerPublisherAddresses: [publisher],
+      relayerExecutionRoute: 'public',
+      relayerMinProfitWei: 10n ** 18n,
+      relayerExecutionAuthorityIds: [0, 2],
+      relayerMaxInFlightWei: 2n * 10n ** 18n,
+      relayerExecutionTimingByApp: [{ app, timing: 'mempool' }],
+    });
+  });
+
+  it('lets a flag of the relayer turn off the fast mode, which is on if nothing says otherwise', () => {
+    const getFast = (...flags: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...flags]);
+      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node').relayerPrivateRpcFast;
+    };
+    expect(getFast()).toBeUndefined();
+    expect(getFast('--relayer.privateRpcFast', 'false')).toBe(false);
+    expect(getFast('--relayer.privateRpcFast', 'true')).toBe(true);
+  });
+
+  it('reads in how many blocks a private endpoint can include each execution of the relayer', () => {
+    const cmd = buildCommandWith(['RELAYER']);
+    cmd.parse(['node', 'cli', '--relayer.privateRpcMaxBlocks', '1']);
+    const options = extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+    expect(options.relayerPrivateRpcMaxBlocks).toBe(1);
+  });
+
+  it('does not take an empty flag of the relayer for one that is not there', () => {
+    const parse = (...flags: string[]) => {
+      const cmd = buildCommandWith(['RELAYER']);
+      cmd.parse(['node', 'cli', ...flags]);
+      return extractRelevantOptions(cmd.opts(), aztecNodeConfigMappings, 'node');
+    };
+    expect(parse().relayerPrivateRpcUrl).toBeUndefined();
+    expect(parse('--relayer.privateRpcUrl', '').relayerPrivateRpcUrl!.getValue()).toBe('');
+    for (const flag of ['minProfitWei', 'partialProofsMinProfitWei']) {
+      expect(() => parse(`--relayer.${flag}`, '')).toThrow('MIN_PROFIT_WEI is empty');
+    }
+
+    process.env.RELAYER_PRIVATE_RPC_URL = '';
+    expect(parse().relayerPrivateRpcUrl!.getValue()).toBe('');
   });
 
   it('parses array values for comma-separated flags', () => {
@@ -172,5 +314,21 @@ describe('aztec_start_options commander integration', () => {
     const opts = cmd.opts();
     expect(opts['p2p.p2pPort']).toBe(DEFAULT_P2P_PORT);
     expect(typeof opts['p2p.p2pPort']).toBe('number');
+  });
+
+  it('has the defaults of the admin API that the guide for operators of relayers has', async () => {
+    const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
+    const documented = [...guide.matchAll(/^\| `(AZTEC_\w+)` \| ([^|]+) \|/gm)].map(([, name, value]) => ({
+      option: Object.values(aztecStartOptions)
+        .flat()
+        .find(({ env }) => env === name),
+      value,
+    }));
+    expect(documented).not.toHaveLength(0);
+    for (const { option, value } of documented) {
+      expect(option).toBeDefined();
+      // Words are for an option without a default of its own.
+      expect(/^\d+$/.test(value) ? value : undefined).toEqual(option!.defaultValue?.toString());
+    }
   });
 });

@@ -4,7 +4,7 @@ import {
   AztecNodeApiSchema,
   AztecNodeDebugApiSchema,
 } from '@aztec-labs/stdlib/interfaces/client';
-import { type P2PApi, P2PApiSchema } from '@aztec-labs/stdlib/interfaces/server';
+import { type P2PApi, P2PApiSchema, RelayerApiSchema } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { AztecNodeService } from './server.js';
 
@@ -21,7 +21,8 @@ function makeP2PHealthCheck(p2p: P2PApi, minPeers: number): StatusCheckFn {
 
 /**
  * Registers the Aztec node RPC handlers (`aztec_*`, `aztecAdmin_*`, and optionally `aztecDebug_*`), along with the
- * legacy pre-v5 namespaces (`node_*`, `nodeAdmin_*`, `nodeDebug_*`, `p2p_*`) for backwards compatibility.
+ * legacy pre-v5 namespaces (`node_*`, `nodeAdmin_*`, `nodeDebug_*`, `p2p_*`) for backwards compatibility. If the
+ * node has a relayer, `relayer_*` is available along with the admin handlers.
  */
 // TODO: Legacy support for node, nodeAdmin, nodeDebug, p2p namespaces. New namespaces introduced in v5. Remove on future release. A-1169
 export function registerAztecNodeRpcHandlers(
@@ -37,6 +38,10 @@ export function registerAztecNodeRpcHandlers(
   if (adminServices) {
     adminServices.aztecAdmin = [node, AztecNodeAdminApiSchema];
     adminServices.nodeAdmin = adminServices.aztecAdmin;
+    const relayer = node.getRelayer();
+    if (relayer) {
+      adminServices.relayer = [relayer, RelayerApiSchema];
+    }
   }
   if (options.debug) {
     services.aztecDebug = [node, AztecNodeDebugApiSchema];

@@ -1,6 +1,7 @@
 import { type ArchiverConfig, archiverConfigMappings } from '@aztec-labs/archiver/config';
 import { type GenesisStateConfig, genesisStateConfigMappings } from '@aztec-labs/ethereum/config';
 import { type L1RpcGraderConfig, l1RpcGraderConfigMappings } from '@aztec-labs/ethereum/l1-reader';
+import { type L1BuildersConfig, getL1BuildersFromEnv } from '@aztec-labs/ethereum/private-bundles';
 import { type ConfigMappingsType, booleanConfigHelper, getConfigFromMappings } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
@@ -17,6 +18,7 @@ import {
   proverNodeConfigMappings,
   specificProverNodeConfigMappings,
 } from '@aztec-labs/prover-node/config';
+import { type RelayerConfig, relayerConfigMappings } from '@aztec-labs/relayer/config';
 import {
   type SequencerClientConfig,
   type SequencerTxSenderConfig,
@@ -57,6 +59,8 @@ export type AztecNodeConfig = ArchiverConfig &
   NodeRPCConfig &
   SlasherConfig &
   ProverNodeConfig &
+  RelayerConfig &
+  L1BuildersConfig &
   L1RpcGraderConfig & {
     /** Whether the validator is disabled for this node */
     disableValidator: boolean;
@@ -103,7 +107,8 @@ export function resolveNodeWorldStateHistoryRetention(
   });
 }
 
-export const aztecNodeConfigMappings: ConfigMappingsType<AztecNodeConfig> = {
+/** Has all the settings but those of the L1 builders, whose names depend on the IDs that the operator chooses. */
+export const aztecNodeConfigMappings: ConfigMappingsType<Omit<AztecNodeConfig, keyof L1BuildersConfig>> = {
   ...dataConfigMappings,
   ...keyStoreConfigMappings,
   ...archiverConfigMappings,
@@ -119,6 +124,7 @@ export const aztecNodeConfigMappings: ConfigMappingsType<AztecNodeConfig> = {
   ...nodeRpcConfigMappings,
   ...slasherConfigMappings,
   ...specificProverNodeConfigMappings,
+  ...relayerConfigMappings,
   ...l1RpcGraderConfigMappings,
   disableValidator: {
     env: 'VALIDATOR_DISABLED',
@@ -163,7 +169,7 @@ export const aztecNodeConfigMappings: ConfigMappingsType<AztecNodeConfig> = {
  * @returns A valid aztec node config.
  */
 export function getConfigEnvVars(): AztecNodeConfig {
-  return getConfigFromMappings<AztecNodeConfig>(aztecNodeConfigMappings);
+  return { ...getConfigFromMappings(aztecNodeConfigMappings), l1Builders: getL1BuildersFromEnv() };
 }
 
 type ConfigRequiredToBuildKeyStore = SequencerClientConfig & SharedNodeConfig & ValidatorClientConfig;

@@ -19,7 +19,7 @@ import type { PreparedBundledCall, PreparedRelayCall } from './prepared-call.js'
 import type { RelayPublisherLease } from './publisher-lease.js';
 import type { L1FeeMarket, RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
-import { computeFeesAfterProof, computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
+import { computeExecutionFees, computeFeesAfterProof, getReplaceableAttempts } from './relay-fees.js';
 import type {
   RelaySendQuote,
   RelaySendResult,
@@ -312,7 +312,7 @@ export class L1RelaySender implements RelaySender {
       endsAt,
     );
     const getOneBlockFees = (sender: EthAddress) =>
-      computeRelayFees(market, call.state.nextBlock.baseFee, this.getReplaced(sender, call.state.block.number));
+      computeExecutionFees(market, call.state.nextBlock.baseFee, this.getReplaced(sender, call.state.block.number));
     const lease = await this.tryLease(call, getOneBlockFees, { account, givesWay });
     if (!lease) {
       return undefined;
@@ -410,7 +410,7 @@ export class L1RelaySender implements RelaySender {
     const replaced = account ? this.getReplaced(account, block.number) : [];
     const market = await this.getMarket(block.hash);
     return {
-      fees: computeRelayFees(market, nextBlock.baseFee, replaced),
+      fees: computeExecutionFees(market, nextBlock.baseFee, replaced),
       settlement: this.estimateSettlement(market, nextBlock.baseFee),
     };
   }

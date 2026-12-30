@@ -11,6 +11,15 @@ import { RelayPricesProvider, type RelayPricesProviderDeps } from './relay_price
 const GWEI = 10n ** 9n;
 const SLOT_MS = 12_000;
 
+function makeFeeHistory(rewards: bigint[]) {
+  return {
+    oldestBlock: 1n,
+    baseFeePerGas: rewards.map(() => 5n * GWEI),
+    gasUsedRatio: rewards.map(() => 0.5),
+    reward: rewards.map(value => [value]),
+  };
+}
+
 describe('RelayPricesProvider', () => {
   let dateProvider: ManualDateProvider;
   let block: { number: bigint; hash: `0x${string}`; timestamp: bigint; baseFeePerGas: bigint | null };
@@ -20,7 +29,19 @@ describe('RelayPricesProvider', () => {
   let getLowBaseFee: () => Promise<bigint>;
   /** Runs before each read of the block. */
   let onRead: () => Promise<void>;
+  let client: ReturnType<typeof mock<RelayPricesProviderDeps['client']>>;
   let provider: RelayPricesProvider;
+
+  const makeProvider = (priorityFee?: RelayPricesProviderDeps['priorityFee']) =>
+    new RelayPricesProvider({
+      client,
+      rollup: { getEthPerFeeAsset: options => Promise.resolve(rates[options!.blockHash!]) },
+      baseFees: { getLowBaseFee: () => getLowBaseFee() },
+      priorityFee,
+      minIntervalMs: SLOT_MS,
+      dateProvider,
+      log: createLogger('node:test:relay-prices'),
+    });
 
   beforeEach(() => {
     dateProvider = new ManualDateProvider(1_000_000_500);
@@ -29,32 +50,58 @@ describe('RelayPricesProvider', () => {
     blockReads = 0;
     getLowBaseFee = () => Promise.resolve(2n * GWEI);
     onRead = () => Promise.resolve();
-    const client = mock<RelayPricesProviderDeps['client']>();
-    client.estimateMaxPriorityFeePerGas.mockResolvedValue(GWEI);
+    client = mock<RelayPricesProviderDeps['client']>();
+    client.estimateMaxPriorityFeePerGas.mockResolvedValue(2n);
+    client.getFeeHistory.mockResolvedValue(
+      makeFeeHistory([1_000_000n, 2_000_000n, 2_500_000n, 2_500_000n, 3_000_000n, 4_000_000n, 5_000_000n, 6_000_000n]),
+    );
     client.getBlock.mockImplementation((async () => {
       blockReads++;
       const found = block;
       await onRead();
       return found;
     }) as never);
-    provider = new RelayPricesProvider({
-      client,
-      rollup: { getEthPerFeeAsset: options => Promise.resolve(rates[options!.blockHash!]) },
-      baseFees: { getLowBaseFee: () => getLowBaseFee() },
-      minIntervalMs: SLOT_MS,
-      dateProvider,
-      log: createLogger('node:test:relay-prices'),
-    });
+    provider = makeProvider();
   });
 
-  it('returns the prices of the last L1 block, and when it read them', async () => {
+  it('returns the execution and settlement priority fees, settings, and block of the last L1 block', async () => {
     await expect(provider.getPrices()).resolves.toEqual({
       l1Block: { number: 7n, hash: '0x07', timestamp: 999_990n },
       readAt: 1_000_000n,
       baseFee: 5n * GWEI,
-      priorityFee: GWEI,
+      priorityFee: 2_750_000n,
+      settlementPriorityFee: 2n,
+      priorityFeeSettings: { percentile: 25, blockCount: 8 },
       historicalBaseFee: 2n * GWEI,
       ethPerFeeAsset: 10n ** 9n,
+    });
+  });
+
+  it('includes zero rewards and supports custom priority fee settings', async () => {
+    client.getFeeHistory.mockResolvedValue(makeFeeHistory([0n, 0n, 100n, 200n, 300n, 400n]));
+    provider = makeProvider({ percentile: 50, blockCount: 6 });
+    await expect(provider.getPrices()).resolves.toMatchObject({
+      priorityFee: 150n,
+      settlementPriorityFee: 2n,
+      priorityFeeSettings: { percentile: 50, blockCount: 6 },
+    });
+  });
+
+  it('falls back to the RPC priority fee if getFeeHistory fails or returns unusable data', async () => {
+    client.estimateMaxPriorityFeePerGas.mockResolvedValue(GWEI);
+    client.getFeeHistory.mockRejectedValue(new Error('unsupported'));
+    await expect(provider.getPrices()).resolves.toMatchObject({
+      priorityFee: GWEI,
+      settlementPriorityFee: GWEI,
+      priorityFeeSettings: { percentile: 25, blockCount: 8 },
+      historicalBaseFee: 2n * GWEI,
+    });
+
+    dateProvider.advanceTimeMs(SLOT_MS);
+    client.getFeeHistory.mockResolvedValue({ oldestBlock: 1n, baseFeePerGas: [5n * GWEI], gasUsedRatio: [0.5] });
+    await expect(provider.getPrices()).resolves.toMatchObject({
+      priorityFee: GWEI,
+      settlementPriorityFee: GWEI,
     });
   });
 

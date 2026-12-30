@@ -29,6 +29,7 @@ describe('offers', () => {
   const market: RelayMarket = {
     baseFee: 3_000_000_001n,
     priorityFee: 1_000_000_003n,
+    settlementPriorityFee: 1_000_000_003n,
     ethPerFeeAsset: 7_000_003n,
     tipFeeBps: 1_234,
   };
@@ -72,7 +73,13 @@ describe('offers', () => {
 
   describe('suggest a tip', () => {
     /** 0.001 ETH per AZTEC, and no fee. */
-    const simple = { baseFee: 9n * GWEI, priorityFee: GWEI, ethPerFeeAsset: 10n ** 9n, tipFeeBps: 0 };
+    const simple = {
+      baseFee: 9n * GWEI,
+      priorityFee: GWEI,
+      settlementPriorityFee: GWEI,
+      ethPerFeeAsset: 10n ** 9n,
+      tipFeeBps: 0,
+    };
 
     it('of the estimated settlement and a quarter more', () => {
       // 230,000 gas at 3 gwei are 0.00069 ETH.
@@ -106,7 +113,7 @@ describe('offers', () => {
         [1, 3n * 10n ** 12n + 1n],
       ] as const) {
         const odd = { ...market, historicalBaseFee: 1_000_000_007n, tipFeeBps: fee, ethPerFeeAsset };
-        const settlement = 230_000n * (1_000_000_007n + market.priorityFee);
+        const settlement = 230_000n * (1_000_000_007n + market.settlementPriorityFee);
         const income = getIncome(suggestOffer(odd, { maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n }).relayTip, odd);
         expect(income).toBeGreaterThanOrEqual((settlement * 5n) / 4n);
         // And not more than what rounding adds: a wei, and twice what a unit of AZTEC is worth.
@@ -123,6 +130,13 @@ describe('offers', () => {
       const missing = missingGwei === 0n ? (GWEI * 3n) / 4n : missingGwei * GWEI;
       const { relayTip } = suggestOffer(known, { ...caps, maxTotalGasLimit: 500_000 });
       expect(relayTip).toBe((AZTEC * 8625n) / 10_000n + 500_000n * missing * 1000n);
+    });
+
+    it('changes the gas caps but keeps the settlement tip when execution gets more expensive', () => {
+      const cheap = suggestOffer({ ...market, settlementPriorityFee: 0n });
+      const busy = suggestOffer({ ...market, settlementPriorityFee: 0n, priorityFee: 3n * GWEI });
+      expect(busy.maxPriorityAztecPerGas).toBeGreaterThan(cheap.maxPriorityAztecPerGas);
+      expect(busy.relayTip).toBe(cheap.relayTip);
     });
   });
 

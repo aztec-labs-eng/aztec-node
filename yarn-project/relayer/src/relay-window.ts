@@ -14,7 +14,7 @@ import {
 import type { L1Fees } from './l1-state.js';
 import type { L1FeeMarket } from './publisher-pool.js';
 import { RelayRejectedError } from './rejection.js';
-import { computeHighestBaseFee, computeRelayFees } from './relay-fees.js';
+import { computeExecutionFees, computeHighestBaseFee } from './relay-fees.js';
 import type { SettlementCost } from './vault-costs.js';
 
 /** How long a private endpoint is asked to try to include an execution. */
@@ -76,7 +76,7 @@ export function buildExecutionWindow(
   blocks: number,
 ): ExecutionWindow {
   const highestBaseFee = computeHighestBaseFee(state.nextBlock.baseFee, blocks - 1);
-  const fees = computeRelayFees(market, highestBaseFee, replaced);
+  const fees = computeExecutionFees(market, highestBaseFee, replaced);
   if (blocks > 1 && fees.maxFeePerGas < highestBaseFee + fees.maxPriorityFeePerGas) {
     throw new RelayRejectedError(
       'fee-cap-too-low',

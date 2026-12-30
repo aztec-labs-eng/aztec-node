@@ -21,6 +21,7 @@ export * from './offers.js';
 export * from './oxide.js';
 export * from './payload.js';
 export * from './payload_stream.js';
+export * from './priority_fee.js';
 export * from './quotes.js';
 export * from './record.js';
 export * from './references.js';

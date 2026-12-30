@@ -1,4 +1,3 @@
-import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -8,6 +7,7 @@ import {
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { MembershipWitness } from '@aztec-labs/foundation/trees';
+import { OxideChain } from '@aztec-labs/relayer';
 import {
   type ArchiveBlockParameter,
   type BlockData,
@@ -32,7 +32,10 @@ import { UnseenBlockHoldOff } from './unseen_block_hold_off.js';
 jest.setTimeout(60_000);
 
 /** Recomputes the archive root a witness for `leaf` proves membership under. */
-async function rootOf(witness: MembershipWitness<typeof ARCHIVE_HEIGHT>, leaf: BlockHash): Promise<Fr> {
+async function rootOf(
+  witness: Pick<MembershipWitness<number>, 'leafIndex'> & { siblingPath: Fr[] },
+  leaf: BlockHash | Fr,
+): Promise<Fr> {
   let node = Fr.fromBuffer(leaf.toBuffer());
   let index = witness.leafIndex;
   for (const sibling of witness.siblingPath) {
@@ -56,6 +59,8 @@ describe('NodeWorldStateQueries archive membership witnesses', () => {
   /** Blocks 1 through {@link TIP}, indexed by block number (index 0 unused). */
   let blocks: L2Block[];
   let hashes: BlockHash[];
+  /** All the messages from L1, by their index in the tree. */
+  let l1ToL2Messages: Fr[];
   /** Headers the block source reports, by block number; a test may swap one to stand in for another fork's block. */
   let headers: BlockHeader[];
 
@@ -90,12 +95,14 @@ describe('NodeWorldStateQueries archive membership witnesses', () => {
     genesisArchive = Fr.fromBuffer((await worldStateDb.getCommitted().getTreeInfo(MerkleTreeId.ARCHIVE)).root);
 
     blocks = [];
+    l1ToL2Messages = [];
     hashes = [genesisHash];
     const fork = await worldStateDb.fork();
     for (let n = 1; n <= TIP; n++) {
-      const { block, messages } = await mockBlock(BlockNumber(n), 1, fork, 1, 0, true);
+      const { block, messages } = await mockBlock(BlockNumber(n), 1, fork, 1, 3, true);
       await worldStateDb.handleL2BlockAndMessages(block, messages);
       blocks[n] = block;
+      l1ToL2Messages.push(...messages);
       hashes[n] = await block.hash();
     }
     await fork.close();
@@ -233,6 +240,35 @@ describe('NodeWorldStateQueries archive membership witnesses', () => {
       const witness = await queries.getBlockHashMembershipWitnessAtArchive(reference, hashes[1]);
 
       expect(await rootOf(witness!, hashes[1])).toEqual(archive);
+    });
+  });
+
+  describe('as the relayer reads them for the enclaves of Oxide', () => {
+    let chain: OxideChain;
+
+    beforeEach(() => {
+      blockSource.getL1ToL2MessagesBetweenLeafCounts.mockImplementation((start, end) =>
+        Promise.resolve(l1ToL2Messages.slice(Number(start), Number(end))),
+      );
+      chain = new OxideChain({ blockSource, worldState: queries, messageSource: blockSource });
+    });
+
+    it('proves a block against an archive', async () => {
+      const archive = blocks[2].archive.root;
+      const witness = await chain.getBlockHashMembershipWitness(archive, hashes[1]);
+      expect(await rootOf(witness!, hashes[1])).toEqual(archive);
+      expect(await chain.getBlockHashMembershipWitness(archive, hashes[3])).toBeUndefined();
+      expect((await chain.getBlockHeader(BlockNumber(2)))!.equals(blocks[2].header)).toBe(true);
+    });
+
+    it('proves a message from L1 in the tree of a block, and in the one of the last proven block', async () => {
+      const message = (await chain.getL1ToL2MessageHash(4n))!;
+      for (const [blockHash, block] of [[hashes[2], blocks[2]] as const, [undefined, blocks[TIP]] as const]) {
+        const witness = await chain.getL1ToL2MessageMembershipWitness(message, blockHash);
+        expect(witness!.leafIndex).toEqual(4n);
+        expect(await rootOf(witness!, message)).toEqual(block.header.state.l1ToL2MessageTree.root);
+      }
+      expect(await chain.getL1ToL2MessageMembershipWitness(message, hashes[1])).toBeUndefined();
     });
   });
 });

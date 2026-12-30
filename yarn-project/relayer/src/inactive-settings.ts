@@ -12,6 +12,8 @@ const EXECUTION_SETTINGS: Setting[] = [
   'relayerPrivateRpcFast',
   'relayerPrivateRpcMaxBlocks',
   'relayerMinProfitWei',
+  'relayerExecutionPriorityFeePercentile',
+  'relayerExecutionPriorityFeeBlockCount',
   'relayerExecutionTiming',
   'relayerExecutionTimingByApp',
   'relayerMonitoringWindowS',

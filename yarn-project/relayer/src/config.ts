@@ -14,6 +14,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { ethPrivateKeySchema } from '@aztec-labs/node-keystore/schemas';
 import type { EthPrivateKey, KeyStore } from '@aztec-labs/node-keystore/types';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS, MAX_EXECUTION_PRIORITY_FEE_BLOCK_COUNT } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { privateKeyToAddress } from 'viem/accounts';
 
@@ -84,6 +85,10 @@ export type RelayerConfig = {
   relayerPrivateRpcDelegateRefunds?: boolean;
   /** Least that the relayer has to earn with an execution, in wei. */
   relayerMinProfitWei: bigint;
+  /** Percentile of recent L1 block rewards used to estimate execution priority fees, from 0 to 100. */
+  relayerExecutionPriorityFeePercentile: number;
+  /** Number of recent L1 blocks read via `eth_feeHistory` to estimate execution priority fees. */
+  relayerExecutionPriorityFeeBlockCount: number;
   /** When the relayer can execute a request of an app without a timing of its own. */
   relayerExecutionTiming: RelayTiming;
   /** The timing of some apps, in place of the one above. */
@@ -294,6 +299,20 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       'the relayer to send it. With 0, it only has to pay for itself.',
     parseEnv: (val: string) => parseWei('RELAYER_MIN_PROFIT_WEI', val),
     defaultValue: 0n,
+  },
+  relayerExecutionPriorityFeePercentile: {
+    env: 'RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE',
+    description:
+      'Percentile (0–100) of per-block L1 priority fee rewards from eth_feeHistory used to compute the median ' +
+      'execution priority fee floor. Settlement and collection use the raw L1 RPC priority fee suggestion.',
+    ...floatConfigHelper(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.percentile),
+  },
+  relayerExecutionPriorityFeeBlockCount: {
+    env: 'RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT',
+    description:
+      `Number of recent L1 blocks (1–${MAX_EXECUTION_PRIORITY_FEE_BLOCK_COUNT}) queried via eth_feeHistory to ` +
+      'compute the median execution priority fee floor.',
+    ...numberConfigHelper(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount),
   },
   relayerExecutionTiming: {
     env: 'RELAYER_EXECUTION_TIMING',

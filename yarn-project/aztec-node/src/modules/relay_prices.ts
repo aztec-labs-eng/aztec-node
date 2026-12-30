@@ -4,6 +4,12 @@ import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { describeErrorWithoutUrls } from '@aztec-labs/ethereum/utils';
 import type { Logger } from '@aztec-labs/foundation/log';
 import { type DateProvider, withTimeout } from '@aztec-labs/foundation/timer';
+import {
+  type RelayPriorityFeeOptions,
+  type RelayPriorityFeeSettings,
+  resolveRelayPriorityFeeSettings,
+} from '@aztec-labs/relay-lib';
+import { estimateRelayPriorityFees } from '@aztec-labs/relay-lib/client';
 import type { SuggestedRelayPrices } from '@aztec-labs/stdlib/interfaces/client';
 
 /**
@@ -16,9 +22,11 @@ const HISTORY_WAIT_MS = 3_000;
 const MAX_AGE_MS = 120_000;
 
 export type RelayPricesProviderDeps = {
-  client: Pick<ViemPublicClient, 'getBlock' | 'estimateMaxPriorityFeePerGas'>;
+  client: Pick<ViemPublicClient, 'getBlock' | 'estimateMaxPriorityFeePerGas' | 'getFeeHistory'>;
   rollup: Pick<RollupContract, 'getEthPerFeeAsset'>;
   baseFees: Pick<BaseFeeHistory, 'getLowBaseFee'>;
+  /** Fee-history settings for execution priority fee estimation. Defaults to `DEFAULT_RELAY_PRIORITY_FEE_SETTINGS`. */
+  priorityFee?: RelayPriorityFeeOptions;
   /** How often to read L1 at most, in milliseconds. */
   minIntervalMs: number;
   dateProvider: DateProvider;
@@ -33,10 +41,13 @@ type CurrentPrices = Omit<SuggestedRelayPrices, 'historicalBaseFee'>;
  * If a read fails, they get the last good prices for as long as those are recent.
  */
 export class RelayPricesProvider {
+  private readonly priorityFeeSettings: RelayPriorityFeeSettings;
   private last: { startedAtMs: number; isRunning: boolean; prices: Promise<CurrentPrices> } | undefined;
   private lastGood: CurrentPrices | undefined;
 
-  constructor(private readonly deps: RelayPricesProviderDeps) {}
+  constructor(private readonly deps: RelayPricesProviderDeps) {
+    this.priorityFeeSettings = resolveRelayPriorityFeeSettings(deps.priorityFee);
+  }
 
   /**
    * If only the history is missing or takes long, the rest is still returned.
@@ -76,15 +87,17 @@ export class RelayPricesProvider {
       if (baseFeePerGas === null) {
         throw new Error('The L1 block has no base fee');
       }
-      const [priorityFee, ethPerFeeAsset] = await Promise.all([
-        client.estimateMaxPriorityFeePerGas(),
+      const [priorityFees, ethPerFeeAsset] = await Promise.all([
+        estimateRelayPriorityFees(client, { ...this.priorityFeeSettings, log }),
         rollup.getEthPerFeeAsset({ blockHash: hash }),
       ]);
       this.lastGood = {
         l1Block: { number, hash, timestamp },
         readAt: BigInt(Math.floor(now / 1000)),
         baseFee: baseFeePerGas,
-        priorityFee,
+        priorityFee: priorityFees.execution,
+        settlementPriorityFee: priorityFees.settlement,
+        priorityFeeSettings: priorityFees.settings,
         ethPerFeeAsset,
       };
       return this.lastGood;

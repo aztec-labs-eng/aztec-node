@@ -3,6 +3,7 @@ import { TestCircuitVerifier } from '@aztec-labs/bb-prover';
 import { ARCHIVE_HEIGHT } from '@aztec-labs/constants';
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
+import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import {
   BlockNumber,
   CheckpointNumber,
@@ -12,6 +13,7 @@ import {
 } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
+import { getDefaultConfig } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { BadRequestError } from '@aztec-labs/foundation/json-rpc';
@@ -26,6 +28,19 @@ import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree'
 import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
+import type { ProverNode } from '@aztec-labs/prover-node';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS } from '@aztec-labs/relay-lib';
+import {
+  AllowedHosts,
+  RelayerConfigError,
+  RelayerService,
+  type RelayerWorldState,
+  createRelayer,
+  relayerConfigMappings,
+  resolveExecutionPolicy,
+  resolveRelaySettlementConfig,
+  resolveRelayWorkerConfig,
+} from '@aztec-labs/relayer';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1496,6 +1511,51 @@ describe('aztec node', () => {
     });
   });
 
+  describe('stop', () => {
+    it('stops the relayer before what it depends on, even if one of its components hangs', async () => {
+      const stopped: string[] = [];
+      const recordStop = (name: string) => () => {
+        stopped.push(name);
+        return Promise.resolve();
+      };
+      const relayer = new RelayerService({
+        settings: { payee: EthAddress.random(), publishers: [] },
+        vault: { address: EthAddress.random(), source: 'setting' },
+        checkKeyStore: () => {},
+        verifyDeployment: () =>
+          Promise.resolve({ l1ChainId: 1, rollupVersion: 1, ledger: AztecAddress.ZERO, vault: EthAddress.ZERO }),
+        components: [
+          { name: 'working', start: () => Promise.resolve(), stop: recordStop('relayer') },
+          { name: 'hanging', start: () => Promise.resolve(), stop: () => new Promise(() => {}) },
+        ],
+        stores: new AsyncDisposableStack(),
+        proofSpendLimit: {
+          holdProofs: () => Promise.resolve({ problem: 'Not running' }),
+          adoptProofs: () => Promise.resolve(),
+        },
+        collector: {
+          getPendingCollection: () => ({ completion: 'unknown', isComplete: false, problems: [] }),
+          collectPending: () => Promise.reject(new Error('Not running')),
+        },
+        stopTimeoutMs: 100,
+      });
+      relayer.start();
+      await retryFastUntil(async () => (await relayer.getStatus()).state === 'running', 'relayer running');
+
+      p2p.stop.mockImplementation(recordStop('p2p'));
+      const node = createNode(
+        {},
+        {
+          relayer,
+          proverNode: mock<ProverNode>({ stop: recordStop('prover') }),
+          blockSource: mock<Archiver>({ stop: recordStop('archiver') }),
+        },
+      );
+      await node.stop();
+      expect(stopped).toEqual(['relayer', 'prover', 'p2p', 'archiver']);
+    });
+  });
+
   describe('reloadKeystore', () => {
     it('throws BadRequestError if no file-based keystore directory is configured', async () => {
       // Default node has no keyStoreDirectory set
@@ -1578,6 +1638,92 @@ describe('aztec node', () => {
       it('reloads keystore from disk and calls validatorClient.reloadKeystore', async () => {
         await nodeWithValidator.reloadKeystore();
         expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+      });
+
+      describe('with accounts for a relayer', () => {
+        const relayerKey = generatePrivateKey() as Hex<32>;
+        const relayer = { payee: EthAddress.random(), publisher: relayerKey };
+
+        const writeKeyStore = (publisher: Hex<32>, relayerKeyStore?: typeof relayer) =>
+          writeFileSync(
+            join(keyStoreDir, 'keystore.json'),
+            JSON.stringify({
+              ...makeKeyStore({ attester: validatorPrivateKey as Hex<32>, publisher }),
+              relayer: relayerKeyStore,
+            }),
+          );
+
+        const enableRelayer = async () => {
+          const vault = EthAddress.random();
+          const config = {
+            relayerMode: 'execute' as const,
+            relayerVaultAddress: vault,
+            keyStoreDirectory: keyStoreDir,
+            dataDirectory: keyStoreDir,
+            dataStoreMapSizeKb: 1024,
+          };
+          const service = await createRelayer(
+            config,
+            {
+              payee: relayer.payee,
+              publishers: [],
+              mode: 'execute',
+              executionAuthorityIds: [0],
+              execution: {
+                policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
+                worker: resolveRelayWorkerConfig(),
+                sender: {
+                  route: { type: 'public' },
+                  minProfitWei: 0n,
+                  priorityFee: DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
+                },
+                lookups: { l1Resolvers: true, gateways: false, appServers: false, allowedHosts: AllowedHosts.ALL },
+              },
+              maxInFlightWei: 1n,
+              settlement: resolveRelaySettlementConfig(getDefaultConfig(relayerConfigMappings)),
+              inactive: [],
+            },
+            { address: vault, source: 'setting' },
+            { ...nodeConfig, l1ChainId: 1, rollupVersion: 1 },
+            {
+              l1Client: mock<ViemPublicClient>(),
+              keyStoreManager: mock<KeystoreManager>(),
+              blockSource: l2BlockSource,
+              messageSource: l1ToL2MessageSource,
+              worldState: mock<RelayerWorldState>(),
+              txSource: p2p,
+              waitForInitialSync: () => Promise.resolve(),
+            },
+          );
+          Object.assign(nodeWithValidator, { relayer: service });
+        };
+
+        it('rejects a keystore where a validator sends from an account of the relayer', async () => {
+          await enableRelayer();
+          writeKeyStore(relayerKey, relayer);
+          await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
+          expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
+        });
+
+        it('rejects a keystore without the accounts of the relayer', async () => {
+          await enableRelayer();
+          writeKeyStore(generatePrivateKey() as Hex<32>);
+          await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(RelayerConfigError);
+          expect(validatorClient.reloadKeystore).not.toHaveBeenCalled();
+        });
+
+        it('accepts a keystore where the relayer has its own accounts', async () => {
+          await enableRelayer();
+          writeKeyStore(generatePrivateKey() as Hex<32>, relayer);
+          await nodeWithValidator.reloadKeystore();
+          expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not check them if the relayer is disabled', async () => {
+          writeKeyStore(relayerKey, relayer);
+          await nodeWithValidator.reloadKeystore();
+          expect(validatorClient.reloadKeystore).toHaveBeenCalledTimes(1);
+        });
       });
 
       it('adds new validators to slasher dont-slash-self list on reload', async () => {

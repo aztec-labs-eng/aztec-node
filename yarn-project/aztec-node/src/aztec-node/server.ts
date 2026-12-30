@@ -29,6 +29,7 @@ import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
 import type { ProverNode } from '@aztec-labs/prover-node';
+import type { RelayerService, SentTransactions } from '@aztec-labs/relayer';
 import { SequencerClient } from '@aztec-labs/sequencer-client';
 import { AutomineSequencer } from '@aztec-labs/sequencer-client/automine';
 import type { AvmSimulator } from '@aztec-labs/simulator/server';
@@ -149,6 +150,9 @@ export interface AztecNodeServiceDeps {
   worldStateSynchronizer: WorldStateSynchronizer;
   sequencer: SequencerClient | undefined;
   proverNode: ProverNode | undefined;
+  relayer?: RelayerService;
+  /** What the roles of the node send to L1, for the relayer. Stopped after them. */
+  sentTransactions?: SentTransactions;
   /** Tops up the publishers of every role, so it has to stop after them. */
   funder?: PublisherFunder;
   slasherClient: SlasherClientInterface | undefined;
@@ -209,6 +213,8 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly worldStateSynchronizer: WorldStateSynchronizer;
   protected readonly sequencer: SequencerClient | undefined;
   protected readonly proverNode: ProverNode | undefined;
+  private readonly relayer: RelayerService | undefined;
+  private readonly sentTransactions: SentTransactions | undefined;
   private readonly funder: PublisherFunder | undefined;
   protected readonly slasherClient: SlasherClientInterface | undefined;
   protected readonly validatorsSentinel: Sentinel | undefined;
@@ -245,6 +251,8 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.worldStateSynchronizer = deps.worldStateSynchronizer;
     this.sequencer = deps.sequencer;
     this.proverNode = deps.proverNode;
+    this.relayer = deps.relayer;
+    this.sentTransactions = deps.sentTransactions;
     this.funder = deps.funder;
     this.slasherClient = deps.slasherClient;
     this.validatorsSentinel = deps.validatorsSentinel;
@@ -437,6 +445,11 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   /** Returns the prover node subsystem, if enabled. */
   public getProverNode(): ProverNode | undefined {
     return this.proverNode;
+  }
+
+  /** Returns the relayer, if enabled. */
+  public getRelayer(): RelayerService | undefined {
+    return this.relayer;
   }
 
   /**
@@ -672,8 +685,10 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     await Promise.all([tryStop(this.peerProofVerifier), tryStop(this.rpcProofVerifier)]);
     await tryStop(this.sequencer);
     await tryStop(this.automineSequencer);
+    await tryStop(this.relayer);
     await tryStop(this.proverNode);
     await tryStop(this.funder);
+    await tryStop(this.sentTransactions);
     await tryStop(this.p2pClient);
     await tryStop(this.nextBlockPredictor);
     await tryStop(this.feeProvider);
@@ -1175,6 +1190,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     const newManager = new KeystoreManager(mergeKeystores(keyStores));
     await newManager.validateSigners();
     ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
+    this.relayer?.validateReloadedKeyStore(newManager);
 
     // Validate that every validator's publisher keys overlap with the L1 signers
     // that were initialized at startup. Publishers cannot be hot-reloaded, so a

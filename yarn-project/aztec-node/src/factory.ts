@@ -18,8 +18,27 @@ import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
-import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
+import {
+  type ProverNode,
+  type ProverNodeDeps,
+  createProverNode,
+  describeProofRoutes,
+  getInactiveProofSettings,
+} from '@aztec-labs/prover-node';
 import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
+import type { RelayManifest } from '@aztec-labs/relay-lib';
+import {
+  type PendingTxSource,
+  PrivateRpcIdentity,
+  type RelayerService,
+  SentTransactions,
+  createPublishedProofCounter,
+  createRelayer,
+  createRelayerTelemetry,
+  getInactiveIdentitySettings,
+  resolveRelayerVault,
+} from '@aztec-labs/relayer';
+import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
 import {
   type CheckpointProposalJobTestHooks,
   FeeProviderImpl,
@@ -66,9 +85,13 @@ import {
   resolveNodeWorldStateHistoryRetention,
 } from './aztec-node/config.js';
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
+import { NodePublicCallsSimulator } from './aztec-node/node_public_calls_simulator.js';
 import { AztecNodeService } from './aztec-node/server.js';
+import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
 import { RelayPricesProvider } from './modules/relay_prices.js';
+import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
 import { createPublisherFunder, resolvePublisherFunding } from './publisher_funding.js';
+import { resolveNodeRelaySettings } from './relay_settings.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -91,6 +114,8 @@ export interface CreateAztecNodeDeps {
    * verdict.
    */
   blockProposalObservers?: BlockProposalObservers;
+  /** Deployments whose vault is the default of a relayer. Defaults to those of this release. */
+  defaultRelayDeployments?: readonly RelayManifest[];
 }
 
 /** Options controlling which subsystems are started when creating a node. */
@@ -157,13 +182,46 @@ export async function createAztecNodeService(
         );
       }
     }
+    const relayerKeyStore = createKeyStoreForRelayer(config);
+    if (relayerKeyStore) {
+      rawKeyStores.push(relayerKeyStore);
+    }
     if (rawKeyStores.length > 0) {
       keyStoreManager = new KeystoreManager(rawKeyStores.length === 1 ? rawKeyStores[0] : mergeKeystores(rawKeyStores));
     }
   }
 
+  // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
+  const { proofRoutes, relayerSettings, proofOffers, identityConfig } = await resolveNodeRelaySettings(
+    config,
+    keyStoreManager,
+    {
+      getPrivateRpcIdentity: () => privateRpcIdentity!.getAccount(),
+      telemetry,
+      dateProvider,
+      log,
+    },
+  );
+  const privateRpcIdentity =
+    identityConfig &&
+    new PrivateRpcIdentity({ ...identityConfig, dateProvider, log: log.createChild('private-rpc-identity') });
+  await privateRpcIdentity?.load();
+  if (proofRoutes) {
+    describeProofRoutes(config, proofRoutes, proofOffers).forEach(({ level, message }) => log[level](message));
+  }
+  const inactiveSettings = [
+    ...(proofRoutes ? getInactiveProofSettings(config, proofRoutes, proofOffers) : []),
+    ...getInactiveIdentitySettings(config, identityConfig),
+  ];
+  if (inactiveSettings.length > 0) {
+    log.info(`These settings do nothing with the others, and can stay: ${inactiveSettings.join(', ')}`);
+  }
+  const sentTransactions =
+    relayerSettings?.accounting &&
+    new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
+
   const publisherFunding = resolvePublisherFunding(config, keyStoreManager, {
-    hasRelayer: false,
+    hasRelayer: relayerSettings !== undefined,
     log,
   });
 
@@ -190,6 +248,10 @@ export async function createAztecNodeService(
   // Track started resources so we can clean up on partial failure during node creation. Each L1 RPC grader goes in as
   // soon as its transport starts it, so a failure building the next one does not leave it running.
   const started: { stop?(): Promise<void> | void }[] = [];
+  if (sentTransactions) {
+    // The first one is the last to stop, after everything that sends transactions.
+    started.push(sentTransactions);
+  }
   const l1RpcGraders: { stop(): Promise<void> }[] = [];
   const makeL1Client = (urls: string[], graderName: string): ViemPublicClient => {
     const transport = makeL1HttpTransport(urls, {
@@ -243,6 +305,17 @@ export async function createAztecNodeService(
         `Registry looked up and returned a rollup with version (${config.rollupVersion}), but this does not match with version detected from the rollup directly: (${rollupVersionFromRollup}).`,
       );
     }
+
+    // The relayer and the prover next to it have to use the same vault. Without a relayer, the prover only has one if the
+    // operator set it.
+    const relayerVault =
+      relayerSettings &&
+      resolveRelayerVault(
+        config,
+        relayerSettings.payee,
+        { l1ChainId: config.l1ChainId, rollup: config.rollupAddress, rollupVersion: config.rollupVersion },
+        deps.defaultRelayDeployments,
+      );
 
     const proofSubmissionEpochs = config.enableProverNode ? await rollupContract.getProofSubmissionEpochs() : undefined;
     // Snapshot sync and world-state creation below read the resolved policy, so this must run before either.
@@ -353,11 +426,13 @@ export async function createAztecNodeService(
     await feeProvider.start();
     started.push(feeProvider);
 
+    // Shared with the relayer, so that the node only reads the history of L1 once.
     const baseFees = new BaseFeeHistory({ client: publicClient, dateProvider, log: log.createChild('l1-base-fees') });
     const relayPrices = new RelayPricesProvider({
       client: publicClient,
       rollup: rollupContract,
       baseFees,
+      priorityFee: relayerSettings?.execution?.sender.priorityFee,
       minIntervalMs: config.ethereumSlotDuration * 1000,
       dateProvider,
       log: log.createChild('relay-prices'),
@@ -633,6 +708,7 @@ export async function createAztecNodeService(
         logger: log.createChild('l1-tx-utils'),
         dateProvider,
         kzg: Blob.getViemKzgInstance(),
+        observer: sentTransactions,
       };
       const l1TxUtils = config.sequencerPublisherForwarderAddress
         ? await createForwarderL1TxUtilsFromSigners(
@@ -729,24 +805,42 @@ export async function createAztecNodeService(
       log.warn(`AutomineSequencer created but not started`);
     }
 
+    const publishedProofCounter =
+      relayerSettings && relayerVault
+        ? createPublishedProofCounter(
+            createRelayerTelemetry(telemetry, relayerSettings, relayerVault, config).telemetry,
+          )
+        : undefined;
+
     // Create prover node subsystem if enabled
     let proverNode: ProverNode | undefined;
     if (config.enableProverNode) {
-      proverNode = await createProverNode(config, {
-        ...deps.proverNodeDeps,
-        l1Client: publicClient,
-        telemetry,
-        dateProvider,
-        archiver,
-        worldStateSynchronizer,
-        p2pClient,
-        epochCache,
-        blobClient,
-        keyStoreManager,
-        avmSimulator,
-        funder,
-      });
+      const relayerVaultAddress = relayerVault?.address ?? config.relayerVaultAddress;
+      proverNode = await createProverNode(
+        { ...config, relayerVaultAddress },
+        {
+          ...deps.proverNodeDeps,
+          l1Client: publicClient,
+          telemetry,
+          dateProvider,
+          archiver,
+          worldStateSynchronizer,
+          p2pClient,
+          epochCache,
+          blobClient,
+          keyStoreManager,
+          avmSimulator,
+          proofOffers,
+          clearsSplits: config.relayerPartialProofsExits !== 'guarded',
+          publishedProofCounter,
+          l1TxObserver: sentTransactions,
+          funder,
+        },
+      );
 
+      if (relayerSettings) {
+        proverNode.waitForProofSpendLimit();
+      }
       if (!options.dontStartProverNode) {
         started.push(proverNode);
         await proverNode.start();
@@ -754,6 +848,68 @@ export async function createAztecNodeService(
       } else {
         log.info(`Prover node subsystem created but not started`);
       }
+    }
+
+    let relayer: RelayerService | undefined;
+    if (relayerSettings && relayerVault) {
+      const createPendingTxSource = (): PendingTxSource => {
+        const simulator = new NodePublicCallsSimulator({
+          worldStateSynchronizer,
+          blockSource: archiver,
+          l1ToL2MessageSource: archiver,
+          contractDataSource: archiver,
+          predictor: nextBlockPredictor,
+          epochCache,
+          config,
+          avmSimulator,
+          telemetry,
+          log: log.createChild('relayer-public-calls-simulator'),
+        });
+        return {
+          getPendingTxHashes: () => p2pClient.getPendingTxHashes(),
+          getTxStatus: txHash => p2pClient.getTxStatus(txHash),
+          getTxByHashFromPool: (txHash, options) => p2pClient.getTxByHashFromPool(txHash, options),
+          simulate: tx => simulator.simulate(tx),
+          getSlotNow: () => epochCache.getSlotNow(),
+        };
+      };
+      relayer = await createRelayer(
+        config,
+        relayerSettings,
+        relayerVault,
+        { ...config, rollupVersion: config.rollupVersion },
+        {
+          l1Client: publicClient,
+          keyStoreManager: keyStoreManager!,
+          blockSource: archiver,
+          messageSource: archiver,
+          worldState: new NodeWorldStateQueries({
+            worldStateSynchronizer,
+            blockSource: archiver,
+            l1ToL2MessageSource: archiver,
+            holdOff: new UnseenBlockHoldOff(archiver, { byNumberWaitMs: 0, byHashWaitMs: 0 }),
+            log: log.createChild('relayer-world-state'),
+          }),
+          txSource: p2pClient,
+          pendingTxSource: relayerSettings.execution?.policy.usesMempool ? createPendingTxSource() : undefined,
+          provingJobs: proverNode,
+          prover: proverNode,
+          waitForInitialSync: () => archiver.waitForInitialSync(),
+          sentTransactions,
+          funder,
+          baseFees,
+          privateRpcIdentity,
+          telemetry,
+          dateProvider,
+          log: log.createChild('relayer'),
+        },
+      );
+      if (relayer.exitPlanner) {
+        proverNode?.setExitPlanner(relayer.exitPlanner);
+      }
+      await proverNode?.setProofSpendLimit(relayer.proofSpendLimit);
+      relayer.start();
+      started.push(relayer);
     }
 
     const node = new AztecNodeService({
@@ -766,6 +922,8 @@ export async function createAztecNodeService(
       worldStateSynchronizer,
       sequencer,
       proverNode,
+      relayer,
+      sentTransactions,
       funder,
       slasherClient,
       validatorsSentinel,

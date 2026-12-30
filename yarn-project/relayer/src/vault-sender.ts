@@ -10,7 +10,7 @@ import type { AccountClaims } from './account-claims.js';
 import { MIN_TRANSACTION_GAS } from './call-price.js';
 import type { CanonicalL1State, L1Fees, RelayTransaction } from './l1-state.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
-import { computeRelayFees, getReplaceableAttempts } from './relay-fees.js';
+import { computeSettlementFees, getReplaceableAttempts } from './relay-fees.js';
 import type { RelayTransport } from './relay-transport.js';
 import { TransactionDispatcher } from './transaction-dispatcher.js';
 import { VAULT_GAS, computeVaultGasLimit } from './vault-costs.js';
@@ -172,12 +172,12 @@ export class VaultSender {
     const limit = minBigint(market.maxFeePerGas, maxGasPrice);
     const { baseFee } = state.nextBlock;
     const isLow = baseFee <= maxBaseFee;
-    if (!isLow || baseFee + market.fees.maxPriorityFeePerGas > limit) {
+    if (!isLow || baseFee + market.settlementPriorityFee > limit) {
       claims.delete(task);
       return isLow ? 'expensive' : 'not-low';
     }
     const getFees = (account: EthAddress) =>
-      computeRelayFees({ ...market, maxFeePerGas: limit }, baseFee, this.getReplaced(account, state));
+      computeSettlementFees(market, baseFee, this.getReplaced(account, state), maxGasPrice);
     const { account, claimed } = await this.findAccount(pending, state, isFirst, getFees);
     if (isFirst && (account || claimed)) {
       claims.set(task, {
@@ -261,8 +261,8 @@ export class VaultSender {
 
   /** Returns why no transaction to the vault can be sent now, whatever it does, or undefined if one can. */
   public async getObstacle(state: CanonicalL1State): Promise<'gas-price-limit' | 'no-funds' | undefined> {
-    const { fees, maxFeePerGas } = await this.deps.pool.getFeeMarket();
-    const gasPrice = state.nextBlock.baseFee + fees.maxPriorityFeePerGas;
+    const { settlementPriorityFee, maxFeePerGas } = await this.deps.pool.getFeeMarket();
+    const gasPrice = state.nextBlock.baseFee + settlementPriorityFee;
     if (gasPrice > maxFeePerGas) {
       return 'gas-price-limit';
     }

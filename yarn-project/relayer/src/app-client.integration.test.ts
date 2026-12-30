@@ -6,6 +6,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type QuotedRequest, RelayClient, type RelayClientOptions, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import { getRelayRelease } from '@aztec-labs/relay-deployment/ledger';
 import {
+  DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
   RELAY_VAULT_ABI,
   type RelayDepositRecord,
   type RelayRequestDraft,
@@ -69,6 +70,8 @@ describeWithAnvil('client of apps', () => {
     await setVaultFunds(l1, 1_000_000n * AZTEC);
     await setTokens(l1, depositor, 100n * AZTEC);
     target = await deployRelayTarget(l1.client);
+    // Forge's deployment tips can dominate the fee history when deployment spans several blocks.
+    await mine(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount);
     snapshot = await takeSnapshot();
   });
 
@@ -686,22 +689,33 @@ describeWithAnvil('client of apps', () => {
           l1Block: { number, hash, timestamp },
           readAt: timestamp,
           baseFee: 1_000_000n,
-          priorityFee: 1_000n,
+          priorityFee: 2_500_000n,
+          settlementPriorityFee: 2n,
+          priorityFeeSettings: { percentile: 25, blockCount: 8 },
           historicalBaseFee: HISTORICAL_BASE_FEE,
           ethPerFeeAsset: 10n ** 9n,
         };
       };
 
-      it('uses them, with the fee of the vault', async () => {
+      it('uses them, with the fee of the vault and separate execution vs settlement priority fees', async () => {
         const prices = await getPrices();
         l2.node.getSuggestedRelayPrices.mockResolvedValue(prices);
         const { market, terms } = await build();
-        const { baseFee, priorityFee, ethPerFeeAsset } = prices;
-        const expected = { baseFee, priorityFee, ethPerFeeAsset, historicalBaseFee: HISTORICAL_BASE_FEE };
+        const { baseFee, priorityFee, settlementPriorityFee, priorityFeeSettings, ethPerFeeAsset } = prices;
+        const expected = {
+          baseFee,
+          priorityFee,
+          settlementPriorityFee,
+          priorityFeeSettings,
+          ethPerFeeAsset,
+          historicalBaseFee: HISTORICAL_BASE_FEE,
+        };
         expect(market).toMatchObject({ ...expected, source: 'node', l1Block: { hash: prices.l1Block.hash } });
         const { tipFeeBps } = await readRelayMarket(l1.deployment, { l1: l1.publicClient }, terms.deadline);
         expect(market.tipFeeBps).toBe(tipFeeBps);
         expect(terms.relayTip).toBe(suggestOffer({ ...expected, tipFeeBps }).relayTip);
+        // Execution priority cap reflects execution priorityFee, not settlementPriorityFee.
+        expect(terms.maxPriorityAztecPerGas).toBe(suggestOffer({ ...expected, tipFeeBps }).maxPriorityAztecPerGas);
       });
 
       it('estimates with the base fee of now if the node does not know the history', async () => {
@@ -711,9 +725,51 @@ describeWithAnvil('client of apps', () => {
         expect(terms.relayTip).toBe(suggestOffer({ ...market, historicalBaseFee: undefined }).relayTip);
       });
 
+      it('reads L1 directly when client priorityFee settings do not match the node, and uses node when they match', async () => {
+        const prices = await getPrices();
+        l2.node.getSuggestedRelayPrices.mockResolvedValue(prices);
+        const customClient = await createClient({ priorityFee: { percentile: 50, blockCount: 4 } });
+        const fromL1 = await customClient.quoteExecution({
+          targetGas: TARGET_GAS,
+          fixedArgsLength: 0,
+          validForS: 3600,
+        });
+        expect(fromL1.market).toMatchObject({
+          source: 'l1',
+          priorityFeeSettings: { percentile: 50, blockCount: 4 },
+        });
+        expect(fromL1.market.historicalBaseFee).toBeUndefined();
+
+        l2.node.getSuggestedRelayPrices.mockResolvedValue({
+          ...prices,
+          priorityFee: 4_000_000n,
+          priorityFeeSettings: { percentile: 50, blockCount: 4 },
+        });
+        const fromNode = await customClient.quoteExecution({
+          targetGas: TARGET_GAS,
+          fixedArgsLength: 0,
+          validForS: 3600,
+        });
+        expect(fromNode.market).toMatchObject({
+          source: 'node',
+          priorityFee: 4_000_000n,
+          settlementPriorityFee: 2n,
+          priorityFeeSettings: { percentile: 50, blockCount: 4 },
+        });
+      });
+
       it.each([
         ['does not have the method', () => Promise.reject(new Error('Method not found'))],
         ['cannot read L1', () => Promise.reject(new Error('The node could not read the prices from L1'))],
+        [
+          'is of an older version without settlementPriorityFee or priorityFeeSettings',
+          async () => {
+            const legacy = await getPrices();
+            Reflect.deleteProperty(legacy, 'settlementPriorityFee');
+            Reflect.deleteProperty(legacy, 'priorityFeeSettings');
+            return legacy;
+          },
+        ],
         [
           'is behind L1',
           async () => {

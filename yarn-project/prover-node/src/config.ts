@@ -1,11 +1,14 @@
 import type { ACVMConfig, BBConfig } from '@aztec-labs/bb-prover/config';
 import {
   type ConfigMappingsType,
+  type EnvVar,
   type SecretValue,
   booleanConfigHelper,
+  enumConfigHelper,
   getConfigFromMappings,
   numberConfigHelper,
   pickConfigMappings,
+  secretStringConfigHelper,
 } from '@aztec-labs/foundation/config';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type KeyStoreConfig, keyStoreConfigMappings } from '@aztec-labs/node-keystore/config';
@@ -36,20 +39,24 @@ export type ProverNodeConfig = ProverClientUserConfig &
   ProverTxSenderConfig &
   DataStoreConfig &
   KeyStoreConfig &
-  SpecificProverNodeEnvConfig &
+  SpecificProverNodeConfig &
   Pick<SharedNodeConfig, 'web3SignerUrl'>;
 
+const PROOF_ROUTES = ['public', 'protect', 'builders'] as const;
+
 /** How a proof that goes without exits gets to L1. Says nothing about which contract it goes to. */
-export type ProofRoute = 'public' | 'protect' | 'builders';
+export type ProofRoute = (typeof PROOF_ROUTES)[number];
+
+const SAME_BLOCK_PUBLISH_MODES = ['off', 'on'] as const;
 
 /** Whether proofs can be offered in the same L1 block as the proposal of their last checkpoint. */
-export type SameBlockPublishMode = 'off' | 'on';
+export type SameBlockPublishMode = (typeof SAME_BLOCK_PUBLISH_MODES)[number];
 
 export const DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS = 6;
 export const DEFAULT_DISPATCH_LEAD_MS = 2_000;
 export const DEFAULT_MAX_EXIT_PLANNING_MS = 4_000;
 
-type SpecificProverNodeEnvConfig = {
+export type SpecificProverNodeConfig = {
   proverNodeMaxPendingJobs: number;
   proverNodePollingIntervalMs: number;
   proverNodeMaxParallelBlocksPerEpoch: number;
@@ -63,10 +70,6 @@ type SpecificProverNodeEnvConfig = {
   txGatheringBatchSize: number;
   txGatheringMaxParallelRequestsPerNode: number;
   proofSubmissionTargetAddress?: EthAddress;
-};
-
-/** Settings provided by callers of the prover publisher, including its private proof options. */
-export type SpecificProverNodeConfig = SpecificProverNodeEnvConfig & {
   relayProofForwarderAddress?: EthAddress;
   /** For the proofs that the prover has to publish. */
   proverNodeProofRoute?: ProofRoute;
@@ -81,7 +84,7 @@ export type SpecificProverNodeConfig = SpecificProverNodeEnvConfig & {
   proverNodeSameBlockPublish?: SameBlockPublishMode;
 };
 
-export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeEnvConfig> = {
+export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProverNodeConfig> = {
   proverNodeMaxPendingJobs: {
     env: 'PROVER_NODE_MAX_PENDING_JOBS',
     description: 'The maximum number of pending jobs for the prover node',
@@ -150,9 +153,90 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
     env: 'PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS',
     description:
       'Optional L1 address the submitEpochRootProof tx is sent to. Must expose the identical submitEpochRootProof ABI ' +
-      'and forward to the rollup. Defaults to the rollup address.',
+      'and forward to the rollup. Defaults to the proof forwarder of the relay vault, if there is one, or to the rollup.',
     parseEnv: (val: string) => EthAddress.fromString(val),
     defaultValue: undefined,
+  },
+  relayProofForwarderAddress: {
+    env: 'PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS',
+    description:
+      'Optional L1 address of the proof forwarder of a relay vault, which records each proof in the vault in the ' +
+      'transaction that submits it. Defaults to the one that this release deploys for the vault in ' +
+      'RELAYER_VAULT_ADDRESS, or for the default vault of the relayer in the same node. Proofs go straight to the rollup while the forwarder cannot be used. ' +
+      'Ignored if PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS is set. Not related to SEQ_PUBLISHER_FORWARDER_ADDRESS, ' +
+      'which wraps the transactions of a sequencer in tests.',
+    parseEnv: (val: string) => EthAddress.fromString(val),
+    defaultValue: undefined,
+  },
+  proverNodeProofRoute: {
+    env: 'PROVER_NODE_PROOF_ROUTE',
+    description:
+      'How to send the proofs that the prover has to publish and that go without exits, which are those of full epochs ' +
+      "and those that the operator asks for: 'public' for through the L1 RPC of the node, 'protect' for " +
+      "PROVER_NODE_PRIVATE_RPC_URL, or 'builders' for the L1 builders with the proof use. The last two are private, " +
+      'and offer the proof again for each new L1 block. Only the proof of a full epoch goes through the L1 RPC in ' +
+      'the end, after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. Does not change the contract that they go to. ' +
+      "Defaults to 'public'.",
+    // Without a default here, so that the node knows if the operator chose it.
+    parseEnv: value => parseProofRoute('PROVER_NODE_PROOF_ROUTE', value),
+  },
+  proverNodeFastProofRoute: {
+    env: 'PROVER_NODE_FAST_PROOF_ROUTE',
+    description:
+      'The same for the proofs of part of an epoch that latency tips pay for, which the relayer asks for if RELAYER_MODE ' +
+      "is 'prove' or 'both'. They never go through the L1 RPC unless this is 'public': one that a private route does not " +
+      "get into a block while it pays is lost. Defaults to 'protect'.",
+    parseEnv: value => parseProofRoute('PROVER_NODE_FAST_PROOF_ROUTE', value),
+  },
+  proverNodePrivateRpcUrl: {
+    env: 'PROVER_NODE_PRIVATE_RPC_URL',
+    description:
+      "URL of an endpoint with the API of Flashbots Protect, for the proofs whose route is 'protect'. Defaults to the " +
+      'relay of Flashbots on mainnet and Sepolia, and is required on other L1 chains. An empty value is an error.',
+    ...secretStringConfigHelper(),
+    parseEmptyEnv: true,
+  },
+  proverNodePrivateRpcFast: {
+    env: 'PROVER_NODE_PRIVATE_RPC_FAST',
+    description:
+      'Whether to ask PROVER_NODE_PRIVATE_RPC_URL for the fast mode of Flashbots Protect, which shares each proof with ' +
+      'all registered builders and with searchers in secure enclaves. True if it is not set.',
+    // Not marked as a boolean, so that its flag takes a value and can turn it off.
+    parseEnv: booleanConfigHelper().parseEnv,
+  },
+  proverNodeFullProofPublicAfterBlocks: {
+    env: 'PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS',
+    description:
+      'How many L1 blocks can go by without the proof of a full epoch, from the first one that it could be offered for ' +
+      'in private, before it goes alone through the L1 RPC of the node. It also does when its deadline is about 2 ' +
+      'minutes away. A whole number from 1. Has no effect on a proof that is not offered in private, nor on partial ' +
+      `proofs, which never go public after a private offer. Defaults to ${DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS}.`,
+    parseEnv: numberConfigHelper(DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS).parseEnv,
+  },
+  proverNodeDispatchLeadMs: {
+    env: 'PROVER_NODE_DISPATCH_LEAD_MS',
+    description:
+      'Time before the next L1 block at which a proof stops waiting for an exit of the relayer, in milliseconds. A proof ' +
+      'that is ready is sent at once, however little time is left. More than 0, and less than an L1 slot. Defaults to ' +
+      `${DEFAULT_DISPATCH_LEAD_MS}. Has no effect without the bundles of RELAYER_PROOF_BUNDLES_ENABLED.`,
+    parseEnv: numberConfigHelper(DEFAULT_DISPATCH_LEAD_MS).parseEnv,
+  },
+  proverNodeMaxExitPlanningMs: {
+    env: 'PROVER_NODE_MAX_EXIT_PLANNING_MS',
+    description:
+      'Most time that a proof waits for the exits of the relayer, in milliseconds. With 0, it only takes those that are ' +
+      `signed by the time it is. Defaults to ${DEFAULT_MAX_EXIT_PLANNING_MS}, which is also the most that it can be. ` +
+      'Has no effect without the bundles of RELAYER_PROOF_BUNDLES_ENABLED.',
+    parseEnv: numberConfigHelper(DEFAULT_MAX_EXIT_PLANNING_MS).parseEnv,
+  },
+  proverNodeSameBlockPublish: {
+    env: 'PROVER_NODE_SAME_BLOCK_PUBLISH',
+    description:
+      'Experimental. Whether to offer a proof that the prover does not have to send before L1 has its last checkpoint, in ' +
+      "a private bundle with the pending proposal of that checkpoint: 'on' or 'off'. Needs PROVER_NODE_FAST_PROOF_ROUTE " +
+      "as 'builders', an L1 builder with the proof and proposal uses, PROVER_NODE_EARLY_BLOCK_PROVING, and an L1 RPC that " +
+      'gives the signed blob transactions of its pool.',
+    ...enumConfigHelper<SameBlockPublishMode>([...SAME_BLOCK_PUBLISH_MODES], 'off'),
   },
 };
 
@@ -259,4 +343,11 @@ export function createKeyStoreForProver(config: ProverNodeConfig): KeyStore | un
   }
 
   return createKeyStoreFromPublisherKeys(config);
+}
+
+function parseProofRoute(env: EnvVar, value: string): ProofRoute {
+  if (value.trim().toLowerCase() === 'ordinary') {
+    throw new Error(`${env} cannot be '${value.trim()}'. It is called 'public' now.`);
+  }
+  return enumConfigHelper<ProofRoute>([...PROOF_ROUTES]).parseEnv!(value)!;
 }

@@ -7,9 +7,12 @@ import {
   type RelayRequestContext,
   buildProofRequest,
   computeReservation,
-  convertToAztec,
+  convertToWei,
+  estimateTipCosts,
   getRecordId,
   relayTermsToNoir,
+  subtractTipFee,
+  suggestOffer,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { findRequestsByTxHash, readRelayMarket } from '@aztec-labs/relay-lib/client';
@@ -39,12 +42,6 @@ import {
   type LiveScenario,
 } from './run.js';
 import { type LiveSession, assertSameVersion, getL2Contract } from './session.js';
-
-/** What a run offers, by default, on top of what the gas costs now. */
-const GAS_PRICE_MARGIN = 4n;
-
-/** Gas whose price is the default tip for an execution, which has to pay for its settlement too. */
-const RELAY_TIP_GAS = 400_000n;
 
 /** Test tokens of a sweep or an exit. */
 const DEFAULT_TOKENS = 10n ** 18n;
@@ -76,22 +73,54 @@ export type LiveRunOptions = {
 export async function createRun(session: LiveSession, options: LiveRunOptions): Promise<LiveRun> {
   assertSameVersion(session);
   const { client, node, journal, fixtures, deployment } = session;
-  const { scenario, app = LIVE_SCENARIOS[scenario], operators = {} } = options;
+  const { scenario, app = LIVE_SCENARIOS[scenario], operators = {}, latencyTip = 0n } = options;
   const action = chooseAction(options, app);
-  const block = await client.getBlock({ includeTransactions: false });
-  const { maxFeePerGas: gasPrice } = await client.estimateFeesPerGas();
+  if (scenario === 'proof' && latencyTip === 0n) {
+    throw new LiveTestError('refused', 'A request for only a proof needs a tip for it.');
+  }
   const anchor = await node.getBlockData('checkpointed');
   if (!anchor) {
     throw new LiveTestError('not_included', 'The L2 chain has no checkpoints yet.');
   }
-  const context = {
+  const context: RelayRequestContext = {
     deployment,
     app: fixtures.apps[app].instance.address,
     salt: Fr.random(),
     anchorTimestamp: anchor.header.globalVariables.timestamp,
   };
-  const terms = await chooseTerms(session, options, context.anchorTimestamp, gasPrice);
-  const { id: requestId, core, payloadFields, terms: finalTerms } = buildRequest(session, context, action, app, terms);
+  const deadline = context.anchorTimestamp + BigInt(options.windowS);
+  const market = await readRelayMarket(deployment, { l1: client, node }, deadline, {
+    log: session.log,
+  });
+  const gasPrice = market.baseFee + market.priorityFee;
+  const built =
+    action.type === 'proof'
+      ? buildProofRequest(context, { latencyTip, latencyDeadline: deadline })
+      : buildPricedRequest(session, context, action, app, market, deadline, options);
+  const { id: requestId, core, payloadFields, terms: finalTerms } = built;
+
+  if (action.type !== 'proof') {
+    const tipCosts = estimateTipCosts(market, finalTerms, finalTerms.maxTotalGasLimit);
+    const neededWei = tipCosts.settlement + tipCosts.gasShortfall;
+    const netTipAztec = subtractTipFee(finalTerms.relayTip, market.tipFeeBps);
+    const netTipWei = convertToWei(netTipAztec, market);
+    if (netTipWei < neededWei) {
+      session.log.warn(
+        'The relay request offer is below estimated execution and settlement costs at current L1 prices',
+        {
+          scenario,
+          app,
+          relayTip: finalTerms.relayTip,
+          maxAztecPerGas: finalTerms.maxAztecPerGas,
+          maxPriorityAztecPerGas: finalTerms.maxPriorityAztecPerGas,
+          netTipWei,
+          neededWei,
+          settlementWei: tipCosts.settlement,
+          gasShortfallWei: tipCosts.gasShortfall,
+        },
+      );
+    }
+  }
 
   const needed = computeReservation(finalTerms) + (action.type === 'withdrawal' ? action.amount : 0n);
   const available = await getAppBalance(session, context.app);
@@ -106,7 +135,7 @@ export async function createRun(session: LiveSession, options: LiveRunOptions): 
     scenario,
     app,
     createdAt: Date.now(),
-    fromBlock: block.number,
+    fromBlock: market.l1Block.number,
     gasPrice,
     action,
     core,
@@ -228,32 +257,33 @@ function chooseAction(options: LiveRunOptions, app: LiveAppName): LiveAction {
   }
 }
 
-async function chooseTerms(
-  { client, deployment }: LiveSession,
-  { scenario, windowS, latencyTip = 0n, ...options }: LiveRunOptions,
-  anchorTimestamp: bigint,
-  gasPrice: bigint,
-): Promise<TestTerms> {
-  if (scenario === 'proof' && latencyTip === 0n) {
-    throw new LiveTestError('refused', 'A request for only a proof needs a tip for it.');
-  }
-  const deadline = anchorTimestamp + BigInt(windowS);
-  const market = await readRelayMarket(deployment, { l1: client }, deadline);
-  const maxAztecPerGas = options.maxAztecPerGas ?? GAS_PRICE_MARGIN * convertToAztec(gasPrice, market);
-  return {
-    maxAztecPerGas,
-    maxPriorityAztecPerGas: maxAztecPerGas,
-    relayTip: options.relayTip ?? RELAY_TIP_GAS * maxAztecPerGas,
-    deadline,
-    latencyTip,
-    latencyDeadline: latencyTip > 0n ? deadline : 0n,
+function buildPricedRequest(
+  session: LiveSession,
+  context: RelayRequestContext,
+  action: Exclude<LiveAction, { type: 'proof' }>,
+  app: LiveAppName,
+  market: Awaited<ReturnType<typeof readRelayMarket>>,
+  deadline: bigint,
+  { latencyTip = 0n, maxAztecPerGas, relayTip }: LiveRunOptions,
+): BuiltRelayRequest {
+  const buildWith = (maxTotalGasLimit?: number) => {
+    const offer = suggestOffer(market, { maxAztecPerGas, relayTip, maxTotalGasLimit });
+    const terms: TestTerms = {
+      ...offer,
+      deadline,
+      latencyTip,
+      latencyDeadline: latencyTip > 0n ? deadline : 0n,
+    };
+    return buildRequest(session, context, action, app, terms);
   };
+  const { maxTotalGasLimit } = buildWith().terms;
+  return buildWith(maxTotalGasLimit);
 }
 
 function buildRequest(
   { fixtures, journal }: LiveSession,
   context: RelayRequestContext,
-  action: LiveAction,
+  action: Exclude<LiveAction, { type: 'proof' }>,
   app: LiveAppName,
   terms: TestTerms,
 ): BuiltRelayRequest {
@@ -282,8 +312,6 @@ function buildRequest(
         terms,
       );
     }
-    case 'proof':
-      return buildProofRequest(context, { latencyTip: terms.latencyTip!, latencyDeadline: terms.latencyDeadline! });
     case 'withdrawal':
       return buildWithdrawalRequest(context, { recovery, amount: action.amount }, terms);
   }
