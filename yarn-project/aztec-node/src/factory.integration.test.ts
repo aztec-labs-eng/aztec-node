@@ -3,11 +3,18 @@ import { createExtendedL1Client, getPublicClient } from '@aztec-labs/ethereum/cl
 import { DefaultL1ContractsConfig } from '@aztec-labs/ethereum/config';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { deployAztecL1Contracts } from '@aztec-labs/ethereum/deploy-aztec-l1-contracts';
-import { type Anvil, describeWithAnvil, startAnvil, startRecordingRpcServer } from '@aztec-labs/ethereum/test';
+import {
+  type Anvil,
+  EthCheatCodes,
+  describeWithAnvil,
+  startAnvil,
+  startRecordingRpcServer,
+} from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
+import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncMap } from '@aztec-labs/kv-store';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { EthPrivateKey } from '@aztec-labs/node-keystore';
@@ -103,15 +110,16 @@ describe('createAztecNodeService with an invalid relayer configuration', () => {
     await expect(createAztecNodeService(config)).rejects.toThrow(/RELAYER_PUBLISHER_PRIVATE_KEYS.*the prover/);
   });
 
-  it('rejects a relayer with settings of top-ups that need a funding account', async () => {
+  it('rejects incomplete top-up settings for a relayer', async () => {
     const config = {
       ...baseConfig,
       dataDirectory: '/data',
       relayerPublisherPrivateKeys: [new SecretValue(randomKey())],
       publisherFundingThreshold: 1n,
-      publisherFundingAmount: 1n,
     };
-    await expect(createAztecNodeService(config)).rejects.toThrow(/PUBLISHER_FUNDING_THRESHOLD.*'fundingAccount'/);
+    await expect(createAztecNodeService(config)).rejects.toThrow(
+      /PUBLISHER_FUNDING_THRESHOLD.*PUBLISHER_FUNDING_AMOUNT/,
+    );
   });
 
   it('rejects a relayer without a data directory', async () => {
@@ -646,7 +654,13 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
         prover: { id: EthAddress.random().toString(), publisher: [publisher] },
       };
       await writeFile(join(keyStoreDirectory, 'keystore.json'), JSON.stringify(keyStore));
-      const roles = { ...proverRole, keyStoreDirectory, publisherFundingThreshold: 1n, publisherFundingAmount: 7n };
+      const roles = {
+        enableProverNode: true,
+        proverAgentCount: 0,
+        keyStoreDirectory,
+        publisherFundingThreshold: 1n,
+        publisherFundingAmount: 7n,
+      };
       const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
       const getBalance = () => client.getBalance({ address: privateKeyToAddress(publisher) });
 
@@ -661,49 +675,73 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
     });
   });
 
-  it('tops up its prover and its relayer from the same account, once each', async () => {
-    const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-funding-test-'));
-    const keyStoreDirectory = join(dataDirectory, 'keystore');
-    await mkdir(keyStoreDirectory);
-    const deployer = createExtendedL1Client(config.l1RpcUrls, privateKeyToAccount(ANVIL_FUNDED_KEY), foundry);
-    // The relayer only starts to use its accounts once it finds its vault on L1.
-    const { vault } = await deployRelayForTests(deployer, { rollup: config.rollupAddress });
-    const publishers = [randomKey(), randomKey()];
-    const payee = EthAddress.random().toString();
-    const files = {
-      'prover.json': { fundingAccount: ANVIL_FUNDED_KEY, prover: { id: payee, publisher: [publishers[0]] } },
-      'relayer.json': { relayer: { payee, publisher: [publishers[1]] } },
-    };
-    for (const [name, keyStore] of Object.entries(files)) {
-      await writeFile(join(keyStoreDirectory, name), JSON.stringify({ schemaVersion: 1, ...keyStore }));
-    }
-    node = await createAztecNodeService(
-      {
-        ...config,
-        dataDirectory,
-        keyStoreDirectory,
-        enableProverNode: true,
-        proverAgentCount: 0,
-        relayerMode: 'execute',
-        relayerExecutionRoute: 'public',
-        relayerMinProfitWei: 0n,
-        relayerVaultAddress: vault,
-        publisherFundingThreshold: 1n,
-        publisherFundingAmount: 7n,
-      },
-      {},
-      { genesis: DEFAULT_GENESIS_DATA },
-    );
+  it.each([
+    { payer: 'shared', mode: 'execute', expected: [7n, 7n], charged: [true, false] },
+    { payer: 'separate', mode: 'execute', expected: [7n, 7n], charged: [true, true] },
+    { payer: 'none', mode: 'execute', expected: [7n, 0n], charged: [true, false] },
+    { payer: 'separate', mode: 'off', expected: [7n, 0n], charged: [true, false] },
+  ] as const)(
+    'charges only each publisher’s own funder ($payer, mode=$mode)',
+    async ({ payer, mode, expected, charged }) => {
+      const dataDirectory = await mkdtemp(join(tmpdir(), 'aztec-node-funding-test-'));
+      const keyStoreDirectory = join(dataDirectory, 'keystore');
+      await mkdir(keyStoreDirectory);
+      const deployer = createExtendedL1Client(config.l1RpcUrls, privateKeyToAccount(ANVIL_FUNDED_KEY), foundry);
+      // The relayer only starts to use its accounts once it finds its vault on L1.
+      const { vault } = await deployRelayForTests(deployer, { rollup: config.rollupAddress });
+      const publishers = [randomKey(), randomKey()];
+      const payee = EthAddress.random().toString();
+      const proverFunder = randomKey();
+      const relayFunder = randomKey();
+      const payers = [proverFunder, relayFunder].map(key => privateKeyToAddress(key));
+      const cheats = new EthCheatCodes(config.l1RpcUrls, new DateProvider());
+      for (const address of payers) {
+        await cheats.setBalance(address, 10n ** 18n);
+      }
+      const files = {
+        'prover.json': { fundingAccount: proverFunder, prover: { id: payee, publisher: [publishers[0]] } },
+        'relayer.json': {
+          fundingAccount: payer === 'shared' ? proverFunder : payer === 'separate' ? relayFunder : undefined,
+          relayer: { payee, publisher: [publishers[1]] },
+        },
+      };
+      for (const [name, keyStore] of Object.entries(files)) {
+        await writeFile(join(keyStoreDirectory, name), JSON.stringify({ schemaVersion: 1, ...keyStore }));
+      }
+      node = await createAztecNodeService(
+        {
+          ...config,
+          dataDirectory,
+          keyStoreDirectory,
+          enableProverNode: true,
+          proverAgentCount: 0,
+          relayerMode: mode,
+          relayerExecutionRoute: 'public',
+          relayerMinProfitWei: 0n,
+          relayerVaultAddress: vault,
+          publisherFundingThreshold: 1n,
+          publisherFundingAmount: 7n,
+        },
+        {},
+        { genesis: DEFAULT_GENESIS_DATA },
+      );
 
-    const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
-    const getBalances = () =>
-      Promise.all(publishers.map(key => client.getBalance({ address: privateKeyToAddress(key) })));
-    await retryFastUntil(async () => (await getBalances()).every(balance => balance > 0n), 'the top-ups', 60);
-    await node.stop();
-    node = undefined;
-    await expect(getBalances()).resolves.toEqual([7n, 7n]);
-    await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
-  });
+      const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
+      const getBalances = () =>
+        Promise.all(publishers.map(key => client.getBalance({ address: privateKeyToAddress(key) })));
+      await retryFastUntil(
+        async () => (await getBalances()).every((balance, i) => balance === expected[i]),
+        'the top-ups',
+        60,
+      );
+      await node.stop();
+      node = undefined;
+      await expect(getBalances()).resolves.toEqual(expected);
+      const balances = await Promise.all(payers.map(address => client.getBalance({ address })));
+      expect(balances.map(balance => balance < 10n ** 18n)).toEqual(charged);
+      await rm(dataDirectory, { recursive: true, force: true, maxRetries: 3 });
+    },
+  );
 
   describe('with a default vault for its rollup', () => {
     let dataDirectory: string;

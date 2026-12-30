@@ -43,7 +43,15 @@ describe('options of the prover node that the prover chart renders', () => {
     process.env = { NODE_ENV: 'test', ...env, ...secrets, KEY_STORE_DIRECTORY: keyStoreDirectory };
     const config: AztecNodeConfig = { ...getConfigEnvVars(), enableProverNode: isProver };
     const keyStoreManager = new KeystoreManager(mergeKeystores(loadKeystores(keyStoreDirectory)));
-    return { config, settings: resolveRelayerSettings(config, keyStoreManager) };
+    const settings = resolveRelayerSettings(config, keyStoreManager);
+    const accounts = keyStoreManager.createPublisherAccounts({
+      validators: false,
+      prover: isProver,
+      relayer: !!settings,
+    });
+    expect(accounts.relayer?.publishers.map(p => p.signer.address)).toEqual(settings?.publishers);
+    expect(accounts.relayer?.publishers.some(p => p.funder)).not.toBe(true);
+    return { config, settings };
   }
 
   it.each(['off', 'sidecar'])('has no relayer with the values of %s', async name => {

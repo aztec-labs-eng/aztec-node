@@ -401,7 +401,7 @@ function getOtherRoles(keyStoreManager: KeystoreManager): { role: string; accoun
     { role: 'the slasher', signers: createSigners('slasher', () => keyStoreManager.createSlasherSigners()) },
     {
       role: 'the funding account',
-      signers: createSigners('fundingAccount', () => [keyStoreManager.createFundingSigner()]),
+      signers: createSigners('fundingAccount', () => keyStoreManager.createFundingSigners()),
     },
   ];
   return roles.map(({ role, signers }) => ({ role, accounts: compactArray(signers ?? []).map(s => s.address) }));

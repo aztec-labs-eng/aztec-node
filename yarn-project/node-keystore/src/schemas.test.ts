@@ -190,6 +190,39 @@ describe('Keystore Schema Validation', () => {
     expect(() => keystoreSchema.parse(keystore)).toThrow();
   });
 
+  it.each([1, 2])('should reject a v%i relayer with an empty publisher array', schemaVersion => {
+    const keystore = {
+      schemaVersion,
+      relayer: {
+        payee: '0x1234567890123456789012345678901234567890',
+        publisher: [],
+      },
+    };
+    expect(() => keystoreSchema.parse(keystore)).toThrow();
+  });
+
+  it('should reject a v2 relayer missing publisher even when top-level publisher is set', () => {
+    const keystore = {
+      schemaVersion: 2,
+      publisher: '0x1234567890123456789012345678901234567890123456789012345678901234',
+      relayer: {
+        payee: '0x1234567890123456789012345678901234567890',
+      },
+    };
+    expect(() => keystoreSchema.parse(keystore)).toThrow();
+  });
+
+  it.each([1, 2])('should reject unknown fields inside a v%i relayer block', schemaVersion => {
+    const keystore = {
+      schemaVersion,
+      relayer: {
+        publisher: '0x1234567890123456789012345678901234567890123456789012345678901234',
+        fundingAccount: '0x5678901234567890123456789012345678901234567890123456789012345678',
+      },
+    };
+    expect(() => keystoreSchema.parse(keystore)).toThrow(/fundingAccount/);
+  });
+
   it('should reject keystore without validators, prover or relayer', () => {
     const keystore = {
       schemaVersion: 1,

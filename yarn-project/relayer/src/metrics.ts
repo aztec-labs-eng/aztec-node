@@ -445,9 +445,9 @@ export class RelaySenderMetrics implements IPublisherManagerMetrics {
         if (this.balances?.required !== undefined) {
           observer.observe(requiredBalance, toEth(this.balances.required), { [Attributes.L1_TX_SCOPE]: 'relayer' });
         }
-        if (this.balances?.funder) {
-          observer.observe(funderBalance, toEth(this.balances.funder.balance), {
-            [Attributes.SENDER_ADDRESS]: this.balances.funder.address,
+        for (const funder of this.balances?.funders ?? []) {
+          observer.observe(funderBalance, toEth(funder.balance), {
+            [Attributes.SENDER_ADDRESS]: funder.address,
             [Attributes.L1_TX_SCOPE]: 'relayer',
           });
         }

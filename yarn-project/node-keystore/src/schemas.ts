@@ -100,7 +100,9 @@ const proverKeyStoreSchema = z.union([
 const relayerKeyStoreSchema = z
   .object({
     payee: optional(schemas.EthAddress),
-    publisher: ethAccountsSchema,
+    publisher: ethAccountsSchema.refine(accounts => !Array.isArray(accounts) || accounts.length > 0, {
+      message: 'Specify at least one relayer publisher',
+    }),
   })
   .strict();
 

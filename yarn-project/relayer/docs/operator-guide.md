@@ -72,14 +72,14 @@ aztec start --prover-node
 
 A dedicated funding account can top up relay and prover publishers. Keep at least one prover publisher free and funded for mandatory proofs. The same top-up settings also apply to sequencer publishers if you run that role.
 
-Add a separate, funded L1 signer as the top-level `fundingAccount` in the node keystore. Put it in a JSON file in `KEY_STORE_DIRECTORY` that also has the accounts of a role. If several files have a `fundingAccount`, it must be the same. Never use a publisher as the funding account, and never share it between nodes. Nothing limits what it pays over time, so keep in it only what you can afford to lose. Set both values below to positive amounts in **ETH**. Set your threshold based on what a proof costs at the fees you expect.
+Add a separate, funded L1 signer as the top-level `fundingAccount` in the node keystore. Put it in a JSON file in `KEY_STORE_DIRECTORY` that also has the accounts of a role. Each file can have a different payer. To share a payer, repeat the same `fundingAccount` and signing settings in every file it should fund. The node shares a single sender and nonce tracker for that address. A relay or prover file without a `fundingAccount` receives no automatic top-ups. Never use a publisher as the funding account, and never share it between nodes. Nothing limits what it pays over time, so keep in it only what you can afford to lose. Set both values below to positive amounts in **ETH**. Set your threshold based on what a proof costs at the fees you expect.
 
 ```sh
 export PUBLISHER_FUNDING_THRESHOLD=0.1
 export PUBLISHER_FUNDING_AMOUNT=0.5
 ```
 
-The node checks balances about once a minute. With these settings, it sends a fixed 0.5 ETH to any publisher below 0.1 ETH. A balance of 0.08 ETH becomes 0.58 ETH. Keep enough ETH in the funding account for top-ups and gas. Monitor it with `aztec.l1_publisher.funder_balance`, and alert if `aztec.l1_publisher.funding_count` goes up with the status `failed` or `unaffordable`. Monitor relay publishers separately with `aztec.l1_publisher.balance` and `aztec.l1_publisher.sends_affordable` filtered to the `relayer` scope. The node never tops up a relay publisher that something else used. Replace that account.
+The node checks balances about once a minute. With these settings, it sends a fixed 0.5 ETH to each publisher below 0.1 ETH that has a payer. A balance of 0.08 ETH becomes 0.58 ETH. Keep enough ETH in the funding account for top-ups and gas. Monitor it with `aztec.l1_publisher.funder_balance`, and alert if `aztec.l1_publisher.funding_count` goes up with the status `failed` or `unaffordable`. Monitor relay publishers separately with `aztec.l1_publisher.balance` and `aztec.l1_publisher.sends_affordable` filtered to the `relayer` scope. The node never tops up a relay publisher that something else used. Replace that account.
 
 ### Choose where to keep publisher keys
 
@@ -95,7 +95,7 @@ export RELAYER_PUBLISHER_ADDRESSES=0x2222222222222222222222222222222222222222,0x
 aztec start --node
 ```
 
-**Web3Signer with a keystore file.** Save this configuration in `/etc/aztec/keys/accounts.json`.
+**Standalone relayer with Web3Signer.** Save this configuration in `/etc/aztec/keys/accounts.json`.
 
 ```json
 {
@@ -111,7 +111,9 @@ aztec start --node
 }
 ```
 
-Point the node at the **directory** that contains the file. Leave the payee, publishers and signer URL out of the environment.
+Point the node at the **directory** that contains the file. Remove `RELAYER_PUBLISHER_PRIVATE_KEYS` and `RELAYER_PUBLISHER_ADDRESSES` and their CLI equivalents, even if they match the file. A bare publisher address uses its own file’s `remoteSigner`. A signer on the account itself overrides it. Only one file can contain `relayer`, and every active mode needs its own `relayer.publisher`. Loading the file alone leaves the role off.
+
+Set `relayer.payee` or `RELAYER_PAYEE_ADDRESS` for `execute` and `both`. If both are set, they must agree. In `prove` and `collect`, you can omit the payee if the node has a local prover ID. Latency tips always go to the prover ID, even when the execution payee is different.
 
 ```sh
 export RELAYER_MODE=execute
@@ -119,7 +121,31 @@ export KEY_STORE_DIRECTORY=/etc/aztec/keys
 aztec start --node
 ```
 
-For a combined node, add `prover.id` and a separate `prover.publisher` array to that file. In the environment-only setup, use `PROVER_ID` and `PROVER_PUBLISHER_ADDRESSES` instead. Check that the signer can sign for every publisher.
+**Combined prover and relayer with a shared payer.** Use this file in place of the standalone example. Both roles use the same payer, while each signs with its own publishers. You can also put the two roles in different files. To keep sharing, repeat `fundingAccount` and `remoteSigner` in each one.
+
+```json
+{
+  "schemaVersion": 2,
+  "remoteSigner": "https://signer.example.org",
+  "fundingAccount": "0x7777777777777777777777777777777777777777",
+  "prover": {
+    "id": "0x4444444444444444444444444444444444444444",
+    "publisher": [
+      "0x5555555555555555555555555555555555555555",
+      "0x6666666666666666666666666666666666666666"
+    ]
+  },
+  "relayer": {
+    "payee": "0x1111111111111111111111111111111111111111",
+    "publisher": [
+      "0x2222222222222222222222222222222222222222",
+      "0x3333333333333333333333333333333333333333"
+    ]
+  }
+}
+```
+
+Restart the node after changing publishers, signer settings or funding assignments. In the environment-only setup, use `PROVER_ID` and `PROVER_PUBLISHER_ADDRESSES` instead. Check that the signer can sign for every publisher.
 
 If another node collects tips for your regular proofs, use the same vault on both nodes. [Pin the vault](#service-accounts-and-storage) on the prover if its relayer is off so it records proofs through the forwarder. Add its prover ID to `RELAYER_PROVER_IDS` on the collecting node.
 
@@ -540,7 +566,7 @@ export RELAYER_MODE=collect
 
 | Setting | Default | When to set it |
 |---|---|---|
-| `fundingAccount` | Unset | Top-level keystore field for a dedicated L1 signer. Funds relay, prover and sequencer publishers. |
+| `fundingAccount` | Unset | Top-level keystore field for a dedicated L1 signer. Funds the relay and prover publishers in its file and any validator blocks without an override. |
 | `PUBLISHER_FUNDING_THRESHOLD` | Unset | Balance in decimal ETH below which a publisher gets a top-up. Requires a funding account and amount. |
 | `PUBLISHER_FUNDING_AMOUNT` | Unset | Positive fixed transfer in decimal ETH for each eligible publisher. Omit both funding settings to leave automatic top-ups disabled. A node with a relayer does not start with only one. |
 | `PUBLISHER_LOW_BALANCE_WARNING_MULTIPLIER` | 4 | Warn when a prover or sequencer publisher has less than this multiple of a reference transaction’s cost at current fees. This warning does not trigger a transfer. |

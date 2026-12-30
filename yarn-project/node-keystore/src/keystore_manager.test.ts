@@ -9,7 +9,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
 import { blsPrivateKeySchema, ethPrivateKeySchema } from '../src/schemas.js';
@@ -1148,6 +1148,40 @@ describe('KeystoreManager', () => {
       ).toBeUndefined();
     });
 
+    it('should report whether the keystore has only a relayer', () => {
+      const key = ethPrivateKeySchema.parse(generatePrivateKey());
+      const otherKey = ethPrivateKeySchema.parse(generatePrivateKey());
+      expect(new KeystoreManager({ schemaVersion: 1, relayer: { publisher: key } }).hasOnlyRelayer()).toBe(true);
+      expect(
+        new KeystoreManager({
+          schemaVersion: 1,
+          relayer: { publisher: key },
+          fundingAccount: otherKey,
+        }).hasOnlyRelayer(),
+      ).toBe(true);
+      expect(
+        new KeystoreManager({ schemaVersion: 1, relayer: { publisher: key }, prover: otherKey }).hasOnlyRelayer(),
+      ).toBe(false);
+      expect(
+        new KeystoreManager({ schemaVersion: 1, relayer: { publisher: key }, slasher: otherKey }).hasOnlyRelayer(),
+      ).toBe(false);
+      expect(
+        new KeystoreManager({
+          schemaVersion: 1,
+          relayer: { publisher: key },
+          validators: [{ attester: otherKey, feeRecipient: AztecAddress.fromNumberUnsafe(1) }],
+        }).hasOnlyRelayer(),
+      ).toBe(false);
+      expect(new KeystoreManager({ schemaVersion: 1, prover: otherKey }).hasOnlyRelayer()).toBe(false);
+    });
+
+    it('should reject an empty relayer publisher array in createPublisherAccounts', () => {
+      const manager = new KeystoreManager({ schemaVersion: 1, relayer: { publisher: [] } });
+      expect(() => manager.createPublisherAccounts({ validators: false, prover: false, relayer: true })).toThrow(
+        /at least one publisher/i,
+      );
+    });
+
     it('should return raw slasher config via getter', () => {
       const keystore: KeyStore = {
         schemaVersion: 1,
@@ -1504,10 +1538,13 @@ describe('KeystoreManager', () => {
     });
 
     it('should validate the remote signers of the relayer apart from those of other roles', async () => {
-      const [proverPublisher, defaultPublisher, otherPublisher] = [1, 2, 3].map(() => EthAddress.random());
+      const [proverPublisher, defaultPublisher, otherPublisher, relayerFunder] = [1, 2, 3, 4].map(() =>
+        EthAddress.random(),
+      );
       const manager = new KeystoreManager({
         schemaVersion: 1,
         remoteSigner: 'http://default:9000',
+        fundingAccount: relayerFunder,
         prover: { id: EthAddress.random(), publisher: proverPublisher },
         relayer: {
           payee: EthAddress.random(),
@@ -1519,14 +1556,27 @@ describe('KeystoreManager', () => {
       validateAccessSpy.mockResolvedValue(undefined);
 
       await manager.validateSigners();
-      expect(validateAccessSpy.mock.calls).toEqual([['http://default:9000', [proverPublisher.toString()]]]);
+      expect(validateAccessSpy.mock.calls).toEqual([
+        ['http://default:9000', [proverPublisher.toString(), relayerFunder.toString()]],
+      ]);
 
       validateAccessSpy.mockClear();
       await manager.validateRelayerSigners();
       expect(validateAccessSpy.mock.calls).toEqual([
-        ['http://default:9000', [defaultPublisher.toString()]],
+        ['http://default:9000', [defaultPublisher.toString(), relayerFunder.toString()]],
         ['http://relayer:9000', [otherPublisher.toString()]],
       ]);
+
+      validateAccessSpy.mockClear();
+      await manager.validateSigners({ validators: false, prover: false, slasher: false, relayer: true });
+      expect(validateAccessSpy.mock.calls).toEqual([
+        ['http://default:9000', [defaultPublisher.toString(), relayerFunder.toString()]],
+        ['http://relayer:9000', [otherPublisher.toString()]],
+      ]);
+
+      validateAccessSpy.mockClear();
+      await manager.validateSigners({ validators: false, prover: false, slasher: false, relayer: false });
+      expect(validateAccessSpy).not.toHaveBeenCalled();
 
       validateAccessSpy.mockRejectedValue(new Error('Connection refused'));
       await expect(manager.validateRelayerSigners()).rejects.toThrow('Connection refused');
@@ -1651,7 +1701,7 @@ describe('KeystoreManager', () => {
     });
   });
 
-  describe('createFundingSigner', () => {
+  describe('resolved publisher funding signer', () => {
     const fundingPrivateKey = ethPrivateKeySchema.parse(
       '0x1234567890123456789012345678901234567890123456789012345678901234',
     );
@@ -1661,7 +1711,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1669,7 +1719,7 @@ describe('KeystoreManager', () => {
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeDefined();
       const expected = new LocalSigner(Buffer32.fromString(fundingPrivateKey));
@@ -1681,14 +1731,14 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeUndefined();
     });
@@ -1699,7 +1749,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1708,7 +1758,7 @@ describe('KeystoreManager', () => {
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeInstanceOf(RemoteSigner);
       expect(signer!.address.equals(fundingAddress)).toBeTruthy();
@@ -1719,7 +1769,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1728,7 +1778,9 @@ describe('KeystoreManager', () => {
 
       const manager = new KeystoreManager(keystore);
 
-      expect(() => manager.createFundingSigner()).toThrow(/No remote signer configuration found/);
+      expect(
+        () => manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer,
+      ).toThrow(/No remote signer configuration found/);
     });
   });
 });

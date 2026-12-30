@@ -4,28 +4,14 @@
  * Handles loading and parsing keystore configuration files.
  */
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
 import type { Hex } from '@aztec-labs/foundation/string';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { extname, join } from 'path';
-import { isDeepStrictEqual } from 'util';
 import { privateKeyToAddress } from 'viem/accounts';
 import { ZodError } from 'zod';
 
 import { keystoreSchema } from './schemas.js';
-import type {
-  EthAccount,
-  EthAccounts,
-  EthRemoteSignerConfig,
-  KeyStore,
-  MnemonicConfig,
-  SlasherAccounts,
-} from './types.js';
-
-const logger = createLogger('node-keystore:loader');
-
-/** Where each keystore comes from, to name the files in errors about more than one. */
-const filePaths = new WeakMap<KeyStore, string>();
+import type { KeyStore } from './types.js';
 
 /**
  * Error thrown when keystore loading fails
@@ -54,7 +40,6 @@ export function loadKeystoreFile(filePath: string): KeyStore {
 
     // Parse JSON and validate with Zod schema (following Aztec patterns)
     const keystore: KeyStore = keystoreSchema.parse(JSON.parse(content));
-    filePaths.set(keystore, filePath);
     return keystore;
   } catch (error) {
     if (error instanceof SyntaxError) {
@@ -187,64 +172,46 @@ export function loadMultipleKeystores(paths: string | string[]): KeyStore[] {
   return allKeystores;
 }
 
-/**
- * Merges multiple keystores into a single configuration.
- *
- * - Concatenates validator arrays and enforces unique attester addresses by simple structural keys
- * - Accumulates all slasher accounts across inputs
- * - Applies last-one-wins semantics for file-level remote signer defaults
- * - Requires at most one prover configuration, one relayer configuration and one funding account across inputs. The same
- *   funding account can be in several of them
- *
- * Note: Full duplicate detection (e.g., after resolving JSON V3 or mnemonics) is
- * performed downstream by the validator client.
- *
- * @param keystores Array of keystores to merge.
- * @returns A merged keystore object.
- * @throws Error When keystore list is empty.
- * @throws KeyStoreLoadError When duplicate attester keys are found or multiple prover or relayer configs
- * or different funding accounts exist.
- */
-export function mergeKeystores(keystores: KeyStore[]): KeyStore {
+// Keep the source files intact. A flattened keystore cannot express independent defaults.
+export type MergedKeyStore = { readonly keystores: readonly KeyStore[] };
+
+/** Validate cross-file constraints without changing any file's default accounts. */
+export function mergeKeystores(keystores: readonly KeyStore[]): MergedKeyStore {
   if (keystores.length === 0) {
     throw new Error('Cannot merge empty keystore list');
   }
 
-  if (keystores.length === 1) {
-    return keystores[0];
-  }
-
-  // Track attester addresses to prevent duplicates
   const attesterAddresses = new Set<string>();
+  const schemaVersion: 1 | 2 = keystores.some(ks => ks.schemaVersion === 2) ? 2 : 1;
 
-  // Determine schema version: use v2 if any input is v2
-  const schemaVersion = keystores.some(ks => ks.schemaVersion === 2) ? 2 : 1;
-
-  const merged: KeyStore = {
-    schemaVersion,
-    validators: [],
-    slasher: undefined,
-    remoteSigner: undefined,
-    prover: undefined,
-    relayer: undefined,
-    fundingAccount: undefined,
-    publisher: undefined,
-    coinbase: undefined,
-    feeRecipient: undefined,
-  };
-
-  let fundingSource: string | undefined;
-
+  let hasProver = false;
+  let hasRelayer = false;
   for (let i = 0; i < keystores.length; i++) {
     const keystore = keystores[i];
 
-    // Merge validators
-    if (keystore.validators) {
-      for (const validator of keystore.validators) {
-        // Check for duplicate attester addresses
+    if (keystore.validators && keystore.validators.length > 0) {
+      if (keystore.schemaVersion !== schemaVersion) {
+        throw new KeyStoreLoadError(
+          `Cannot merge keystores with different schema versions: ${keystore.schemaVersion} and ${schemaVersion}`,
+          `keystores[${i}].schemaVersion`,
+        );
+      }
+
+      for (let j = 0; j < keystore.validators.length; j++) {
+        const validator = keystore.validators[j];
+
+        const effectiveFeeRecipient =
+          validator.feeRecipient ?? (keystore.schemaVersion === 2 ? keystore.feeRecipient : undefined);
+        if (!effectiveFeeRecipient) {
+          throw new KeyStoreLoadError(
+            `Each validator must have a feeRecipient, or a top-level feeRecipient must be set in its own v2 keystore`,
+            `keystores[${i}].validators[${j}].feeRecipient`,
+          );
+        }
+
         const attesterKeys = extractAttesterAddresses(validator.attester);
-        for (let key of attesterKeys) {
-          key = key.toLowerCase();
+        for (const rawKey of attesterKeys) {
+          const key = rawKey.toLowerCase();
           if (attesterAddresses.has(key)) {
             throw new KeyStoreLoadError(
               `Duplicate attester address ${key} found across keystore files`,
@@ -253,119 +220,31 @@ export function mergeKeystores(keystores: KeyStore[]): KeyStore {
           }
           attesterAddresses.add(key);
         }
-
-        // When merging v1 validators into a v2+ result, preserve original fallback behavior
-        // by explicitly setting publisher/coinbase/feeRecipient if they're missing
-        if (keystore.schemaVersion !== schemaVersion) {
-          throw new KeyStoreLoadError(
-            `Cannot merge keystores with different schema versions: ${keystore.schemaVersion} and ${schemaVersion}`,
-            `keystores[${i}].schemaVersion`,
-          );
-        } else {
-          merged.validators!.push(validator);
-        }
       }
     }
 
-    // Merge slasher (accumulate all)
-    if (keystore.slasher) {
-      if (!merged.slasher) {
-        merged.slasher = keystore.slasher;
-      } else {
-        const toArray = (accounts: SlasherAccounts) => (Array.isArray(accounts) ? accounts : [accounts]);
-        merged.slasher = [...toArray(merged.slasher), ...toArray(keystore.slasher)];
-      }
-    }
-
-    // Merge remote signer (last one wins, but warn about conflicts)
-    if (keystore.remoteSigner) {
-      if (merged.remoteSigner) {
-        logger.warn('Multiple default remote signer configurations found, using the last one');
-      }
-      merged.remoteSigner = keystore.remoteSigner;
-    }
-
-    // Merge prover (error if multiple)
     if (keystore.prover) {
-      if (merged.prover) {
+      if (hasProver) {
         throw new KeyStoreLoadError(
           'Multiple prover configurations found across keystore files. Only one prover configuration is allowed.',
           `keystores[${i}].prover`,
         );
       }
-      merged.prover = keystore.prover;
+      hasProver = true;
     }
 
-    // Merge relayer (error if multiple)
     if (keystore.relayer) {
-      if (merged.relayer) {
+      if (hasRelayer) {
         throw new KeyStoreLoadError(
           'Multiple relayer configurations found across keystore files. Only one relayer configuration is allowed.',
           `keystores[${i}].relayer`,
         );
       }
-      merged.relayer = keystore.relayer;
-    }
-
-    // Merge funding account (error if they are different)
-    if (keystore.fundingAccount) {
-      const fundingAccount = withRemoteSigner(keystore.fundingAccount, keystore.remoteSigner);
-      const source = filePaths.get(keystore) ?? `keystores[${i}]`;
-      if (merged.fundingAccount && !isDeepStrictEqual(merged.fundingAccount, fundingAccount)) {
-        throw new KeyStoreLoadError(
-          `Its fundingAccount is not the one in ${fundingSource}. Only one funding account is allowed.`,
-          source,
-        );
-      }
-      merged.fundingAccount = fundingAccount;
-      fundingSource = source;
-    }
-
-    // Merge top-level publisher (accumulate all, unless conflicting MnemonicConfigs)
-    if (keystore.publisher) {
-      if (!merged.publisher) {
-        merged.publisher = keystore.publisher;
-      } else {
-        const isMnemonic = (accounts: EthAccounts): accounts is MnemonicConfig =>
-          typeof accounts === 'object' && accounts !== null && 'mnemonic' in accounts;
-
-        // If either is a mnemonic, warn and use last one (can't merge mnemonics)
-        if (isMnemonic(merged.publisher) || isMnemonic(keystore.publisher)) {
-          logger.warn(
-            'Multiple default publisher configurations found with mnemonic, using the last one (cannot merge mnemonics)',
-          );
-          merged.publisher = keystore.publisher;
-        } else {
-          // Both are non-mnemonic, accumulate them
-          const toArray = (accounts: EthAccount | EthAccount[]) => (Array.isArray(accounts) ? accounts : [accounts]);
-          merged.publisher = [...toArray(merged.publisher), ...toArray(keystore.publisher)];
-        }
-      }
-    }
-
-    // Merge top-level coinbase (last one wins, but warn about conflicts)
-    if (keystore.coinbase) {
-      if (merged.coinbase) {
-        logger.warn('Multiple default coinbase addresses found, using the last one');
-      }
-      merged.coinbase = keystore.coinbase;
-    }
-
-    // Merge top-level feeRecipient (last one wins, but warn about conflicts)
-    if (keystore.feeRecipient) {
-      if (merged.feeRecipient) {
-        logger.warn('Multiple default feeRecipient addresses found, using the last one');
-      }
-      merged.feeRecipient = keystore.feeRecipient;
+      hasRelayer = true;
     }
   }
 
-  // Clean up empty arrays
-  if (merged.validators!.length === 0) {
-    delete merged.validators;
-  }
-
-  return merged;
+  return { keystores: [...keystores] };
 }
 
 /**
@@ -417,12 +296,4 @@ function extractAttesterAddresses(attester: unknown): string[] {
 
   // mnemonic, encrypted file just disable early duplicates checking
   return [];
-}
-
-/** Gives an account that is only an address the remote signer of its own file, since that of another one can replace it. */
-function withRemoteSigner(account: EthAccount, remoteSigner: EthRemoteSignerConfig | undefined): EthAccount {
-  if (!(account instanceof EthAddress) || !remoteSigner) {
-    return account;
-  }
-  return { address: account, ...(typeof remoteSigner === 'string' ? { remoteSignerUrl: remoteSigner } : remoteSigner) };
 }

@@ -32,6 +32,30 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### `RELAYER_MODE` uses the relayer's own keystore file for signing and funding
+
+A relayer used to take signer defaults and top-ups from other files. Now its publishers use only an explicit account signer or their own file’s `remoteSigner`. Its file’s `fundingAccount` pays for top-ups. Without one, it receives none. Different files may have different payers. Repeat the same payer and signing settings in each file to share a sender and nonce tracker.
+
+**Migration** — With `KEY_STORE_DIRECTORY`, remove `RELAYER_PUBLISHER_PRIVATE_KEYS` and `RELAYER_PUBLISHER_ADDRESSES` and their CLI equivalents. Put dedicated publishers in exactly one `relayer.publisher` list, including for settlement. Set `relayer.payee` or `RELAYER_PAYEE_ADDRESS` for execution. If both are set, they must agree. In `prove` or `collect`, the local prover ID can supply the payee. Restart for publisher, signer or funding changes. Loading a file alone leaves the role off.
+
+### Each keystore file now supplies its own validator defaults and funding accounts (potentially breaking)
+
+> **Warning** — Even a single keystore can now prevent startup. The sequencer and prover must use separate publishers, and a funding account cannot also publish. Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset both `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
+
+Each file now supplies its own defaults, even with top-ups disabled. Previously, the node pooled top-level publishers, used the last configured reward addresses and remote signer across files, and dropped funding accounts when it loaded more than one file. With one file, it ignored validator funding overrides.
+
+**Example** — Two v2 files each define one validator. File A sets publisher P1 and funding account F1. File B sets P2 and F2. Previously, either validator could publish with P1 or P2, and neither funder paid for top-ups. Now A uses only P1 and B uses only P2. With top-ups enabled, F1 refills P1 and F2 refills P2. If B omits its publisher, B uses its own attester. If B omits its funder, B gets no automatic top-ups.
+
+**Migration**:
+
+1. Check `publisher`, `coinbase` and `feeRecipient` for every validator block. Block settings override that file’s defaults (schema v2). With no publisher, the block uses its attester keys to pay for L1 transactions. With no coinbase, rewards go to the individual attester. Every block needs a fee recipient in its own file. Prover-only files do not. If any file uses v2, all files with validators must use v2.
+2. Repeat any shared settings in each file that needs them. A bare address uses the `remoteSigner` of the block declaring it, then the file default. Keys declared at file level use that file’s signer. Check prover and slasher keys too.
+3. Check each `fundingAccount` in both schema versions. Each validator block can override its file’s payer. The prover uses its own file’s payer. With both funding settings enabled, these accounts can now spend ETH to refill low publishers, including fallback attesters. A funder can pay for both roles and multiple files. Give it a dedicated address. The node now rejects a payer that also publishes for either enabled role, even with top-ups disabled.
+4. Use different publisher addresses for the sequencer and prover. Check fallback attester keys too. Reusing a publisher within one role shares its balance and transaction client across files. Use separate addresses to keep customers’ balances separate. A top-up benefits everyone using that address. Startup fails if one publisher has two different payers or one sender has incompatible signing settings. Use the same local key or the same remote signer and certificate settings everywhere you reference that sender.
+5. If you use environment variables instead of files, keep `SEQ_PUBLISHER_PRIVATE_KEYS` and `PROVER_PUBLISHER_PRIVATE_KEYS` separate. The CLI defaults to the first key in `VALIDATOR_PRIVATE_KEYS` for the sequencer when its publisher keys are omitted. With `WEB3_SIGNER_URL`, check that `SEQ_PUBLISHER_ADDRESSES` and `PROVER_PUBLISHER_ADDRESSES` do not overlap.
+6. When using `KEY_STORE_DIRECTORY`, remove redundant environment variables and CLI flags. The node previously ignored them. Startup and reload now reject settings that disagree with the files or fill in missing fields for an enabled role. Matching settings are allowed. Check `VALIDATOR_PRIVATE_KEYS`, `VALIDATOR_ADDRESSES`, both roles’ publisher keys and addresses, `COINBASE`, `FEE_RECIPIENT` and `WEB3_SIGNER_URL`. Account lists must match the full set and signing method, in any order. For example, `PROVER_PUBLISHER_PRIVATE_KEYS` can repeat the keys in `prover.publisher`. If the file omits the prover or specifies different keys, startup fails. The two funding settings still apply.
+7. Restart after changing publishers, their signing settings or funding assignments. This includes removing the last validator using a funded publisher. You can still reload attesters and reward addresses that use existing senders. A rejected reload leaves the running configuration intact.
+
 ### Relayers price executions with `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE` and `RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT`
 
 The relayer and SDK use the median of the 25th-percentile tips from the last eight Ethereum blocks, with the RPC suggestion as a minimum. Settlement and collection use the RPC suggestion alone. Sequencer and prover pricing is unchanged.
@@ -55,20 +79,20 @@ It is a method of the public API of every node, also without a relayer. It retur
 
 ### `fundingAccount` works with several keystore files, and also tops up the accounts of a relayer
 
-**A `fundingAccount` in a `KEY_STORE_DIRECTORY` with several files was ignored, and now works.** So if `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, such a node starts to spend from that account. If two files have different funding accounts, the node does not start, and the error names both files.
+**A `fundingAccount` in a `KEY_STORE_DIRECTORY` with several files was ignored, and now works.** So if `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, such a node starts to spend from that account. Each file supplies its own funding account.
 
 With both amounts set, the node now also tops up the L1 accounts of its [relayer](#relayer_mode-adds-an-optional-relayer-role-to-the-node-which-executes-l1-calls-that-l2-contracts-pay-for), with any `RELAYER_MODE` other than `off`. An account that something other than the relayer used gets nothing, since its key may be stolen. Nothing limits what the funding account pays over time.
 
 For all roles:
 
-- One sender pays for all of them. Before, a node with a validator and a prover could use the same nonce twice, and any node could repeat a top-up that was not mined yet when it restarted. Now it waits for that one, or replaces it.
+- Each funding address has a single sender across all roles. Before, a node with a validator and a prover could use the same nonce twice, and any node could repeat a top-up that was not mined yet when it restarted. Now it waits for that one, or replaces it.
 - The node only sends top-ups that leave enough for their gas in the funding account. If it cannot pay for all, the lowest balances go first.
-- Top-ups are off, and the node logs an error, if only one of the amounts is set, if one is not more than 0, if there is no `fundingAccount`, or if that account is also a publisher of any role. **With a relayer, the node does not start** in those cases.
+- Top-ups are off, and the node logs an error, if only one of the amounts is set, or if one is not more than 0. **With a relayer, the node does not start** in those cases.
 - A validator node whose keystore only has a relayer and a `fundingAccount` does not start any more, as without the `fundingAccount`.
 - In the metrics of L1 transactions, those of the funding account have `funder` in `aztec.l1_tx.scope`, and not `sequencer` or `prover`.
 - `aztec.l1_publisher.funding_count` is new, with `success`, `failed` or `unaffordable` in `aztec.status`. A node with a relayer also reports `aztec.l1_publisher.funder_balance` with the scope `relayer`.
 
-**Migration**: look for `fundingAccount` in all the files of `KEY_STORE_DIRECTORY`. Leave only one, which no role uses to publish, or remove both amounts to have no top-ups. Update the dashboards that look for the transactions of the funding account by scope. Use each funding account in one node only.
+**Migration**: look for `fundingAccount` in all the files of `KEY_STORE_DIRECTORY`. Give each file a dedicated payer or repeat a shared payer. Remove both amounts to disable all top-ups. Update the dashboards that look for the transactions of the funding account by scope. Use each funding account in one node only.
 
 ### A prover node logs a warning if it ignores keys in `PROVER_PUBLISHER_PRIVATE_KEYS`
 

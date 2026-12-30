@@ -31,7 +31,7 @@ import { EthCheatCodes, EthCheatCodesWithState, startAnvil, warmBlobKzg } from '
 import type { Anvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { compact } from '@aztec-labs/foundation/collection';
+import { compact, uniqueBy } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { tryRmDir } from '@aztec-labs/foundation/fs';
@@ -388,8 +388,10 @@ async function setupInner<TDeployExtraL1ContractsReturnType = unknown>(
     logger.trace('Starting e2e test setup');
 
     const config: AztecNodeConfig & SetupOptions = { ...getConfigEnvVars(), ...opts };
-    // use initialValidators for the node config
-    config.validatorPrivateKeys = new SecretValue(opts.initialValidators?.map(v => v.privateKey) ?? []);
+    // Initial validators are staked on L1 and may be different from the ones operated by this node.
+    if (!config.keyStoreDirectory) {
+      config.validatorPrivateKeys = new SecretValue(opts.initialValidators?.map(v => v.privateKey) ?? []);
+    }
 
     config.peerCheckIntervalMS = TEST_PEER_CHECK_INTERVAL_MS;
     config.maxPendingTxCount = opts.maxPendingTxCount ?? TEST_MAX_PENDING_TX_POOL_COUNT;
@@ -470,10 +472,12 @@ async function setupInner<TDeployExtraL1ContractsReturnType = unknown>(
       const publisherPrivKeyRaw = publisherHdAccount.getHdKey().privateKey;
       const publisherPrivKey = publisherPrivKeyRaw === null ? null : Buffer.from(publisherPrivKeyRaw);
       publisherPrivKeyHex = bufferToHex(publisherPrivKey!);
-      config.sequencerPublisherPrivateKeys = [new SecretValue(publisherPrivKeyHex)];
+      if (!config.keyStoreDirectory) {
+        config.sequencerPublisherPrivateKeys = [new SecretValue(publisherPrivKeyHex)];
+      }
     }
 
-    if (config.coinbase === undefined) {
+    if (!config.keyStoreDirectory && config.coinbase === undefined) {
       config.coinbase = EthAddress.fromString(publisherHdAccount.address);
     }
     logger.trace('Resolved L1 publisher account');
@@ -636,7 +640,7 @@ async function setupInner<TDeployExtraL1ContractsReturnType = unknown>(
     config.p2pEnabled = opts.mockGossipSubNetwork || config.p2pEnabled;
     config.p2pIp = opts.p2pIp ?? config.p2pIp ?? '127.0.0.1';
 
-    if (!config.disableValidator) {
+    if (!config.disableValidator && !config.keyStoreDirectory) {
       if ((config.validatorPrivateKeys?.getValue().length ?? 0) === 0) {
         config.validatorPrivateKeys = new SecretValue([generatePrivateKey()]);
       }
@@ -913,10 +917,11 @@ export async function createAndSyncProverNode(
       p2pPort: 0,
       enableProverNode: true,
       disableValidator: true,
-      proverPublisherPrivateKeys: [
-        new SecretValue(proverNodePrivateKey),
-        ...(baseConfig.proverPublisherPrivateKeys ?? []),
-      ],
+      proverPublisherPrivateKeys: baseConfig.keyStoreDirectory
+        ? baseConfig.proverPublisherPrivateKeys
+        : uniqueBy([new SecretValue(proverNodePrivateKey), ...(baseConfig.proverPublisherPrivateKeys ?? [])], key =>
+            key.getValue().toLowerCase(),
+          ),
     },
     deps,
     { genesis: options.genesis, dontStartProverNode: options.dontStart },

@@ -711,7 +711,7 @@ describe('PublisherManager', () => {
           { address: addresses()[1], balance: required - 1n, sendsAffordable: 0 },
           { address: addresses()[2], balance: 0n, sendsAffordable: 0 },
         ],
-        funder: undefined,
+        funders: [],
         required,
       });
     });
@@ -741,11 +741,11 @@ describe('PublisherManager', () => {
     it('records the funder balance only when a funder is configured', async () => {
       createManager({ referenceSend, funder });
       await manager.checkBalances();
-      expect(metrics.snapshot?.funder).toEqual({ address: funder.getSenderAddress().toString(), balance: 5000n });
+      expect(metrics.snapshot?.funders).toEqual([{ address: funder.getSenderAddress().toString(), balance: 5000n }]);
 
       createManager({ referenceSend });
       await manager.checkBalances();
-      expect(metrics.snapshot?.funder).toBeUndefined();
+      expect(metrics.snapshot?.funders).toEqual([]);
     });
 
     it('records balances but not affordability when fees cannot be read', async () => {
@@ -757,7 +757,7 @@ describe('PublisherManager', () => {
 
       expect(metrics.snapshot).toEqual({
         publishers: addresses().map(address => ({ address, balance: 2n * required, sendsAffordable: undefined })),
-        funder: undefined,
+        funders: [],
         required: undefined,
       });
     });
@@ -770,7 +770,7 @@ describe('PublisherManager', () => {
 
       expect(metrics.snapshot).toEqual({
         publishers: addresses().map(address => ({ address, balance: 0n, sendsAffordable: undefined })),
-        funder: undefined,
+        funders: [],
         required: undefined,
       });
     });
@@ -896,7 +896,7 @@ describe('PublisherManager', () => {
         const reads = mockPublishers.map(({ balanceReads }) => balanceReads);
         const lenient = await manager.getAvailablePublisher();
         const affordable = await manager.getAvailablePublisher(undefined, { requirement });
-        const { funder: _, ...snapshot } = metrics.snapshot!;
+        const { funders: _, ...snapshot } = metrics.snapshot!;
         return { snapshot, reads, lenient, affordable };
       };
       const without = await run(undefined);
@@ -908,6 +908,20 @@ describe('PublisherManager', () => {
   });
 
   describe('lifecycle', () => {
+    it('drains publishers when stopped during startup', async () => {
+      mockPublishers = createMockPublishers(1);
+      publisherManager = new PublisherManager(mockPublishers, {});
+      await Promise.all([publisherManager.start(), publisherManager.stop()]);
+      expect(mockPublishers[0].interrupted).toBe(true);
+    });
+
+    it('interrupts publishers even if periodic balance checks never started', async () => {
+      mockPublishers = createMockPublishers(1);
+      publisherManager = new PublisherManager(mockPublishers, {});
+      await publisherManager.stop();
+      expect(mockPublishers[0].interrupted).toBe(true);
+    });
+
     it('stop interrupts all publishers', async () => {
       mockPublishers = createMockPublishers(3);
       publisherManager = new PublisherManager(mockPublishers, {});
@@ -953,12 +967,13 @@ describe('PublisherManager', () => {
       expect(mockPublishers[0].loadCount).toBe(2);
     });
 
-    it('a failed start can be retried', async () => {
-      mockPublishers = createMockPublishers(1);
+    it('a failed start drains all monitors and can be retried', async () => {
+      mockPublishers = createMockPublishers(2);
       publisherManager = new PublisherManager(mockPublishers, {});
 
       mockPublishers[0].failNextLoad = true;
       await expect(publisherManager.start()).rejects.toThrow('load failed');
+      expect(mockPublishers.every(p => p.interrupted)).toBe(true);
 
       await publisherManager.start();
       expect(mockPublishers[0].loadCount).toBe(1);
