@@ -32,6 +32,7 @@ import { getVKTreeRoot } from '@aztec-labs/noir-protocol-circuits-types/vk-tree'
 import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
+import type { ProverNode } from '@aztec-labs/prover-node';
 import type { GlobalVariableBuilder, Sequencer, SequencerClient } from '@aztec-labs/sequencer-client';
 import type { SlasherClientInterface } from '@aztec-labs/slasher';
 import { RevertCode } from '@aztec-labs/stdlib/avm';
@@ -1549,7 +1550,10 @@ describe('aztec node', () => {
         nodeWithValidator = createValidatorNode(keyStore);
       });
 
-      function createValidatorNode(keyStore: KeyStore) {
+      function createValidatorNode(
+        keyStore: KeyStore,
+        opts: { sequencer?: SequencerClient; proverNode?: ProverNode } = {},
+      ) {
         const keyStoreManager = new KeystoreManager(keyStore);
         const validatorNodeConfig = { ...nodeConfig, keyStoreDirectory: keyStoreDir };
 
@@ -1561,8 +1565,8 @@ describe('aztec node', () => {
           contractDataSource: mock<ContractDataSource>(),
           l1ToL2MessageSource: mock<L1ToL2MessageSource>(),
           worldStateSynchronizer: mock<WorldStateSynchronizer>({ getCommitted: () => merkleTreeOps }),
-          sequencer: undefined,
-          proverNode: undefined,
+          sequencer: opts.sequencer,
+          proverNode: opts.proverNode,
           slasherClient,
           validatorsSentinel: undefined,
           stopStartedWatchers: async () => {},
@@ -1579,8 +1583,10 @@ describe('aztec node', () => {
           rpcProofVerifier: new TestCircuitVerifier(),
           validatorClient,
           keyStoreManager,
-          fundingAssignments: keyStoreManager.createPublisherAccounts({ validators: true, prover: false })
-            .fundingAssignments,
+          startupSenderSnapshot: keyStoreManager.createPublisherAccounts({
+            validators: true,
+            prover: !!opts.proverNode,
+          }).snapshot,
         });
       }
 
@@ -1602,7 +1608,7 @@ describe('aztec node', () => {
         await expect(nodeWithValidator.reloadKeystore()).rejects.toThrow(/funding.*restart/i);
       });
 
-      it.each(['remove', 'replace', 'conflict'])('rejects a reload that would %s an existing payer', async change => {
+      it.each(['remove', 'replace'])('requires a restart to %s an existing payer on reload', async change => {
         const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
         const fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
         const keyStore = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher });
@@ -1611,12 +1617,142 @@ describe('aztec node', () => {
         if (change !== 'remove') {
           updated.fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
         }
-        if (change === 'conflict') {
-          updated.validators!.push({ ...keyStore.validators![0], fundingAccount });
-        }
         writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(updated));
         await expect(service.reloadKeystore()).rejects.toThrow(/funding.*restart/i);
         expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(validatorPrivateKey);
+      });
+
+      it('distinguishes invalid configuration from restart-required changes without leaking secrets', async () => {
+        const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
+        const fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        const keyStore = makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher });
+        const service = createValidatorNode({ ...keyStore, fundingAccount });
+
+        // Conflicting payers for the same publisher is an invalid config, not a restart-required valid config.
+        const conflicting = makeKeyStore(
+          { attester: ethPrivateKeySchema.parse(generatePrivateKey()), publisher },
+          { attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher },
+        );
+        conflicting.fundingAccount = ethPrivateKeySchema.parse(generatePrivateKey());
+        conflicting.validators![1].fundingAccount = fundingAccount;
+        writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify(conflicting));
+
+        await expect(service.reloadKeystore()).rejects.toThrow(/invalid publisher configuration/i);
+        expect(service['keyStoreManager']!.getValidator(0).attester).toEqual(validatorPrivateKey);
+
+        // Incompatible remote signer config for an active sender requires restart and does not leak credentials.
+        const remotePub = EthAddress.random();
+        const remoteKeyStore: KeyStore = {
+          schemaVersion: 1,
+          remoteSigner: { remoteSignerUrl: 'https://signer-1.test', certPath: '/cert1.pem', certPass: 'secret-one' },
+          validators: [
+            {
+              attester: ethPrivateKeySchema.parse(validatorPrivateKey),
+              publisher: remotePub,
+              feeRecipient: AztecAddress.ZERO,
+            },
+          ],
+        };
+        const remoteService = createValidatorNode(remoteKeyStore);
+        writeFileSync(
+          join(keyStoreDir, 'keystore.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            remoteSigner: { remoteSignerUrl: 'https://signer-2.test', certPath: '/cert2.pem', certPass: 'secret-two' },
+            validators: [
+              {
+                attester: validatorPrivateKey,
+                publisher: remotePub.toString(),
+                feeRecipient: AztecAddress.ZERO.toString(),
+              },
+            ],
+          }),
+        );
+        const validateSpy = jest.spyOn(RemoteSigner, 'validateAccess').mockResolvedValue(undefined);
+        try {
+          const err = await remoteService.reloadKeystore().catch(e => e);
+          expect(err).toBeInstanceOf(BadRequestError);
+          expect(err.message).toMatch(/signing settings changed.*restart/i);
+          expect(err.message).not.toContain('secret-one');
+          expect(err.message).not.toContain('secret-two');
+          expect(err.message).not.toContain('signer-2.test');
+        } finally {
+          validateSpy.mockRestore();
+        }
+      });
+
+      it('validates multiple reloads against the immutable startup sender snapshot', async () => {
+        const pub1 = ethPrivateKeySchema.parse(generatePrivateKey());
+        const pub2 = ethPrivateKeySchema.parse(generatePrivateKey());
+        const att2 = ethPrivateKeySchema.parse(generatePrivateKey());
+        const initialKeyStore = makeKeyStore(
+          { attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher: pub1 },
+          { attester: att2, publisher: pub2 },
+        );
+        const sequencer = mock<SequencerClient>();
+        const service = createValidatorNode(initialKeyStore, { sequencer });
+
+        // First reload removes the validator using pub2.
+        writeFileSync(
+          join(keyStoreDir, 'keystore.json'),
+          JSON.stringify(makeKeyStore({ attester: validatorPrivateKey as Hex<32>, publisher: pub1 })),
+        );
+        await service.reloadKeystore();
+        expect(service['keyStoreManager']!.getValidatorCount()).toBe(1);
+
+        // Second reload re-adds a validator using pub2 (still present in the immutable startup clients).
+        const att3 = ethPrivateKeySchema.parse(generatePrivateKey());
+        writeFileSync(
+          join(keyStoreDir, 'keystore.json'),
+          JSON.stringify(
+            makeKeyStore(
+              { attester: validatorPrivateKey as Hex<32>, publisher: pub1 },
+              { attester: att3, publisher: pub2 },
+            ),
+          ),
+        );
+        await service.reloadKeystore();
+        expect(service['keyStoreManager']!.getValidatorCount()).toBe(2);
+      });
+
+      it('requires a restart when self-funding overlap state or prover publisher changes', async () => {
+        const pub1 = ethPrivateKeySchema.parse(generatePrivateKey());
+        const pub2 = ethPrivateKeySchema.parse(generatePrivateKey());
+        const proverKey = ethPrivateKeySchema.parse(generatePrivateKey());
+        const proverNode = mock<ProverNode>();
+        const service = createValidatorNode(
+          {
+            schemaVersion: 1,
+            fundingAccount: proverKey,
+            validators: [
+              {
+                attester: ethPrivateKeySchema.parse(validatorPrivateKey),
+                publisher: pub1,
+                feeRecipient: AztecAddress.ZERO,
+              },
+            ],
+            prover: proverKey,
+          },
+          { proverNode },
+        );
+
+        // Changing prover publisher changes both prover publishers and self-funding overlap state.
+        writeFileSync(
+          join(keyStoreDir, 'keystore.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            fundingAccount: proverKey,
+            validators: [
+              {
+                attester: validatorPrivateKey,
+                publisher: pub1,
+                feeRecipient: AztecAddress.ZERO.toString(),
+              },
+            ],
+            prover: pub2,
+          }),
+        );
+        await expect(service.reloadKeystore()).rejects.toThrow(/restart/i);
       });
 
       it('accepts a new attester when the same publisher keeps its payer through an override', async () => {

@@ -3,13 +3,12 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { type PublisherFunding, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { Publisher, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import type { KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type ProverClientConfig, type ProverClientUserConfig, createProverClient } from '@aztec-labs/prover-client';
 import { createAndStartProvingBroker } from '@aztec-labs/prover-client/broker';
 import {
@@ -47,8 +46,10 @@ export type ProverNodeDeps = {
   p2pClient: { getTxProvider(): ITxProvider } & Partial<Service>;
   epochCache: EpochCacheInterface;
   blobClient: BlobClientInterface;
-  proverSigners?: ReturnType<KeystoreManager['createProverSigners']>;
-  funding?: PublisherFunding;
+  proverPublishers?: {
+    readonly id?: EthAddress;
+    readonly publishers: readonly Publisher<L1TxUtils>[];
+  };
   /** AVM execution backend (simulator pool + CDB server) for public simulation. */
   avmSimulator: AvmSimulator;
 };
@@ -67,21 +68,25 @@ export async function createProverNode(
   const dateProvider = deps.dateProvider ?? new DateProvider();
   const log = deps.log ?? createLogger('prover');
 
-  const { p2pClient, archiver, proverSigners, worldStateSynchronizer, l1Client: publicClient } = deps;
+  const { p2pClient, archiver, proverPublishers, worldStateSynchronizer, l1Client: publicClient } = deps;
 
-  if (proverSigners === undefined) {
+  if (proverPublishers === undefined && deps.l1TxUtils === undefined) {
     throw new Error('Failed to create prover key store configuration');
-  } else if (proverSigners.signers.length === 0) {
+  }
+
+  const publishers = proverPublishers?.publishers ?? (deps.l1TxUtils ? [new Publisher(deps.l1TxUtils)] : []);
+
+  if (publishers.length === 0) {
     throw new Error('No prover signers found in the key store');
   }
 
-  log.info(`Creating prover with publishers ${proverSigners.signers.map(signer => signer.address.toString()).join()}`);
+  log.info(`Creating prover with publishers ${publishers.map(pub => pub.sender.getSenderAddress().toString()).join()}`);
 
   // Only consider user provided config if it is valid
   const proverIdInUserConfig = config.proverId === undefined || config.proverId.isZero() ? undefined : config.proverId;
 
-  // ProverId: Take from key store if provided, otherwise from user config if valid, otherwise address of first signer
-  const proverId = proverSigners.id ?? proverIdInUserConfig ?? proverSigners.signers[0].address;
+  // ProverId: Take from key store if provided, otherwise from user config if valid, otherwise address of first publisher
+  const proverId = proverPublishers?.id ?? proverIdInUserConfig ?? publishers[0].sender.getSenderAddress();
 
   // Now create the prover client configuration from this.
   const proverClientConfig: ProverClientConfig = { ...config, proverId };
@@ -92,23 +97,13 @@ export async function createProverNode(
 
   const rollupContract = new RollupContract(publicClient, config.rollupAddress.toString());
 
-  const l1TxUtils = deps.l1TxUtils
-    ? [deps.l1TxUtils]
-    : await createL1TxUtilsFromSigners(
-        publicClient,
-        proverSigners.signers,
-        { ...config, scope: 'prover' },
-        { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider },
-      );
-
   const publisherFactory =
     deps.publisherFactory ??
     new ProverPublisherFactory(config, {
       rollupContract,
       proofSubmissionTarget: config.proofSubmissionTargetAddress,
-      publisherManager: new PublisherManager(l1TxUtils, getPublisherConfigFromProverConfig(config), {
+      publisherManager: new PublisherManager(publishers, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
-        funding: deps.funding,
         metrics: new PublisherManagerMetrics(telemetry, 'prover'),
         referenceSend: config.proverNodeDisableProofPublish ? undefined : SUBMIT_EPOCH_PROOF_REFERENCE_SEND,
       }),
@@ -136,10 +131,10 @@ export async function createProverNode(
     ...pick(config, 'dataDirectory', 'l1ChainId', 'rollupVersion'),
   };
 
-  const l1Metrics = new L1Metrics(telemetry.getMeter('ProverNodeL1Metrics'), publicClient, l1TxUtils.length, 'prover');
+  const l1Metrics = new L1Metrics(telemetry.getMeter('ProverNodeL1Metrics'), publicClient, publishers.length, 'prover');
 
-  // Extract the shared delayer from the first L1TxUtils instance (all instances share the same delayer)
-  const delayer = l1TxUtils[0]?.delayer;
+  // Extract the shared delayer from the first publisher's L1TxUtils instance (all instances share the same delayer)
+  const delayer = publishers[0]?.sender.delayer;
 
   return new ProverNode(
     prover,

@@ -3,11 +3,11 @@ import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { createDelayer, createL1TxUtils as createL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { L1TxUtils, L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { createForwarderL1TxUtils as createForwarderL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
-import { PublisherFunder } from '@aztec-labs/ethereum/publisher-manager';
+import { Publisher, SharedL1Sender } from '@aztec-labs/ethereum/publisher-manager';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
-import { omit, uniqueBy } from '@aztec-labs/foundation/collection';
+import { omit } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
@@ -175,44 +175,136 @@ export async function createForwarderL1TxUtilsFromSigners(
   );
 }
 
-/** Share a single sender per funding address, including when both roles use the same account. */
-export async function createPublisherFunding(
-  accounts: {
-    validators: EthSigner[];
-    prover?: { signers: EthSigner[] };
-    funders: { validators: Map<string, EthSigner>; prover: Map<string, EthSigner> };
-  },
-  createSenders: (signers: EthSigner[], scope: 'sequencer' | 'prover') => Promise<L1TxUtils[]>,
-  logger = createLogger('publisher:manager'),
-) {
-  const allPublishers = new Set(
-    [...accounts.validators, ...(accounts.prover?.signers ?? [])].map(s => s.address.toString()),
-  );
-  const byAddress = new Map<string, PublisherFunder>();
-  const validators = new Map<string, PublisherFunder>();
-  const prover = new Map<string, PublisherFunder>();
-  for (const scope of ['sequencer', 'prover'] as const) {
-    const assignments = scope === 'sequencer' ? accounts.funders.validators : accounts.funders.prover;
-    const signers = uniqueBy([...assignments.values()], s => s.address.toString()).filter(s => {
-      const address = s.address.toString();
-      if (allPublishers.has(address)) {
-        logger.error('Funding account is also a publisher, disabling this account to avoid self-funding', { address });
-        return false;
-      }
-      return !byAddress.has(address);
-    });
-    if (signers.length) {
-      for (const sender of await createSenders(signers, scope)) {
-        byAddress.set(sender.getSenderAddress().toString(), new PublisherFunder(sender));
-      }
-    }
-    const group = scope === 'sequencer' ? validators : prover;
-    for (const [address, signer] of assignments) {
-      const funder = byAddress.get(signer.address.toString());
-      if (funder) {
-        group.set(address, funder);
-      }
+type PublisherAccount = { readonly signer: EthSigner; readonly funder?: { readonly signer: EthSigner } };
+
+type RolePublishers<T> = {
+  validators: T[];
+  prover?: { id?: EthAddress; publishers: T[] };
+};
+
+/** Options passed to a custom sender factory inside {@link createNodePublishers}. */
+export type CreateNodeSenderOpts = {
+  readonly role: 'sequencer' | 'prover' | 'funder';
+  readonly scope: L1TxScope;
+  readonly forwarderAddress?: EthAddress;
+  readonly kzg?: BlobKzgInstance;
+};
+
+/** Dependencies for {@link createNodePublishers}. */
+export type CreateNodePublishersDeps = {
+  telemetry: TelemetryClient;
+  dateProvider: DateProvider;
+  logger?: Logger;
+  kzg?: BlobKzgInstance;
+  /** Test-only injected L1TxUtils instance for the prover role. */
+  proverL1TxUtils?: L1TxUtils;
+  /** Optional sender constructor override for unit tests. */
+  createSender?: (signer: EthSigner, opts: CreateNodeSenderOpts) => Promise<L1TxUtils> | L1TxUtils;
+};
+
+/** Build all enabled roles together so that each L1 address has one nonce tracker and monitor. */
+export async function createNodePublishers(
+  client: ViemClient,
+  accounts: RolePublishers<PublisherAccount>,
+  config: DataStoreConfig &
+    Partial<L1TxUtilsConfig> & {
+      debugMaxGasLimit?: boolean;
+      sequencerPublisherForwarderAddress?: EthAddress;
+    },
+  deps: CreateNodePublishersDeps,
+): Promise<RolePublishers<Publisher>> {
+  const logger = deps.logger ?? createLogger('publisher:manager');
+  const { validators, prover } = accounts;
+  const sequencerSigners = new Set(validators.map(p => p.signer));
+  const proverAccounts = prover?.publishers ?? [];
+  const injected = deps.proverL1TxUtils;
+  if (
+    injected &&
+    (proverAccounts.length !== 1 || !injected.getSenderAddress().equals(proverAccounts[0].signer.address))
+  ) {
+    throw new Error('The injected prover client must match its configured publisher');
+  }
+  if (config.sequencerPublisherForwarderAddress) {
+    const shared = proverAccounts.find(p => sequencerSigners.has(p.signer));
+    if (shared) {
+      throw new Error(
+        `Publisher address ${shared.signer.address} cannot be shared between a forwarded sequencer publisher and a direct prover publisher`,
+      );
     }
   }
-  return { validators, prover };
+
+  const publisherSigners = new Set([...sequencerSigners, ...proverAccounts.map(p => p.signer)]);
+  if (!publisherSigners.size) {
+    return { validators: [], prover: prover && { id: prover.id, publishers: [] } };
+  }
+
+  const primaryScope = validators.length ? 'sequencer' : 'prover';
+  const common = deps.createSender ? undefined : await createSharedDeps({ ...config, scope: primaryScope }, deps);
+  let proverMetrics: L1TxMetrics | undefined;
+  const buildSender = (signer: EthSigner, opts: CreateNodeSenderOpts) => {
+    if (deps.createSender) {
+      return deps.createSender(signer, opts);
+    }
+    const metrics =
+      opts.scope === primaryScope
+        ? common!.metrics
+        : (proverMetrics ??= new L1TxMetrics(deps.telemetry.getMeter('L1TxUtils'), 'prover', logger));
+    const senderDeps = {
+      ...common!,
+      metrics,
+      logger: logger.createChild(`l1-tx-utils:${opts.role}`),
+      kzg: opts.kzg,
+    };
+    return opts.forwarderAddress
+      ? createForwarderL1TxUtilsBase({ client, signer }, opts.forwarderAddress, senderDeps, config)
+      : createL1TxUtilsBase({ client, signer }, senderDeps, config);
+  };
+
+  // Keystore resolution has already canonicalized every signer by address, across both roles.
+  const senders = new Map<EthSigner, SharedL1Sender>();
+  if (injected) {
+    senders.set(proverAccounts[0].signer, new SharedL1Sender(injected));
+  }
+  const senderFor = async (signer: EthSigner, opts: CreateNodeSenderOpts) => {
+    let shared = senders.get(signer);
+    if (!shared) {
+      shared = new SharedL1Sender(await buildSender(signer, opts));
+      senders.set(signer, shared);
+    }
+    return shared;
+  };
+
+  // Construct sequencer publishers first so shared senders support blobs and use sequencer metrics.
+  const bindings = new Map<PublisherAccount, Publisher>();
+  const bind = async (entries: PublisherAccount[], scope: 'sequencer' | 'prover') => {
+    const result: Publisher[] = [];
+    for (const account of entries) {
+      let publisher = bindings.get(account);
+      if (!publisher) {
+        const sender = await senderFor(
+          account.signer,
+          scope === 'sequencer'
+            ? { role: scope, scope, kzg: deps.kzg, forwarderAddress: config.sequencerPublisherForwarderAddress }
+            : { role: scope, scope },
+        );
+        const payer = account.funder?.signer;
+        let funder: SharedL1Sender | undefined;
+        if (payer && publisherSigners.has(payer)) {
+          logger.error('Funding account is also a publisher, disabling this account to avoid self-funding', {
+            address: payer.address.toString(),
+          });
+        } else if (payer) {
+          funder = await senderFor(payer, { role: 'funder', scope });
+        }
+        publisher = new Publisher(sender, funder);
+        bindings.set(account, publisher);
+      }
+      result.push(publisher);
+    }
+    return result;
+  };
+  return {
+    validators: await bind(validators, 'sequencer'),
+    prover: prover && { id: prover.id, publishers: await bind(prover.publishers, 'prover') },
+  };
 }

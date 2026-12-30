@@ -3,7 +3,7 @@ import { MAX_PROCESSABLE_DA_GAS_PER_CHECKPOINT } from '@aztec-labs/constants';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { GovernanceProposerContract, InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type Delayer, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { type PublisherFunding, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { type Publisher, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -70,8 +70,7 @@ export class SequencerClient {
       blobClient: BlobClientInterface;
       dateProvider: DateProvider;
       epochCache: EpochCache;
-      l1TxUtils: L1TxUtils[];
-      funding?: PublisherFunding;
+      publishers: readonly Publisher<L1TxUtils>[];
       nodeKeyStore: KeystoreManager;
       globalVariableBuilder: GlobalVariableBuilder;
       /**
@@ -95,16 +94,15 @@ export class SequencerClient {
       l1Client: publicClient,
     } = deps;
     const log = createLogger('sequencer');
-    const l1TxUtils = deps.l1TxUtils;
+    const publishers = deps.publishers;
     const l1Metrics = new L1Metrics(
       telemetryClient.getMeter('L1PublisherMetrics'),
       publicClient,
-      l1TxUtils.length,
+      publishers.length,
       'sequencer',
     );
-    const publisherManager = new PublisherManager(l1TxUtils, getPublisherConfigFromSequencerConfig(config), {
+    const publisherManager = new PublisherManager(publishers, getPublisherConfigFromSequencerConfig(config), {
       bindings: log.getBindings(),
-      funding: deps.funding,
       metrics: new PublisherManagerMetrics(telemetryClient, 'sequencer'),
       // Fisherman nodes never send proposals, so their publishers are not expected to afford one.
       referenceSend: config.fishermanMode ? undefined : PROPOSE_REFERENCE_SEND,
@@ -171,8 +169,8 @@ export class SequencerClient {
 
     sequencer.init();
 
-    // Extract the shared delayer from the first L1TxUtils instance (all instances share the same delayer)
-    const delayer = l1TxUtils[0]?.delayer;
+    // Extract the shared delayer from the first publisher's L1TxUtils instance (all instances share the same delayer)
+    const delayer = publishers[0]?.sender.delayer;
 
     return new SequencerClient(publisherManager, sequencer, checkpointsBuilder, validatorClient, l1Metrics, delayer);
   }

@@ -15,11 +15,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
-import {
-  createForwarderL1TxUtilsFromSigners,
-  createL1TxUtilsFromSigners,
-  createPublisherFunding,
-} from '@aztec-labs/node-lib/factories';
+import { createNodePublishers } from '@aztec-labs/node-lib/factories';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
 import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
@@ -156,7 +152,9 @@ export async function createAztecNodeService(
     }
   }
 
-  await keyStoreManager?.validateSigners();
+  const enabledRoles = { validators: !config.disableValidator, prover: !!config.enableProverNode };
+  const accounts = keyStoreManager?.createPublisherAccounts(enabledRoles);
+  await keyStoreManager?.validateSigners(enabledRoles);
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
@@ -166,6 +164,7 @@ export async function createAztecNodeService(
     if (!keyStoreProvided && getEnv().NODE_ENV !== 'test') {
       log.warn("Keystore created from env: it's recommended to use a file-based key store for production");
     }
+    keyStoreManager.validateResolvedUniqueAttesterAddresses();
     ValidatorClient.validateKeyStoreConfiguration(keyStoreManager, log);
   }
 
@@ -597,40 +596,17 @@ export async function createAztecNodeService(
       started.push(slasherClient);
     }
 
-    const accounts = keyStoreManager?.createPublisherAccounts({
-      validators: !config.disableValidator && !!validatorClient,
-      prover: !!config.enableProverNode,
-    });
-    const funding =
+    const nodePublishers =
       accounts &&
-      (await createPublisherFunding(
-        accounts,
-        (signers, scope) =>
-          createL1TxUtilsFromSigners(
-            publicClient,
-            signers,
-            { ...config, scope },
-            { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider },
-          ),
-        log,
-      ));
+      (await createNodePublishers(publicClient, accounts, config, {
+        telemetry,
+        dateProvider,
+        logger: log,
+        kzg: accounts.validators.length ? Blob.getViemKzgInstance() : undefined,
+        proverL1TxUtils: deps.proverNodeDeps?.l1TxUtils,
+      }));
 
     if (!config.disableValidator && validatorClient) {
-      const l1TxUtils = config.sequencerPublisherForwarderAddress
-        ? await createForwarderL1TxUtilsFromSigners(
-            publicClient,
-            accounts!.validators,
-            config.sequencerPublisherForwarderAddress,
-            { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
-          )
-        : await createL1TxUtilsFromSigners(
-            publicClient,
-            accounts!.validators,
-            { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
-          );
-
       // Create and start the sequencer client
       const checkpointsBuilder = new CheckpointsBuilder(
         { ...config, l1GenesisTime, slotDuration: Number(slotDuration) },
@@ -648,8 +624,7 @@ export async function createAztecNodeService(
         // See `AUTOMINE_E2E_OPTS` in `end-to-end/src/fixtures/fixtures.ts`.
         automineSequencer = await createAutomineSequencer({
           config,
-          l1TxUtils,
-          funding: funding?.validators,
+          publishers: nodePublishers!.validators,
           publicClient,
           rollupContract,
           epochCache,
@@ -676,8 +651,7 @@ export async function createAztecNodeService(
           ...deps,
           l1Client: publicClient,
           epochCache,
-          l1TxUtils,
-          funding: funding?.validators,
+          publishers: nodePublishers!.validators,
           validatorClient,
           p2pClient,
           worldStateSynchronizer,
@@ -724,8 +698,7 @@ export async function createAztecNodeService(
         p2pClient,
         epochCache,
         blobClient,
-        proverSigners: accounts?.prover,
-        funding: funding?.prover,
+        proverPublishers: nodePublishers?.prover,
         avmSimulator,
       });
 
@@ -768,7 +741,7 @@ export async function createAztecNodeService(
       blobClient,
       validatorClient,
       keyStoreManager,
-      fundingAssignments: accounts?.fundingAssignments,
+      startupSenderSnapshot: accounts?.snapshot,
       debugLogStore,
       automineSequencer,
       avmSimulator,

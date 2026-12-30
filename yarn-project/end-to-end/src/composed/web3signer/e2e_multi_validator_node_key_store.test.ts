@@ -145,13 +145,11 @@ async function createKeyFiles() {
 
 function verifyKeyStore(directory: string) {
   const keyStores = loadKeystores(directory);
-  const keyStore = mergeKeystores(keyStores);
-  expect(keyStore.validators).toBeDefined();
+  const keyStoreManager = new KeystoreManager(mergeKeystores(keyStores));
 
   // This is the count of validator blocks. There is one validator block consisting of multiple keys so we expect 1 less
-  expect(keyStore.validators!.length).toBeGreaterThanOrEqual(VALIDATOR_COUNT - 1);
+  expect(keyStoreManager.getValidatorCount()).toBeGreaterThanOrEqual(VALIDATOR_COUNT - 1);
 
-  const keyStoreManager = new KeystoreManager(keyStore);
   const validatorAdapter = NodeKeystoreAdapter.fromKeyStoreManager(keyStoreManager);
 
   expect(validatorAdapter.getAttesterAddresses()).toHaveLength(VALIDATOR_COUNT);
