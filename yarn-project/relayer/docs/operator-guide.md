@@ -69,6 +69,8 @@ export PROVER_AGENT_COUNT=0
 aztec start --prover-node
 ```
 
+**With Kubernetes.** Set `node.node.relayer.mode` in the [prover chart](../../../spartan/aztec-prover-stack/README.md#relayer-and-scheduler) to run the relayer in a prover node. Its README has the other values.
+
 ### Automatic top-ups for publishers
 
 A dedicated funding account can top up relay and prover publishers. Keep at least one prover publisher free and funded for mandatory proofs. The same top-up settings also apply to sequencer publishers if you run that role.

@@ -101,6 +101,7 @@ A release can now name the relay vault that relayers use on a rollup. If it has 
 - **An empty `RELAYER_VAULT_ADDRESS` is now an error with a relayer**, and never the default. Without a relayer it still counts as unset.
 - **Another release can have another default.** After the update, a relayer without the setting then works with the new vault, and no longer settles or collects what the old one owes it. Its records stay on disk, and it logs a warning with both addresses each time that it starts, if the old vault may still owe it something. To not change vaults with an update, set `RELAYER_VAULT_ADDRESS` to the one that you use. To go back for what is left, keep `DATA_DIRECTORY`, set `RELAYER_VAULT_ADDRESS` to the old one and `RELAYER_MODE` to `collect`, and wait until `aztec.relayer.settlement.is_done` has been 1 for an hour. The [README](./yarn-project/relayer/README.md#collecting-from-an-old-vault) has the steps, and what the relayer misses meanwhile. **If the node also proves, [finish with the old vault first](./yarn-project/relayer/README.md#before-you-change-the-vault)**: it pays no latency tip for a proof that the node sends after the change, unless someone settles the request before the next epoch is proven.
 - The log says which vault the relayer works with and where it comes from. So does the new `vault` field of `relayer_getStatus`, with its `address` and its `source`, which is `setting` or `default`. The other fields do not change.
+- In the `aztec-prover-stack` chart, `relayer.vaultAddress` is optional with the relayer on, and so is `vault_address` in `PROVER_RELAYER`. The chart rejects an empty string.
 
 **Migration**: none if `RELAYER_VAULT_ADDRESS` has an address. If it is an empty string in a node with a relayer, set it or remove it.
 
@@ -227,7 +228,7 @@ A prover node can now offer each proof to private endpoints instead of its L1 RP
 
 A transaction that reverts still pays for its gas. A proof that the node has to send fails after 3 of them, and one that only latency tips pay for is not offered again after 1.
 
-Each offer is recorded in `DATA_DIRECTORY`, and there is only one for each L1 block, also after a restart or if you change the route. Until something uses its nonce, the account of a proof that only latency tips pay for sends no other proof like that, except those of the same epoch, which replace it. So give the prover three accounts or more.
+Each offer is recorded in `DATA_DIRECTORY`, and there is only one for each L1 block, also after a restart or if you change the route. Until something uses its nonce, the account of a proof that only latency tips pay for sends no other proof like that, except those of the same epoch, which replace it. So give the prover three accounts or more. In the `aztec-prover-stack` chart, `PROVER_NODE_PRIVATE_RPC_URL` has to be in a Kubernetes Secret.
 
 The requests to `PROVER_NODE_PRIVATE_RPC_URL` are signed with the same key as those of the relayer: `RELAYER_PRIVATE_RPC_AUTH_KEY`, or the one that the node keeps in the `relayer-private-rpc-key` file of `DATA_DIRECTORY`. When the node starts, its log says where each kind of proof goes, and which of these settings do nothing.
 
@@ -271,7 +272,7 @@ The [README](./yarn-project/ethereum/src/private_bundles/README.md#default-build
 
 The proof of a full epoch goes alone to the public pool after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks without it, 6 by default, or when only 2 minutes are left before its deadline, and with higher fees. A proof without executions goes by its route, `PROVER_NODE_PROOF_ROUTE` or `PROVER_NODE_FAST_PROOF_ROUTE`. A builder that keeps an execution and mines it before its proof makes the relayer pay for one transaction that reverts. The prover keeps its attempts in two new directories of `DATA_DIRECTORY`, `private-proof-attempts` and `l1-bundle-journal`. Keep them when you move or resync the node, and also if you turn the bundles off: the prover still reads them, so that its next proofs replace what a builder could have. After a bundle that misses and whose proof nobody needs any more, one account of the prover sends no optional proofs, except a longer one of the same epoch, until the next proof that the node has to send.
 
-The metrics `aztec.prover_node.private_proof_attempt.count`, `aztec.relayer.exit_plan.count` and `aztec.l1_builder.offer_count` say how it goes. The last one counts what each builder answered, by its ID, with the reason of its errors in `aztec.reason`: `replacement-fee`, `nonce` or `other`.
+The metrics `aztec.prover_node.private_proof_attempt.count`, `aztec.relayer.exit_plan.count` and `aztec.l1_builder.offer_count` say how it goes. The last one counts what each builder answered, by its ID, with the reason of its errors in `aztec.reason`: `replacement-fee`, `nonce` or `other`. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
 **Migration**: none, unless you ran an unreleased version. Remove `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE`, since a node does not start with it. If you had `RELAYER_PROOF_BUNDLES_ENABLED` unset to not have bundles, set it to `false`.
 
@@ -285,6 +286,16 @@ The relayer can now send each execution straight to one or more L1 builders, to 
 - `RELAYER_PRIVATE_RPC_URL`, `RELAYER_PRIVATE_RPC_FAST` and `RELAYER_PRIVATE_RPC_MAX_BLOCKS` are only for the `protect` route, and errors with this one.
 
 **Migration**: none. The default is still `protect`.
+
+### `node.node.relayer` runs the relayer in the `aztec-prover-stack` chart, and `node.node.oxideSidecar` is deprecated
+
+The Helm chart of the prover can now turn on the relayer of the prover node, with its `mode` and with the L1 accounts of the relayer from the mnemonic of the prover node. In the Terraform module, the variable is `PROVER_RELAYER`. Both are off by default, and then the chart renders what it did before.
+
+The scheduler of the relayer replaces the Oxide sidecar, which still works and will be removed in a later release. The modes `prove` and `both` turn the scheduler on. **Only one of them can be on**: the chart does not render with both, nor with the scheduler and `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`. It also rejects `RELAYER_*` variables in `node.node.env` and `global.aztecEnv`, since it does not check them there.
+
+The mnemonic can also come from a Kubernetes Secret that already exists, with its name in `node.node.secret.mnemonicSecretName`, so that it is not in the values of the release.
+
+**Migration**: none unless you use `node.node.oxideSidecar` or set `RELAYER_*` variables in `node.node.env` or `global.aztecEnv` of this chart. Move those variables to `node.node.relayer`. To replace the sidecar, turn it off and set `node.node.relayer` in the same change, once your network has a relay vault. The pending jobs of the sidecar are not migrated. The [README of the chart](./spartan/aztec-prover-stack/README.md#switch-from-the-oxide-sidecar-to-the-scheduler) has the steps.
 
 ### `RELAYER_MODE=prove` proves part of an epoch when latency tips pay for it
 
@@ -359,9 +370,11 @@ A relay vault pays latency tips to a prover only if it learns of its proof befor
 
 **A transaction that succeeds without a proof no longer counts as published**, also with `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS` and in private bundles. The receipt needs the `L2ProofVerified` event of the rollup for that proof. Without it, the node logs an error that starts with `No proof in the rollup`, and sends the proof straight to the rollup, unless it is one that only latency tips paid for. If you see that error more than once, check the address of the submission target.
 
+**Without the relayer**, the `aztec-prover-stack` chart also gives the prover `relayer.vaultAddress` and `relayer.proofForwarderAddress`, or `vault_address` and `proof_forwarder_address` of `PROVER_RELAYER`, if they are set.
+
 **Migration**: if you set `RELAYER_VAULT_ADDRESS` in a prover node, check that the forwarder is deployed before you update. `aztec relay-contracts deploy-forwarder`, with the manifest of the vault, deploys it from any account, or finds it if it is there, and prints its address. `aztec relay-contracts verify` then checks it. Once the node runs, look for `Sending proofs through the relay proof forwarder` in its log.
 
-Builds from before this change could also record proofs from the accounts of the relayer, with `RELAYER_RECORD_PROOFS`, `--relayer.relayerRecordProofs`. None of these exists now, and those accounts no longer spend anything on that. Remove them: the node ignores the variable, but the node does not start with the flag. A relayer that collects the tips of a prover in another node needs that prover to use the forwarder. Keep the `l1-attempt-journal` directory as it is.
+Builds from before this change could also record proofs from the accounts of the relayer, with `RELAYER_RECORD_PROOFS`, `--relayer.relayerRecordProofs`, `recordProofs` in the `aztec-prover-stack` chart and `record_proofs` in `PROVER_RELAYER`. None of these exists now, and those accounts no longer spend anything on that. Remove them: the node ignores the variable and Terraform its field, but the node does not start with the flag, and the chart rejects its setting. A relayer that collects the tips of a prover in another node needs that prover to use the forwarder. Keep the `l1-attempt-journal` directory as it is.
 
 ### `RELAYER_MODE` adds an optional relayer role to the node, which executes L1 calls that L2 contracts pay for
 
@@ -460,14 +473,14 @@ The first time that it runs, the relayer starts looking for requests at the last
 
 **Migration**: none, unless you ran an unreleased version with a relayer. Nothing changes until you set `RELAYER_MODE`.
 
-For an unreleased version, change these. The node does not start while one of the old variables, flags or routes is set:
+For an unreleased version, change these. The node does not start while one of the old variables, flags or routes is set, and the chart does not render with its old values:
 
 | Before | Now |
 |---|---|
-| `RELAYER_ENABLED=false`, `--relayer-enabled` | `RELAYER_MODE=off`, `--relayer.mode` |
+| `RELAYER_ENABLED=false`, `--relayer-enabled`, or `enabled` in the chart and in `PROVER_RELAYER` | `RELAYER_MODE=off`, `--relayer.mode`, `mode` |
 | `RELAYER_ENABLED=true`, with a route other than `none` | `RELAYER_MODE=execute`, or `both` if you had `RELAYER_PARTIAL_PROOFS_ENABLED` |
 | `RELAYER_ENABLED=true`, with the route `none` | `RELAYER_MODE=collect`, or `prove` if you had `RELAYER_PARTIAL_PROOFS_ENABLED`. Remove the route |
-| `RELAYER_PARTIAL_PROOFS_ENABLED` | Nothing. The mode says it |
+| `RELAYER_PARTIAL_PROOFS_ENABLED`, `partialProofs.enabled` in the chart, `partial_proofs.enabled` in `PROVER_RELAYER` | Nothing. The mode says it |
 | The routes `private` and `ordinary` | `protect` and `public` |
 | `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Nothing. The waits after a failure start at 1 second, and double up to 15 minutes |
 | The flags `--relayer.relayer<Name>`, such as `--relayer.relayerVaultAddress` | `--relayer.<name>`, such as `--relayer.vaultAddress` |
