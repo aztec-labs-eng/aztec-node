@@ -160,6 +160,17 @@ export class L2BlockStream {
         sourceTips = await this.l2BlockSource.getL2Tips();
         sourceCache.add(sourceTips.proposed);
 
+        if (sourceTips.proposed.number < walkFloor) {
+          // Following the source would prune finalized blocks, and consumers keep state that they never roll back
+          // because it comes from finalized blocks. The source is behind, so wait for it to catch up.
+          this.log.warn(`The source's proposed tip is below the local finalized tip, keeping the local tips`, {
+            localProposed: localTips.proposed.number,
+            localFinalized: walkFloor,
+            sourceProposed: sourceTips.proposed.number,
+          });
+          return;
+        }
+
         latestBlockNumber = BlockNumber(Math.min(latestBlockNumber, sourceTips.proposed.number)); // see #13471
         const hash = sourceCache.get(latestBlockNumber) ?? (await this.getBlockHashFromSource(latestBlockNumber));
         if (latestBlockNumber !== 0 && !hash) {
@@ -175,6 +186,21 @@ export class L2BlockStream {
           proven: sourceTips.proven,
         });
         pruned = true;
+      } else if (latestBlockNumber > sourceTips.proposed.number) {
+        // The source's tip is older than the local one, but there is nothing to prune: either the source still has the
+        // local tip (it synced more blocks after reporting its tips, or several nodes at different heights answer for
+        // it), or it has a different block or none there, but the local tip is finalized and the walk-back stopped at
+        // it. Going on would emit chain-proposed for the older block with no chain-pruned, which would leave the
+        // consumer with data from the blocks above it, and a later reorg of those blocks would go undetected.
+        this.log.verbose(
+          `The source's proposed tip is older than the local one and there is nothing to prune, keeping the local tips`,
+          {
+            localProposed: localTips.proposed.number,
+            localFinalized: walkFloor,
+            sourceProposed: sourceTips.proposed.number,
+          },
+        );
+        return;
       }
 
       // Pass atomicity: a prune mid-download leaves the source unable to serve the planned blocks, so the snapshot's
@@ -224,8 +250,11 @@ export class L2BlockStream {
           checkpoint: sourceTips.proven.checkpoint,
         });
       }
+      // The finalized tip never moves back, even if the source reports a lower one: it is the floor of the walk-back, so
+      // lowering it would let a later pass prune blocks that are already finalized.
       if (
         reconcileTips.finalized !== undefined &&
+        sourceTips.finalized.block.number >= reconcileTips.finalized.block.number &&
         localBlockIdDiffers(reconcileTips.finalized.block, sourceTips.finalized.block)
       ) {
         await this.emitEvent({
