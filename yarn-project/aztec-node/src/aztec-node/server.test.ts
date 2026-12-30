@@ -29,6 +29,7 @@ import type { P2P } from '@aztec-labs/p2p';
 import { protocolContractsHash } from '@aztec-labs/protocol-contracts';
 import { computeFeePayerBalanceLeafSlot } from '@aztec-labs/protocol-contracts/fee-juice';
 import type { ProverNode } from '@aztec-labs/prover-node';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS } from '@aztec-labs/relay-lib';
 import {
   AllowedHosts,
   RelayerConfigError,
@@ -1671,7 +1672,11 @@ describe('aztec node', () => {
               execution: {
                 policy: resolveExecutionPolicy(getDefaultConfig(relayerConfigMappings)),
                 worker: resolveRelayWorkerConfig(),
-                sender: { route: { type: 'public' }, minProfitWei: 0n },
+                sender: {
+                  route: { type: 'public' },
+                  minProfitWei: 0n,
+                  priorityFee: DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
+                },
                 lookups: { l1Resolvers: true, gateways: false, appServers: false, allowedHosts: AllowedHosts.ALL },
               },
               maxInFlightWei: 1n,

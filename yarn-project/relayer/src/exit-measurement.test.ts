@@ -66,7 +66,7 @@ describe('ExitMeasurement', () => {
       pool: {
         getFeeMarket: async () => {
           await waitForFees;
-          return { fees: { maxFeePerGas: gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: 1000n * GWEI };
+          return { executionPriorityFee: 0n, settlementPriorityFee: 0n, maxFeePerGas: 1000n * GWEI };
         },
       },
       baseFees: ANY_BASE_FEE,

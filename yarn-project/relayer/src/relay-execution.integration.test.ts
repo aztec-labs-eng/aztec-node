@@ -1232,8 +1232,8 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
          */
         const addTipOnly = async (percent: bigint, extraGas = 0n) => {
           const { ethPerFeeAsset, nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
-          const { fees } = await stack.pool.getFeeMarket();
-          const gasPrice = nextBlock.baseFee + fees.maxPriorityFeePerGas;
+          const { executionPriorityFee } = await stack.pool.getFeeMarket();
+          const gasPrice = nextBlock.baseFee + executionPriorityFee;
           const wei = gasPrice * ((BigInt(DEFAULT_GAS_LIMIT) * percent) / 100n + extraGas);
           const relayTip = (wei * 10n ** 12n) / ethPerFeeAsset;
           return addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip });
@@ -1951,9 +1951,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
               await setNextBaseFee(parseGwei('40'));
               await mineOnly();
               const baseFee = await getNextBaseFee();
-              const { fees } = await stack.pool.getFeeMarket();
+              const { executionPriorityFee } = await stack.pool.getFeeMarket();
               const highest = times(blocks - 1, () => 0).reduce(fee => raise(fee) + 1n, baseFee);
-              options.maxGwei = Number(highest + fees.maxPriorityFeePerGas) / 1e9 + 0.01;
+              options.maxGwei = Number(highest + executionPriorityFee) / 1e9 + 0.01;
               await restart();
               const request = await addRequest();
               const [target] = await getTargetsOf(1);
@@ -1972,9 +1972,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
                 l1.contracts,
                 SLOT_S,
               );
-              const { fees } = await stack.pool.getFeeMarket();
+              const { executionPriorityFee } = await stack.pool.getFeeMarket();
               const highest = times(blocks - 1, () => 0).reduce(fee => raise(fee) + 1n, nextBlock.baseFee);
-              const wei = (highest + fees.maxPriorityFeePerGas) * BigInt(DEFAULT_GAS_LIMIT);
+              const wei = (highest + executionPriorityFee) * BigInt(DEFAULT_GAS_LIMIT);
               const relayTip = (((wei * 101n) / 100n) * 10n ** 12n) / ethPerFeeAsset;
               const request = await addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip });
               const [target] = await getTargetsOf(1);
@@ -1993,11 +1993,11 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
                 l1.contracts,
                 SLOT_S,
               );
-              const { fees } = await stack.pool.getFeeMarket();
+              const { executionPriorityFee } = await stack.pool.getFeeMarket();
               const highest = times(blocks - 1, () => 0).reduce(fee => raise(fee) + 1n, nextBlock.baseFee);
               // Pays for much more gas than what it can use, and the simulations say that it uses almost all of that.
               const gas = 10n * BigInt(DEFAULT_GAS_LIMIT);
-              const relayTip = ((highest + fees.maxPriorityFeePerGas) * gas * 10n ** 12n) / ethPerFeeAsset;
+              const relayTip = ((highest + executionPriorityFee) * gas * 10n ** 12n) / ethPerFeeAsset;
               extraGas = 9n * BigInt(DEFAULT_GAS_LIMIT);
               const request = await addRequest({ maxAztecPerGas: 0n, maxPriorityAztecPerGas: 0n, relayTip });
               let simulations = 0;
@@ -2018,11 +2018,11 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
             const request = await addRequest();
             await act();
             const [{ gas, from }] = await getSentCalls();
-            const { fees } = await stack.pool.getFeeMarket();
-            // Enough to use the account, but not for so many blocks.
-            const balance = fees.maxFeePerGas * gas!;
-            await l1.cheatCodes.rpcCall('anvil_setBalance', [from, numberToHex(balance)]);
+            const { executionPriorityFee } = await stack.pool.getFeeMarket();
             const baseFee = await getNextBaseFee();
+            // Enough to use the account, but not for so many blocks.
+            const balance = (4n * baseFee + 2n * executionPriorityFee) * gas!;
+            await l1.cheatCodes.rpcCall('anvil_setBalance', [from, numberToHex(balance)]);
             for (let i = 0; i < 25; i++) {
               await setNextBaseFee(baseFee);
               await mineOnly();
@@ -2064,9 +2064,10 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
 
             await setNextBaseFee(parseGwei('20'));
             await mineOnly();
-            const { fees } = await stack.pool.getFeeMarket();
+            const { executionPriorityFee } = await stack.pool.getFeeMarket();
+            const baseFee = await getNextBaseFee();
             // Enough for the next block and a shorter window, but not for the 25 blocks that the dirty account can fund.
-            const balance = fees.maxFeePerGas * BigInt(DEFAULT_GAS_LIMIT) * 2n;
+            const balance = (4n * baseFee + 2n * executionPriorityFee) * BigInt(DEFAULT_GAS_LIMIT);
             await l1.cheatCodes.rpcCall('anvil_setBalance', [clean.toString(), numberToHex(balance)]);
             const request = await addRequest();
             const [blocks] = await getTargetsOf(0);

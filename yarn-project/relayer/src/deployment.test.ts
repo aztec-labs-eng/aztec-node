@@ -9,6 +9,7 @@ import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncMap } from '@aztec-labs/kv-store';
 import { type KeyStore, KeystoreManager } from '@aztec-labs/node-keystore';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import type { RelayerState, RelayerVault } from '@aztec-labs/stdlib/interfaces/server';
@@ -91,7 +92,7 @@ describe('relayer deployment', () => {
   const makeExecution = (route: RelayRoute): ExecutionSettings => ({
     policy: makeExecutionPolicy(),
     worker: resolveRelayWorkerConfig(),
-    sender: { route, minProfitWei: 0n },
+    sender: { route, minProfitWei: 0n, priorityFee: DEFAULT_RELAY_PRIORITY_FEE_SETTINGS },
     lookups: { l1Resolvers: true, gateways: true, appServers: true, allowedHosts: AllowedHosts.ALL },
   });
 

@@ -432,6 +432,7 @@ export async function createAztecNodeService(
       client: publicClient,
       rollup: rollupContract,
       baseFees,
+      priorityFee: relayerSettings?.execution?.sender.priorityFee,
       minIntervalMs: config.ethereumSlotDuration * 1000,
       dateProvider,
       log: log.createChild('relay-prices'),

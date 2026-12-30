@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Relayers price executions with `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE` and `RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT`
+
+The relayer and SDK use the median of the 25th-percentile tips from the last eight Ethereum blocks, with the RPC suggestion as a minimum. Settlement and collection use the RPC suggestion alone. Sequencer and prover pricing is unchanged.
+
+**Migration**: none for default settings. To tune execution bids, use the two relayer settings above. The node-wide priority fee bumps and minimum no longer apply to relays. The node-wide total gas price limit still applies.
+
 ### Relayers skip the request format conversion after it succeeds
 
 The relayer records completion separately for each deployment and retries an interrupted conversion on restart. Requests subsequently written by an older binary can still be read and their pending claims recovered.
@@ -40,10 +46,10 @@ The relayer records completion separately for each deployment and retries an int
 
 ### The new `aztec_getSuggestedRelayPrices` tells apps what the price of a relay request depends on
 
-It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the priority fee that the L1 RPC suggests, the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup. It says nothing about the settings of a relayer.
+It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the execution priority fee (`priorityFee`), the RPC suggestion for settlement (`settlementPriorityFee`), the percentile and block count (`priorityFeeSettings`), the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup.
 
-- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with three requests, however many ask. If the L1 RPC fails, it returns the last prices until they are 120 seconds old, and then an error without the URL of the RPC.
-- The percentile takes up to seven `eth_feeHistory` requests of 1,024 blocks, about every 3 minutes while somebody asks. A relayer in the same node uses the same ones. If the L1 RPC does not have that history, the method returns the rest, with `null` for it.
+- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with four requests, however many ask. If the L1 RPC fails, it returns the last prices until they are 120 seconds old, and then an error without the URL of the RPC.
+- The historical low base fee takes up to seven `eth_feeHistory` requests of 1,024 blocks, about every 3 minutes while somebody asks. A relayer in the same node uses the same ones. If the L1 RPC does not have that history, the method returns the rest, with `null` for it.
 
 **Migration**: none.
 

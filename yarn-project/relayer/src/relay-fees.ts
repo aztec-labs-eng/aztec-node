@@ -43,6 +43,9 @@ export function computeHighestBaseFee(baseFee: bigint, blocksAhead: number): big
   return highest;
 }
 
+/** Priority fee and total cap for computing the fees of a relay transaction. */
+export type RelayFeeInputs = { priorityFee: bigint; maxFeePerGas: bigint };
+
 /**
  * Computes what a transaction for an L1 block has to offer. Leaves no margin for a higher base fee, so that a transaction
  * that lands late does not cost more than what was priced.
@@ -52,7 +55,7 @@ export function computeHighestBaseFee(baseFee: bigint, blocksAhead: number): big
  * @throws RelayRejectedError if the operator does not accept the base fee.
  */
 export function computeRelayFees(
-  { fees, maxFeePerGas: limit }: L1FeeMarket,
+  { priorityFee: marketPriorityFee, maxFeePerGas: limit }: RelayFeeInputs,
   baseFee: bigint,
   replaced: L1Fees[],
 ): L1Fees {
@@ -67,15 +70,35 @@ export function computeRelayFees(
       `The L1 block can have a base fee of ${baseFee} wei, and L1_GAS_PRICE_MAX allows ${limit}`,
     );
   }
-  const priorityFee = maxBigint(
-    fees.maxPriorityFeePerGas,
-    ...minimums.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas),
-  );
+  const priorityFee = maxBigint(marketPriorityFee, ...minimums.map(({ maxPriorityFeePerGas }) => maxPriorityFeePerGas));
   const maxFeePerGas = minBigint(
     maxBigint(baseFee + priorityFee, ...minimums.map(({ maxFeePerGas }) => maxFeePerGas)),
     limit,
   );
   return { maxFeePerGas, maxPriorityFeePerGas: minBigint(priorityFee, maxFeePerGas) };
+}
+
+/** Computes what a relay execution transaction for an L1 block has to offer. */
+export function computeExecutionFees(
+  { executionPriorityFee, maxFeePerGas }: Pick<L1FeeMarket, 'executionPriorityFee' | 'maxFeePerGas'>,
+  baseFee: bigint,
+  replaced: L1Fees[],
+): L1Fees {
+  return computeRelayFees({ priorityFee: executionPriorityFee, maxFeePerGas }, baseFee, replaced);
+}
+
+/** Computes what a settlement or collection transaction for an L1 block has to offer. */
+export function computeSettlementFees(
+  { settlementPriorityFee, maxFeePerGas }: Pick<L1FeeMarket, 'settlementPriorityFee' | 'maxFeePerGas'>,
+  baseFee: bigint,
+  replaced: L1Fees[],
+  maxGasPrice: bigint,
+): L1Fees {
+  return computeRelayFees(
+    { priorityFee: settlementPriorityFee, maxFeePerGas: minBigint(maxFeePerGas, maxGasPrice) },
+    baseFee,
+    replaced,
+  );
 }
 
 /**
@@ -85,15 +108,14 @@ export function computeRelayFees(
  * @throws RelayRejectedError if the operator does not accept the fees, or if they cannot be under those of the proof.
  */
 export function computeFeesAfterProof(
-  market: L1FeeMarket,
+  market: Pick<L1FeeMarket, 'executionPriorityFee' | 'maxFeePerGas'>,
   baseFee: bigint,
   proof: Pick<L1Fees, 'maxPriorityFeePerGas'>,
   replaced: L1Fees[],
 ): L1Fees {
   const limit = proof.maxPriorityFeePerGas - 1n;
-  const priorityFee = minBigint(market.fees.maxPriorityFeePerGas, limit);
-  const fees = { ...market.fees, maxPriorityFeePerGas: maxBigint(priorityFee, 0n) };
-  const result = computeRelayFees({ ...market, fees }, baseFee, replaced);
+  const priorityFee = maxBigint(minBigint(market.executionPriorityFee, limit), 0n);
+  const result = computeRelayFees({ priorityFee, maxFeePerGas: market.maxFeePerGas }, baseFee, replaced);
   if (result.maxPriorityFeePerGas > limit) {
     throw new RelayRejectedError(
       'fee-cap-too-low',

@@ -463,6 +463,16 @@ describeWithAnvil('runs of the live tests', () => {
     expect(await getTokens(l1, session.journal.config.recovery)).toBe(amount);
   });
 
+  it('covers the full gas shortfall by default and preserves deliberate underpayment', async () => {
+    const options = { scenario: 'vanilla', windowS: 3600 } as const;
+    const normal = await start(options);
+    const capped = await createRun(session, { ...options, maxAztecPerGas: 0n });
+    const terms = unpackRelayTerms(capped.core);
+    expect(terms.relayTip).toBeGreaterThan(unpackRelayTerms(normal.core).relayTip);
+    const underpaid = await createRun(session, { ...options, maxAztecPerGas: 0n, relayTip: 1n });
+    expect(unpackRelayTerms(underpaid.core)).toMatchObject({ maxAztecPerGas: 0n, relayTip: 1n });
+  });
+
   it('refuses a request that its app cannot pay, or that is for another kind of app', async () => {
     const options = { scenario: 'vanilla', windowS: 3600 } as const;
     await expect(createRun(session, options)).rejects.toThrow('Deposit more');

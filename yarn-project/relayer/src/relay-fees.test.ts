@@ -3,29 +3,28 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 
 import { computeNextBaseFee } from './l1-state.js';
 import {
+  computeExecutionFees,
   computeFeesAfterProof,
   computeHighestBaseFee,
   computeRelayFees,
+  computeSettlementFees,
   getReplaceableAttempts,
 } from './relay-fees.js';
 
 describe('computeRelayFees', () => {
-  const makeMarket = (maxFeePerGas = 1_000_000n) => ({
-    fees: { maxFeePerGas: 500_000n, maxPriorityFeePerGas: 1000n },
-    maxFeePerGas,
-  });
+  const makeInputs = (maxFeePerGas = 1_000_000n, priorityFee = 1000n) => ({ priorityFee, maxFeePerGas });
 
   it('pays the next base fee and the priority fee, without a margin for later blocks', () => {
-    expect(computeRelayFees(makeMarket(), 20_000n, [])).toEqual({ maxFeePerGas: 21_000n, maxPriorityFeePerGas: 1000n });
+    expect(computeRelayFees(makeInputs(), 20_000n, [])).toEqual({ maxFeePerGas: 21_000n, maxPriorityFeePerGas: 1000n });
   });
 
   it('gives up priority to stay within the limit of the operator', () => {
-    const fees = computeRelayFees(makeMarket(20_300n), 20_000n, []);
+    const fees = computeRelayFees(makeInputs(20_300n), 20_000n, []);
     expect(fees.maxFeePerGas).toEqual(20_300n);
   });
 
   it('rejects a base fee above the limit of the operator', () => {
-    expect(() => computeRelayFees(makeMarket(19_999n), 20_000n, [])).toThrow(/L1_GAS_PRICE_MAX/);
+    expect(() => computeRelayFees(makeInputs(19_999n), 20_000n, [])).toThrow(/L1_GAS_PRICE_MAX/);
   });
 
   it('pays at least 10% more than each transaction that it replaces, in both fees', () => {
@@ -33,25 +32,51 @@ describe('computeRelayFees', () => {
       { maxFeePerGas: 100_000n, maxPriorityFeePerGas: 10n },
       { maxFeePerGas: 50_000n, maxPriorityFeePerGas: 2000n },
     ];
-    const fees = computeRelayFees(makeMarket(), 20_000n, replaced);
+    const fees = computeRelayFees(makeInputs(), 20_000n, replaced);
     expect(fees.maxFeePerGas).toBeGreaterThanOrEqual(110_000n);
     expect(fees.maxPriorityFeePerGas).toBeGreaterThanOrEqual(2200n);
   });
 
   it('does not refuse for good to replace a transaction that paid close to the limit, which may be gone', () => {
     const replaced = [{ maxFeePerGas: 100_000n, maxPriorityFeePerGas: 1000n }];
-    const fees = computeRelayFees(makeMarket(105_000n), 20_000n, replaced);
+    const fees = computeRelayFees(makeInputs(105_000n), 20_000n, replaced);
     expect(fees).toEqual({ maxFeePerGas: 105_000n, maxPriorityFeePerGas: 1100n });
   });
 });
 
+describe('computeExecutionFees and computeSettlementFees', () => {
+  const market = {
+    executionPriorityFee: 2_500_000n,
+    settlementPriorityFee: 2n,
+    maxFeePerGas: 10_000_000n,
+  };
+
+  it('bids executionPriorityFee for executions and settlementPriorityFee for settlements', () => {
+    expect(computeExecutionFees(market, 1_000_000n, [])).toEqual({
+      maxFeePerGas: 3_500_000n,
+      maxPriorityFeePerGas: 2_500_000n,
+    });
+    expect(computeSettlementFees(market, 1_000_000n, [], 5_000_000n)).toEqual({
+      maxFeePerGas: 1_000_002n,
+      maxPriorityFeePerGas: 2n,
+    });
+  });
+
+  it('respects the lower of operator total cap and settlement max gas price', () => {
+    expect(computeSettlementFees(market, 1_000_000n, [], 1_000_001n)).toEqual({
+      maxFeePerGas: 1_000_001n,
+      maxPriorityFeePerGas: 2n,
+    });
+  });
+});
+
 describe('computeFeesAfterProof', () => {
-  const market = { fees: { maxFeePerGas: 500_000n, maxPriorityFeePerGas: 1000n }, maxFeePerGas: 1_000_000n };
+  const market = { executionPriorityFee: 1000n, settlementPriorityFee: 2n, maxFeePerGas: 1_000_000n };
 
   it.each([1n, 500n, 1000n, 5000n])('always offers less than a proof with a priority fee of %s', proofFee => {
     const { maxPriorityFeePerGas } = computeFeesAfterProof(market, 20_000n, { maxPriorityFeePerGas: proofFee }, []);
     expect(maxPriorityFeePerGas).toBeLessThan(proofFee);
-    expect(maxPriorityFeePerGas).toBeLessThanOrEqual(market.fees.maxPriorityFeePerGas);
+    expect(maxPriorityFeePerGas).toBeLessThanOrEqual(market.executionPriorityFee);
   });
 
   it('cannot follow a proof that offers nothing, nor replace a transaction that offered as much as the proof', () => {

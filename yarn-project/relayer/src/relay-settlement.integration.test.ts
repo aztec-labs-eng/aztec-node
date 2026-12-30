@@ -780,8 +780,8 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await l1.cheatCodes.setNextBlockBaseFeePerGas(parseGwei(gwei));
       await mineOnly();
       const { nextBlock } = await CanonicalL1State.latest(l1.publicClient, l1.contracts, SLOT_S);
-      const { fees } = await stack.pool.getFeeMarket();
-      return { baseFee: nextBlock.baseFee, priorityFee: fees.maxPriorityFeePerGas };
+      const { settlementPriorityFee } = await stack.pool.getFeeMarket();
+      return { baseFee: nextBlock.baseFee, priorityFee: settlementPriorityFee };
     };
 
     /** Leaves something to settle or to collect. */

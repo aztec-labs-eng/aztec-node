@@ -15,6 +15,7 @@ import type {
 import {
   type AppBalance,
   type AppBalanceOptions,
+  type RelayMarketSnapshot,
   type RelayRequestStatus,
   type RequestStatusOptions,
   type SearchResult,
@@ -110,7 +111,7 @@ export class RelayClient {
   }
 
   /** Tells what a request for a call would offer and cost with the current prices, before there is one. */
-  quoteExecution(options: ExecutionQuoteOptions): Promise<RelayQuote> {
+  quoteExecution(options: ExecutionQuoteOptions): Promise<RelayQuote<RelayMarketSnapshot>> {
     return quoteExecution(this.context, options);
   }
 

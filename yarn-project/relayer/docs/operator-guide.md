@@ -214,6 +214,10 @@ All apps draw from the same in-flight budget. An early app can consume capacity 
 
 ## Control costs and losses
 
+For each of the last eight Ethereum blocks, the relayer asks `eth_feeHistory` for the 25th percentile of priority fees paid. It takes the median of those eight values, including zeros. If `eth_maxPriorityFeePerGas` suggests more, the relayer uses that higher tip. If history is missing or incomplete, it logs a warning and uses the RPC suggestion.
+
+To change how aggressively you bid for executions, set `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE`. To smooth the estimate over more blocks, raise `RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT`. These settings also determine the execution quote your node returns to apps. Settlement and collection use the RPC suggestion alone. The node’s total gas price cap still applies.
+
 The node uses the rollup’s AZTEC price to compare earnings with ETH costs. If a bundle starts with a checkpoint proposal, it uses the price that the proposal leaves. You take the risk of later price changes. It checks the request’s gas allowance and simulates the call. You can spend more than the app reimburses.
 
 - **Execution margin.** The node subtracts the L1 transaction and an estimated share of settlement costs from the gas payment and net execution tip. It budgets 230,000 gas for settlement. A new app or payee, or a latency tip, can cost more than this estimate.
@@ -387,7 +391,7 @@ A timed-out transaction may still have reached a builder. Its signature can rema
 The relayer batches settlements and collects balances. It starts looking for cheap gas when **either** the oldest eligible work reaches seven days **or** the amount owed reaches 0.1 ETH in value, including gas reimbursements. It then requires both of these conditions.
 
 - The next block’s base fee is at or below the 10th percentile of the last 7,168 L1 blocks, roughly a day.
-- The base fee plus priority fee is at most 20 gwei.
+- The base fee plus settlement priority fee (the raw L1 RPC `eth_maxPriorityFeePerGas` suggestion) is at most 20 gwei.
 
 The age threshold does not override the gas checks. Automatic collection can also leave amounts that cost more to collect than they pay. Proving and execution continue while collection waits. A missed execution deadline ends execution attempts. It does not erase an existing receipt.
 
@@ -513,6 +517,8 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `RELAYER_ALLOWED_APPS` | All apps | Comma-separated L2 addresses for execution. Also supplies the default tip list. An empty list is invalid. |
 | `RELAYER_EXECUTION_AUTHORITY_IDS` | 0 | Comma-separated executor IDs in the vault. Review the executors before adding any. |
 | `RELAYER_MIN_PROFIT_WEI` | 0 | Nonnegative estimated margin per execution after gas and settlement. |
+| `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE` | 25 | Percentile (0–100) of recent L1 block rewards from `eth_feeHistory` for the execution priority fee. Does not affect settlement or collection. |
+| `RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT` | 8 | Number of recent L1 blocks (1–1024) read via `eth_feeHistory` for the execution priority fee. |
 | `RELAYER_MAX_IN_FLIGHT_WEI` | 200000000000000000 | Positive shared budget in wei for executions and partial proofs. Includes early and bundled calls, and whole guarded bundles with their proof. Excludes ordinary full epoch proofs. |
 | `RELAYER_MONITORING_WINDOW_S` | 86400 | Stop at the earlier of the execution deadline or this interval from the L2 block used to build the transaction. Maximum 604800. |
 | `RPC_SIMULATE_PUBLIC_MAX_GAS_LIMIT` | 10000000000 | Limits public gas for L2 simulation of a pending transaction. |
@@ -628,10 +634,10 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `L1_GAS_PRICE_MAX` | 2000 | Node-wide maximum gas price in gwei. Still applies to manual collection. |
 | `L1_GAS_LIMIT_BUFFER_PERCENTAGE` | 20 | Buffer on estimated gas limits. |
 | `L1_BLOB_FEE_PER_GAS_MAX` | 3000 | Maximum blob fee in gwei on applicable node transactions. |
-| `L1_PRIORITY_FEE_BUMP_PERCENTAGE` | 20 | Initial priority fee increase, in percent. |
-| `L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE` | 50 | Priority fee increase when replacing, in percent. |
-| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_GWEI` | 0 | Minimum priority fee in gwei. |
-| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_FOR_CAP_GWEI` | 0.001 | Floor for computing the competitive fee cap. |
+| `L1_PRIORITY_FEE_BUMP_PERCENTAGE` | 20 | Initial priority fee increase, in percent. Applies to sequencer and prover transactions. |
+| `L1_PRIORITY_FEE_RETRY_BUMP_PERCENTAGE` | 50 | Priority fee increase when replacing, in percent. Applies to sequencer and prover transactions. |
+| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_GWEI` | 0 | Minimum priority fee in gwei. Applies to sequencer and prover transactions. |
+| `L1_MINIMUM_PRIORITY_FEE_PER_GAS_FOR_CAP_GWEI` | 0.001 | Floor for the sequencer and prover competitive fee cap. |
 | `L1_TX_MONITOR_MAX_ATTEMPTS` | 3 | Shared L1 fee speed-up attempts. Separate from proof retries and Protect validity. |
 | `L1_TX_MONITOR_CHECK_INTERVAL_MS` | 1000 | Receipt polling interval. |
 | `L1_TX_MONITOR_STALL_TIME_MS` | 12000 | Time without progress before a transaction is considered stalled. |

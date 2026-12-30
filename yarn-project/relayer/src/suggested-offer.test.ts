@@ -1,7 +1,7 @@
-import { type RelayMarket, quoteExecution } from '@aztec-labs/relay-lib';
+import { type RelayMarket, quoteExecution, subtractTipFee } from '@aztec-labs/relay-lib';
 import { parseGwei } from 'viem';
 
-import { computeProfit, estimateRelayPrice, subtractTipFee } from './call-price.js';
+import { computeProfit, estimateRelayPrice } from './call-price.js';
 import { DEFAULT_RELAY_SETTLEMENT_CONFIG, resolveRelaySettlementConfig } from './settlement-config.js';
 import { estimateSettlementCost } from './vault-costs.js';
 
@@ -17,6 +17,7 @@ describe('the offer that the SDK suggests', () => {
   const now: RelayMarket = {
     baseFee: 7n * GWEI + 1n,
     priorityFee: GWEI + 3n,
+    settlementPriorityFee: GWEI + 3n,
     ethPerFeeAsset: 7_654_321n,
     tipFeeBps: 1_234,
   };
@@ -29,7 +30,7 @@ describe('the offer that the SDK suggests', () => {
     { offer, maxTotalGasLimit }: ReturnType<typeof quoteExecution>,
     maxSettlementGasPrice: bigint,
   ) => {
-    const { baseFee, priorityFee, historicalBaseFee, ethPerFeeAsset, tipFeeBps } = market;
+    const { baseFee, priorityFee, settlementPriorityFee, historicalBaseFee, ethPerFeeAsset, tipFeeBps } = market;
     const fees = { maxFeePerGas: baseFee + priorityFee, maxPriorityFeePerGas: priorityFee };
     const terms = {
       ...offer,
@@ -50,7 +51,7 @@ describe('the offer that the SDK suggests', () => {
       fees,
     );
     const settlement = estimateSettlementCost(
-      { fees, maxFeePerGas: parseGwei('1000') },
+      { settlementPriorityFee, maxFeePerGas: parseGwei('1000') },
       { next: baseFee, low: historicalBaseFee },
       maxSettlementGasPrice,
     );
@@ -67,6 +68,16 @@ describe('the offer that the SDK suggests', () => {
     ['a low cap of the priority fee', low, { maxPriorityAztecPerGas: 1n }],
     ['only a tip', low, { maxAztecPerGas: 0n }],
     ['a latency tip', low, { latencyTip: 10n ** 18n }],
+    [
+      'distinct execution P25 tip (2.5M wei) and low RPC settlement tip (2 wei)',
+      { ...low, priorityFee: 2_500_000n, settlementPriorityFee: 2n },
+      none,
+    ],
+    [
+      'distinct execution P25 tip and zero settlement tip with a low gas cap',
+      { ...low, priorityFee: 2_500_000n, settlementPriorityFee: 0n },
+      { maxPriorityAztecPerGas: 1n },
+    ],
   ])('leaves the relayer the markup and has the costs that it estimates, with %s', (_, market, options) => {
     const quote = quoteExecution(market, { targetGas: 300_000, fixedArgsLength: 64, ...options });
     const { execution, settlement, profit } = price(market, quote, DEFAULT_MAX_GAS_PRICE);

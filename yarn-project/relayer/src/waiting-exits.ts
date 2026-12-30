@@ -1,10 +1,10 @@
 import type { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
-import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, type RelayTerms, hasFlag, subtractTipFee, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
 import { computeGasLimit } from './call-assembler.js';
-import { type RelayPayment, type RelayPrice, estimateRelayPrice, subtractTipFee } from './call-price.js';
+import { type RelayPayment, type RelayPrice, estimateRelayPrice } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { toRelayResult } from './rejection.js';

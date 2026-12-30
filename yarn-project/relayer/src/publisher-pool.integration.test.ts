@@ -15,6 +15,7 @@ import {
   startRecordingRpcServer,
 } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { TimeoutError } from '@aztec-labs/foundation/error';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -26,6 +27,7 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import { estimateRelayPriorityFees } from '@aztec-labs/relay-lib/client';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { jest } from '@jest/globals';
 import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
@@ -813,5 +815,30 @@ describeWithAnvil('RelayPublisherPool', () => {
     await expect(tryLease()).resolves.toBeUndefined();
     await restartPool();
     await waitForLease();
+  });
+
+  it('uses the same execution bid as the SDK and the unmodified RPC tip for settlement', async () => {
+    await pool.stop();
+    const client = getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: foundry.id });
+    client.estimateMaxPriorityFeePerGas = () => Promise.resolve(2n);
+    client.getFeeHistory = ({ blockCount, rewardPercentiles }) =>
+      Promise.resolve({
+        oldestBlock: 1n,
+        baseFeePerGas: times(blockCount + 1, () => 1_000_000_000n),
+        gasUsedRatio: times(blockCount, () => 0.5),
+        reward: times(blockCount, () => [rewardPercentiles?.[0] === 50 ? 4_000_000n : 2_500_000n]),
+      });
+    const priorityFee = { percentile: 50, blockCount: 4 };
+    pool = makePool({
+      client,
+      priorityFee,
+      config: { ethereumSlotDuration: SLOT_DURATION, priorityFeeBumpPercentage: 50 },
+    });
+    await pool.start(deployment);
+    const market = await pool.getFeeMarket();
+    const sdk = await estimateRelayPriorityFees(client, priorityFee);
+    expect(market.executionPriorityFee).toEqual(sdk.execution);
+    expect(market.settlementPriorityFee).toEqual(sdk.settlement);
+    expect(market).toMatchObject({ executionPriorityFee: 4_000_000n, settlementPriorityFee: 2n });
   });
 });

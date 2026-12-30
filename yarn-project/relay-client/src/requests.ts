@@ -14,7 +14,7 @@ import {
   RelayBudgetError,
   type RelayCosts,
   type RelayManifest,
-  type RelayMarket,
+  type RelayPriorityFeeOptions,
   type RelayQuote,
   type RelayRequestContext,
   type RelayRequestDraft,
@@ -32,6 +32,7 @@ import {
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import {
+  type RelayMarketSnapshot,
   type RelayRequestStatus,
   type SearchResult,
   findRequestById as findById,
@@ -64,6 +65,8 @@ export type RequestOptions = Omit<OfferOptions, 'maxTotalGasLimit'> & {
   latency?: { tip: bigint; validForS: number };
   /** Tells apart equal requests of the app. By default, a random one. */
   salt?: Fr;
+  /** Overrides how execution priority fees are estimated from recent L1 fee history for this request. */
+  priorityFee?: RelayPriorityFeeOptions;
 };
 
 /** Options of a request for a call. */
@@ -80,7 +83,7 @@ export type QuotedRequest = BuiltRelayRequest &
     noirTerms: ReturnType<typeof relayTermsToNoir>;
     /** What it can cost, and what it is likely to cost with the prices that it was built with. */
     costs: RelayCosts;
-    market: RelayMarket;
+    market: RelayMarketSnapshot;
     /** Time of the L2 block that it was built on, in seconds. */
     anchorTimestamp: bigint;
   };
@@ -121,7 +124,7 @@ export type WaitForExecutionOptions = {
 };
 
 /** What a call would offer and cost, without building its request. */
-export type ExecutionQuoteOptions = QuoteOptions & Pick<RequestOptions, 'validForS'>;
+export type ExecutionQuoteOptions = QuoteOptions & Pick<RequestOptions, 'validForS' | 'priorityFee'>;
 
 /**
  * Tells what a request for a call would offer and cost with the current prices, before there is a request. It needs no
@@ -129,10 +132,14 @@ export type ExecutionQuoteOptions = QuoteOptions & Pick<RequestOptions, 'validFo
  */
 export async function quoteExecution(
   context: RelayClientContext,
-  { validForS, ...options }: ExecutionQuoteOptions,
-): Promise<RelayQuote> {
+  { validForS, priorityFee, ...options }: ExecutionQuoteOptions,
+): Promise<RelayQuote<RelayMarketSnapshot>> {
   const deadline = (await readAnchorTimestamp(context)) + BigInt(validForS);
-  return quoteWithMarket(await readRelayMarket(context.deployment, context, deadline), options);
+  const market = await readRelayMarket(context.deployment, context, deadline, {
+    priorityFee: mergePriorityFeeOptions(context.priorityFee, priorityFee),
+    log: context.log,
+  });
+  return quoteWithMarket(market, options);
 }
 
 /**
@@ -143,7 +150,7 @@ export async function quoteExecution(
 export async function buildRequest(
   context: RelayClientContext,
   app: AztecAddress,
-  { validForS, maxCost, limits, latency, salt = Fr.random(), ...offer }: RequestOptions,
+  { validForS, maxCost, limits, latency, salt = Fr.random(), priorityFee, ...offer }: RequestOptions,
   build: (
     context: RelayRequestContext,
     terms: Omit<ExecutionTerms, 'targetGas' | 'maxTotalGasLimit' | 'executionAuthorityId'>,
@@ -153,7 +160,10 @@ export async function buildRequest(
   const { l1, deployment } = context;
   const anchorTimestamp = await readAnchorTimestamp(context);
   const deadline = anchorTimestamp + BigInt(validForS);
-  const market = await readRelayMarket(deployment, context, deadline);
+  const market = await readRelayMarket(deployment, context, deadline, {
+    priorityFee: mergePriorityFeeOptions(context.priorityFee, priorityFee),
+    log: context.log,
+  });
   const latencyTerms = latency && {
     latencyTip: latency.tip,
     latencyDeadline: anchorTimestamp + BigInt(latency.validForS),
@@ -367,4 +377,14 @@ async function assertCanPay(
       `App ${core.app} has ${formatEther(balance)} AZTEC in the ledger, and the request takes ${formatEther(needed)}.`,
     );
   }
+}
+
+function mergePriorityFeeOptions(
+  base: RelayClientContext['priorityFee'],
+  override?: RelayPriorityFeeOptions,
+): RelayPriorityFeeOptions {
+  return {
+    percentile: override?.percentile ?? base.percentile,
+    blockCount: override?.blockCount ?? base.blockCount,
+  };
 }

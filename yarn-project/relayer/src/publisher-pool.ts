@@ -1,7 +1,6 @@
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { type IL1AttemptStore, L1AttemptJournal, type L1BlockRef } from '@aztec-labs/ethereum/l1-attempts';
 import {
-  type FeesPerGas,
   type IL1TxMetrics,
   type IL1TxStore,
   type L1TxUtilsConfig,
@@ -21,7 +20,13 @@ import type { Logger } from '@aztec-labs/foundation/log';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { type DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
-import type { RelayDeployment } from '@aztec-labs/relay-lib';
+import {
+  type RelayDeployment,
+  type RelayPriorityFeeOptions,
+  type RelayPriorityFeeSettings,
+  resolveRelayPriorityFeeSettings,
+} from '@aztec-labs/relay-lib';
+import { estimateRelayPriorityFees } from '@aztec-labs/relay-lib/client';
 
 import { AttemptTracker } from './attempt-tracker.js';
 import { describeError } from './errors.js';
@@ -40,6 +45,8 @@ export type RelayPublisherPoolDeps = {
   signers: EthSigner[];
   payee: EthAddress;
   config: Partial<L1TxUtilsConfig> & { ethereumSlotDuration: number };
+  /** Fee-history settings for execution priority fee estimation. Defaults to `DEFAULT_RELAY_PRIORITY_FEE_SETTINGS`. */
+  priorityFee?: RelayPriorityFeeOptions;
   /** The store of the journal. Stays open when the pool stops. */
   attemptStore: IL1AttemptStore;
   openTxStore: () => Promise<IL1TxStore>;
@@ -51,8 +58,15 @@ export type RelayPublisherPoolDeps = {
   log: Logger;
 };
 
-/** What L1 transactions pay per gas now, and the most that the operator accepts. */
-export type L1FeeMarket = { fees: FeesPerGas; maxFeePerGas: bigint };
+/** What L1 transactions of the relayer pay per gas now, and the most that the operator accepts. */
+export type L1FeeMarket = {
+  /** Priority fee for relay executions, in wei per gas. */
+  executionPriorityFee: bigint;
+  /** Priority fee for settlements and collections (raw L1 RPC suggestion), in wei per gas. */
+  settlementPriorityFee: bigint;
+  /** Maximum total gas price (`L1_GAS_PRICE_MAX`), in wei per gas. */
+  maxFeePerGas: bigint;
+};
 
 /** The parts of the journal for the components that decide what to send. */
 export type RelayAttempts = Pick<
@@ -98,8 +112,11 @@ export class RelayPublisherPool implements RelayerComponent {
   private syncedHead: L1BlockRef | undefined;
   /** Whether the last head could not be applied, to log it only once. */
   private isFailing = false;
+  private readonly priorityFeeSettings: RelayPriorityFeeSettings;
 
-  constructor(private readonly deps: RelayPublisherPoolDeps) {}
+  constructor(private readonly deps: RelayPublisherPoolDeps) {
+    this.priorityFeeSettings = resolveRelayPriorityFeeSettings(deps.priorityFee);
+  }
 
   /** Finds out what became of the recorded transactions, and only then allows to send others. */
   public async start(deployment: RelayDeployment): Promise<void> {
@@ -173,10 +190,18 @@ export class RelayPublisherPool implements RelayerComponent {
       .map(({ address }) => address);
   }
 
-  /** Reads what L1 transactions pay now, according to the fee settings of the node. */
+  /** Reads what L1 relay executions and settlements pay now, bounded by the node's total fee cap. */
   public async getFeeMarket(): Promise<L1FeeMarket> {
     const [{ l1TxUtils }] = this.getOpen().publishers;
-    return { fees: await l1TxUtils.getFeesPerGas(), maxFeePerGas: toEffectiveFeeCapWei(l1TxUtils.config.maxGwei) };
+    const { execution, settlement } = await estimateRelayPriorityFees(this.deps.client, {
+      ...this.priorityFeeSettings,
+      log: this.deps.log,
+    });
+    return {
+      executionPriorityFee: execution,
+      settlementPriorityFee: settlement,
+      maxFeePerGas: toEffectiveFeeCapWei(l1TxUtils.config.maxGwei),
+    };
   }
 
   /**

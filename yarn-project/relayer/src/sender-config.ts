@@ -2,6 +2,7 @@ import { type PrivateTransport, getFlashbotsRelayUrl, isFlashbotsRelay } from '@
 import { getEndpointUrlProblem, getPrivateEndpointUrlProblem } from '@aztec-labs/ethereum/private-endpoint';
 import { type EnvVar, SecretValue } from '@aztec-labs/foundation/config';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { RelayCodecError, type RelayPriorityFeeSettings, resolveRelayPriorityFeeSettings } from '@aztec-labs/relay-lib';
 import { mainnet } from 'viem/chains';
 
 import type { RelayerConfig, RelayerL1Config } from './config.js';
@@ -56,6 +57,8 @@ export type RelaySenderConfig = {
   route: RelayRoute;
   /** Least that an execution has to earn after its cost and that of its settlement, in wei. */
   minProfitWei: bigint;
+  /** Fee-history settings for execution priority fee estimation. */
+  priorityFee: RelayPriorityFeeSettings;
 };
 
 type RelayRouteConfig = Pick<
@@ -76,16 +79,45 @@ type RelaySenderAccounts = {
  * @throws RelayerConfigError with the setting to fix. It never has the URL, which can hold credentials.
  */
 export function resolveRelaySenderConfig(
-  config: RelayRouteConfig & Pick<RelayerConfig, 'relayerMinProfitWei'>,
+  config: RelayRouteConfig &
+    Pick<RelayerConfig, 'relayerMinProfitWei'> &
+    Partial<Pick<RelayerConfig, 'relayerExecutionPriorityFeePercentile' | 'relayerExecutionPriorityFeeBlockCount'>>,
   accounts: RelaySenderAccounts,
   buildersDeps: BuildersDeps = {},
 ): RelaySenderConfig {
-  const { relayerMinProfitWei: minProfitWei } = config;
+  const {
+    relayerMinProfitWei: minProfitWei,
+    relayerExecutionPriorityFeePercentile: percentile,
+    relayerExecutionPriorityFeeBlockCount: blockCount,
+  } = config;
   const route = resolveRoute(config, accounts, buildersDeps);
   if (minProfitWei < 0n) {
     throw new RelayerConfigError('RELAYER_MIN_PROFIT_WEI is below 0.');
   }
-  return { route, minProfitWei };
+  const priorityFee = resolveSenderPriorityFee(percentile, blockCount);
+  return { route, minProfitWei, priorityFee };
+}
+
+function resolveSenderPriorityFee(
+  percentile: number | undefined,
+  blockCount: number | undefined,
+): RelayPriorityFeeSettings {
+  try {
+    resolveRelayPriorityFeeSettings({ percentile });
+  } catch (err) {
+    if (err instanceof RelayCodecError) {
+      throw new RelayerConfigError(`RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE is invalid: ${err.message}.`);
+    }
+    throw err;
+  }
+  try {
+    return resolveRelayPriorityFeeSettings({ percentile, blockCount });
+  } catch (err) {
+    if (err instanceof RelayCodecError) {
+      throw new RelayerConfigError(`RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT is invalid: ${err.message}.`);
+    }
+    throw err;
+  }
 }
 
 /**

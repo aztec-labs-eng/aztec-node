@@ -7,7 +7,7 @@ import { type ExitIncome, FEE_NOTICE_S, GUARD_GAS, type GuardedTerms, sumWeights
 import { type PlannedProof, landAfter } from './proof-plan.js';
 import type { ProofPrices, ProofPricingState } from './proof-pricer.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
-import { computeRelayFees } from './relay-fees.js';
+import { computeExecutionFees } from './relay-fees.js';
 import { estimateSettlementCost } from './vault-costs.js';
 import { type WaitingExits, estimateExitPrice } from './waiting-exits.js';
 
@@ -49,7 +49,7 @@ export class ProofExits {
     if (exits.length === 0 || nextBlock.baseFee > market.maxFeePerGas) {
       return [];
     }
-    const fees = computeRelayFees(market, nextBlock.baseFee, []);
+    const fees = computeExecutionFees(market, nextBlock.baseFee, []);
     const tipFees = await state.getTipFeesBps(exits.map(({ terms }) => terms.deadline));
     return exits.map(exit => {
       const { id, checkpoint, terms } = exit;

@@ -7,16 +7,20 @@ import {
 } from '@aztec-labs/aztec.js/contracts';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
+import type { Logger } from '@aztec-labs/foundation/log';
 import { RelayLedgerContractArtifact } from '@aztec-labs/noir-contracts.js/RelayLedger';
 import {
   type RelayDeployment,
   type RelayManifest,
+  type RelayPriorityFeeOptions,
+  type RelayPriorityFeeSettings,
   type UnsignedL1Call,
   assertLedgerAddress,
   assertRelayManifest,
   computeRelayDomain,
   getLedgerInstance,
   getRelayDeployment,
+  resolveRelayPriorityFeeSettings,
   toRelayDeployment,
 } from '@aztec-labs/relay-lib';
 import { checkRelayClients } from '@aztec-labs/relay-lib/client';
@@ -64,6 +68,13 @@ export type RelayClientOptions = {
   senders?: Partial<RelaySenders>;
   /** How often to look when waiting for something. */
   pollingIntervalMs?: number;
+  /**
+   * Overrides how execution priority fees are estimated from recent L1 fee history. Quotes only use
+   * `getSuggestedRelayPrices` from the node when the node used matching settings; otherwise they read L1 directly.
+   */
+  priorityFee?: RelayPriorityFeeOptions;
+  /** Optional logger for warnings when L1 `eth_feeHistory` falls back to the RPC suggestion. */
+  log?: Pick<Logger, 'warn'>;
 } & (
   | {
       /** The release of the contracts, such as `6.3.0`, to use its known deployment on the rollup of the node. */
@@ -86,13 +97,16 @@ export type RelayClientContext = {
   chainTip: NonNullable<RelayClientOptions['chainTip']>;
   senders: RelaySenders;
   pollingIntervalMs: number;
+  priorityFee: RelayPriorityFeeSettings;
+  log?: Pick<Logger, 'warn'>;
 };
 
 const DEFAULT_POLLING_INTERVAL_MS = 1000;
 
 /** Finds a deployment, checks that everything is of it, and registers its ledger in the wallet. */
 export async function createContext(options: RelayClientOptions): Promise<RelayClientContext> {
-  const { node, l1Client: l1, wallet, ledgerArtifact = RelayLedgerContractArtifact, senders } = options;
+  const { node, l1Client: l1, wallet, ledgerArtifact = RelayLedgerContractArtifact, senders, log } = options;
+  const priorityFee = resolveRelayPriorityFeeSettings(options.priorityFee);
   const manifest = 'manifest' in options ? options.manifest : await findManifest(node, options.release);
   assertRelayManifest(manifest);
   await assertLedgerAddress(manifest);
@@ -117,6 +131,8 @@ export async function createContext(options: RelayClientOptions): Promise<RelayC
       ...senders,
     },
     pollingIntervalMs: options.pollingIntervalMs ?? DEFAULT_POLLING_INTERVAL_MS,
+    priorityFee,
+    log,
   };
 }
 

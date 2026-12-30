@@ -121,8 +121,7 @@ describe.each(PARTIAL_PROOFS_EXITS)("PartialProofs, if what it does about exits 
       unselectTips: (ids: Fr[]) => Promise.resolve(setSelected(ids, false)),
     };
     const pool = {
-      getFeeMarket: () =>
-        Promise.resolve({ fees: { maxFeePerGas: l1.gasPrice, maxPriorityFeePerGas: 0n }, maxFeePerGas: ETH }),
+      getFeeMarket: () => Promise.resolve({ executionPriorityFee: 0n, settlementPriorityFee: 0n, maxFeePerGas: ETH }),
     };
     const maxGasPrice = 1000n * GWEI;
     // Worth more than any proof costs, and in all the checkpoints. The fee of their tips can still change.

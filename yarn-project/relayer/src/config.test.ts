@@ -11,7 +11,7 @@ import {
   RemoteSigner,
   mergeKeystores,
 } from '@aztec-labs/node-keystore';
-import { type RelayManifest, RelayPayloadType } from '@aztec-labs/relay-lib';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS, type RelayManifest, RelayPayloadType } from '@aztec-labs/relay-lib';
 import { makeRelayManifest } from '@aztec-labs/relay-lib/test';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
@@ -1531,6 +1531,79 @@ describe('relayer configuration', () => {
       const key = randomKey();
       const config = { keys: relayerPublisherPrivateKeys.parseEnv!(key) };
       expect(`${inspect(config)} ${JSON.stringify(config)} ${config.keys}`).not.toContain(key.slice(2));
+    });
+  });
+
+  describe('execution priority fee settings', () => {
+    const keys = () => ({ relayerPublisherPrivateKeys: [new SecretValue(randomKey())] });
+
+    it('uses the shared relay-lib defaults and accepts custom values', () => {
+      expect(resolveFromEnv(makeConfig(keys()))!.execution!.sender.priorityFee).toEqual(
+        DEFAULT_RELAY_PRIORITY_FEE_SETTINGS,
+      );
+      expect(
+        resolveFromEnv(
+          makeConfig({
+            ...keys(),
+            relayerExecutionPriorityFeePercentile: 50,
+            relayerExecutionPriorityFeeBlockCount: 16,
+          }),
+        )!.execution!.sender.priorityFee,
+      ).toEqual({ percentile: 50, blockCount: 16 });
+    });
+
+    it.each<[string, Partial<NodeConfig>, RegExp]>([
+      [
+        'a negative percentile',
+        { relayerExecutionPriorityFeePercentile: -1 },
+        /RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE/,
+      ],
+      [
+        'a percentile above 100',
+        { relayerExecutionPriorityFeePercentile: 101 },
+        /RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE/,
+      ],
+      [
+        'a NaN percentile',
+        { relayerExecutionPriorityFeePercentile: Number.NaN },
+        /RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE/,
+      ],
+      [
+        'a zero block count',
+        { relayerExecutionPriorityFeeBlockCount: 0 },
+        /RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT/,
+      ],
+      [
+        'a fractional block count',
+        { relayerExecutionPriorityFeeBlockCount: 2.5 },
+        /RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT/,
+      ],
+      [
+        'a block count above 1024',
+        { relayerExecutionPriorityFeeBlockCount: 1025 },
+        /RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT/,
+      ],
+    ])('rejects %s', (_, overrides, message) => {
+      const config = makeConfig({ ...keys(), ...overrides });
+      expect(() => resolveFromEnv(config)).toThrow(RelayerConfigError);
+      expect(() => resolveFromEnv(config)).toThrow(message);
+    });
+
+    it('reports them as inactive in modes that do not execute requests', () => {
+      const settings = resolveFromEnv(
+        makeConfig({
+          ...keys(),
+          relayerMode: 'collect',
+          relayerExecutionPriorityFeePercentile: 50,
+          relayerExecutionPriorityFeeBlockCount: 16,
+        }),
+      )!;
+      expect(settings.inactive).toEqual(
+        expect.arrayContaining([
+          'RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE',
+          'RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT',
+        ]),
+      );
     });
   });
 });

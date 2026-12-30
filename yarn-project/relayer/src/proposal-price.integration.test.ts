@@ -31,7 +31,7 @@ describeWithAnvil('the price of AZTEC behind a checkpoint proposal', () => {
       isOurs: () => false,
       maxGasPrice: 1n,
       pool: {
-        getFeeMarket: () => Promise.resolve({ fees: { maxFeePerGas: 1n, maxPriorityFeePerGas: 0n }, maxFeePerGas: 1n }),
+        getFeeMarket: () => Promise.resolve({ executionPriorityFee: 0n, settlementPriorityFee: 0n, maxFeePerGas: 1n }),
       },
       baseFees: ANY_BASE_FEE,
     });

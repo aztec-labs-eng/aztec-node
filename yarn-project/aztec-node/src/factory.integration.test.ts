@@ -357,10 +357,20 @@ describeWithAnvil('createAztecNodeService on a node without validator', () => {
 
     // Apps can ask any node what the price of a relay request depends on.
     const client = getPublicClient({ l1RpcUrls: config.l1RpcUrls, l1ChainId: foundry.id });
-    const { l1Block, baseFee, historicalBaseFee, ethPerFeeAsset } = await node.getSuggestedRelayPrices();
+    const {
+      l1Block,
+      baseFee,
+      priorityFee,
+      settlementPriorityFee,
+      priorityFeeSettings,
+      historicalBaseFee,
+      ethPerFeeAsset,
+    } = await node.getSuggestedRelayPrices();
     const block = await client.getBlock({ blockHash: l1Block.hash });
     expect(l1Block).toEqual({ number: block.number, hash: block.hash, timestamp: block.timestamp });
     expect(baseFee).toBe(block.baseFeePerGas);
+    expect(priorityFee).toBeGreaterThanOrEqual(settlementPriorityFee);
+    expect(priorityFeeSettings).toEqual({ percentile: 25, blockCount: 8 });
     expect(historicalBaseFee).toBeGreaterThan(0n);
     const rollup = new RollupContract(client, config.rollupAddress.toString());
     expect(ethPerFeeAsset).toBe(await rollup.getEthPerFeeAsset({ blockHash: l1Block.hash }));

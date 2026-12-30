@@ -98,6 +98,8 @@ describe('AztecNodeApiSchema', () => {
       readAt: 1_800_000_005n,
       baseFee: 3n * 10n ** 9n,
       priorityFee: 10n ** 9n,
+      settlementPriorityFee: 2n,
+      priorityFeeSettings: { percentile: 25, blockCount: 8 },
       historicalBaseFee: 2n * 10n ** 9n,
       ethPerFeeAsset: 10n ** 9n,
     };

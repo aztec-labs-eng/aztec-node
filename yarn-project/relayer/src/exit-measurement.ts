@@ -18,7 +18,7 @@ import type { PartialProofsConfig } from './partial-proofs-config.js';
 import { type EpochPrefix, type ProofOutlook, getMarket, getStartMargin } from './partial-proofs.js';
 import { type PlannedProof, type ProofOffer, type TipMarket, landAfter, sortByEnd } from './proof-plan.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
-import { computeRelayFees } from './relay-fees.js';
+import { computeExecutionFees } from './relay-fees.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestStore } from './request-store.js';
 import { isIncluded } from './request.js';
@@ -115,7 +115,7 @@ export class ExitMeasurement implements RelayerComponent {
     const { pool, baseFees, maxSettlementGasPrice, prover } = this.deps;
     const feeMarket = await pool.getFeeMarket();
     const { baseFee } = state.nextBlock;
-    const fees = computeRelayFees(feeMarket, baseFee, []);
+    const fees = computeExecutionFees(feeMarket, baseFee, []);
     await this.checkFollowed(outlook, fees);
 
     this.lastSubmission = outlook.submission ?? (await prover.estimateDiscretionaryProofCost()) ?? this.lastSubmission;

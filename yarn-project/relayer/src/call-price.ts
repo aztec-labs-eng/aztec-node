@@ -1,14 +1,18 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RelayCodecError, type RelayTerms, computeGasPayment, convertToWei } from '@aztec-labs/relay-lib';
+import {
+  RelayCodecError,
+  type RelayTerms,
+  computeGasPayment,
+  convertToWei,
+  subtractTipFee,
+} from '@aztec-labs/relay-lib';
 
 import type { RelayCall } from './call-assembler.js';
 import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
 import { type RelayResult, toRelayResult } from './rejection.js';
 import type { RelaySender } from './relay-sender.js';
 import type { SettlementCost } from './vault-costs.js';
-
-const MAX_BPS = 10_000n;
 
 /** Gas of an L1 transaction that does nothing. */
 export const MIN_TRANSACTION_GAS = 21_000n;
@@ -128,11 +132,6 @@ export async function computeNetTip(
   state: Pick<CanonicalL1State, 'getTipFeeBps'>,
 ): Promise<bigint> {
   return subtractTipFee(tip, await state.getTipFeeBps(deadline));
-}
-
-/** Returns what is left of a tip after a fee in hundredths of a percent. */
-export function subtractTipFee(tip: bigint, feeBps: number): bigint {
-  return tip - (tip * BigInt(feeBps)) / MAX_BPS;
 }
 
 /**

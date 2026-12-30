@@ -26,7 +26,9 @@ const { settlements, credits } = await relay.recoverFunds(app, { requests: [reco
 
 ## Prices
 
-The quote and the builders take the prices from `getSuggestedRelayPrices` of the node, which also knows the low base fee that relayers wait for to settle. If the node does not have the method, fails or is behind L1, they read L1 instead, without that base fee. `market.source` tells which one it was. The [README of `relay-lib`](../relay-lib/README.md#what-to-offer) explains what they suggest.
+The quote and the builders take the prices from `getSuggestedRelayPrices` of the node when it is recent and used matching `priorityFee` settings, which also provides the low base fee that relayers wait for to settle. If the node does not have the method, is of an older version without `settlementPriorityFee` or `priorityFeeSettings`, fails, is behind L1, or used different `priorityFee` settings, they compute directly from L1 instead (without the historical base fee). `market.source` tells which one it was.
+
+Execution priority fees default to the higher of the L1 RPC suggestion and the median of recent 25th-percentile block rewards over 8 blocks, while settlement cost uses the raw RPC suggestion (`settlementPriorityFee`). Pass `priorityFee: { percentile, blockCount }` to `RelayClient.create` or to `quoteExecution` / `buildVanillaRequest` / `buildRequest` to customize the execution priority fee window. The [README of `relay-lib`](../relay-lib/README.md#what-to-offer) explains what they suggest.
 
 ## Failures
 

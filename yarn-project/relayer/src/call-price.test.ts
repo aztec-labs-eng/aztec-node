@@ -140,7 +140,7 @@ describe('computeMaxBaseFee', () => {
 
   const estimateSettlement = (baseFee: bigint, maxGasPrice: bigint) =>
     estimateSettlementCost(
-      { fees: { maxFeePerGas: 0n, maxPriorityFeePerGas: PRIORITY_FEE }, maxFeePerGas: parseGwei('1000') },
+      { settlementPriorityFee: PRIORITY_FEE, maxFeePerGas: parseGwei('1000') },
       { next: baseFee, low: lowBaseFee },
       maxGasPrice,
     );

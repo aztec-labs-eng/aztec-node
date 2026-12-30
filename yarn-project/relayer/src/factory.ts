@@ -199,6 +199,7 @@ export async function createRelayer(
     signers: keyStoreManager.createRelayerSigners()?.signers ?? [],
     payee: settings.payee,
     config: publisherConfig,
+    priorityFee: settings.execution?.sender.priorityFee,
     attemptStore: sentTransactions?.observe(attemptStore, vault.address) ?? attemptStore,
     openTxStore,
     metrics: new L1TxMetrics(nodeTelemetry.getMeter('L1TxUtils'), 'relayer', log.createChild('l1-tx-metrics')),

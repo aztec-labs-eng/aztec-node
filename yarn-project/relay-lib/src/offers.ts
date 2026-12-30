@@ -13,6 +13,8 @@ import { type SettlementPrices, computeSettlementCost } from './settlement_price
 
 /** What decides how much relaying costs, on one L1 block. */
 export type RelayMarket = SettlementPrices & {
+  /** Priority fee for execution, in wei per gas. */
+  priorityFee: bigint;
   /** Price of AZTEC in ETH, with the 12 decimals that the rollup uses. */
   ethPerFeeAsset: bigint;
   /** Share of the relay tip that the protocol takes, in basis points. */
@@ -185,7 +187,7 @@ export type QuoteOptions = Omit<OfferOptions, 'maxTotalGasLimit'> &
   };
 
 /** What a request for a call would offer and cost, and what that assumes. */
-export type RelayQuote = {
+export type RelayQuote<Market extends RelayMarket = RelayMarket> = {
   offer: RelayOffer;
   costs: RelayCosts;
   /** The gas that the request would have for the call and the work of the executor. */
@@ -193,7 +195,7 @@ export type RelayQuote = {
   /** The longest arguments that the target could get, which the gas limit has room for. */
   maxArgsLen: number;
   /** The prices that all this is for. */
-  market: RelayMarket;
+  market: Market;
   /** What the relay tip has to pay for with those prices, in wei. */
   tipCosts: TipCosts;
   /** The limits of the app that this is above. The offer is never lowered for them. */
@@ -204,7 +206,7 @@ export type RelayQuote = {
  * Tells what a request for a call would cost, for the initial executor, without building it. A request with the same
  * values, built with the same prices, costs the same.
  */
-export function quoteExecution(market: RelayMarket, options: QuoteOptions): RelayQuote {
+export function quoteExecution<Market extends RelayMarket>(market: Market, options: QuoteOptions): RelayQuote<Market> {
   const { targetGas, fixedArgsLength, messageCount = 0, resolvedArgsLength, latencyTip = 0n } = options;
   const { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, tipMarkupBps, maxCost, limits } = options;
   const flags =
@@ -263,6 +265,11 @@ export function convertToAztec(wei: bigint, { ethPerFeeAsset }: Pick<RelayMarket
 /** Converts AZTEC base units to wei, rounded down. */
 export function convertToWei(aztec: bigint, { ethPerFeeAsset }: Pick<RelayMarket, 'ethPerFeeAsset'>): bigint {
   return (aztec * ethPerFeeAsset) / ETH_PER_FEE_ASSET_PRECISION;
+}
+
+/** Returns what is left of a tip after a fee in hundredths of a percent. */
+export function subtractTipFee(tip: bigint, feeBps: number): bigint {
+  return tip - (tip * BigInt(feeBps)) / MAX_BPS;
 }
 
 /** Returns a tip from which an amount is left once the protocol takes its share. */

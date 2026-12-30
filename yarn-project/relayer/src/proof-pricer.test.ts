@@ -40,7 +40,7 @@ describe('ProofPricer', () => {
       maxGasPrice: 10n * GWEI,
       pool: {
         getFeeMarket: () =>
-          Promise.resolve({ fees: { maxFeePerGas: 9n * GWEI, maxPriorityFeePerGas: GWEI }, maxFeePerGas: 100n * GWEI }),
+          Promise.resolve({ executionPriorityFee: 50n * GWEI, settlementPriorityFee: GWEI, maxFeePerGas: 100n * GWEI }),
       },
       baseFees: { peekLowBaseFee: () => lowBaseFee },
     });
