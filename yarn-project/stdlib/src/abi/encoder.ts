@@ -348,6 +348,6 @@ export function encodeArguments(abi: FunctionAbi, args: any[]) {
  * @param abi - The function ABI entry.
  * @returns The size of the arguments.
  */
-export function countArgumentsSize(abi: FunctionAbi) {
+export function countArgumentsSize(abi: Pick<FunctionAbi, 'parameters'>) {
   return abi.parameters.reduce((acc, parameter) => acc + abiTypeSize(parameter.type), 0);
 }

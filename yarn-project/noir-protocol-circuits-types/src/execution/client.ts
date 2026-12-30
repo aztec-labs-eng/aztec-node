@@ -1,5 +1,5 @@
 import type { WitnessMap } from '@aztec-foundation/noir-acvm_js';
-import { abiDecode, abiEncode } from '@aztec-foundation/noir-noirc_abi';
+import { abiEncode } from '@aztec-foundation/noir-noirc_abi';
 import type { Abi, InputMap } from '@aztec-foundation/noir-types';
 
 import { MEGA_KERNEL_VK_LENGTH_IN_FIELDS } from '@aztec-labs/constants';
@@ -22,6 +22,7 @@ import type {
   PrivateKernelResetTailCircuitPrivateInputs,
   PrivateKernelTailCircuitPublicInputs,
 } from '@aztec-labs/stdlib/kernel';
+import { decodeReturnValue } from '@aztec-labs/stdlib/noir/decode-return-value';
 
 import {
   mapPaddedSideEffectAmountsToNoir,
@@ -72,7 +73,6 @@ import type {
   PrivateKernelResetTailReturnType,
   PrivateKernelResetTailToPublicReturnType,
 } from '../types/index.js';
-import type { DecodedInputs } from '../utils/decoded_inputs.js';
 
 /* eslint-disable camelcase */
 
@@ -449,13 +449,9 @@ export function convertPrivateKernelInitOutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInitAbi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  // Decode the witness map into two fields, the return values and the inputs
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInitAbi, outputs);
+  const returnValue = decodeReturnValue<PrivateKernelInitReturnType>(privateKernelInitAbi, outputs);
 
-  // Cast the inputs as the return type
-  const returnType = decodedInputs.return_value as PrivateKernelInitReturnType;
-
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -467,9 +463,8 @@ export function convertPrivateKernelInit2OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInit2Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInit2Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInit2ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInit2ReturnType>(privateKernelInit2Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -481,9 +476,8 @@ export function convertPrivateKernelInit3OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInit3Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInit3Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInit3ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInit3ReturnType>(privateKernelInit3Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -495,9 +489,8 @@ export function convertPrivateKernelInit4OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInit4Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInit4Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInit4ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInit4ReturnType>(privateKernelInit4Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -509,9 +502,8 @@ export function convertPrivateKernelInit5OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInit5Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInit5Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInit5ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInit5ReturnType>(privateKernelInit5Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -523,13 +515,9 @@ export function convertPrivateKernelInnerOutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInnerAbi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  // Decode the witness map into two fields, the return values and the inputs
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInnerAbi, outputs);
+  const returnValue = decodeReturnValue<PrivateKernelInnerReturnType>(privateKernelInnerAbi, outputs);
 
-  // Cast the inputs as the return type
-  const returnType = decodedInputs.return_value as PrivateKernelInnerReturnType;
-
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -541,9 +529,8 @@ export function convertPrivateKernelInner2OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInner2Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInner2Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInner2ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInner2ReturnType>(privateKernelInner2Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -555,9 +542,8 @@ export function convertPrivateKernelInner3OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInner3Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInner3Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInner3ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInner3ReturnType>(privateKernelInner3Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -569,9 +555,8 @@ export function convertPrivateKernelInner4OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInner4Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInner4Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInner4ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInner4ReturnType>(privateKernelInner4Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -583,9 +568,8 @@ export function convertPrivateKernelInner5OutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelInner5Abi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelInner5Abi, outputs);
-  const returnType = decodedInputs.return_value as PrivateKernelInner5ReturnType;
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  const returnValue = decodeReturnValue<PrivateKernelInner5ReturnType>(privateKernelInner5Abi, outputs);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -597,13 +581,9 @@ export function convertPrivateKernelResetOutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   resetAbi: Abi,
 ): PrivateKernelCircuitPublicInputs {
-  // Decode the witness map into two fields, the return values and the inputs
-  const decodedInputs: DecodedInputs = abiDecode(resetAbi, outputs);
+  const returnValue = decodeReturnValue<PrivateKernelResetReturnType>(resetAbi, outputs);
 
-  // Cast the inputs as the return type
-  const returnType = decodedInputs.return_value as PrivateKernelResetReturnType;
-
-  return mapPrivateKernelCircuitPublicInputsFromNoir(returnType);
+  return mapPrivateKernelCircuitPublicInputsFromNoir(returnValue);
 }
 
 /**
@@ -615,13 +595,9 @@ export function convertPrivateKernelTailOutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelTailAbi: Abi,
 ): PrivateKernelTailCircuitPublicInputs {
-  // Decode the witness map into two fields, the return values and the inputs
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelTailAbi, outputs);
+  const returnValue = decodeReturnValue<PrivateKernelResetTailReturnType>(privateKernelTailAbi, outputs);
 
-  // Cast the inputs as the return type
-  const returnType = decodedInputs.return_value as PrivateKernelResetTailReturnType;
-
-  return mapPrivateKernelTailCircuitPublicInputsForRollupFromNoir(returnType);
+  return mapPrivateKernelTailCircuitPublicInputsForRollupFromNoir(returnValue);
 }
 
 /**
@@ -633,11 +609,10 @@ export function convertPrivateKernelTailForPublicOutputsFromWitnessMapWithAbi(
   outputs: WitnessMap,
   privateKernelTailToPublicAbi: Abi,
 ): PrivateKernelTailCircuitPublicInputs {
-  // Decode the witness map into two fields, the return values and the inputs
-  const decodedInputs: DecodedInputs = abiDecode(privateKernelTailToPublicAbi, outputs);
+  const returnValue = decodeReturnValue<PrivateKernelResetTailToPublicReturnType>(
+    privateKernelTailToPublicAbi,
+    outputs,
+  );
 
-  // Cast the inputs as the return type
-  const returnType = decodedInputs.return_value as PrivateKernelResetTailToPublicReturnType;
-
-  return mapPrivateKernelTailCircuitPublicInputsForPublicFromNoir(returnType);
+  return mapPrivateKernelTailCircuitPublicInputsForPublicFromNoir(returnValue);
 }

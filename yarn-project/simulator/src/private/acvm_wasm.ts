@@ -1,11 +1,12 @@
 import initACVM, { type ExecutionError, type ForeignCallHandler, executeCircuit } from '@aztec-foundation/noir-acvm_js';
-import initAbi, { abiDecode, abiEncode } from '@aztec-foundation/noir-noirc_abi';
+import initAbi, { abiEncode } from '@aztec-foundation/noir-noirc_abi';
 import type { InputMap } from '@aztec-foundation/noir-types';
 
 import { type Logger, type LoggerBindings, resolveLogger } from '@aztec-labs/foundation/log';
 import { Timer } from '@aztec-labs/foundation/timer';
 import type { FunctionArtifactWithContractName } from '@aztec-labs/stdlib/abi';
 import type { NoirCompiledCircuitWithName } from '@aztec-labs/stdlib/noir';
+import { decodeReturnValue } from '@aztec-labs/stdlib/noir/decode-return-value';
 import { Buffer } from 'buffer';
 
 import { type ACIRCallback, type ACIRExecutionResult, acvm } from './acvm/acvm.js';
@@ -46,7 +47,7 @@ export class WASMSimulator implements CircuitSimulator {
       artifact,
       callback,
     );
-    return { returnValue: abiDecode(artifact.abi, witness).return_value as ReturnType, duration };
+    return { returnValue: decodeReturnValue<ReturnType>(artifact.abi, witness), duration };
   }
 
   async executeProtocolCircuitToWitness(
