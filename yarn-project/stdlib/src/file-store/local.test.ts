@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, rm, truncate } from 'fs/promises';
 import { tmpdir } from 'os';
+import { gzipSync } from 'zlib';
 
 import { LocalFileStore } from './local.js';
 
@@ -36,6 +37,22 @@ describe('LocalFileStore', () => {
 
     it('reads using path', async () => {
       expect(await fileStore.read(filePath).then(x => x.toString())).toEqual(data);
+    });
+
+    it.each([
+      ['raw data starting with gzip magic bytes', Buffer.from('1f8b4d24', 'hex')],
+      ['a literal gzip stream', gzipSync('already compressed')],
+    ])('round-trips %s', async (_name, bytes) => {
+      for (const compress of [false, true]) {
+        const uri = await fileStore.save('payload.bin', bytes, { compress });
+        expect(await new LocalFileStore(testDir).read(uri)).toEqual(bytes);
+      }
+    });
+
+    it('rejects a truncated gzip file', async () => {
+      const uri = await fileStore.save('truncated.bin', Buffer.from('payload'), { compress: true });
+      await truncate(new URL(uri), 4);
+      await expect(fileStore.read(uri)).rejects.toThrow();
     });
 
     it('checks file exists with full url', async () => {

@@ -1,12 +1,8 @@
 import { access, mkdir, readFile, writeFile } from 'fs/promises';
 import { dirname, resolve } from 'path';
-import { promisify } from 'util';
-import { gunzip as gunzipCb, gzip as gzipCb } from 'zlib';
 
+import { decodeFile, encodeFile } from './compression.js';
 import type { FileStore, FileStoreSaveOptions } from './interface.js';
-
-const gzip = promisify(gzipCb);
-const gunzip = promisify(gunzipCb);
 
 export class LocalFileStore implements FileStore {
   constructor(private readonly basePath: string) {}
@@ -14,8 +10,7 @@ export class LocalFileStore implements FileStore {
   public async save(path: string, data: Buffer, opts?: FileStoreSaveOptions): Promise<string> {
     const fullPath = this.getFullPath(path);
     await mkdir(dirname(fullPath), { recursive: true });
-    const toWrite = opts?.compress ? await gzip(data) : data;
-    await writeFile(fullPath, toWrite);
+    await writeFile(fullPath, await encodeFile(data, opts?.compress));
     return `file://${fullPath}`;
   }
 
@@ -27,10 +22,7 @@ export class LocalFileStore implements FileStore {
   public async read(pathOrUrlStr: string): Promise<Buffer> {
     const fullPath = this.getFullPath(pathOrUrlStr);
     const data = await readFile(fullPath);
-    if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
-      return await gunzip(data);
-    }
-    return data;
+    return await decodeFile(data);
   }
 
   public async download(pathOrUrlStr: string, destPath: string): Promise<void> {
