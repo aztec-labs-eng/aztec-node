@@ -1,4 +1,4 @@
-use crate::oracle::capsules::{copy_oracle, delete_oracle, load, set_capsule_oracle};
+use crate::oracle::capsules::{copy_capsule_oracle, delete_capsule_oracle, get_capsule, set_capsule_oracle};
 use crate::protocol::{address::AztecAddress, traits::{Deserialize, Serialize}};
 
 /// A dynamically sized array backed by PXE's non-volatile database (called capsules).
@@ -35,7 +35,7 @@ impl<T> CapsuleArray<T> {
     /// Returns the number of elements stored in the array.
     pub unconstrained fn len(self) -> u32 {
         // An uninitialized array defaults to a length of 0.
-        load(self.contract_address, self.base_slot, self.scope).unwrap_or(0) as u32
+        get_capsule(self.contract_address, self.base_slot, self.scope).unwrap_or(0) as u32
     }
 
     /// Stores a value at the end of the array.
@@ -71,7 +71,7 @@ impl<T> CapsuleArray<T> {
     {
         assert(index < self.len(), "Attempted to read past the length of a CapsuleArray");
 
-        load(self.contract_address, self.slot_at(index), self.scope).unwrap()
+        get_capsule(self.contract_address, self.slot_at(index), self.scope).unwrap()
     }
 
     /// Deletes the value stored in the array at `index`. Throws if the index is out of bounds.
@@ -83,8 +83,8 @@ impl<T> CapsuleArray<T> {
         // array past the removed element one slot backward so that we don't end up with a gap and preserve the
         // contiguous slots. We can skip this when deleting the last element however.
         if index != current_length - 1 {
-            // The source and destination regions overlap, but `copy_oracle` supports this.
-            copy_oracle(
+            // The source and destination regions overlap, but `copy_capsule_oracle` supports this.
+            copy_capsule_oracle(
                 self.contract_address,
                 self.slot_at(index + 1),
                 self.slot_at(index),
@@ -95,7 +95,7 @@ impl<T> CapsuleArray<T> {
 
         // We can now delete the last element (which has either been copied to the slot immediately before it, or was
         // the element we meant to delete in the first place) and update the length.
-        delete_oracle(
+        delete_capsule_oracle(
             self.contract_address,
             self.slot_at(current_length - 1),
             self.scope,

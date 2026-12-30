@@ -61,7 +61,6 @@ pub unconstrained fn get_nullifier_statuses(
 /// relied upon since other transactions may emit this nullifier before the current transaction is included in a block.
 /// While this might seem of little use at first, certain design patterns benefit from this abstraction (see e.g.
 /// `PrivateMutable`).
-// TODO(F-498): review naming consistency
 pub unconstrained fn check_nullifier_exists(inner_nullifier: Field) -> bool {
     get_nullifier_statuses(EphemeralArray::from_array([inner_nullifier])).get(0).exists
 }

@@ -1,4 +1,4 @@
-use crate::{hash::hash_args, oracle::execution_cache};
+use crate::{hash::hash_args, oracle::hash_preimages};
 use crate::protocol::traits::Deserialize;
 
 /// The hash of a private contract function call's return value.
@@ -23,11 +23,11 @@ impl ReturnsHash {
     where
         T: Deserialize,
     {
-        // Safety: We verify that the value returned by `load` is the preimage of `hash`, fully constraining it. If `T`
-        // is `()`, then `preimage` must be an array of length 0 (since that is `()`'s deserialization length).
-        // `hash_args` handles empty arrays following the protocol rules (i.e. an empty args array is signaled with a
-        // zero hash), correctly constraining `self.hash`.
-        let preimage = unsafe { execution_cache::load(self.hash) };
+        // Safety: We verify that the value returned by `get_hash_preimage` is the preimage of `hash`, fully
+        // constraining it. If `T` is `()`, then `preimage` must be an array of length 0 (since that is `()`'s
+        // deserialization length). `hash_args` handles empty arrays following the protocol rules (i.e. an empty args
+        // array is signaled with a zero hash), correctly constraining `self.hash`.
+        let preimage = unsafe { hash_preimages::get_hash_preimage(self.hash) };
         assert_eq(self.hash, hash_args(preimage), "Preimage mismatch");
 
         Deserialize::deserialize(preimage)
@@ -37,7 +37,7 @@ impl ReturnsHash {
 mod test {
     use crate::{
         hash::hash_args,
-        oracle::execution_cache,
+        oracle::hash_preimages,
         test::{helpers::test_environment::TestEnvironment, mocks::MockStruct},
     };
     use crate::protocol::traits::Serialize;
@@ -52,7 +52,7 @@ mod test {
             let serialized = value.serialize();
 
             let hash = hash_args(serialized);
-            execution_cache::store(serialized, hash);
+            hash_preimages::set_hash_preimage(serialized, hash);
 
             assert_eq(ReturnsHash::new(hash).get_preimage(), value);
         });
@@ -66,7 +66,7 @@ mod test {
             let serialized = [];
 
             let hash = hash_args(serialized);
-            execution_cache::store(serialized, hash);
+            hash_preimages::set_hash_preimage(serialized, hash);
 
             assert_eq(ReturnsHash::new(hash).get_preimage(), value);
         });

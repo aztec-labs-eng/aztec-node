@@ -23,7 +23,6 @@ unconstrained fn aes256_decrypt_oracle<let N: u32>(
 ///
 /// If the ciphertext is encoded into fields, consider using [`try_aes256_decrypt_from_fields`] which is much faster in
 /// those scenarios.
-// TODO(F-498): review naming consistency
 pub unconstrained fn try_aes256_decrypt<let N: u32>(
     ciphertext: BoundedVec<u8, N>,
     iv: [u8; 16],

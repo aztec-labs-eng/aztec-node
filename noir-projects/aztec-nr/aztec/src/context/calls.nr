@@ -2,7 +2,7 @@ use crate::protocol::{abis::function_selector::FunctionSelector, address::AztecA
 
 use crate::context::{gas::GasOpts, PrivateContext, PublicContext};
 use crate::hash::{hash_args, hash_calldata_array};
-use crate::oracle::execution_cache;
+use crate::oracle::hash_preimages;
 
 // Having T associated on the structs and then instantiating it with `std::mem::zeroed()` is ugly but we need to do it
 // like this to avoid forcing users to specify the return type when calling functions on the structs (that's the only
@@ -37,7 +37,7 @@ where
     /// Please use the new contract API: `self.call(MyContract::at(address).my_private_function(...args))` instead of
     /// manually constructing and calling `PrivateCall`.
     pub fn call(self, context: &mut PrivateContext) -> T {
-        execution_cache::store(self.args, self.args_hash);
+        hash_preimages::set_hash_preimage(self.args, self.args_hash);
         let returns_hash =
             context.call_private_function_with_args_hash(self.target_contract, self.selector, self.args_hash, false);
 
@@ -73,7 +73,7 @@ impl<let M: u32, let N: u32, T> PrivateStaticCall<M, N, T> {
     where
         T: Deserialize,
     {
-        execution_cache::store(self.args, self.args_hash);
+        hash_preimages::set_hash_preimage(self.args, self.args_hash);
         let returns =
             context.call_private_function_with_args_hash(self.target_contract, self.selector, self.args_hash, true);
         returns.get_preimage()
@@ -135,7 +135,7 @@ impl<let M: u32, let N: u32, T> PublicCall<M, N, T> {
     fn enqueue_impl(self, context: &mut PrivateContext, is_static_call: bool, hide_msg_sender: bool) {
         let calldata = [self.selector.to_field()].concat(self.args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         context.call_public_function_with_calldata_hash(
             self.target_contract,
             calldata_hash,
@@ -164,7 +164,7 @@ impl<let M: u32, let N: u32, T> PublicCall<M, N, T> {
     fn set_as_teardown_impl(self, context: &mut PrivateContext, hide_msg_sender: bool) {
         let calldata = [self.selector.to_field()].concat(self.args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         context.set_public_teardown_function_with_calldata_hash(
             self.target_contract,
             calldata_hash,
@@ -217,7 +217,7 @@ impl<let M: u32, let N: u32, T> PublicStaticCall<M, N, T> {
     pub fn enqueue_view(self, context: &mut PrivateContext) {
         let calldata = [self.selector.to_field()].concat(self.args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         context
             .call_public_function_with_calldata_hash(
                 self.target_contract,
@@ -236,7 +236,7 @@ impl<let M: u32, let N: u32, T> PublicStaticCall<M, N, T> {
     pub fn enqueue_view_incognito(self, context: &mut PrivateContext) {
         let calldata = [self.selector.to_field()].concat(self.args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         context
             .call_public_function_with_calldata_hash(
                 self.target_contract,

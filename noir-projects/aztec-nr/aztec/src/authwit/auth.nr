@@ -3,7 +3,7 @@ use crate::{
     context::{gas::GasOpts, PrivateContext, PublicContext},
     hash::hash_args,
     macros::authorization::authorization,
-    oracle::{execution_cache::load, offchain_effect::emit_offchain_effect},
+    oracle::{hash_preimages::get_hash_preimage, offchain_effect::emit_offchain_effect},
 };
 use crate::protocol::{
     abis::function_selector::FunctionSelector,
@@ -226,7 +226,7 @@ unconstrained fn emit_authorization_as_offchain_effect<let N: u32>(
     inner_hash: Field,
     on_behalf_of: AztecAddress,
 ) {
-    let args: [Field; N] = load(authorization.args_hash);
+    let args: [Field; N] = get_hash_preimage(authorization.args_hash);
     let authorization_request = CallAuthorizationRequest {
         selector: authorization.get_authorization_selector(),
         inner_hash: inner_hash,
@@ -245,9 +245,8 @@ unconstrained fn emit_authorization_as_offchain_effect<let N: u32>(
 ///
 /// Additionally, this function emits the identifying information of the call as an offchain effect so PXE can rely the
 /// information to the user/wallet in a readable way. To that effect, it is generic over N, where N is the number of
-/// arguments the authorized functions takes. This is used to load the arguments from the execution cache. This
-/// function is intended to be called via a macro, which will use the turbofish operator to specify the number of
-/// arguments.
+/// arguments the authorized functions takes. This is used to get the arguments from their hash. This function is
+/// intended to be called via a macro, which will use the turbofish operator to specify the number of arguments.
 ///
 /// @param on_behalf_of The address that has allegedly authorized the current call
 pub fn assert_current_call_valid_authwit<let N: u32>(context: &mut PrivateContext, on_behalf_of: AztecAddress) {

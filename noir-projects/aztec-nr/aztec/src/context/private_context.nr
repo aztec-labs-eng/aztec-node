@@ -6,12 +6,12 @@ use crate::{
     oracle::{
         block_header::get_block_header_at,
         call_private_function::call_private_function_internal,
-        execution_cache,
+        hash_preimages,
         key_validation_request::try_get_key_validation_request,
         logs::notify_created_contract_class_log,
         notes::notify_nullified_note,
         nullifiers::notify_created_nullifier,
-        public_call::assert_valid_public_call_data,
+        public_call::assert_valid_public_calldata,
         tx_phase::{is_execution_in_revertible_phase, notify_revertible_phase_start},
     },
 };
@@ -491,7 +491,7 @@ impl PrivateContext {
     pub fn set_return_hash<let N: u32>(&mut self, serialized_return_values: [Field; N]) {
         let return_hash = hash_args(serialized_return_values);
         self.return_hash = return_hash;
-        execution_cache::store(serialized_return_values, return_hash);
+        hash_preimages::set_hash_preimage(serialized_return_values, return_hash);
     }
 
     /// Builds the PrivateCircuitPublicInputs for this private function, to ensure compatibility with the protocol's
@@ -1117,7 +1117,7 @@ impl PrivateContext {
         args: [Field; ArgsCount],
     ) -> ReturnsHash {
         let args_hash = hash_args(args);
-        execution_cache::store(args, args_hash);
+        hash_preimages::set_hash_preimage(args, args_hash);
         self.call_private_function_with_args_hash(contract_address, function_selector, args_hash, false)
     }
 
@@ -1144,7 +1144,7 @@ impl PrivateContext {
         args: [Field; ArgsCount],
     ) -> ReturnsHash {
         let args_hash = hash_args(args);
-        execution_cache::store(args, args_hash);
+        hash_preimages::set_hash_preimage(args, args_hash);
         self.call_private_function_with_args_hash(contract_address, function_selector, args_hash, true)
     }
 
@@ -1285,7 +1285,7 @@ impl PrivateContext {
     ) {
         let calldata = [function_selector.to_field()].concat(args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         self.call_public_function_with_calldata_hash(contract_address, calldata_hash, false, hide_msg_sender)
     }
 
@@ -1311,7 +1311,7 @@ impl PrivateContext {
     ) {
         let calldata = [function_selector.to_field()].concat(args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         self.call_public_function_with_calldata_hash(contract_address, calldata_hash, true, hide_msg_sender)
     }
 
@@ -1380,7 +1380,7 @@ impl PrivateContext {
 
         let is_static_call = is_static_call | self.inputs.call_context.is_static_call;
 
-        assert_valid_public_call_data(calldata_hash);
+        assert_valid_public_calldata(calldata_hash);
 
         let msg_sender = if hide_msg_sender {
             NULL_MSG_SENDER_CONTRACT_ADDRESS
@@ -1425,7 +1425,7 @@ impl PrivateContext {
     ) {
         let calldata = [function_selector.to_field()].concat(args);
         let calldata_hash = hash_calldata_array(calldata);
-        execution_cache::store(calldata, calldata_hash);
+        hash_preimages::set_hash_preimage(calldata, calldata_hash);
         self.set_public_teardown_function_with_calldata_hash(contract_address, calldata_hash, false, hide_msg_sender)
     }
 
@@ -1451,7 +1451,7 @@ impl PrivateContext {
     ) {
         let is_static_call = is_static_call | self.inputs.call_context.is_static_call;
 
-        assert_valid_public_call_data(calldata_hash);
+        assert_valid_public_calldata(calldata_hash);
 
         let msg_sender = if hide_msg_sender {
             NULL_MSG_SENDER_CONTRACT_ADDRESS
