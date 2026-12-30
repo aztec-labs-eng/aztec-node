@@ -89,8 +89,8 @@ export function derivePostQuantumKeyPair(masterTaggingSecretKey: GrumpkinScalar)
   // account's secret key) and then handing it to PXE's key store. It is derived from `tsk_m` for now because PXE
   // already holds every account's `tsk_m`, so it can derive any account's pair itself, including accounts in stores
   // written by earlier PXE versions (before this key existed), with no store migration. The derivation is safe, since
-  // `tpk_m` is only ever shared as a hash and so a post-quantum attacker cannot recover `tsk_m`, but less flexible,
-  // since wallets cannot choose how the pair is derived.
+  // `tpk_m` is only ever shared as a hash (see `PublicKeys`), but less flexible, since wallets cannot choose how the
+  // pair is derived.
   const kemSeed = sha512(serializeToBuffer([masterTaggingSecretKey, DOM_SEP__KEM_KEY_PAIR_SEED]));
   const kemKeyPair = mlKem768.keygen(kemSeed);
 

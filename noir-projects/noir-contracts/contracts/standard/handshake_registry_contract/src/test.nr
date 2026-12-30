@@ -901,7 +901,7 @@ unconstrained fn validate_handshake_rejects_wrong_recipient() {
 
 // Storing a handshake requires the nullifier hiding key of its `sender`, so a caller can only store a handshake for a
 // `sender` whose keys it holds. Passing a different account as the `sender` therefore fails.
-#[test(should_fail_with = "Key validation request denied: no scoped account has a key with hash")]
+#[test(should_fail_with = "Public keys not registered for account")]
 unconstrained fn non_interactive_handshake_rejects_other_sender() {
     let (env, registry_address, sender, other_sender, recipient) = setup();
     let registry = HandshakeRegistry::at(registry_address);

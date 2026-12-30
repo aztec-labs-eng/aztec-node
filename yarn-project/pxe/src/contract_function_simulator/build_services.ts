@@ -1,4 +1,5 @@
 import { EventService } from '../events/event_service.js';
+import { KeyService } from '../keys/key_service.js';
 import { LogService } from '../logs/log_service.js';
 import { NoteService } from '../notes/note_service.js';
 import { CapsuleService } from '../storage/capsule_store/capsule_service.js';
@@ -39,7 +40,9 @@ export function buildServices({
   | 'aztecNode'
 > &
   Pick<ContractSimulatorRunOpts, 'anchorBlockHeader' | 'scopes' | 'changeSetId'>) {
+  const keyService = new KeyService(keyStore, addressStore, scopes);
   return {
+    keyService,
     noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, changeSetId),
     capsuleService: new CapsuleService(capsuleStore, scopes, changeSetId),
     factService: new FactService(factStore, l2TipsStore, scopes, changeSetId),
@@ -47,11 +50,10 @@ export function buildServices({
       aztecNode,
       anchorBlockHeader,
       l2TipsStore,
-      keyStore,
+      keyService,
       recipientTaggingStore,
       caches.siloedTags,
       messagingSecretSourcesStore,
-      addressStore,
       scopes,
       changeSetId,
     ),

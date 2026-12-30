@@ -49,7 +49,6 @@ import {
   deriveKeys,
   deriveP521SharedSecret,
   derivePostQuantumKeyPair,
-  hashPublicKey,
   mlKemDecapsulate,
   mlKemEncapsulate,
   p521Ecdh,
@@ -84,6 +83,7 @@ import type { ContractClassService } from '../../contract/contract_class_service
 import type { ContractSyncService } from '../../contract/contract_sync_service.js';
 import { EventService } from '../../events/event_service.js';
 import type { UtilityCallAuthorizationRequest } from '../../hooks/authorize_utility_call.js';
+import { KeyService } from '../../keys/key_service.js';
 import { LogService } from '../../logs/log_service.js';
 import { TxResolverService } from '../../messages/tx_resolver_service.js';
 import { NoteService } from '../../notes/note_service.js';
@@ -202,10 +202,18 @@ describe('Utility Execution test suite', () => {
     ownerCompleteAddress = await CompleteAddress.fromSecretKeyAndPartialAddress(ownerSecretKey, ownerPartialAddress);
     owner = ownerCompleteAddress.address;
 
-    // Derive keys to get the incoming viewing secret key
-    const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
+    // Derive keys to get the incoming viewing and tagging secret keys
+    const { masterIncomingViewingSecretKey: ownerIvskM, masterTaggingSecretKey: ownerTskM } =
+      await deriveKeys(ownerSecretKey);
 
     keyStore.getAccounts.mockResolvedValue([owner]);
+    keyStore.hasAccount.mockImplementation((account: AztecAddress) => Promise.resolve(account.equals(owner)));
+    keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
+      if (account.equals(owner)) {
+        return Promise.resolve(ownerTskM);
+      }
+      throw new Error(`Unknown account ${account}`);
+    });
 
     // Mock getMasterIncomingViewingSecretKey to return a valid scalar
     // This is needed when LogService tries to compute directional messaging secrets
@@ -744,6 +752,70 @@ describe('Utility Execution test suite', () => {
       });
     });
 
+    describe('getPublicKeysAndPartialAddress', () => {
+      it('returns the public keys and partial address of an account in scope', async () => {
+        const oracle = makeOracle({ scopes: [owner] });
+
+        const { publicKeys, partialAddress } = ownerCompleteAddress;
+        await expect(oracle.getPublicKeysAndPartialAddress(owner)).resolves.toEqual(
+          Option.some({ publicKeys, partialAddress }),
+        );
+      });
+
+      it('returns none for a registered account outside the allowed scopes', async () => {
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getPublicKeysAndPartialAddress(owner)).resolves.toEqual(Option.none());
+      });
+
+      it('returns none for an account in scope that is not registered', async () => {
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getPublicKeysAndPartialAddress(scope)).resolves.toEqual(Option.none());
+      });
+    });
+
+    describe('getContractInstance', () => {
+      const registerInstance = async (address: AztecAddress) => {
+        const instance = { ...(await randomContractInstanceWithAddress()), address };
+        contractStore.getContractInstance.mockImplementation(requested =>
+          Promise.resolve(requested.equals(address) ? instance : undefined),
+        );
+        return instance;
+      };
+
+      it('returns the instance of a contract that is not an account', async () => {
+        const instance = await registerInstance(await AztecAddress.random());
+        const oracle = makeOracle({ scopes: [scope] });
+
+        await expect(oracle.getContractInstance(instance.address)).resolves.toEqual(instance);
+      });
+
+      it('returns the instance of an account in scope', async () => {
+        const instance = await registerInstance(owner);
+        const oracle = makeOracle({ scopes: [owner] });
+
+        await expect(oracle.getContractInstance(owner)).resolves.toEqual(instance);
+      });
+
+      it('returns the instance of the executing contract if it is an account outside the allowed scopes', async () => {
+        const instance = await registerInstance(owner);
+        const oracle = makeOracle({ contractAddress: owner, scopes: [scope] });
+
+        await expect(oracle.getContractInstance(owner)).resolves.toEqual(instance);
+      });
+
+      it('rejects another account outside the allowed scopes like an address with no instance', async () => {
+        await registerInstance(owner);
+        const oracle = makeOracle({ scopes: [scope] });
+        const unknownAddress = await AztecAddress.random();
+        const errorFor = (address: AztecAddress) => `No contract instance found for address ${address}, or it is`;
+
+        await expect(oracle.getContractInstance(owner)).rejects.toThrow(errorFor(owner));
+        await expect(oracle.getContractInstance(unknownAddress)).rejects.toThrow(errorFor(unknownAddress));
+      });
+    });
+
     describe('getSharedSecrets', () => {
       const service = new EphemeralArrayService();
 
@@ -751,16 +823,6 @@ describe('Utility Execution test suite', () => {
         // Generate a deterministic ephemeral public key
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
-
-        // Derive keys so we can mock getMasterSecretKey (used by getSharedSecrets)
-        const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
-        const ownerIvpkMHash = await hashPublicKey(ownerCompleteAddress.publicKeys.ivpkM);
-        keyStore.getMasterSecretKey.mockImplementation((pkMHash: Fr) => {
-          if (pkMHash.equals(ownerIvpkMHash)) {
-            return Promise.resolve(ownerIvskM);
-          }
-          throw new Error(`Unknown pk_m_hash ${pkMHash}`);
-        });
 
         const contractAddressA = await AztecAddress.random();
         const contractAddressB = await AztecAddress.random();
@@ -780,12 +842,20 @@ describe('Utility Execution test suite', () => {
         expect(secretA).not.toEqual(secretB);
       });
 
-      it('rejects when contract address does not match execution context', async () => {
+      it('returns no secrets for a recipient whose keys are not held', async () => {
         const ephSk = GrumpkinScalar.random();
         const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
-        const { masterIncomingViewingSecretKey: ownerIvskM } = await deriveKeys(ownerSecretKey);
-        keyStore.getMasterSecretKey.mockResolvedValue(ownerIvskM);
+        // `scope` is in the allowed scopes of this oracle, but was never registered as an account.
+        const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
+        const secrets = await utilityExecutionOracle.getSharedSecrets(scope, ephPksArray, contractAddress);
+
+        expect(secrets.readAll(service)).toEqual([]);
+      });
+
+      it('rejects when contract address does not match execution context', async () => {
+        const ephSk = GrumpkinScalar.random();
+        const ephPk = await Grumpkin.mul(Grumpkin.generator, ephSk);
 
         const ephPksArray = EphemeralArray.fromValues<EmbeddedCurvePoint>(service, [ephPk]);
         const wrongAddress = await AztecAddress.random();
@@ -959,14 +1029,6 @@ describe('Utility Execution test suite', () => {
 
       beforeEach(async () => {
         const { masterTaggingSecretKey } = await deriveKeys(ownerSecretKey);
-        keyStore.hasAccount.mockImplementation((account: AztecAddress) => Promise.resolve(account.equals(owner)));
-        keyStore.getMasterTaggingSecretKey.mockImplementation((account: AztecAddress) => {
-          if (account.equals(owner)) {
-            return Promise.resolve(masterTaggingSecretKey);
-          }
-          throw new Error(`Unknown account ${account}`);
-        });
-
         ownerPublicKey = derivePostQuantumKeyPair(masterTaggingSecretKey).publicKey;
         oracle = makeOracle({ contractAddress, scopes: [owner] });
       });
@@ -1896,6 +1958,7 @@ describe('Utility Execution test suite', () => {
       const { contractAddress: contractAddressOverride, ...rest } = overrides ?? {};
       const scopes = rest.scopes ?? [];
       const changeSetId = 'test-change-set-id';
+      const keyService = new KeyService(keyStore, addressStore, scopes);
       return new UtilityExecutionOracle({
         callContext: CallContext.from({
           msgSender: AztecAddress.NULL_MSG_SENDER,
@@ -1907,8 +1970,7 @@ describe('Utility Execution test suite', () => {
         capsules: [],
         anchorBlockHeader,
         anchoredContractData: new AnchoredContractData(contractStore, contractClassService, anchorBlockHeader),
-        keyStore,
-        addressStore,
+        keyService,
         aztecNode,
         noteService: new NoteService(noteStore, aztecNode, anchorBlockHeader, scopes, changeSetId),
         capsuleService: new CapsuleService(capsuleStore, scopes, changeSetId),
@@ -1917,11 +1979,10 @@ describe('Utility Execution test suite', () => {
           aztecNode,
           anchorBlockHeader,
           l2TipsStore,
-          keyStore,
+          keyService,
           recipientTaggingStore,
           createPxeCaches().siloedTags,
           messagingSecretSourcesStore,
-          addressStore,
           scopes,
           changeSetId,
         ),

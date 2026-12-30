@@ -31,6 +31,7 @@ import {
 } from '../contract_function_simulator/noir-structs/log_retrieval_request.js';
 import { LEGACY_STREAM_KINDS } from '../contract_function_simulator/noir-structs/messaging_secret_kind.js';
 import { Option } from '../contract_function_simulator/noir-structs/option.js';
+import { KeyService } from '../keys/key_service.js';
 import { AddressStore } from '../storage/address_store/address_store.js';
 import { MessagingSecretSourcesStore } from '../storage/tagging_store/messaging_secret_sources_store.js';
 import { RecipientTaggingStore } from '../storage/tagging_store/recipient_tagging_store.js';
@@ -898,11 +899,10 @@ async function createTestLogService(
     aztecNode,
     anchorBlockHeader,
     l2TipsProvider,
-    keyStore,
+    new KeyService(keyStore, addressStore, scopes),
     recipientTaggingStore,
     new SiloedTagCache(),
     messagingSecretSourcesStore,
-    addressStore,
     scopes,
     'test',
   );

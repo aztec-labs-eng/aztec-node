@@ -1253,12 +1253,9 @@ describe('Private Execution test suite', () => {
 
   describe('get master incoming viewing public key', () => {
     it('gets the public key for an address', async () => {
-      // Generate a partial address, pubkey, and resulting address
-      const completeAddress = await CompleteAddress.random();
-      const args = [completeAddress.address];
-      const pubKey = completeAddress.publicKeys.ivpkM;
+      const args = [owner];
+      const pubKey = ownerCompleteAddress.publicKeys.ivpkM;
 
-      addressStore.getCompleteAddress.mockResolvedValue(completeAddress);
       const { entrypoint: result } = await runSimulator({
         artifact: TestContractArtifact,
         functionName: 'get_master_incoming_viewing_public_key',

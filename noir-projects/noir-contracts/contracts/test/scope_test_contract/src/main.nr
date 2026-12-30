@@ -55,12 +55,18 @@ pub contract ScopeTest {
         note.value
     }
 
-    /// Requests the nullifier hiding key for the given owner.
+    /// Returns the hash of the given owner's master nullifier public key.
     /// Will fail if the caller is not authorized to access the owner's keys.
     #[external("private")]
-    fn get_nhk(owner: AztecAddress) -> Field {
-        let owner_npk_m_hash = get_public_keys(owner).npk_m_hash;
-        self.context.request_nhk_app(owner_npk_m_hash)
+    fn get_npk_m_hash(owner: AztecAddress) -> Field {
+        get_public_keys(owner).npk_m_hash
+    }
+
+    /// Requests the nullifier hiding key for the owner of the master nullifier public key that hashes to `npk_m_hash`.
+    /// Will fail if the caller is not authorized to access the owner's keys.
+    #[external("private")]
+    fn get_nhk(npk_m_hash: Field) -> Field {
+        self.context.request_nhk_app(npk_m_hash)
     }
 
     /// Reads the note owned by the specified owner via a utility function.
@@ -70,13 +76,20 @@ pub contract ScopeTest {
         note.value
     }
 
-    /// Requests the nullifier hiding key for the given owner via a utility function.
+    /// Returns the hash of the given owner's master nullifier public key via a utility function.
     /// Will fail if the caller is not authorized to access the owner's keys.
     #[external("utility")]
-    unconstrained fn get_nhk_utility(owner: AztecAddress) -> Field {
-        let owner_npk_m_hash = get_public_keys(owner).npk_m_hash;
-        try_get_sk_app(owner_npk_m_hash, KeyType::nullifier_hiding()).expect(
-            f"Key validation request denied: no scoped account has the nullifier hiding key of {owner}",
+    unconstrained fn get_npk_m_hash_utility(owner: AztecAddress) -> Field {
+        get_public_keys(owner).npk_m_hash
+    }
+
+    /// Requests the nullifier hiding key for the owner of the master nullifier public key that hashes to `npk_m_hash`
+    /// via a utility function.
+    /// Will fail if the caller is not authorized to access the owner's keys.
+    #[external("utility")]
+    unconstrained fn get_nhk_utility(npk_m_hash: Field) -> Field {
+        try_get_sk_app(npk_m_hash, KeyType::nullifier_hiding()).expect(
+            f"Key validation request denied: no scoped account has a key with hash {npk_m_hash}",
         )
     }
 
@@ -116,6 +129,15 @@ pub contract ScopeTest {
             assert_eq(read_value, value);
         }
 
+        /// Returns the hash of `owner`'s master nullifier public key, read with `owner` in scope.
+        unconstrained fn read_npk_m_hash(
+            env: TestEnvironment,
+            contract_address: AztecAddress,
+            owner: AztecAddress,
+        ) -> Field {
+            env.execute_utility([owner], ScopeTest::at(contract_address).get_npk_m_hash_utility(owner))
+        }
+
         #[test]
         unconstrained fn owner_can_read_own_notes() {
             let (mut env, contract_address) = setup();
@@ -131,14 +153,25 @@ pub contract ScopeTest {
             assert_eq(read_value, value);
         }
 
+        #[test(should_fail_with = "Public keys not registered for account")]
+        unconstrained fn bob_cannot_read_alice_public_keys() {
+            let (mut env, contract_address) = setup();
+
+            let alice = env.create_light_account();
+            let bob = env.create_light_account();
+
+            let _ = env.call_private(bob, ScopeTest::at(contract_address).get_npk_m_hash(alice));
+        }
+
         #[test(should_fail_with = "Key validation request denied")]
         unconstrained fn bob_cannot_access_alice_nullifier_hiding_key() {
             let (mut env, contract_address) = setup();
 
             let alice = env.create_light_account();
             let bob = env.create_light_account();
+            let alice_npk_m_hash = read_npk_m_hash(env, contract_address, alice);
 
-            let _ = env.call_private(bob, ScopeTest::at(contract_address).get_nhk(alice));
+            let _ = env.call_private(bob, ScopeTest::at(contract_address).get_nhk(alice_npk_m_hash));
         }
 
         #[test(should_fail_with = "Failed to get a note")]
@@ -298,9 +331,20 @@ pub contract ScopeTest {
             let (mut env, contract_address) = setup();
 
             let alice = env.create_light_account();
+            let alice_npk_m_hash = read_npk_m_hash(env, contract_address, alice);
 
-            let nhk = env.execute_utility([alice], ScopeTest::at(contract_address).get_nhk_utility(alice));
-            assert_eq(nhk, env.call_private(alice, ScopeTest::at(contract_address).get_nhk(alice)));
+            let nhk = env.execute_utility([alice], ScopeTest::at(contract_address).get_nhk_utility(alice_npk_m_hash));
+            assert_eq(nhk, env.call_private(alice, ScopeTest::at(contract_address).get_nhk(alice_npk_m_hash)));
+        }
+
+        #[test(should_fail_with = "Public keys not registered for account")]
+        unconstrained fn utility_cannot_read_public_keys_of_unscoped_account() {
+            let (mut env, contract_address) = setup();
+
+            let alice = env.create_light_account();
+            let bob = env.create_light_account();
+
+            let _ = env.execute_utility([bob], ScopeTest::at(contract_address).get_npk_m_hash_utility(alice));
         }
 
         #[test(should_fail_with = "Key validation request denied")]
@@ -309,12 +353,13 @@ pub contract ScopeTest {
 
             let alice = env.create_light_account();
             let bob = env.create_light_account();
+            let alice_npk_m_hash = read_npk_m_hash(env, contract_address, alice);
 
-            let _ = env.execute_utility([bob], ScopeTest::at(contract_address).get_nhk_utility(alice));
+            let _ = env.execute_utility([bob], ScopeTest::at(contract_address).get_nhk_utility(alice_npk_m_hash));
         }
 
-        #[test(should_fail_with = "Key validation request denied")]
-        unconstrained fn utility_cannot_access_nullifier_hiding_key_of_unscoped_from() {
+        #[test(should_fail_with = "Public keys not registered for account")]
+        unconstrained fn utility_cannot_read_public_keys_of_unscoped_from() {
             let (mut env, contract_address) = setup();
 
             let alice = env.create_light_account();
@@ -323,7 +368,22 @@ pub contract ScopeTest {
             let _ = env.execute_utility_opts(
                 [bob],
                 ExecuteUtilityOptions::new().with_from(alice),
-                ScopeTest::at(contract_address).get_nhk_utility(alice),
+                ScopeTest::at(contract_address).get_npk_m_hash_utility(alice),
+            );
+        }
+
+        #[test(should_fail_with = "Key validation request denied")]
+        unconstrained fn utility_cannot_access_nullifier_hiding_key_of_unscoped_from() {
+            let (mut env, contract_address) = setup();
+
+            let alice = env.create_light_account();
+            let bob = env.create_light_account();
+            let alice_npk_m_hash = read_npk_m_hash(env, contract_address, alice);
+
+            let _ = env.execute_utility_opts(
+                [bob],
+                ExecuteUtilityOptions::new().with_from(alice),
+                ScopeTest::at(contract_address).get_nhk_utility(alice_npk_m_hash),
             );
         }
 
@@ -333,13 +393,14 @@ pub contract ScopeTest {
 
             let alice = env.create_light_account();
             let bob = env.create_light_account();
+            let alice_npk_m_hash = read_npk_m_hash(env, contract_address, alice);
 
             let nhk = env.execute_utility_opts(
                 [bob, alice],
                 ExecuteUtilityOptions::new().with_from(alice),
-                ScopeTest::at(contract_address).get_nhk_utility(alice),
+                ScopeTest::at(contract_address).get_nhk_utility(alice_npk_m_hash),
             );
-            assert_eq(nhk, env.call_private(alice, ScopeTest::at(contract_address).get_nhk(alice)));
+            assert_eq(nhk, env.call_private(alice, ScopeTest::at(contract_address).get_nhk(alice_npk_m_hash)));
         }
     }
 }
