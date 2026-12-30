@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Spartan removes the `AZTEC_EPOCHS_LAG` deployment input
+
+Spartan previously passed `AZTEC_EPOCHS_LAG` to validator pods. Validators ignored it. Spartan now omits the setting.
+
+**Migration**: Remove `AZTEC_EPOCHS_LAG` from deployment environment files and Terraform overrides if present.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
