@@ -34,9 +34,9 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ### The prover Helm chart now honors `node.node.web3signerUrl`
 
-Prover nodes now use the configured Web3Signer for proof submission transactions. Previously the chart set `WEB3_SIGNER_URL` to an empty string and the prover signed locally. The chart still accepts `node.web3signerUrl` when `node.node.web3signerUrl` is empty. An explicit `node.node.env.WEB3_SIGNER_URL` takes precedence over both.
+The prover Helm chart previously ignored `node.node.web3signerUrl` and signed proof submission transactions locally. It now uses that URL when set, with `node.web3signerUrl` as a fallback. An explicit `node.node.env.WEB3_SIGNER_URL` takes precedence over both.
 
-**Migration** — Before upgrading, check that Web3Signer is reachable and lists every prover publisher address. Otherwise the prover can fail to start. To keep signing locally, set `node.node.env.WEB3_SIGNER_URL` to `""`.
+**Migration** — No action is needed for the bundled Terraform deployments. They continue to sign locally. If you supply a signer URL through Helm, check that Web3Signer is reachable and lists every prover publisher address before upgrading. To keep signing locally, set `node.node.env.WEB3_SIGNER_URL` to `""`.
 
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 

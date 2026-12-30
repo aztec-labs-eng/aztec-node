@@ -45,7 +45,7 @@ provider "google" {
 }
 
 module "web3signer" {
-  # Only deploy web3signer if we have validators or provers that need to publish to L1
+  # Keep provisioning the existing signer and publisher accounts even while provers sign locally.
   count = tonumber(var.VALIDATOR_REPLICAS) > 0 || (var.PROVER_ENABLED && (var.PROVER_OXIDE_SIDECAR.enabled || !var.PROVER_NODE_DISABLE_PROOF_PUBLISH)) ? 1 : 0
 
   source                                   = "../modules/web3signer"
@@ -526,11 +526,7 @@ locals {
         },
         var.PROVER_OXIDE_SIDECAR.enabled ? {} : {
           "node.node.env.PROVER_NODE_DISABLE_PROOF_PUBLISH" = var.PROVER_NODE_DISABLE_PROOF_PUBLISH
-        },
-        # Only set web3signerUrl if proof publishing is enabled
-        (var.PROVER_OXIDE_SIDECAR.enabled || !var.PROVER_NODE_DISABLE_PROOF_PUBLISH) ? {
-          "node.node.web3signerUrl" = "http://${var.RELEASE_PREFIX}-signer-web3signer.${var.NAMESPACE}.svc.cluster.local:9000/"
-        } : {}
+        }
       )
       boot_node_host_path  = "node.node.env.BOOT_NODE_HOST"
       bootstrap_nodes_path = "node.node.env.BOOTSTRAP_NODES"
