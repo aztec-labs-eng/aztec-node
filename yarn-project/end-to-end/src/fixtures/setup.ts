@@ -31,7 +31,7 @@ import { EthCheatCodes, EthCheatCodesWithState, startAnvil, warmBlobKzg } from '
 import type { Anvil } from '@aztec-labs/ethereum/test';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
-import { compact } from '@aztec-labs/foundation/collection';
+import { compact, uniqueBy } from '@aztec-labs/foundation/collection';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { randomBytes } from '@aztec-labs/foundation/crypto/random';
 import { tryRmDir } from '@aztec-labs/foundation/fs';
@@ -919,7 +919,9 @@ export async function createAndSyncProverNode(
       disableValidator: true,
       proverPublisherPrivateKeys: baseConfig.keyStoreDirectory
         ? baseConfig.proverPublisherPrivateKeys
-        : [new SecretValue(proverNodePrivateKey)],
+        : uniqueBy([new SecretValue(proverNodePrivateKey), ...(baseConfig.proverPublisherPrivateKeys ?? [])], key =>
+            key.getValue().toLowerCase(),
+          ),
     },
     deps,
     { genesis: options.genesis, dontStartProverNode: options.dontStart },
