@@ -11,7 +11,6 @@ import {
   AnchoredContractData,
   CapsuleStore,
   ContractStore,
-  ExecutionTaggingIndexCache,
   FactStore,
   MessagingSecretSourcesStore,
   NoteStore,
@@ -823,14 +822,12 @@ export class TXESession implements TXESessionStateHandler {
     const txRequestHash = getSingleTxBlockRequestHash(nextBlockGlobalVariables.blockNumber);
     const protocolNullifier = await computeProtocolNullifier(txRequestHash);
     const noteCache = new ExecutionNoteCache(protocolNullifier);
-    const taggingIndexCache = new ExecutionTaggingIndexCache();
     const senderTaggingIndexService = new SenderTaggingIndexService(
       this.stateMachine.node,
       anchorBlock!,
       this.stateMachine.l2TipsProvider,
       this.keyStore,
       this.senderTaggingStore,
-      taggingIndexCache,
       this.caches.siloedTags,
       this.currentChangeSetId,
     );

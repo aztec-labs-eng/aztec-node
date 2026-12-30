@@ -96,7 +96,6 @@ import {
 import { RecipientTaggingStore } from './storage/tagging_store/recipient_tagging_store.js';
 import { SenderTaggingStore } from './storage/tagging_store/sender_tagging_store.js';
 import {
-  ExecutionTaggingIndexCache,
   SenderTaggingIndexService,
   type TaggingIndexReservation,
   persistSenderTaggingIndexRangesForTx,
@@ -1111,7 +1110,6 @@ export class PXE {
         this.l2TipsStore,
         this.keyStore,
         this.senderTaggingStore,
-        new ExecutionTaggingIndexCache(),
         this.caches.siloedTags,
         changeSetId,
       );

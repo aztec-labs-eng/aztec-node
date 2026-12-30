@@ -14,7 +14,6 @@ import { type MockProxy, mock } from 'jest-mock-extended';
 
 import { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import { SiloedTagCache } from '../siloed_tag_cache.js';
-import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { SenderTaggingIndexService } from './sender_tagging_index_service.js';
 
 describe('SenderTaggingIndexService', () => {
@@ -36,15 +35,14 @@ describe('SenderTaggingIndexService', () => {
     senderTaggingStore.beginChangeSet(changeSetId);
   });
 
-  /** Creates a service of a new tx, or of the one that `taggingIndexCache` belongs to. All use the same stores. */
-  const makeService = (taggingIndexCache = new ExecutionTaggingIndexCache()) =>
+  /** Creates a service of a new tx. All use the same stores. */
+  const makeService = () =>
     new SenderTaggingIndexService(
       aztecNode,
       anchorBlockHeader,
       l2TipsStore,
       keyStore,
       senderTaggingStore,
-      taggingIndexCache,
       new SiloedTagCache(),
       changeSetId,
     );
@@ -77,14 +75,6 @@ describe('SenderTaggingIndexService', () => {
       await service.getNextTaggingIndex(await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED));
 
       expect(await service.getNextTaggingIndex(await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED))).toBe(0);
-    });
-
-    it('skips an index that another service of the tx returned', async () => {
-      const taggingIndexCache = new ExecutionTaggingIndexCache();
-      const secret = await randomMessagingSecret(OnchainDeliveryMode.UNCONSTRAINED);
-      await makeService(taggingIndexCache).getNextTaggingIndex(secret);
-
-      expect(await makeService(taggingIndexCache).getNextTaggingIndex(secret)).toBe(1);
     });
 
     it('skips an index reserved outside of the tx', async () => {

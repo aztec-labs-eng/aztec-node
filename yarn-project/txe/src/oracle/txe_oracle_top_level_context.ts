@@ -13,7 +13,6 @@ import {
   type ChangeSetId,
   type ContractStore,
   type ExecutionHooks,
-  ExecutionTaggingIndexCache,
   FactStore,
   MessagingSecretSourcesStore,
   type MessagingSecretStrategy,
@@ -576,14 +575,12 @@ export class TXEOracleTopLevelContext implements IMiscOracle, ITxeExecutionOracl
     // marking all side effects as revertible.
     const minRevertibleSideEffectCounter = 1;
     await noteCache.setMinRevertibleSideEffectCounter(minRevertibleSideEffectCounter);
-    const taggingIndexCache = new ExecutionTaggingIndexCache();
     const senderTaggingIndexService = new SenderTaggingIndexService(
       this.stateMachine.node,
       blockHeader,
       this.stateMachine.l2TipsProvider,
       this.keyStore,
       this.senderTaggingStore,
-      taggingIndexCache,
       this.caches.siloedTags,
       changeSetId,
     );

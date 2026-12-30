@@ -10,7 +10,7 @@ import type { UInt64 } from '@aztec-labs/stdlib/types';
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { SenderTaggingStore } from '../../storage/tagging_store/sender_tagging_store.js';
 import type { SiloedTagCache } from '../siloed_tag_cache.js';
-import type { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
+import { ExecutionTaggingIndexCache } from './execution_tagging_index_cache.js';
 import { syncSenderTaggingIndexes } from './sync_sender_tagging_indexes.js';
 
 /**
@@ -26,18 +26,19 @@ export type TaggingIndexReservation = {
 /**
  * Chooses the tagging indexes of the logs that a tx emits, and reserves indexes for logs that other parties emit.
  *
- * `taggingIndexCache` holds the indexes used by the tx being executed, which the sender tagging store does not know
- * until the tx is proven. Everything that chooses indexes for a tx must therefore use the same cache, or two of its
- * logs could get the same tag, which would link them.
+ * The service holds the indexes used by the tx being executed, which the sender tagging store does not know until the
+ * tx is proven. Everything that chooses indexes for a tx must therefore use the same service, or two of its logs could
+ * get the same tag, which would link them.
  */
 export class SenderTaggingIndexService {
+  private readonly taggingIndexCache = new ExecutionTaggingIndexCache();
+
   constructor(
     private readonly aztecNode: AztecNode,
     private readonly anchorBlockHeader: BlockHeader,
     private readonly l2TipsStore: L2TipsProvider,
     private readonly keyStore: KeyStore,
     private readonly senderTaggingStore: SenderTaggingStore,
-    private readonly taggingIndexCache: ExecutionTaggingIndexCache,
     private readonly siloedTagCache: SiloedTagCache,
     private readonly changeSetId: ChangeSetId,
   ) {}

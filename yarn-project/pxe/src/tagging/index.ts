@@ -10,7 +10,6 @@
  */
 
 export { syncTaggedPrivateLogs } from './recipient_sync/sync_tagged_private_logs.js';
-export { ExecutionTaggingIndexCache } from './sender_sync/execution_tagging_index_cache.js';
 export { SenderTaggingIndexService, type TaggingIndexReservation } from './sender_sync/sender_tagging_index_service.js';
 export { persistSenderTaggingIndexRangesForTx } from './persist_sender_tagging_index_ranges.js';
 export { SiloedTagCache } from './siloed_tag_cache.js';
