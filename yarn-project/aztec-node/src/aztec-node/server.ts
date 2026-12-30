@@ -23,7 +23,6 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { count } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
-import { KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
@@ -116,7 +115,7 @@ import {
   getTelemetryClient,
   trackSpan,
 } from '@aztec-labs/telemetry-client';
-import { NodeKeystoreAdapter, ValidatorClient } from '@aztec-labs/validator-client';
+import type { ValidatorClient } from '@aztec-labs/validator-client';
 import { randomUUID } from 'node:crypto';
 
 import { NodeBlockProvider } from '../modules/node_block_provider.js';
@@ -126,6 +125,7 @@ import { NodeWorldStateQueries } from '../modules/node_world_state_queries.js';
 import { UnseenBlockHoldOff } from '../modules/unseen_block_hold_off.js';
 import { Sentinel } from '../sentinel/sentinel.js';
 import type { AztecNodeConfig } from './config.js';
+import { type NodeKeystore, prepareKeystoreReload } from './keystore_config.js';
 import { type NextBlockPredictor, QUOTE_MAX_WAIT_MS } from './next_block/index.js';
 import { NodeMetrics } from './node_metrics.js';
 import { NodePublicCallsSimulator } from './node_public_calls_simulator.js';
@@ -149,6 +149,7 @@ export interface AztecNodeServiceDeps {
   slasherClient: SlasherClientInterface | undefined;
   validatorsSentinel: Sentinel | undefined;
   stopStartedWatchers: () => Promise<void>;
+  publisherFunders?: { stop(): Promise<void> }[];
   /** Graders of the node's L1 RPC URLs and L1 debug RPC URLs, for the lists that run one. Stopped with the node. */
   l1RpcGraders?: { stop(): Promise<void> }[];
   l1ChainId: number;
@@ -167,7 +168,7 @@ export interface AztecNodeServiceDeps {
   log?: Logger;
   blobClient?: BlobClientInterface;
   validatorClient?: ValidatorClient;
-  keyStoreManager?: KeystoreManager;
+  keystore?: NodeKeystore;
   debugLogStore?: DebugLogStore;
   automineSequencer?: AutomineSequencer;
   // AVM execution backend for public simulation. Wired in production (factory.ts); absent in unit/TXE nodes
@@ -205,6 +206,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly slasherClient: SlasherClientInterface | undefined;
   protected readonly validatorsSentinel: Sentinel | undefined;
   private readonly stopStartedWatchers: () => Promise<void>;
+  private readonly publisherFunders: { stop(): Promise<void> }[];
   private readonly l1RpcGraders: { stop(): Promise<void> }[];
   protected readonly l1ChainId: number;
   protected readonly version: number;
@@ -221,7 +223,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   private log: Logger;
   private blobClient?: BlobClientInterface;
   private validatorClient?: ValidatorClient;
-  private keyStoreManager?: KeystoreManager;
+  private readonly keystore?: NodeKeystore;
   private debugLogStore: DebugLogStore;
   private readonly automineSequencer?: AutomineSequencer;
   private readonly avmSimulator?: AvmSimulator & AsyncDisposable;
@@ -239,6 +241,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.slasherClient = deps.slasherClient;
     this.validatorsSentinel = deps.validatorsSentinel;
     this.stopStartedWatchers = deps.stopStartedWatchers;
+    this.publisherFunders = deps.publisherFunders ?? [];
     this.l1RpcGraders = deps.l1RpcGraders ?? [];
     this.l1ChainId = deps.l1ChainId;
     this.version = deps.version;
@@ -255,7 +258,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.log = deps.log ?? createLogger('node');
     this.blobClient = deps.blobClient;
     this.validatorClient = deps.validatorClient;
-    this.keyStoreManager = deps.keyStoreManager;
+    this.keystore = deps.keystore;
     this.debugLogStore = deps.debugLogStore ?? new NullDebugLogStore();
     this.automineSequencer = deps.automineSequencer;
     this.avmSimulator = deps.avmSimulator;
@@ -655,6 +658,9 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     await tryStop(this.sequencer);
     await tryStop(this.automineSequencer);
     await tryStop(this.proverNode);
+    for (const funder of this.publisherFunders) {
+      await tryStop(funder);
+    }
     await tryStop(this.p2pClient);
     await tryStop(this.nextBlockPredictor);
     await tryStop(this.feeProvider);
@@ -1145,84 +1151,28 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
           'Set KEY_STORE_DIRECTORY to use file-based keystores.',
       );
     }
-    if (!this.validatorClient) {
+    if (!this.validatorClient || !this.keystore) {
       throw new BadRequestError('Cannot reload keystore: validator is not enabled.');
     }
 
-    this.log.info('Reloading keystore from disk');
-
-    // Re-read and validate keystore files
-    const keyStores = loadKeystores(this.config.keyStoreDirectory);
-    const newManager = new KeystoreManager(mergeKeystores(keyStores));
-    await newManager.validateSigners();
-    ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
-
-    // Validate that every validator's publisher keys overlap with the L1 signers
-    // that were initialized at startup. Publishers cannot be hot-reloaded, so a
-    // validator with a publisher key that doesn't match any existing L1 signer
-    // would silently fail on every proposer slot.
-    if (this.keyStoreManager && this.sequencer) {
-      const oldAdapter = NodeKeystoreAdapter.fromKeyStoreManager(this.keyStoreManager);
-      const availablePublishers = new Set(
-        oldAdapter
-          .getAttesterAddresses()
-          .flatMap(a => oldAdapter.getPublisherAddresses(a).map(p => p.toString().toLowerCase())),
-      );
-
-      const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
-      for (const attester of newAdapter.getAttesterAddresses()) {
-        const pubs = newAdapter.getPublisherAddresses(attester);
-        if (pubs.length > 0 && !pubs.some(p => availablePublishers.has(p.toString().toLowerCase()))) {
-          throw new BadRequestError(
-            `Cannot reload keystore: validator ${attester} has publisher keys ` +
-              `[${pubs.map(p => p.toString()).join(', ')}] but none match the L1 signers initialized at startup ` +
-              `[${[...availablePublishers].join(', ')}]. Publishers cannot be hot-reloaded — ` +
-              `use an existing publisher key or restart the node.`,
-          );
-        }
-      }
-    }
-
-    // Build adapters for old and new keystores to compute diff
-    const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
-    const newAddresses = newAdapter.getAttesterAddresses();
-    const oldAddresses = this.keyStoreManager
-      ? NodeKeystoreAdapter.fromKeyStoreManager(this.keyStoreManager).getAttesterAddresses()
-      : [];
-
-    const oldSet = new Set(oldAddresses.map(a => a.toString()));
-    const newSet = new Set(newAddresses.map(a => a.toString()));
-    const added = newAddresses.filter(a => !oldSet.has(a.toString()));
-    const removed = oldAddresses.filter(a => !newSet.has(a.toString()));
-
-    if (added.length > 0) {
-      this.log.info(`Keystore reload: adding attester keys: ${added.map(a => a.toString()).join(', ')}`);
-    }
-    if (removed.length > 0) {
-      this.log.info(`Keystore reload: removing attester keys: ${removed.map(a => a.toString()).join(', ')}`);
-    }
-    if (added.length === 0 && removed.length === 0) {
-      this.log.info('Keystore reload: attester keys unchanged');
-    }
-
-    // Update the validator client (coinbase, feeRecipient, attester keys)
-    this.validatorClient.reloadKeystore(newManager);
-
-    // Update the publisher factory's keystore so newly-added validators
-    // can be matched to existing publisher keys when proposing blocks.
-    if (this.sequencer) {
-      this.sequencer.updatePublisherNodeKeyStore(newAdapter);
-    }
+    const { manager, adapter } = await prepareKeystoreReload(
+      this.config,
+      this.keystore,
+      { sequencer: !!this.sequencer, prover: !!this.proverNode },
+      this.log,
+    );
+    this.validatorClient.reloadKeystore(manager);
+    this.sequencer?.updatePublisherNodeKeyStore(adapter);
 
     // Update slasher's "don't-slash-self" list with new validator addresses
     if (this.slasherClient && !this.config.slashSelfAllowed) {
       const slashValidatorsNever = unique(
-        [...(this.config.slashValidatorsNever ?? []), ...newAddresses].map(a => a.toString()),
+        [...(this.config.slashValidatorsNever ?? []), ...adapter.getAttesterAddresses()].map(a => a.toString()),
       ).map(EthAddress.fromString);
       this.slasherClient.updateConfig({ slashValidatorsNever });
     }
 
-    this.keyStoreManager = newManager;
+    this.keystore.manager = manager;
     this.log.info('Keystore reloaded: coinbase, feeRecipient, and attester keys updated');
   }
 

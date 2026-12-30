@@ -144,21 +144,20 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
     aztecProofSubmissionEpochs: config.aztecProofSubmissionEpochs ?? 2,
   };
   const hdAccount = mnemonicToAccount(config.l1Mnemonic || DefaultMnemonic);
-  if (
-    aztecNodeConfig.sequencerPublisherPrivateKeys == undefined ||
-    !aztecNodeConfig.sequencerPublisherPrivateKeys.length ||
-    aztecNodeConfig.sequencerPublisherPrivateKeys[0].getValue() === NULL_KEY
-  ) {
-    const privKey = hdAccount.getHdKey().privateKey;
-    aztecNodeConfig.sequencerPublisherPrivateKeys = [new SecretValue(bufferToHex(Buffer.from(privKey!)))];
+  const defaultKey = bufferToHex(Buffer.from(hdAccount.getHdKey().privateKey!));
+  const deployerKey = aztecNodeConfig.validatorPrivateKeys?.getValue()[0] ?? defaultKey;
+  if (!aztecNodeConfig.keyStoreDirectory) {
+    if (
+      !aztecNodeConfig.sequencerPublisherPrivateKeys?.length ||
+      aztecNodeConfig.sequencerPublisherPrivateKeys[0].getValue() === NULL_KEY
+    ) {
+      aztecNodeConfig.sequencerPublisherPrivateKeys = [new SecretValue(defaultKey)];
+    }
+    if (!aztecNodeConfig.validatorPrivateKeys?.getValue().length) {
+      aztecNodeConfig.validatorPrivateKeys = new SecretValue([defaultKey]);
+    }
+    aztecNodeConfig.coinbase = EthAddress.fromString(privateKeyToAddress(deployerKey));
   }
-  if (!aztecNodeConfig.validatorPrivateKeys?.getValue().length) {
-    const privKey = hdAccount.getHdKey().privateKey;
-    aztecNodeConfig.validatorPrivateKeys = new SecretValue([bufferToHex(Buffer.from(privKey!))]);
-  }
-  aztecNodeConfig.coinbase = EthAddress.fromString(
-    privateKeyToAddress(aztecNodeConfig.validatorPrivateKeys.getValue()[0]),
-  );
 
   const initialAccounts = await (async () => {
     if (config.testAccounts === true || config.testAccounts === undefined) {
@@ -188,7 +187,7 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
   const dateProvider = new TestDateProvider();
 
   if (!aztecNodeConfig.p2pEnabled) {
-    await deployContractsToL1(aztecNodeConfig, aztecNodeConfig.validatorPrivateKeys.getValue()[0], {
+    await deployContractsToL1(aztecNodeConfig, deployerKey, {
       genesisArchiveRoot,
       feeJuicePortalInitialBalance: fundingNeeded,
     });

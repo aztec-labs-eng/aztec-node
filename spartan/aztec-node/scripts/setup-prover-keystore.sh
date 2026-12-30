@@ -68,6 +68,9 @@ jq -n --argjson remoteSigner "$remoteSigner" \
   }
 }' > "$KEY_STORE_DIRECTORY/prover.json"
 
+# These settings are now in the keystore. Do not pass a second source to the node.
+unset WEB3_SIGNER_URL
+
 echo "Generated prover configuration with $PUBLISHERS_PER_PROVER publisher keys"
 
 

@@ -141,7 +141,7 @@ describe('single-node/sequencer/multi_eoa', () => {
       });
       const deployMethodTx = await proveInteraction(wallet, deployMethod, { from: defaultAccountAddress });
 
-      const l1Utils = publisherManager['publishers'];
+      const l1Utils = publisherManager.publishers.map(publisher => publisher.sender);
 
       let blockedSender: EthAddress | undefined;
       const blockedTxs: Hex[] = [];

@@ -1,12 +1,13 @@
 import type { BlobKzgInstance } from '@aztec-labs/blob-lib/types';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { createDelayer, createL1TxUtils as createL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { L1TxUtils, L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { createForwarderL1TxUtils as createForwarderL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
+import type { Publisher } from '@aztec-labs/ethereum/publisher-manager';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
 import { omit } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
@@ -172,4 +173,109 @@ export async function createForwarderL1TxUtilsFromSigners(
   return uniqueSigners.map(signer =>
     createForwarderL1TxUtilsBase({ client, signer }, forwarderAddress, { ...sharedDeps, kzg: deps.kzg }, config),
   );
+}
+
+type PublisherAccount = { readonly signer: EthSigner; readonly funder?: { readonly signer: EthSigner } };
+
+type RolePublishers<T> = {
+  validators: T[];
+  prover?: { id?: EthAddress; publishers: T[] };
+};
+
+/** Options passed to a custom sender factory inside {@link createNodePublishers}. */
+export type CreateNodeSenderOpts = {
+  readonly role: 'sequencer' | 'prover' | 'funder';
+  readonly scope: L1TxScope;
+  readonly forwarderAddress?: EthAddress;
+  readonly kzg?: BlobKzgInstance;
+};
+
+/** Dependencies for {@link createNodePublishers}. */
+export type CreateNodePublishersDeps = {
+  telemetry: TelemetryClient;
+  dateProvider: DateProvider;
+  logger?: Logger;
+  kzg?: BlobKzgInstance;
+  /** Test-only injected L1TxUtils instance for the prover role. */
+  proverL1TxUtils?: L1TxUtils;
+  /** Optional sender constructor override for unit tests. */
+  createSender?: (signer: EthSigner, opts: CreateNodeSenderOpts) => Promise<L1TxUtils> | L1TxUtils;
+};
+
+/** Build all enabled roles together so that each L1 address has one nonce tracker and monitor. */
+export async function createNodePublishers(
+  client: ViemClient,
+  accounts: RolePublishers<PublisherAccount>,
+  config: DataStoreConfig &
+    Partial<L1TxUtilsConfig> & {
+      debugMaxGasLimit?: boolean;
+      sequencerPublisherForwarderAddress?: EthAddress;
+    },
+  deps: CreateNodePublishersDeps,
+): Promise<RolePublishers<Publisher> & { funders: L1TxUtils[] }> {
+  const logger = deps.logger ?? createLogger('publisher:manager');
+  const { validators, prover } = accounts;
+  const proverAccounts = prover?.publishers ?? [];
+  const injected = deps.proverL1TxUtils;
+  if (
+    injected &&
+    (proverAccounts.length !== 1 || !injected.getSenderAddress().equals(proverAccounts[0].signer.address))
+  ) {
+    throw new Error('The injected prover client must match its configured publisher');
+  }
+  if (!validators.length && !proverAccounts.length) {
+    return { validators: [], prover: prover && { id: prover.id, publishers: [] }, funders: [] };
+  }
+
+  const primaryScope = validators.length ? 'sequencer' : 'prover';
+  const common = deps.createSender ? undefined : await createSharedDeps({ ...config, scope: primaryScope }, deps);
+  let proverMetrics: L1TxMetrics | undefined;
+  const buildSender = (signer: EthSigner, opts: CreateNodeSenderOpts) => {
+    if (deps.createSender) {
+      return deps.createSender(signer, opts);
+    }
+    const metrics =
+      opts.scope === primaryScope
+        ? common!.metrics
+        : (proverMetrics ??= new L1TxMetrics(deps.telemetry.getMeter('L1TxUtils'), 'prover', logger));
+    const senderDeps = {
+      ...common!,
+      metrics,
+      logger: logger.createChild(`l1-tx-utils:${opts.role}`),
+      kzg: opts.kzg,
+    };
+    return opts.forwarderAddress
+      ? createForwarderL1TxUtilsBase({ client, signer }, opts.forwarderAddress, senderDeps, config)
+      : createL1TxUtilsBase({ client, signer }, senderDeps, config);
+  };
+
+  // Keystore resolution provides one signer per address and disjoint publisher sets.
+  const funders = new Map<EthSigner, L1TxUtils>();
+  const bind = async (entries: PublisherAccount[], scope: 'sequencer' | 'prover') => {
+    const result: Publisher[] = [];
+    for (const account of entries) {
+      const sender =
+        scope === 'sequencer'
+          ? await buildSender(account.signer, {
+              role: scope,
+              scope,
+              kzg: deps.kzg,
+              forwarderAddress: config.sequencerPublisherForwarderAddress,
+            })
+          : (injected ?? (await buildSender(account.signer, { role: scope, scope })));
+      const payer = account.funder?.signer;
+      let funder = payer && funders.get(payer);
+      if (payer && !funder) {
+        funder = await buildSender(payer, { role: 'funder', scope });
+        funders.set(payer, funder);
+      }
+      result.push({ sender, funder });
+    }
+    return result;
+  };
+  return {
+    validators: await bind(validators, 'sequencer'),
+    prover: prover && { id: prover.id, publishers: await bind(prover.publishers, 'prover') },
+    funders: [...funders.values()],
+  };
 }

@@ -1,5 +1,7 @@
-import { maxBy, pick } from '@aztec-labs/foundation/collection';
+import { compactArray, maxBy, pick, unique } from '@aztec-labs/foundation/collection';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
+import { allToCompletion } from '@aztec-labs/foundation/promise';
+import { ReadWriteLock } from '@aztec-labs/foundation/queue';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { formatEther } from 'viem';
 
@@ -69,7 +71,7 @@ export type PublisherBalanceSnapshot = {
      */
     sendsAffordable?: number;
   }[];
-  funder?: { address: string; balance: bigint };
+  funders: { address: string; balance: bigint }[];
   /** ETH needed for the reference send at current fees. Unset without a reference send or if fees could not be read. */
   required?: bigint;
 };
@@ -155,13 +157,19 @@ export class NoAffordablePublisherError extends Error {
 
 type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint };
 
+/** Each role owns its publishers. The node owns funders, which can be shared across roles. */
+export type Publisher<UtilsType extends L1TxUtils = L1TxUtils> = {
+  readonly sender: UtilsType;
+  readonly funder?: L1TxUtils;
+};
+
 export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private static readonly BALANCE_CHECK_INTERVAL_MS = 60 * 1000;
   protected log: Logger;
+  private readonly funders: L1TxUtils[];
   private config: PublisherManagerConfig;
-  protected funder?: UtilsType;
   protected readonly balanceCheckPromise: RunningPromise;
-  private started = false;
+  private readonly lifecycle = new ReadWriteLock();
   private readonly metrics?: IPublisherManagerMetrics;
   private readonly referenceSend?: ReferenceSend;
   /** Whether the balance check has run since the last start, so the first one logs a summary of all balances. */
@@ -170,11 +178,10 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private readonly lastLowBalanceWarningAt = new Map<string, number>();
 
   constructor(
-    protected publishers: UtilsType[],
+    public readonly publishers: readonly Publisher<UtilsType>[],
     config: PublisherManagerConfig,
     opts?: {
       bindings?: LoggerBindings;
-      funder?: UtilsType;
       metrics?: IPublisherManagerMetrics;
       /**
        * Send the balance check prices to report whether publishers can afford it. Without one, balances are still
@@ -183,12 +190,10 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       referenceSend?: ReferenceSend;
     },
   ) {
-    this.funder = opts?.funder;
     this.metrics = opts?.metrics;
     this.referenceSend = opts?.referenceSend;
     this.log = createLogger('publisher:manager', opts?.bindings);
-    this.log.info(`PublisherManager initialized with ${publishers.length} publishers.`);
-    this.publishers = publishers;
+    this.log.info(`PublisherManager initialized with ${this.publishers.length} publishers.`);
     this.config = pick(
       config,
       'publisherAllowInvalidStates',
@@ -203,14 +208,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       this.log.warn(`Incomplete funding config: both publisherFundingThreshold and publisherFundingAmount must be set`);
     }
 
-    if (this.funder) {
-      const funderAddress = this.funder.getSenderAddress();
-      if (publishers.some(p => p.getSenderAddress().equals(funderAddress))) {
-        this.log.error(`Funding account ${funderAddress} is also a publisher, disabling funding to avoid self-funding`);
-        this.funder = undefined;
-      }
-    }
-
+    this.funders = unique(compactArray(publishers.map(entry => entry.funder)));
     this.balanceCheckPromise = new RunningPromise(
       () => this.checkBalances(),
       this.log,
@@ -218,53 +216,45 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     );
   }
 
-  /**
-   * Clears any interrupted flag left by a previous {@link stop} so publishing works again after a restart,
-   * loads the state of all publishers and the funder, and starts the periodic balance check, which also tops up
-   * publishers if funding is configured. Idempotent: a start while already started is a no-op, so it never re-runs
-   * `loadStateAndResumeMonitoring` (which would spawn a duplicate background monitor per pending nonce). Lifecycle
-   * calls are expected to be serialized by the caller.
-   */
-  public async start(): Promise<void> {
-    if (this.started) {
-      this.log.debug('PublisherManager already started, ignoring start');
-      return;
-    }
-
-    // Clear the interrupted flag set by a previous stop() so a restarted manager can publish again.
-    // On a first start this is a no-op (the flag is already clear).
-    this.publishers.forEach(pub => pub.restart());
-    this.funder?.restart();
-
-    await Promise.all([
-      ...this.publishers.map(pub => pub.loadStateAndResumeMonitoring()),
-      this.funder?.loadStateAndResumeMonitoring(),
-    ]);
-
-    this.loggedBalanceSummary = false;
-    this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
-    this.balanceCheckPromise.start();
-    // Marked started only once fully up, so a start that failed to load state can be retried.
-    this.started = true;
+  /** Resume publisher transactions and periodically check balances. */
+  public start(): Promise<void> {
+    return this.lifecycle.runExclusive(async () => {
+      if (this.balanceCheckPromise.isRunning()) {
+        return;
+      }
+      try {
+        await allToCompletion(
+          this.publishers.map(async ({ sender }) => {
+            sender.restart();
+            await sender.loadStateAndResumeMonitoring();
+          }),
+        );
+      } catch (err) {
+        await this.stopPublishers();
+        throw err;
+      }
+      this.loggedBalanceSummary = false;
+      this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
+      this.balanceCheckPromise.start();
+    });
   }
 
-  /**
-   * Stops the balance check loop, interrupts all publishers so no further L1 txs are sent, and waits (bounded)
-   * for their in-flight tx monitor loops to wind down. Idempotent, and the manager may be restarted
-   * afterwards via {@link start}, which clears the interrupted flag.
-   */
-  public async stop(): Promise<void> {
-    this.started = false;
-    await this.balanceCheckPromise.stop();
-    this.metrics?.recordBalanceSnapshot(undefined);
-    this.publishers.forEach(pub => pub.interrupt());
-    this.funder?.interrupt();
-    // Wait for in-flight tx monitor loops to observe the interrupt, so no L1 requests are still
-    // being issued after shutdown (e.g. against an anvil instance a test is about to tear down).
-    await Promise.all([
-      ...this.publishers.map(pub => pub.waitMonitoringStopped()),
-      this.funder?.waitMonitoringStopped(),
-    ]);
+  /** Drain the balance check before shutting down publisher monitors. */
+  public stop(): Promise<void> {
+    return this.lifecycle.runExclusive(async () => {
+      await this.balanceCheckPromise.stop();
+      this.metrics?.recordBalanceSnapshot(undefined);
+      await this.stopPublishers();
+    });
+  }
+
+  private async stopPublishers() {
+    await allToCompletion(
+      this.publishers.map(async ({ sender }) => {
+        sender.interrupt();
+        await sender.waitMonitoringStopped();
+      }),
+    );
   }
 
   /**
@@ -282,7 +272,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     opts?: { requirement?: SendCostRequirement },
   ): Promise<UtilsType> {
     this.log.debug(`Getting available publisher`, {
-      publishers: this.publishers.map(p => ({
+      publishers: this.publishers.map(({ sender: p }) => ({
         address: p.getSenderAddress(),
         state: p.state,
         lastMined: p.lastMinedAtBlockNumber,
@@ -290,7 +280,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       requirement: opts?.requirement,
     });
 
-    const filtered = this.publishers.filter(pub => filter(pub));
+    const filtered = this.publishers.map(p => p.sender).filter(filter);
     let validPublishers = filtered.filter(pub => !busyStates.includes(pub.state));
 
     // If none found but we allow invalid (busy) states, try again including them. When the send has a requirement we
@@ -334,25 +324,24 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   }
 
   /**
-   * Reads the balance of every publisher and the funder, prices the reference send at current fees, records metrics,
+   * Reads the balances of publishers and funders, prices the reference send at current fees, records metrics,
    * logs balances that are low or cannot afford the reference send, and tops up publishers below the funding threshold
    * if funding is configured. Runs once a minute while started.
    */
   protected async checkBalances(): Promise<void> {
-    const funder = this.funder;
-    const [publisherBalances, funderBalance] = await Promise.all([
-      Promise.all(this.publishers.map(publisher => this.tryGetBalance(publisher))),
-      funder ? this.tryGetBalance(funder) : undefined,
+    const [publisherBalances, funderBalances] = await Promise.all([
+      Promise.all(this.publishers.map(entry => this.tryGetBalance(entry.sender))),
+      Promise.all(this.funders.map(funder => this.tryGetBalance(funder))),
     ]);
-    const withBalance = this.publishers.flatMap((publisher, i) => {
+    const entriesWithBalance = this.publishers.flatMap((entry, i) => {
       const balance = publisherBalances[i];
-      return balance === undefined ? [] : [{ publisher, balance }];
+      return balance === undefined ? [] : [{ entry, publisher: entry.sender, balance }];
     });
     const cost = await this.tryGetReferenceCost();
     const required = cost !== undefined && cost.required > 0n ? cost.required : undefined;
 
     const snapshot: PublisherBalanceSnapshot = {
-      publishers: withBalance.map(({ publisher, balance }) => ({
+      publishers: entriesWithBalance.map(({ publisher, balance }) => ({
         address: publisher.getSenderAddress().toString(),
         balance,
         sendsAffordable:
@@ -362,20 +351,23 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
               ? 0
               : Number(balance / required),
       })),
-      funder:
-        funder && funderBalance !== undefined
-          ? { address: funder.getSenderAddress().toString(), balance: funderBalance }
-          : undefined,
+      funders: this.funders.flatMap((sender, i) => {
+        const balance = funderBalances[i];
+        return balance === undefined ? [] : [{ address: sender.getSenderAddress().toString(), balance }];
+      }),
       required,
     };
     this.metrics?.recordBalanceSnapshot(snapshot);
 
-    this.logBalances(withBalance, snapshot, cost?.fees);
+    this.logBalances(entriesWithBalance, snapshot, cost?.fees);
     if (required !== undefined) {
-      this.warnOnLowBalances(withBalance, required);
+      this.warnOnLowBalances(entriesWithBalance, required);
     }
 
-    await this.fundIfNeeded(withBalance, funderBalance);
+    const groups = Map.groupBy(entriesWithBalance, ({ entry }) => entry.funder);
+    await allToCompletion(
+      this.funders.map((funder, i) => this.fundIfNeeded(funder, groups.get(funder) ?? [], funderBalances[i])),
+    );
   }
 
   private getBalances(publishers: UtilsType[]): Promise<PublisherWithBalance<UtilsType>[]> {
@@ -431,7 +423,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     return publishers;
   }
 
-  private async tryGetBalance(utils: UtilsType): Promise<bigint | undefined> {
+  private async tryGetBalance(utils: L1TxUtils): Promise<bigint | undefined> {
     try {
       return await utils.getSenderBalance();
     } catch (err) {
@@ -450,7 +442,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     }
     try {
       // All publishers share the L1 network, so fees are fetched once rather than per publisher.
-      const fees = await this.publishers[0].getFeesPerGas(undefined, referenceSend.requirement.blobCount > 0, 0);
+      const fees = await this.publishers[0].sender.getFeesPerGas(undefined, referenceSend.requirement.blobCount > 0, 0);
       return { fees, required: computeSendCost(fees, referenceSend.requirement) };
     } catch (err) {
       if (this.shouldWarn('fee-read')) {
@@ -473,6 +465,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     this.loggedBalanceSummary = true;
     const { referenceSend } = this;
     const { required } = snapshot;
+    const funders = snapshot.funders.map(({ address, balance }) => ({ address, balance: formatEther(balance) }));
     const context = {
       publishers: snapshot.publishers.map(p => ({
         address: p.address,
@@ -481,7 +474,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       })),
       referenceSend: referenceSend?.name,
       required: required === undefined ? undefined : formatEther(required),
-      funder: snapshot.funder && { address: snapshot.funder.address, balance: formatEther(snapshot.funder.balance) },
+      ...(funders.length > 1 ? { funders } : { funder: funders[0] }),
     };
 
     const allRead = publishers.length === this.publishers.length;
@@ -542,7 +535,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
     const { publisherFundingThreshold } = this.config;
     if (
-      this.funder &&
+      this.funders.length > 0 &&
       publisherFundingThreshold !== undefined &&
       publisherFundingThreshold < warningLevel &&
       this.shouldWarn('funding-threshold')
@@ -568,12 +561,12 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
 
   /** Funds the publishers below the funding threshold, using the balances read in the same balance check. */
   private async fundIfNeeded(
+    funder: L1TxUtils,
     publishers: PublisherWithBalance<UtilsType>[],
     funderBalance: bigint | undefined,
   ): Promise<void> {
-    const { funder, config } = this;
-    const { publisherFundingThreshold, publisherFundingAmount: fundingAmount } = config;
-    if (!funder || publisherFundingThreshold === undefined || fundingAmount === undefined) {
+    const { publisherFundingThreshold, publisherFundingAmount: fundingAmount } = this.config;
+    if (publisherFundingThreshold === undefined || fundingAmount === undefined) {
       return;
     }
 
@@ -582,16 +575,22 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       return;
     }
 
+    const address = funder.getSenderAddress().toString();
     if (funderBalance < 10n * fundingAmount) {
-      this.log.warn(`Funding account balance is low`, { funderBalance, threshold: 10n * fundingAmount });
+      this.log.warn(`Funding account balance is low`, { address, funderBalance, threshold: 10n * fundingAmount });
     }
     const affordableCount = Number(funderBalance / fundingAmount);
     if (affordableCount === 0) {
-      this.log.error(`Funding account balance too low to fund any publisher`, { funderBalance, fundingAmount });
+      this.log.error(`Funding account balance too low to fund any publisher`, {
+        address,
+        funderBalance,
+        fundingAmount,
+      });
       return;
     }
     if (affordableCount < lowBalance.length) {
       this.log.warn(`Funder can only afford ${affordableCount}/${lowBalance.length} publishers`, {
+        address,
         funderBalance,
         fundingAmount,
       });
@@ -602,13 +601,13 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   }
 
   /** Fund publishers via a single Multicall3 aggregate3Value transaction. */
-  private async fundPublishers(funder: UtilsType, publishers: UtilsType[], fundingAmount: bigint): Promise<void> {
+  private async fundPublishers(funder: L1TxUtils, publishers: UtilsType[], fundingAmount: bigint): Promise<void> {
     const calls = publishers.map(pub => ({
       to: pub.getSenderAddress().toString(),
       value: fundingAmount,
     }));
 
     await Multicall3.forwardValue(calls, funder, this.log);
-    this.log.info(`Funded ${publishers.length} publishers`);
+    this.log.info(`Funded ${publishers.length} publishers`, { address: funder.getSenderAddress().toString() });
   }
 }

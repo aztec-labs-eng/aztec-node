@@ -32,6 +32,24 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Each keystore file now supplies its own validator defaults and funding accounts (potentially breaking)
+
+> **Warning** — Even a single keystore can now prevent startup. The sequencer and prover must use separate publishers, and a funding account cannot also publish. Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset either `PUBLISHER_FUNDING_THRESHOLD` or `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
+
+Each file now supplies its own defaults, even with top-ups disabled. Previously, the node pooled top-level publishers, used the last configured reward addresses and remote signer across files, and dropped funding accounts when it loaded more than one file. With one file, it ignored validator funding overrides.
+
+**Example** — Two v2 files each define one validator. File A sets publisher P1 and funding account F1. File B sets P2 and F2. Previously, either validator could publish with P1 or P2, and neither funder paid for top-ups. Now A uses only P1 and B uses only P2. With top-ups enabled, F1 refills P1 and F2 refills P2. If B omits its publisher, B uses its own attester. If B omits its funder, B gets no automatic top-ups.
+
+**Migration**:
+
+1. Check `publisher`, `coinbase` and `feeRecipient` for every validator block. Block settings override that file’s defaults (schema v2). With no publisher, the block uses its attester keys to pay for L1 transactions. With no coinbase, rewards go to the individual attester. Every block needs a fee recipient in its own file. Prover-only files do not. If any file uses v2, all files with validators must use v2.
+2. Repeat any shared settings in each file that needs them. A bare address uses the `remoteSigner` of the block declaring it, then the file default. Keys declared at file level use that file’s signer. Check prover and slasher keys too.
+3. Check each `fundingAccount` in both schema versions. Each validator block can override its file’s payer. The prover uses its own file’s payer. With both funding settings enabled, these accounts can now spend ETH to refill low publishers, including fallback attesters. A funder can pay for both roles and multiple files. Give it a dedicated address. The node now rejects a payer that also publishes for either enabled role, even with top-ups disabled.
+4. Use different publisher addresses for the sequencer and prover. Check fallback attester keys too. Reusing a publisher within one role shares its balance and transaction client across files. Use separate addresses to keep customers’ balances separate. A top-up benefits everyone using that address. Startup fails if one publisher has two different payers or one sender has incompatible signing settings. Use the same local key or the same remote signer and certificate settings everywhere you reference that sender.
+5. If you use environment variables instead of files, keep `SEQ_PUBLISHER_PRIVATE_KEYS` and `PROVER_PUBLISHER_PRIVATE_KEYS` separate. The CLI defaults to the first key in `VALIDATOR_PRIVATE_KEYS` for the sequencer when its publisher keys are omitted. With `WEB3_SIGNER_URL`, check that `SEQ_PUBLISHER_ADDRESSES` and `PROVER_PUBLISHER_ADDRESSES` do not overlap.
+6. When using `KEY_STORE_DIRECTORY`, remove redundant environment variables and CLI flags. The node previously ignored them. Startup and reload now reject settings that disagree with the files or fill in missing fields for an enabled role. Matching settings are allowed. Check `VALIDATOR_PRIVATE_KEYS`, `VALIDATOR_ADDRESSES`, both roles’ publisher keys and addresses, `COINBASE`, `FEE_RECIPIENT` and `WEB3_SIGNER_URL`. Account lists must match the full set and signing method, in any order. For example, `PROVER_PUBLISHER_PRIVATE_KEYS` can repeat the keys in `prover.publisher`. If the file omits the prover or specifies different keys, startup fails. The two funding settings still apply.
+7. Restart after changing publishers, their signing settings or funding assignments. This includes removing the last validator using a funded publisher. You can still reload attesters and reward addresses that use existing senders. A rejected reload leaves the running configuration intact.
+
 ### The P2P client and the prover node no longer follow a forced rollback below the finalized block
 
 Calling the `rollbackTo` admin method with `force` and a block below the finalized one still rolls back the archiver and clears the world state. The P2P client and the prover node used to move back as well. They now stay at their latest block, and log `The source's proposed tip is below the local finalized tip` each time they poll the archiver, until it has synced past that finalized block again.
