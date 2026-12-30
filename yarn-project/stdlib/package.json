@@ -27,6 +27,7 @@
     "./avm": "./dest/avm/index.js",
     "./schemas": "./dest/schemas/index.js",
     "./noir": "./dest/noir/index.js",
+    "./noir/decode-return-value": "./dest/noir/decode_return_value.js",
     "./delayed-public-mutable": "./dest/delayed_public_mutable/index.js",
     "./parity": "./dest/parity/index.js",
     "./vks": "./dest/vks/index.js",

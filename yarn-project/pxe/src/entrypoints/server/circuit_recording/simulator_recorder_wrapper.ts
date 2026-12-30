@@ -1,5 +1,5 @@
 import type { ForeignCallHandler } from '@aztec-foundation/noir-acvm_js';
-import { abiDecode, abiEncode } from '@aztec-foundation/noir-noirc_abi';
+import { abiEncode } from '@aztec-foundation/noir-noirc_abi';
 import type { InputMap } from '@aztec-foundation/noir-types';
 
 import type {
@@ -13,6 +13,7 @@ import type {
 } from '@aztec-labs/simulator/client';
 import type { FunctionArtifactWithContractName } from '@aztec-labs/stdlib/abi';
 import type { NoirCompiledCircuitWithName } from '@aztec-labs/stdlib/noir';
+import { decodeReturnValue } from '@aztec-labs/stdlib/noir/decode-return-value';
 import { Buffer } from 'buffer';
 
 import type { CircuitRecorder } from './circuit_recorder.js';
@@ -38,7 +39,7 @@ export class SimulatorRecorderWrapper implements CircuitSimulator {
       artifact,
       callback,
     );
-    return { returnValue: abiDecode(artifact.abi, witness).return_value as ReturnType, duration };
+    return { returnValue: decodeReturnValue<ReturnType>(artifact.abi, witness), duration };
   }
 
   executeProtocolCircuitToWitness(
