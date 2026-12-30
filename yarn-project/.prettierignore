@@ -1,6 +1,8 @@
 .yarn
 node_modules/
 dest/
+l1-contracts.js/src
+relay-lib/src/abi.gen.ts
 noir-contracts.js/**/*.json
 noir-contracts.js/src
 noir-test-contracts.js/**/*.json
