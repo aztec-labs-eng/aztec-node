@@ -1,4 +1,4 @@
-use crate::test::helpers::test_environment::TestEnvironment;
+use crate::test::helpers::test_environment::{PrivateContextOptions, TestEnvironment};
 
 use crate::context::{PrivateContext, UtilityContext};
 use crate::ephemeral::EphemeralArray;
@@ -181,6 +181,34 @@ unconstrained fn get_settled_note_origin_unknown_note() {
     let env = TestEnvironment::new();
 
     env.utility_context(|context| { assert(get_settled_note_origin(1, context.this_address(), 2).is_none()); });
+}
+
+#[test]
+unconstrained fn get_settled_note_origin_note_created_after_anchor_block() {
+    let mut env = TestEnvironment::new();
+    let owner = env.create_light_account();
+    let storage_slot = 17;
+
+    let note_message = env.private_context(|context| {
+        PrivateImmutable::new(context, storage_slot, owner).initialize(MockNote::new(23).build_note())
+    });
+    let settled_block_number = env.last_block_number();
+    env.discover_note(note_message);
+
+    let (note_hash, note_nonce) = env.utility_context(|_| {
+        let hinted_note: HintedNote<MockNote> = view_note(Option::some(owner), storage_slot);
+        let note_hash =
+            hinted_note.note.compute_note_hash(hinted_note.owner, hinted_note.storage_slot, hinted_note.randomness);
+        (note_hash, hinted_note.metadata.to_settled().note_nonce())
+    });
+
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(settled_block_number), |context| {
+        assert(get_settled_note_origin(note_hash, context.this_address(), note_nonce).is_some());
+    });
+
+    env.private_context_opts(PrivateContextOptions::new().at_anchor_block_number(settled_block_number - 1), |context| {
+        assert(get_settled_note_origin(note_hash, context.this_address(), note_nonce).is_none());
+    });
 }
 
 #[test]

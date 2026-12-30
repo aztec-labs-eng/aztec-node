@@ -1,6 +1,5 @@
 import { DomainSeparator, MAX_PROCESSABLE_L2_GAS, MAX_TX_DA_GAS } from '@aztec-labs/constants';
 import { asyncMap } from '@aztec-labs/foundation/async-map';
-import { BlockNumber } from '@aztec-labs/foundation/branded-types';
 import { times } from '@aztec-labs/foundation/collection';
 import { poseidon2Hash, poseidon2HashWithSeparator } from '@aztec-labs/foundation/crypto/poseidon';
 import { randomInt } from '@aztec-labs/foundation/crypto/random';
@@ -534,7 +533,7 @@ describe('Private Execution test suite', () => {
         noteHash,
         new Fr(0),
         TxHash.random(),
-        BlockNumber(Math.abs(randomInt(1000))),
+        anchorBlockHeader.getBlockNumber(),
         BlockHash.random().toString(),
         0,
         0,
@@ -748,6 +747,7 @@ describe('Private Execution test suite', () => {
         contractAddress: childAddress,
         owner,
         storageSlot: ChildContractArtifact.storageLayout['private_values'].slot,
+        l2BlockNumber: anchorBlockHeader.getBlockNumber(),
       });
       noteStore.getNotes.mockImplementation(filter =>
         Promise.resolve(filter.contractAddress.equals(childAddress) ? [childNote] : []),

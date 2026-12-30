@@ -33,6 +33,9 @@ describe('NoteService', () => {
   const makeNoteService = (scopes: AztecAddress[], blockNumber = BlockNumber(syncedBlockNumber)) =>
     new NoteService(noteStore, aztecNode, makeBlockHeader(0, { blockNumber }), contractAddress, scopes, 'test');
 
+  const makeNote = (overrides: Partial<NoteDao> = {}) =>
+    NoteDao.random({ contractAddress, l2BlockNumber: BlockNumber(syncedBlockNumber), ...overrides });
+
   const setSyncedBlockNumber = (blockNumber: BlockNumber) => {
     noteService = makeNoteService([recipient.address], blockNumber);
   };
@@ -64,7 +67,7 @@ describe('NoteService', () => {
   });
 
   it('should remove notes that have been nullified', async () => {
-    const noteDao = await NoteDao.random({ contractAddress });
+    const noteDao = await makeNote();
 
     // Spy on the noteStore.applyNullifiers to later on have additional guarantee that we really removed
     // the note.
@@ -108,7 +111,7 @@ describe('NoteService', () => {
   });
 
   it('should keep notes that have not been nullified', async () => {
-    const noteDao = await NoteDao.random({ contractAddress });
+    const noteDao = await makeNote();
 
     await noteStore.addNotes([noteDao], recipient.address, 'test');
 
@@ -149,7 +152,7 @@ describe('NoteService', () => {
   // synced yet. We mock the nullifier to only exist in blocks beyond our current sync point, then verify the note
   // is not removed by applyNullifiers.
   it('should not remove notes if nullifier is in unsynced blocks', async () => {
-    const noteDao = await NoteDao.random({ contractAddress });
+    const noteDao = await makeNote();
 
     await noteStore.addNotes([noteDao], recipient.address, 'test');
 
@@ -194,8 +197,8 @@ describe('NoteService', () => {
 
   it('should remove nullified notes of all its scopes', async () => {
     const otherAccount = await AztecAddress.random();
-    await noteStore.addNotes([await NoteDao.random({ contractAddress })], recipient.address, 'test');
-    await noteStore.addNotes([await NoteDao.random({ contractAddress })], otherAccount, 'test');
+    await noteStore.addNotes([await makeNote()], recipient.address, 'test');
+    await noteStore.addNotes([await makeNote()], otherAccount, 'test');
     mockAllNullifiersFound();
 
     const scopes = [recipient.address, otherAccount];
@@ -208,8 +211,8 @@ describe('NoteService', () => {
 
   it('should keep nullified notes outside its scopes', async () => {
     const otherAccount = await AztecAddress.random();
-    const otherAccountNote = await NoteDao.random({ contractAddress });
-    await noteStore.addNotes([await NoteDao.random({ contractAddress })], recipient.address, 'test');
+    const otherAccountNote = await makeNote();
+    await noteStore.addNotes([await makeNote()], recipient.address, 'test');
     await noteStore.addNotes([otherAccountNote], otherAccount, 'test');
     mockAllNullifiersFound();
 
@@ -224,7 +227,7 @@ describe('NoteService', () => {
 
   it('should keep nullified notes of other contracts', async () => {
     const otherContract = await AztecAddress.random();
-    const otherContractNote = await NoteDao.random({ contractAddress: otherContract });
+    const otherContractNote = await makeNote({ contractAddress: otherContract });
     await noteStore.addNotes([otherContractNote], recipient.address, 'test');
     mockAllNullifiersFound();
 
@@ -237,8 +240,22 @@ describe('NoteService', () => {
     expect(activeNotes).toEqual([otherContractNote]);
   });
 
+  it('should keep nullified notes created after the anchor block', async () => {
+    const noteAfterAnchor = await makeNote({ l2BlockNumber: BlockNumber(syncedBlockNumber + 1) });
+    await noteStore.addNotes([await makeNote(), noteAfterAnchor], recipient.address, 'test');
+    mockAllNullifiersFound();
+
+    await noteService.syncNoteNullifiers();
+
+    const activeNotes = await noteStore.getNotes(
+      { contractAddress, status: NoteStatus.ACTIVE, scopes: [recipient.address] },
+      'test',
+    );
+    expect(activeNotes).toEqual([noteAfterAnchor]);
+  });
+
   it('should keep all nullified notes if it has no scopes', async () => {
-    const noteDao = await NoteDao.random({ contractAddress });
+    const noteDao = await makeNote();
     await noteStore.addNotes([noteDao], recipient.address, 'test');
     mockAllNullifiersFound();
 
@@ -260,14 +277,14 @@ describe('NoteService', () => {
     beforeEach(async () => {
       storageSlot = Fr.random();
       otherAccount = await AztecAddress.random();
-      recipientNote = await NoteDao.random({ contractAddress, storageSlot });
-      otherAccountNote = await NoteDao.random({ contractAddress, storageSlot });
+      recipientNote = await makeNote({ storageSlot });
+      otherAccountNote = await makeNote({ storageSlot });
       await noteStore.addNotes([recipientNote], recipient.address, 'test');
       await noteStore.addNotes([otherAccountNote], otherAccount, 'test');
     });
 
-    async function getNoteHashes(scopes: AztecAddress[]) {
-      const notes = await makeNoteService(scopes).getNotes(undefined, storageSlot, NoteStatus.ACTIVE);
+    async function getNoteHashes(scopes: AztecAddress[], status = NoteStatus.ACTIVE) {
+      const notes = await makeNoteService(scopes).getNotes(undefined, storageSlot, status);
       return notes.map(note => note.noteHash);
     }
 
@@ -283,7 +300,7 @@ describe('NoteService', () => {
     });
 
     it('should not return notes of another contract', async () => {
-      const otherContractNote = await NoteDao.random({ contractAddress: await AztecAddress.random(), storageSlot });
+      const otherContractNote = await makeNote({ contractAddress: await AztecAddress.random(), storageSlot });
       await noteStore.addNotes([otherContractNote], recipient.address, 'test');
 
       expect(await getNoteHashes([recipient.address])).toEqual([recipientNote.noteHash]);
@@ -291,6 +308,37 @@ describe('NoteService', () => {
 
     it('should return no notes if it has no scopes', async () => {
       expect(await getNoteHashes([])).toEqual([]);
+    });
+
+    it('should return notes created up to the anchor block', async () => {
+      const noteBeforeAnchor = await makeNote({ storageSlot, l2BlockNumber: BlockNumber(syncedBlockNumber - 1) });
+      const noteAtAnchor = recipientNote;
+      await noteStore.addNotes([noteBeforeAnchor], recipient.address, 'test');
+
+      expect(await getNoteHashes([recipient.address])).toEqual([noteBeforeAnchor.noteHash, noteAtAnchor.noteHash]);
+    });
+
+    it.each(['ACTIVE', 'ACTIVE_OR_NULLIFIED'] as const)(
+      'should not return notes created after the anchor block (status %s)',
+      async statusName => {
+        const noteAfterAnchor = await makeNote({ storageSlot, l2BlockNumber: BlockNumber(syncedBlockNumber + 1) });
+        await noteStore.addNotes([noteAfterAnchor], recipient.address, 'test');
+
+        expect(await getNoteHashes([recipient.address], NoteStatus[statusName])).toEqual([recipientNote.noteHash]);
+      },
+    );
+
+    it('should consider a note nullified if its nullifier was emitted after the anchor block', async () => {
+      const nullifierBlockNumber = BlockNumber(syncedBlockNumber + 1);
+      aztecNode.findLeavesIndexes.mockResolvedValue([
+        { data: 123n, l2BlockNumber: nullifierBlockNumber, l2BlockHash: BlockHash.random() },
+      ]);
+      await makeNoteService([recipient.address], nullifierBlockNumber).syncNoteNullifiers();
+
+      expect(await getNoteHashes([recipient.address], NoteStatus.ACTIVE)).toEqual([]);
+      expect(await getNoteHashes([recipient.address], NoteStatus.ACTIVE_OR_NULLIFIED)).toEqual([
+        recipientNote.noteHash,
+      ]);
     });
   });
 
@@ -300,12 +348,12 @@ describe('NoteService', () => {
     let note: NoteDao;
 
     beforeEach(async () => {
-      note = await NoteDao.random({ contractAddress, l2BlockNumber: blockNumber, l2BlockHash: blockHash.toString() });
+      note = await makeNote({ l2BlockNumber: blockNumber, l2BlockHash: blockHash.toString() });
       await noteStore.addNotes([note], recipient.address, 'test');
     });
 
     it('should return the tx and block of the note with the given hash and nonce', async () => {
-      const sameHashOtherNonce = await NoteDao.random({ contractAddress, noteHash: note.noteHash });
+      const sameHashOtherNonce = await makeNote({ noteHash: note.noteHash });
       await noteStore.addNotes([sameHashOtherNonce], recipient.address, 'test');
 
       expect(await noteService.getSettledNoteOrigin(note.noteHash, note.noteNonce)).toEqual({
@@ -336,7 +384,7 @@ describe('NoteService', () => {
     });
 
     it('should return undefined for a note of another contract', async () => {
-      const otherContractNote = await NoteDao.random({ contractAddress: await AztecAddress.random() });
+      const otherContractNote = await makeNote({ contractAddress: await AztecAddress.random() });
       await noteStore.addNotes([otherContractNote], recipient.address, 'test');
 
       expect(
@@ -347,6 +395,19 @@ describe('NoteService', () => {
     it('should return undefined for a note outside its scopes', async () => {
       const otherAccount = await AztecAddress.random();
       const service = makeNoteService([otherAccount]);
+      expect(await service.getSettledNoteOrigin(note.noteHash, note.noteNonce)).toBeUndefined();
+    });
+
+    it('should return the origin of a note created in the anchor block', async () => {
+      const service = makeNoteService([recipient.address], blockNumber);
+      expect(await service.getSettledNoteOrigin(note.noteHash, note.noteNonce)).toEqual({
+        txHash: note.txHash.hash,
+        block: { blockNumber, blockHash: blockHash.toFr() },
+      });
+    });
+
+    it('should return undefined for a note created after the anchor block', async () => {
+      const service = makeNoteService([recipient.address], BlockNumber(blockNumber - 1));
       expect(await service.getSettledNoteOrigin(note.noteHash, note.noteNonce)).toBeUndefined();
     });
   });

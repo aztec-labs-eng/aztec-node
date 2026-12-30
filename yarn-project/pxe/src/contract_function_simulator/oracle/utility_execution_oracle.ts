@@ -623,7 +623,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 
   /**
    * Returns the tx and block in which a settled note of the executing contract was created, or `None` if no such note
-   * is known. Nullified notes are also returned.
+   * is known or it was created after the anchor block. Nullified notes are also returned.
    */
   public async getSettledNoteOrigin(
     noteHash: Fr,
