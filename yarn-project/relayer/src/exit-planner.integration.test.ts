@@ -125,7 +125,10 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
     expect(await isRecorded({ hash, bundleId: 'other', targetBlockNumber })).toBe(false);
     const { maxPriorityFeePerGas } = parseTransaction(serializedTransaction);
     expect(maxPriorityFeePerGas).toBeLessThan(proof.maxPriorityFeePerGas);
-    expect(operator.getAttempts().filter(isFor(request))).toMatchObject([{ state: { type: 'live' } }]);
+    const { ledger, rollupVersion, vault } = network.l1.deployment;
+    expect(operator.getAttempts().filter(isFor(request))).toMatchObject([
+      { deployment: { ledger: ledger.toString(), rollupVersion, vault }, state: { type: 'live' } },
+    ]);
     await network.act();
     await expect(operator.getSent()).resolves.toEqual([]);
 
@@ -162,10 +165,14 @@ describeWithAnvil('exits that go in the same block as their proof', () => {
       const [exit] = await plan();
       const { nonce } = parseTransaction(exit.serializedTransaction);
       const [{ sender }] = operator.getAttempts();
-      await network.mineOnly();
       if (restarts) {
+        // Only the exit journal has the transaction. No bundle was recorded or sent.
         await operator.restart();
+        expect(operator.getAttempts().filter(isFor(request))).toMatchObject([{ nonce, state: { type: 'live' } }]);
+        await network.act();
+        await expect(operator.getSent()).resolves.toEqual([]);
       }
+      await network.mineOnly();
       await network.act();
       await expect(operator.getSent()).resolves.toEqual([]);
 
