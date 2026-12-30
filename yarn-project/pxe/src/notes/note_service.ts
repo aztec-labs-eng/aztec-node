@@ -29,8 +29,6 @@ export class NoteService {
 
   /**
    * Retrieves the contract's notes that are stored in the database for a given storage slot.
-   * The query result is paginated using 'limit' and 'offset' values.
-   * Returns an object containing an array of note data.
    *
    * Only returns notes stored under the service's scopes. If it has no scopes, it returns no notes.
    *
