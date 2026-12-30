@@ -157,6 +157,7 @@ export interface AztecNodeServiceDeps {
   slasherClient: SlasherClientInterface | undefined;
   validatorsSentinel: Sentinel | undefined;
   stopStartedWatchers: () => Promise<void>;
+  publisherFunders?: { stop(): Promise<void> }[];
   /** Graders of the node's L1 RPC URLs and L1 debug RPC URLs, for the lists that run one. Stopped with the node. */
   l1RpcGraders?: { stop(): Promise<void> }[];
   l1ChainId: number;
@@ -215,6 +216,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   protected readonly slasherClient: SlasherClientInterface | undefined;
   protected readonly validatorsSentinel: Sentinel | undefined;
   private readonly stopStartedWatchers: () => Promise<void>;
+  private readonly publisherFunders: { stop(): Promise<void> }[];
   private readonly l1RpcGraders: { stop(): Promise<void> }[];
   protected readonly l1ChainId: number;
   protected readonly version: number;
@@ -250,6 +252,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.slasherClient = deps.slasherClient;
     this.validatorsSentinel = deps.validatorsSentinel;
     this.stopStartedWatchers = deps.stopStartedWatchers;
+    this.publisherFunders = deps.publisherFunders ?? [];
     this.l1RpcGraders = deps.l1RpcGraders ?? [];
     this.l1ChainId = deps.l1ChainId;
     this.version = deps.version;
@@ -674,6 +677,9 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     await tryStop(this.sequencer);
     await tryStop(this.automineSequencer);
     await tryStop(this.proverNode);
+    for (const funder of this.publisherFunders) {
+      await tryStop(funder);
+    }
     await tryStop(this.p2pClient);
     await tryStop(this.nextBlockPredictor);
     await tryStop(this.feeProvider);
@@ -1206,16 +1212,6 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
         );
       }
       throw err;
-    }
-
-    if (this.config.sequencerPublisherForwarderAddress && candidateSnapshot.proverPublishers) {
-      for (const addr of candidateSnapshot.proverPublishers) {
-        if (candidateSnapshot.validatorPublishers.has(addr)) {
-          throw new BadRequestError(
-            `Cannot reload keystore: invalid publisher configuration (publisher ${addr} cannot be shared between a forwarded sequencer and a direct prover). Fix the keystore files before reloading.`,
-          );
-        }
-      }
     }
 
     const startup = this.startupSenderSnapshot;

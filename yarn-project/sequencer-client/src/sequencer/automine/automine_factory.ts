@@ -121,10 +121,7 @@ export async function createAutomineSequencer({
   const ethCheatCodes = new EthCheatCodes(config.l1RpcUrls, dateProvider, log.createChild('eth-cheat-codes'));
 
   // Publisher and funding transaction nonces must all be reset after an L1 rollback.
-  const allSenders = unique([
-    ...publishers.map(pub => pub.sender),
-    ...compactArray(publishers.map(pub => pub.funder?.sender)),
-  ]);
+  const allSenders = unique([...publishers.map(pub => pub.sender), ...compactArray(publishers.map(pub => pub.funder))]);
 
   const automineSequencer = new AutomineSequencer({
     publisherFactory,

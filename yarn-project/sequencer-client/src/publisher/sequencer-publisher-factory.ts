@@ -107,7 +107,6 @@ export class SequencerPublisherFactory {
     const publisher = new SequencerPublisher(this.sequencerConfig, {
       l1TxUtils: l1Publisher,
       getNextPublisher,
-      canInterruptSender: (utils: L1TxUtils) => !(this.deps.publisherManager.isSharedSender?.(utils) ?? false),
       telemetry: this.deps.telemetry,
       blobClient: this.deps.blobClient,
       rollupContract: this.deps.rollupContract,

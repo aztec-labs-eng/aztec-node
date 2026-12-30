@@ -3,7 +3,7 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { Publisher, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { type Publisher, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
@@ -74,7 +74,7 @@ export async function createProverNode(
     throw new Error('Failed to create prover key store configuration');
   }
 
-  const publishers = proverPublishers?.publishers ?? (deps.l1TxUtils ? [new Publisher(deps.l1TxUtils)] : []);
+  const publishers = proverPublishers?.publishers ?? (deps.l1TxUtils ? [{ sender: deps.l1TxUtils }] : []);
 
   if (publishers.length === 0) {
     throw new Error('No prover signers found in the key store');
