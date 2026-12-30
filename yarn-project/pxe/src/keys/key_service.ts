@@ -27,7 +27,7 @@ import { assertAllowedScope, isAllowedScope } from '../storage/allowed_scopes.js
 /**
  * Wraps a KeyStore and an AddressStore with scope-based access control: every query other than
  * {@link KeyService.getAccounts} is limited to the accounts in the allowed scopes list, and the secrets derived from
- * their keys are only returned siloed to a contract.
+ * their keys are only returned siloed to `contractAddress`.
  *
  * Without siloing, every contract would get the same secrets, and so could read the messages of the others.
  *
@@ -38,6 +38,7 @@ export class KeyService {
   constructor(
     private readonly keyStore: KeyStore,
     private readonly addressStore: AddressStore,
+    private readonly contractAddress: AztecAddress,
     private readonly scopes: AztecAddress[],
   ) {}
 
@@ -59,46 +60,38 @@ export class KeyService {
   }
 
   /**
-   * Returns the key validation request, siloed to `contractAddress`, for the master public key that hashes to
-   * `pkMHash`, or undefined if no account has that key.
+   * Returns the key validation request, siloed to the contract, for the master public key that hashes to `pkMHash`, or
+   * undefined if no account has that key.
    */
-  public async getKeyValidationRequest(
-    pkMHash: Fr,
-    contractAddress: AztecAddress,
-  ): Promise<KeyValidationRequest | undefined> {
+  public async getKeyValidationRequest(pkMHash: Fr): Promise<KeyValidationRequest | undefined> {
     for (const account of this.scopes) {
       if (await this.keyStore.accountHasKey(account, pkMHash)) {
-        return this.keyStore.getKeyValidationRequest(pkMHash, contractAddress);
+        return this.keyStore.getKeyValidationRequest(pkMHash, this.contractAddress);
       }
     }
     return undefined;
   }
 
   /**
-   * Returns the ECDH shared secret of `account`'s address with each of `ephPks`, siloed to `contractAddress`.
+   * Returns the ECDH shared secret of `account`'s address with each of `ephPks`, siloed to the contract.
    * @throws If the keys of `account` are not held.
    */
-  public async getSharedSecrets(
-    account: AztecAddress,
-    ephPks: PublicKey[],
-    contractAddress: AztecAddress,
-  ): Promise<Fr[]> {
+  public async getSharedSecrets(account: AztecAddress, ephPks: PublicKey[]): Promise<Fr[]> {
     const { completeAddress, ivsk } = await this.#getAccountKeys(account);
 
     const addressSecret = await computeAddressSecret(await completeAddress.getPreaddress(), ivsk);
-    return allToCompletion(ephPks.map(ephPk => appSiloEcdhSharedSecret(addressSecret, ephPk, contractAddress)));
+    return allToCompletion(ephPks.map(ephPk => appSiloEcdhSharedSecret(addressSecret, ephPk, this.contractAddress)));
   }
 
   /**
-   * Returns `account`'s hybrid shared secret for `ephPk` and `kemCiphertext`, siloed to `contractAddress`, or undefined
-   * if `ephPk` is not the encoding of a point on the curve.
+   * Returns `account`'s hybrid shared secret for `ephPk` and `kemCiphertext`, siloed to the contract, or undefined if
+   * `ephPk` is not the encoding of a point on the curve.
    * @throws If the keys of `account` are not held.
    */
   public async getHybridSharedSecret(
     account: AztecAddress,
     ephPk: P521PublicKey,
     kemCiphertext: KemCiphertext,
-    contractAddress: AztecAddress,
   ): Promise<Fr | undefined> {
     const { tsk } = await this.#getAccountKeys(account);
 
@@ -114,12 +107,12 @@ export class KeyService {
       ephPk,
       publicKey.p521PublicKey,
     );
-    return computeAppSiloedHybridSharedSecret(hybridSharedSecret, contractAddress);
+    return computeAppSiloedHybridSharedSecret(hybridSharedSecret, this.contractAddress);
   }
 
   /**
    * Returns the address-derived pre messaging secret that `account` shares with each of `externalAddresses`, siloed to
-   * `contractAddress`, or undefined for those that are not valid addresses.
+   * the contract, or undefined for those that are not valid addresses.
    * @param recipient - The recipient of the messages: `account`, or the external address if `account` is the sender.
    * @throws If the keys of `account` are not held.
    */
@@ -127,7 +120,6 @@ export class KeyService {
     account: AztecAddress,
     externalAddresses: AztecAddress[],
     recipient: AztecAddress,
-    contractAddress: AztecAddress,
   ): Promise<(Fr | undefined)[]> {
     const { completeAddress, ivsk } = await this.#getAccountKeys(account);
 
@@ -137,7 +129,7 @@ export class KeyService {
           localAddress: completeAddress,
           localIvsk: ivsk,
           externalAddress,
-          app: contractAddress,
+          app: this.contractAddress,
           recipient,
         }),
       ),
@@ -145,12 +137,12 @@ export class KeyService {
   }
 
   /**
-   * Returns the recipient-tsk pre messaging secret of `recipient`, siloed to `contractAddress`.
+   * Returns the recipient-tsk pre messaging secret of `recipient`, siloed to the contract.
    * @throws If the keys of `recipient` are not held.
    */
-  public async getRecipientTskPreMessagingSecret(recipient: AztecAddress, contractAddress: AztecAddress): Promise<Fr> {
+  public async getRecipientTskPreMessagingSecret(recipient: AztecAddress): Promise<Fr> {
     const { tsk } = await this.#getAccountKeys(recipient);
-    return computeRecipientTskPreMessagingSecret(tsk, contractAddress, recipient);
+    return computeRecipientTskPreMessagingSecret(tsk, this.contractAddress, recipient);
   }
 
   /** Returns the address of every account whose keys are held, including those not in the allowed scopes list. */

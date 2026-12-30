@@ -307,8 +307,15 @@ export class ContractSyncService implements OperationContributor, Rollbackable {
     }
     // This runs in parallel with per-scope sync (which also writes to the note store). That's safe because
     // the note store handles concurrent operations.
-    const noteService = new NoteService(this.noteStore, this.aztecNode, anchorBlockHeader, scopes, changeSetId);
-    await noteService.syncNoteNullifiers(contractAddress);
+    const noteService = new NoteService(
+      this.noteStore,
+      this.aztecNode,
+      anchorBlockHeader,
+      contractAddress,
+      scopes,
+      changeSetId,
+    );
+    await noteService.syncNoteNullifiers();
   }
 
   #speculationForChangeSet(changeSetId: ChangeSetId): ChangeSetSpeculation {

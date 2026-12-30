@@ -338,7 +338,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       case 'recipient-tsk':
         return {
           type: 'recipient-tsk',
-          preMessagingSecret: await this.keyService.getRecipientTskPreMessagingSecret(recipient, this.contractAddress),
+          preMessagingSecret: await this.keyService.getRecipientTskPreMessagingSecret(recipient),
         };
       case 'arbitrary-secret':
         // App-silo the raw arbitrary secret point here so wallets never replicate the derivation.
@@ -389,12 +389,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     sender: AztecAddress,
     recipient: AztecAddress,
   ): Promise<Fr | undefined> {
-    const [secret] = await this.keyService.getAddressDerivedPreMessagingSecrets(
-      sender,
-      [recipient],
-      recipient,
-      this.contractAddress,
-    );
+    const [secret] = await this.keyService.getAddressDerivedPreMessagingSecrets(sender, [recipient], recipient);
     return secret;
   }
 
@@ -624,13 +619,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       noteCache: this.noteCache,
       senderTaggingIndexService: this.senderTaggingIndexService,
       anchoredContractData: this.anchoredContractData,
-      keyService: this.keyService,
+      buildServices: this.buildServices,
       aztecNode: this.aztecNode,
-      noteService: this.noteService,
-      capsuleService: this.capsuleService,
-      factService: this.factService,
-      logService: this.logService,
-      eventService: this.eventService,
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId: this.changeSetId,

@@ -310,7 +310,7 @@ export class ContractFunctionSimulator {
       ),
       anchoredContractData,
       aztecNode: this.aztecNode,
-      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
+      buildServices: address => this.#buildServices(address, anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId,
@@ -419,7 +419,7 @@ export class ContractFunctionSimulator {
       anchorBlockHeader,
       anchoredContractData,
       aztecNode: this.aztecNode,
-      ...this.#buildServices(anchorBlockHeader, scopes, changeSetId),
+      buildServices: address => this.#buildServices(address, anchorBlockHeader, scopes, changeSetId),
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId,
@@ -470,7 +470,12 @@ export class ContractFunctionSimulator {
     }
   }
 
-  #buildServices(anchorBlockHeader: BlockHeader, scopes: AztecAddress[], changeSetId: ChangeSetId) {
+  #buildServices(
+    contractAddress: AztecAddress,
+    anchorBlockHeader: BlockHeader,
+    scopes: AztecAddress[],
+    changeSetId: ChangeSetId,
+  ) {
     return buildServices({
       noteStore: this.noteStore,
       capsuleStore: this.capsuleStore,
@@ -483,6 +488,7 @@ export class ContractFunctionSimulator {
       l2TipsStore: this.l2TipsStore,
       caches: this.caches,
       aztecNode: this.aztecNode,
+      contractAddress,
       anchorBlockHeader,
       scopes,
       changeSetId,

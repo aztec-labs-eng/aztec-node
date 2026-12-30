@@ -70,11 +70,12 @@ describe('validateAndStoreEvents', () => {
     const anchorBlockHeader = makeBlockHeader(0, { blockNumber });
 
     logger = mock<Logger>();
-    eventService = new EventService(anchorBlockHeader, privateEventStore, [recipient], 'test', logger);
+    eventService = new EventService(anchorBlockHeader, privateEventStore, contractAddress, [recipient], 'test', logger);
   });
 
   async function runStoreEvent(
     overrides: {
+      contractAddress?: AztecAddress;
       eventContent?: Fr[];
       eventCommitment?: Fr;
       scope?: AztecAddress;
@@ -82,7 +83,7 @@ describe('validateAndStoreEvents', () => {
     } = {},
   ) {
     const request: EventValidationRequest = {
-      contractAddress,
+      contractAddress: overrides.contractAddress ?? contractAddress,
       eventTypeId: eventSelector,
       randomness,
       serializedEvent: overrides.eventContent ?? eventContent,
@@ -136,6 +137,13 @@ describe('validateAndStoreEvents', () => {
   it('should throw when the scope is not allowed', async () => {
     const scope = await AztecAddress.random();
     await expect(runStoreEvent({ scope })).rejects.toThrow(`Scope ${scope} is not in the allowed scopes list`);
+  });
+
+  it('should throw when the event is of another contract', async () => {
+    const otherContract = await AztecAddress.random();
+    await expect(runStoreEvent({ contractAddress: otherContract })).rejects.toThrow(
+      `Contract ${contractAddress} is not allowed to act as ${otherContract}`,
+    );
   });
 
   it('should store event for later retrieval', async () => {
