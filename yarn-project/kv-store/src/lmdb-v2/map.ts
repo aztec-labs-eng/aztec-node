@@ -5,7 +5,7 @@ import type { AztecAsyncMap } from '../interfaces/map.js';
 import type { ReadTransaction } from './read_transaction.js';
 import type { AztecLMDBStoreV2 } from './store.js';
 import { execInReadTx, execInWriteTx } from './tx-helpers.js';
-import { deserializeKey, maxKey, minKey, serializeKey } from './utils.js';
+import { deserializeKey, maxKey, minKey, serializeKey, serializeKeyPrefix, validateKey } from './utils.js';
 
 export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K, V> {
   private prefix: string;
@@ -23,7 +23,9 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
    * @param val - The value to set
    */
   set(key: K, val: V): Promise<void> {
-    return execInWriteTx(this.store, tx => tx.set(serializeKey(this.prefix, key), this.encoder.pack(val)));
+    return execInWriteTx(this.store, async tx => {
+      await tx.set(serializeKey(this.prefix, key), this.encoder.pack(val));
+    });
   }
 
   /**
@@ -32,6 +34,9 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
    */
   async setMany(entries: { key: K; value: V }[]): Promise<void> {
     await execInWriteTx(this.store, async tx => {
+      for (const { key } of entries) {
+        validateKey(key);
+      }
       for (const { key, value } of entries) {
         await tx.set(serializeKey(this.prefix, key), this.encoder.pack(value));
       }
@@ -60,7 +65,9 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
    * @param key - The key to delete the value at
    */
   delete(key: K): Promise<void> {
-    return execInWriteTx(this.store, tx => tx.remove(serializeKey(this.prefix, key)));
+    return execInWriteTx(this.store, async tx => {
+      await tx.remove(serializeKey(this.prefix, key));
+    });
   }
 
   getAsync(key: K): Promise<V | undefined> {
@@ -97,10 +104,10 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
   async *entriesAsync(range?: Range<K>): AsyncIterableIterator<[K, V]> {
     const reverse = range?.reverse ?? false;
 
-    const startKey = range?.start !== undefined ? serializeKey(this.prefix, range.start) : minKey(this.prefix);
+    const startKey = range?.start !== undefined ? serializeKeyPrefix(this.prefix, range.start) : minKey(this.prefix);
 
     const endKey =
-      range?.end !== undefined ? serializeKey(this.prefix, range.end) : reverse ? maxKey(this.prefix) : undefined;
+      range?.end !== undefined ? serializeKeyPrefix(this.prefix, range.end) : reverse ? maxKey(this.prefix) : undefined;
 
     let tx: ReadTransaction | undefined = this.store.getCurrentTx();
     const shouldClose = !tx;

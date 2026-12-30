@@ -6,7 +6,7 @@ import type { AztecAsyncMultiMap } from '../interfaces/multi_map.js';
 import type { ReadTransaction } from './read_transaction.js';
 import type { AztecLMDBStoreV2 } from './store.js';
 import { execInReadTx, execInWriteTx } from './tx-helpers.js';
-import { deserializeKey, maxKey, minKey, serializeKey } from './utils.js';
+import { deserializeKey, maxKey, minKey, serializeKey, serializeKeyPrefix, validateKey } from './utils.js';
 
 export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncMultiMap<K, V> {
   private prefix: string;
@@ -24,11 +24,16 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
    * @param val - The value to set
    */
   set(key: K, val: V): Promise<void> {
-    return execInWriteTx(this.store, tx => tx.setIndex(serializeKey(this.prefix, key), this.encoder.pack(val)));
+    return execInWriteTx(this.store, async tx => {
+      await tx.setIndex(serializeKey(this.prefix, key), this.encoder.pack(val));
+    });
   }
 
   async setMany(entries: { key: K; value: V }[]): Promise<void> {
     await execInWriteTx(this.store, async tx => {
+      for (const { key } of entries) {
+        validateKey(key);
+      }
       for (const { key, value } of entries) {
         await tx.setIndex(serializeKey(this.prefix, key), this.encoder.pack(value));
       }
@@ -56,7 +61,9 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
    * @param key - The key to delete the value at
    */
   delete(key: K): Promise<void> {
-    return execInWriteTx(this.store, tx => tx.removeIndex(serializeKey(this.prefix, key)));
+    return execInWriteTx(this.store, async tx => {
+      await tx.removeIndex(serializeKey(this.prefix, key));
+    });
   }
 
   getAsync(key: K): Promise<V | undefined> {
@@ -85,9 +92,9 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
    */
   async *entriesAsync(range?: Range<K>): AsyncIterableIterator<[K, V]> {
     const reverse = range?.reverse ?? false;
-    const startKey = range?.start !== undefined ? serializeKey(this.prefix, range.start) : minKey(this.prefix);
+    const startKey = range?.start !== undefined ? serializeKeyPrefix(this.prefix, range.start) : minKey(this.prefix);
     const endKey =
-      range?.end !== undefined ? serializeKey(this.prefix, range.end) : reverse ? maxKey(this.prefix) : undefined;
+      range?.end !== undefined ? serializeKeyPrefix(this.prefix, range.end) : reverse ? maxKey(this.prefix) : undefined;
 
     let tx: ReadTransaction | undefined = this.store.getCurrentTx();
     const shouldClose = !tx;
@@ -139,7 +146,9 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
   }
 
   deleteValue(key: K, val: V | undefined): Promise<void> {
-    return execInWriteTx(this.store, tx => tx.removeIndex(serializeKey(this.prefix, key), this.encoder.pack(val)));
+    return execInWriteTx(this.store, async tx => {
+      await tx.removeIndex(serializeKey(this.prefix, key), this.encoder.pack(val));
+    });
   }
 
   async *getValuesAsync(key: K): AsyncIterableIterator<V> {
@@ -150,9 +159,10 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
   }
 
   getValueCountAsync(key: K): Promise<number> {
-    const startKey = serializeKey(this.prefix, key);
-    const endKey = toBufferKey([this.prefix, key, MAXIMUM_KEY]);
-
-    return execInReadTx(this.store, tx => tx.countEntriesIndex(startKey, endKey, false));
+    return execInReadTx(this.store, tx => {
+      const startKey = serializeKey(this.prefix, key);
+      const endKey = toBufferKey([this.prefix, key, MAXIMUM_KEY]);
+      return tx.countEntriesIndex(startKey, endKey, false);
+    });
   }
 }

@@ -6,7 +6,7 @@ This package exports a number of primitive data structures that can be used to b
 
 - singleton - holds a single value. Great for when a value needs to be stored but it's not a collection (e.g. the latest block header or the length of an array)
 - array - works like a normal in-memory JS array. It can't contain holes and it can be used as a stack (push-pop mechanics).
-- map - a hashmap where keys can be numbers or strings
+- map - a collection of key-value pairs
 - multi-map - just like a map but each key holds multiple values. Can be used for indexing into other data structures
 
 ## Backend selection
@@ -17,3 +17,5 @@ The backend is selected at import time, you import `createStore` (and friends) f
 - `@aztec-labs/kv-store/lmdb`: the legacy LMDB backend, backed by [`lmdb-js`](https://github.com/kriszyp/lmdb-js).
 - `@aztec-labs/kv-store/sqlite-opfs`: the recommended browser backend, encryption-at-rest capable, backed by SQLite over the Origin Private File System (OPFS).
 - `@aztec-labs/kv-store/deprecated/indexeddb`: **deprecated** browser backend, backed by IndexedDB. New browser code must use `@aztec-labs/kv-store/sqlite-opfs`, as this backend is on its way to being fully deprecated.
+
+In LMDB v2, array keys in maps, multimaps and sets must contain at least two elements. Scans return complete tuple keys, and range bounds can use shorter prefixes, including empty arrays. Previously stored one-element arrays share the same encoding as their scalar element, which can still be used to access the entry.
