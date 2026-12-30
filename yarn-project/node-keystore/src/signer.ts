@@ -13,6 +13,7 @@ import { Signature, type ViemTransactionSignature } from '@aztec-labs/foundation
 import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { bufferToHex, withHexPrefix } from '@aztec-labs/foundation/string';
 import { Buffer } from 'buffer';
+import { createHash } from 'crypto';
 import {
   type TransactionSerializable,
   type TypedDataDefinition,
@@ -341,9 +342,34 @@ export class RemoteSigner implements EthSigner {
   }
 
   /**
+   * Returns an opaque, credential-free fingerprint of this remote signer's URL and client-certificate settings.
+   * Used to verify signing-source equivalence when interning shared senders or validating keystore reloads.
+   */
+  public getSourceFingerprint(): string {
+    const url = typeof this.config === 'string' ? this.config : this.config.remoteSignerUrl;
+    const certPath = typeof this.config === 'string' ? undefined : this.config.certPath;
+    const certPass = typeof this.config === 'string' ? undefined : this.config.certPass;
+    return `remote:${createHash('sha256')
+      .update(JSON.stringify([url, certPath ?? null, certPass ?? null]))
+      .digest('hex')}`;
+  }
+
+  /**
    * Generate an id to use for a JSON-RPC call
    */
   private generateId(): string {
     return randomBytes(4).toString('hex');
   }
+}
+
+/**
+ * Returns an opaque, credential-free identifier for a signer's effective signing source.
+ * Local signers for the same address are equivalent; remote signers match only when their URL and
+ * client-certificate configuration match.
+ */
+export function getSigningSourceId(signer: EthSigner): string {
+  if (signer instanceof RemoteSigner) {
+    return signer.getSourceFingerprint();
+  }
+  return 'local';
 }

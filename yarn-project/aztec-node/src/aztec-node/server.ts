@@ -24,7 +24,14 @@ import { retryUntil } from '@aztec-labs/foundation/retry';
 import { count } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
-import { KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
+import {
+  KeyStoreLoadError,
+  KeystoreError,
+  KeystoreManager,
+  type PublisherSenderSnapshot,
+  loadKeystores,
+  mergeKeystores,
+} from '@aztec-labs/node-keystore';
 import { captureSnapshot } from '@aztec-labs/node-lib/actions';
 import { type P2P, createTxValidatorForAcceptingTxsOverRPC, getSetupAllowList } from '@aztec-labs/p2p';
 import { ProtocolContractAddress } from '@aztec-labs/protocol-contracts';
@@ -121,6 +128,7 @@ import {
 } from '@aztec-labs/telemetry-client';
 import { NodeKeystoreAdapter, ValidatorClient } from '@aztec-labs/validator-client';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { NodeBlockProvider } from '../modules/node_block_provider.js';
 import { NodeLogsProvider } from '../modules/node_logs_provider.js';
@@ -179,6 +187,8 @@ export interface AztecNodeServiceDeps {
   blobClient?: BlobClientInterface;
   validatorClient?: ValidatorClient;
   keyStoreManager?: KeystoreManager;
+  /** Immutable startup sender relationships used to validate hot reloads against the original clients. */
+  startupSenderSnapshot?: PublisherSenderSnapshot;
   debugLogStore?: DebugLogStore;
   automineSequencer?: AutomineSequencer;
   // AVM execution backend for public simulation. Wired in production (factory.ts); absent in unit/TXE nodes
@@ -237,6 +247,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
   private blobClient?: BlobClientInterface;
   private validatorClient?: ValidatorClient;
   private keyStoreManager?: KeystoreManager;
+  private readonly startupSenderSnapshot?: PublisherSenderSnapshot;
   private debugLogStore: DebugLogStore;
   private readonly automineSequencer?: AutomineSequencer;
   private readonly avmSimulator?: AvmSimulator & AsyncDisposable;
@@ -275,6 +286,14 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.blobClient = deps.blobClient;
     this.validatorClient = deps.validatorClient;
     this.keyStoreManager = deps.keyStoreManager;
+    this.startupSenderSnapshot =
+      deps.startupSenderSnapshot ??
+      (deps.validatorClient || deps.sequencer || deps.proverNode
+        ? deps.keyStoreManager?.createPublisherAccounts({
+            validators: !!(deps.validatorClient || deps.sequencer),
+            prover: !!deps.proverNode,
+          }).snapshot
+        : undefined);
     this.debugLogStore = deps.debugLogStore ?? new NullDebugLogStore();
     this.automineSequencer = deps.automineSequencer;
     this.avmSimulator = deps.avmSimulator;
@@ -1185,35 +1204,94 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
 
     this.log.info('Reloading keystore from disk');
 
-    // Re-read and validate keystore files
-    const keyStores = loadKeystores(this.config.keyStoreDirectory);
-    const newManager = new KeystoreManager(mergeKeystores(keyStores));
-    await newManager.validateSigners();
+    // Build and validate a fresh candidate with the same resolver before mutating any live state.
+    let newManager: KeystoreManager;
+    try {
+      const keyStores = loadKeystores(this.config.keyStoreDirectory);
+      newManager = new KeystoreManager(mergeKeystores(keyStores));
+    } catch (err) {
+      if (err instanceof KeyStoreLoadError || err instanceof KeystoreError) {
+        throw new BadRequestError(
+          `Cannot reload keystore: invalid keystore configuration. Check the keystore files before reloading.`,
+        );
+      }
+      throw err;
+    }
+
+    await newManager.validateSigners({
+      validators: true,
+      prover: !!this.proverNode,
+      slasher: true,
+    });
     ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
     this.relayer?.validateReloadedKeyStore(newManager);
 
-    // Validate that every validator's publisher keys overlap with the L1 signers
-    // that were initialized at startup. Publishers cannot be hot-reloaded, so a
-    // validator with a publisher key that doesn't match any existing L1 signer
-    // would silently fail on every proposer slot.
-    if (this.keyStoreManager && this.sequencer) {
-      const oldAdapter = NodeKeystoreAdapter.fromKeyStoreManager(this.keyStoreManager);
-      const availablePublishers = new Set(
-        oldAdapter
-          .getAttesterAddresses()
-          .flatMap(a => oldAdapter.getPublisherAddresses(a).map(p => p.toString().toLowerCase())),
-      );
+    // Resolve candidate publisher accounts and compare against the immutable startup sender relationships.
+    let candidateSnapshot: PublisherSenderSnapshot;
+    try {
+      newManager.validateResolvedUniqueAttesterAddresses();
+      candidateSnapshot = newManager.createPublisherAccounts({
+        validators: true,
+        prover: !!this.proverNode,
+      }).snapshot;
+    } catch (err) {
+      if (err instanceof KeystoreError) {
+        throw new BadRequestError(
+          `Cannot reload keystore: invalid publisher configuration. Check the publisher keys and funding accounts before reloading.`,
+        );
+      }
+      throw err;
+    }
 
-      const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
-      for (const attester of newAdapter.getAttesterAddresses()) {
-        const pubs = newAdapter.getPublisherAddresses(attester);
-        if (pubs.length > 0 && !pubs.some(p => availablePublishers.has(p.toString().toLowerCase()))) {
+    if (this.config.sequencerPublisherForwarderAddress && candidateSnapshot.proverPublishers) {
+      for (const addr of candidateSnapshot.proverPublishers) {
+        if (candidateSnapshot.validatorPublishers.has(addr)) {
           throw new BadRequestError(
-            `Cannot reload keystore: validator ${attester} has publisher keys ` +
-              `[${pubs.map(p => p.toString()).join(', ')}] but none match the L1 signers initialized at startup ` +
-              `[${[...availablePublishers].join(', ')}]. Publishers cannot be hot-reloaded — ` +
-              `use an existing publisher key or restart the node.`,
+            `Cannot reload keystore: invalid publisher configuration (publisher ${addr} cannot be shared between a forwarded sequencer and a direct prover). Fix the keystore files before reloading.`,
           );
+        }
+      }
+    }
+
+    const startup = this.startupSenderSnapshot;
+    if (startup) {
+      if (!isDeepStrictEqual(candidateSnapshot.fundingAssignments, startup.fundingAssignments)) {
+        throw new BadRequestError(
+          'Cannot reload keystore: publisher funding assignments changed. Restart the node to apply this change.',
+        );
+      }
+
+      for (const [address, candidateSource] of candidateSnapshot.senderSources) {
+        const startupSource = startup.senderSources.get(address);
+        if (startupSource !== undefined && startupSource !== candidateSource) {
+          throw new BadRequestError(
+            `Cannot reload keystore: signing settings changed for active sender ${address}. Restart the node to apply this change.`,
+          );
+        }
+      }
+
+      if (!isDeepStrictEqual(candidateSnapshot.proverPublishers, startup.proverPublishers)) {
+        throw new BadRequestError(
+          'Cannot reload keystore: prover publisher configuration changed. Restart the node to apply this change.',
+        );
+      }
+
+      // Validate that every validator's publisher keys overlap with the L1 signers
+      // that were initialized at startup. Publishers cannot be hot-reloaded, so a
+      // validator with a publisher key that doesn't match any existing L1 signer
+      // would silently fail on every proposer slot.
+      if (this.sequencer) {
+        const newAdapter = NodeKeystoreAdapter.fromKeyStoreManager(newManager);
+        for (const attester of newAdapter.getAttesterAddresses()) {
+          const pubs = newAdapter.getPublisherAddresses(attester);
+          if (pubs.length > 0 && !pubs.some(p => startup.validatorPublishers.has(p.toString().toLowerCase()))) {
+            throw new BadRequestError(
+              `Cannot reload keystore: validator ${attester} has publisher keys ` +
+                `[${pubs.map(p => p.toString()).join(', ')}] but none match the L1 signers initialized at startup ` +
+                `[${[...startup.validatorPublishers].join(', ')}]. Publishers cannot be hot-reloaded — ` +
+                `use an existing publisher key or restart the node.`,
+            );
+          }
         }
       }
     }

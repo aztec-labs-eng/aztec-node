@@ -28,7 +28,10 @@ describe('PublisherManagerMetrics', () => {
         { address: '0x01', balance: 2n * eth, sendsAffordable: 40 },
         { address: '0x02', balance: eth / 2n, sendsAffordable: 10 },
       ],
-      funder: { address: '0x03', balance: 5n * eth },
+      funders: [
+        { address: '0x03', balance: 5n * eth },
+        { address: '0x04', balance: eth },
+      ],
       required: eth / 20n,
     });
 
@@ -46,14 +49,17 @@ describe('PublisherManagerMetrics', () => {
       { value: 40, attributes: sender('0x01') },
       { value: 10, attributes: sender('0x02') },
     ]);
-    expect(exported[Metrics.L1_FUNDER_BALANCE.name]).toEqual([{ value: 5, attributes: sender('0x03') }]);
+    expect(exported[Metrics.L1_FUNDER_BALANCE.name]).toEqual([
+      { value: 5, attributes: sender('0x03') },
+      { value: 1, attributes: sender('0x04') },
+    ]);
     expect(exported[Metrics.L1_PUBLISHER_REQUIRED_BALANCE.name]).toEqual([
       { value: 0.05, attributes: { [Attributes.L1_TX_SCOPE]: 'sequencer' } },
     ]);
   });
 
   it('exports only balances when affordability is unknown', async () => {
-    metrics.recordBalanceSnapshot({ publishers: [{ address: '0x01', balance: eth }] });
+    metrics.recordBalanceSnapshot({ publishers: [{ address: '0x01', balance: eth }], funders: [] });
 
     const exported = await telemetry.collect();
 

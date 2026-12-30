@@ -16,7 +16,7 @@ import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
-import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
+import { createNodePublishers } from '@aztec-labs/node-lib/factories';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import {
   type ProverNode,
@@ -191,41 +191,9 @@ export async function createAztecNodeService(
     }
   }
 
-  // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
-  const { proofRoutes, relayerSettings, proofOffers, identityConfig } = await resolveNodeRelaySettings(
-    config,
-    keyStoreManager,
-    {
-      getPrivateRpcIdentity: () => privateRpcIdentity!.getAccount(),
-      telemetry,
-      dateProvider,
-      log,
-    },
-  );
-  const privateRpcIdentity =
-    identityConfig &&
-    new PrivateRpcIdentity({ ...identityConfig, dateProvider, log: log.createChild('private-rpc-identity') });
-  await privateRpcIdentity?.load();
-  if (proofRoutes) {
-    describeProofRoutes(config, proofRoutes, proofOffers).forEach(({ level, message }) => log[level](message));
-  }
-  const inactiveSettings = [
-    ...(proofRoutes ? getInactiveProofSettings(config, proofRoutes, proofOffers) : []),
-    ...getInactiveIdentitySettings(config, identityConfig),
-  ];
-  if (inactiveSettings.length > 0) {
-    log.info(`These settings do nothing with the others, and can stay: ${inactiveSettings.join(', ')}`);
-  }
-  const sentTransactions =
-    relayerSettings?.accounting &&
-    new SentTransactions(relayerSettings.accounting.accounts, log.createChild('relayer:sent-transactions'));
-
-  const publisherFunding = resolvePublisherFunding(config, keyStoreManager, {
-    hasRelayer: relayerSettings !== undefined,
-    log,
-  });
-
-  await keyStoreManager?.validateSigners();
+  const enabledRoles = { validators: !config.disableValidator, prover: !!config.enableProverNode };
+  const accounts = keyStoreManager?.createPublisherAccounts(enabledRoles);
+  await keyStoreManager?.validateSigners(enabledRoles);
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
@@ -235,6 +203,7 @@ export async function createAztecNodeService(
     if (!keyStoreProvided && getEnv().NODE_ENV !== 'test') {
       log.warn("Keystore created from env: it's recommended to use a file-based key store for production");
     }
+    keyStoreManager.validateResolvedUniqueAttesterAddresses();
     ValidatorClient.validateKeyStoreConfiguration(keyStoreManager, log);
   }
 
@@ -693,38 +662,17 @@ export async function createAztecNodeService(
       started.push(slasherClient);
     }
 
-    // Every role asks this one for its top-ups, so that a single sender chooses the nonces of the funding account.
-    const funder =
-      publisherFunding &&
-      (await createPublisherFunder(publicClient, publisherFunding, config, { telemetry, dateProvider, log }));
-    if (funder) {
-      started.push(funder);
-      await funder.start();
-    }
+    const nodePublishers =
+      accounts &&
+      (await createNodePublishers(publicClient, accounts, config, {
+        telemetry,
+        dateProvider,
+        logger: log,
+        kzg: accounts.validators.length ? Blob.getViemKzgInstance() : undefined,
+        proverL1TxUtils: deps.proverNodeDeps?.l1TxUtils,
+      }));
 
     if (!config.disableValidator && validatorClient) {
-      const l1TxUtilsDeps = {
-        telemetry,
-        logger: log.createChild('l1-tx-utils'),
-        dateProvider,
-        kzg: Blob.getViemKzgInstance(),
-        observer: sentTransactions,
-      };
-      const l1TxUtils = config.sequencerPublisherForwarderAddress
-        ? await createForwarderL1TxUtilsFromSigners(
-            publicClient,
-            keyStoreManager!.createAllValidatorPublisherSigners(),
-            config.sequencerPublisherForwarderAddress,
-            { ...config, scope: 'sequencer' },
-            l1TxUtilsDeps,
-          )
-        : await createL1TxUtilsFromSigners(
-            publicClient,
-            keyStoreManager!.createAllValidatorPublisherSigners(),
-            { ...config, scope: 'sequencer' },
-            l1TxUtilsDeps,
-          );
-
       // Create and start the sequencer client
       const checkpointsBuilder = new CheckpointsBuilder(
         { ...config, l1GenesisTime, slotDuration: Number(slotDuration) },
@@ -742,8 +690,7 @@ export async function createAztecNodeService(
         // See `AUTOMINE_E2E_OPTS` in `end-to-end/src/fixtures/fixtures.ts`.
         automineSequencer = await createAutomineSequencer({
           config,
-          l1TxUtils,
-          funder,
+          publishers: nodePublishers!.validators,
           publicClient,
           rollupContract,
           epochCache,
@@ -770,8 +717,7 @@ export async function createAztecNodeService(
           ...deps,
           l1Client: publicClient,
           epochCache,
-          l1TxUtils,
-          funder,
+          publishers: nodePublishers!.validators,
           validatorClient,
           p2pClient,
           worldStateSynchronizer,
@@ -815,28 +761,19 @@ export async function createAztecNodeService(
     // Create prover node subsystem if enabled
     let proverNode: ProverNode | undefined;
     if (config.enableProverNode) {
-      const relayerVaultAddress = relayerVault?.address ?? config.relayerVaultAddress;
-      proverNode = await createProverNode(
-        { ...config, relayerVaultAddress },
-        {
-          ...deps.proverNodeDeps,
-          l1Client: publicClient,
-          telemetry,
-          dateProvider,
-          archiver,
-          worldStateSynchronizer,
-          p2pClient,
-          epochCache,
-          blobClient,
-          keyStoreManager,
-          avmSimulator,
-          proofOffers,
-          clearsSplits: config.relayerPartialProofsExits !== 'guarded',
-          publishedProofCounter,
-          l1TxObserver: sentTransactions,
-          funder,
-        },
-      );
+      proverNode = await createProverNode(config, {
+        ...deps.proverNodeDeps,
+        l1Client: publicClient,
+        telemetry,
+        dateProvider,
+        archiver,
+        worldStateSynchronizer,
+        p2pClient,
+        epochCache,
+        blobClient,
+        proverPublishers: nodePublishers?.prover,
+        avmSimulator,
+      });
 
       if (relayerSettings) {
         proverNode.waitForProofSpendLimit();
@@ -946,6 +883,7 @@ export async function createAztecNodeService(
       blobClient,
       validatorClient,
       keyStoreManager,
+      startupSenderSnapshot: accounts?.snapshot,
       debugLogStore,
       automineSequencer,
       avmSimulator,

@@ -260,6 +260,12 @@ export class SequencerPublisher implements Disposable {
   /** Fee asset price oracle for computing price modifiers from Uniswap V4 */
   private feeAssetPriceOracle: FeeAssetPriceOracle;
 
+  /**
+   * Returns whether this publisher may flip the underlying L1TxUtils interrupt flag. False when another active role
+   * shares the same L1TxUtils sender so cancelling a sequencer job never interrupts the prover.
+   */
+  private readonly canInterruptSender: (utils: L1TxUtils) => boolean;
+
   /** Interruptible sleep used by sendRequestsAt to wait until a target timestamp. */
   private readonly interruptibleSleep = new InterruptibleSleep();
 
@@ -298,9 +304,11 @@ export class SequencerPublisher implements Disposable {
         excludeAddresses: EthAddress[],
         requirement?: SendCostRequirement,
       ) => Promise<L1TxUtils | undefined>;
+      canInterruptSender?: (utils: L1TxUtils) => boolean;
     },
   ) {
     this.log = deps.log ?? createLogger('sequencer:publisher');
+    this.canInterruptSender = deps.canInterruptSender ?? (() => true);
     this.ethereumSlotDuration = BigInt(config.ethereumSlotDuration);
     this.aztecSlotDuration = BigInt(config.aztecSlotDuration);
     this.previousL1BlockWaitTimeoutMs = config.sequencerPublisherPreviousL1BlockWaitTimeoutMs;
@@ -674,6 +682,9 @@ export class SequencerPublisher implements Disposable {
         ...(requests.some(request => request.action === 'propose') && { skipTipSanityCapOnSpeedUps: true }),
       };
 
+      if (this.interrupted) {
+        return undefined;
+      }
       this.log.debug('Forwarding transactions', {
         requests: requests.map(request => request.action),
         txConfig,
@@ -1822,13 +1833,17 @@ export class SequencerPublisher implements Disposable {
   public interrupt() {
     this.interrupted = true;
     this.interruptibleSleep.interrupt();
-    this.l1TxUtils.interrupt();
+    if (this.canInterruptSender(this.l1TxUtils)) {
+      this.l1TxUtils.interrupt();
+    }
   }
 
   /** Restarts the publisher after calling `interrupt`. */
   public restart() {
     this.interrupted = false;
-    this.l1TxUtils.restart();
+    if (this.canInterruptSender(this.l1TxUtils)) {
+      this.l1TxUtils.restart();
+    }
   }
 
   private async prepareProposeTx(encodedData: L1ProcessArgs) {

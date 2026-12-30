@@ -20,6 +20,7 @@ import {
   type SendCostRequirement,
   defaultL1TxUtilsConfig,
 } from '@aztec-labs/ethereum/l1-tx-utils';
+import { Publisher, PublisherManager, SharedL1Sender } from '@aztec-labs/ethereum/publisher-manager';
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { BlockNumber, CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
@@ -1152,6 +1153,66 @@ describe('SequencerPublisher', () => {
     expect(result).toEqual(undefined);
     expect(forwardSpy).not.toHaveBeenCalled();
     expect(publisher['requests'].length).toEqual(0);
+    expect(l1TxUtils.interrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not interrupt or restart a shared L1TxUtils while another role is active, but still cancels its own send', async () => {
+    l1TxUtils.loadStateAndResumeMonitoring.mockResolvedValue();
+    l1TxUtils.waitMonitoringStopped.mockResolvedValue();
+    const sharedSender = new SharedL1Sender<L1TxUtils>(l1TxUtils);
+    const sequencerManager = new PublisherManager([new Publisher(sharedSender)], {});
+    const proverManager = new PublisherManager([new Publisher(sharedSender)], {});
+
+    await sequencerManager.start();
+    await proverManager.start();
+    l1TxUtils.interrupt.mockClear();
+    l1TxUtils.restart.mockClear();
+
+    const sharedPublisher = new SequencerPublisher(
+      {
+        l1ChainId: 1,
+        ethereumSlotDuration: 12,
+        aztecSlotDuration: 36,
+        sequencerPublisherPreviousL1BlockWaitTimeoutMs: 8_000,
+        sequencerPublisherPreviousL1BlockWaitPollIntervalMs: 500,
+      },
+      {
+        log,
+        blobClient,
+        rollupContract: rollup,
+        l1TxUtils,
+        canInterruptSender: utils => !sequencerManager.isSharedSender(utils),
+        epochCache,
+        slashingProposerContract,
+        governanceProposerContract,
+        dateProvider,
+        metrics: l1Metrics,
+        lastActions: {},
+      },
+    );
+
+    await sharedPublisher.enqueueProposeCheckpoint(
+      new Checkpoint(l2Block.archive, header, [l2Block], l2Block.checkpointNumber),
+      CommitteeAttestationsAndSigners.empty(testSignatureContext),
+      Signature.empty(),
+      0n,
+    );
+
+    sharedPublisher.interrupt();
+    expect(l1TxUtils.interrupt).not.toHaveBeenCalled();
+    expect(await sharedPublisher.sendRequests()).toBeUndefined();
+    expect(forwardSpy).not.toHaveBeenCalled();
+
+    sharedPublisher.restart();
+    expect(l1TxUtils.restart).not.toHaveBeenCalled();
+
+    // Once the prover stops, the sender is single-role again and interrupt reaches l1TxUtils.
+    await proverManager.stop();
+    sharedPublisher.interrupt();
+    expect(l1TxUtils.interrupt).toHaveBeenCalledTimes(1);
+
+    await sequencerManager.stop();
+    sharedPublisher.dispose();
   });
 
   it('does not sleep in sendRequestsAt if interrupted beforehand', async () => {
