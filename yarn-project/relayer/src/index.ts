@@ -41,6 +41,7 @@ export * from './prepared-call.js';
 export * from './private-rpc-identity.js';
 export * from './projected-witnesses.js';
 export type { BuildersDeps } from './l1-builders.js';
+export { createPublishedProofCounter, createRelayerTelemetry } from './metrics.js';
 export * from './proof-bundles-config.js';
 export * from './proof-latency.js';
 export * from './proof-pricer.js';

@@ -1528,7 +1528,6 @@ describe('aztec node', () => {
           { name: 'hanging', start: () => Promise.resolve(), stop: () => new Promise(() => {}) },
         ],
         stores: new AsyncDisposableStack(),
-        publishedProofCounter: { countPublished: () => {} },
         proofSpendLimit: {
           holdProofs: () => Promise.resolve({ problem: 'Not running' }),
           adoptProofs: () => Promise.resolve(),

@@ -1,6 +1,10 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { ProofRecordingStatuses } from '@aztec-labs/stdlib/interfaces/server';
+import { Attributes, Metrics } from '@aztec-labs/telemetry-client';
+import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 
 import { RelayerConfigError } from './errors.js';
+import { createPublishedProofCounter, createRelayerTelemetry } from './metrics.js';
 import { computeRelayerId, resolveRelayerId } from './relayer-identity.js';
 
 describe('relayer identity', () => {
@@ -31,5 +35,40 @@ describe('relayer identity', () => {
 
   it.each(['', ' ', 'my relayer', '-a', 'a"b', 'a\nb', 'a'.repeat(65)])('cannot be %j', id => {
     expect(() => resolveRelayerId(id)).toThrow(RelayerConfigError);
+  });
+});
+
+describe('published proof metrics', () => {
+  it('initializes zero series on the Relayer meter with the relayer id and counts each status', async () => {
+    const telemetry = new InMemoryMetrics();
+    try {
+      const { id, telemetry: relayerTelemetry } = createRelayerTelemetry(
+        telemetry,
+        {
+          id: 'my-relayer',
+          payee: EthAddress.random(),
+          settlement: { maxGasPrice: 10n ** 11n, maxAgeS: 0, minAmountWei: 0n, proverIds: [] },
+        },
+        { address: EthAddress.random() },
+        { l1ChainId: 1, rollupAddress: EthAddress.random() },
+      );
+      const counter = createPublishedProofCounter(relayerTelemetry);
+      const collectCounts = async () =>
+        Object.fromEntries(
+          (await telemetry.collect())[Metrics.RELAYER_PROOF_RECORDING_COUNT.name].map(({ value, attributes }) => {
+            expect(attributes[Attributes.RELAYER_ID]).toEqual(id);
+            return [attributes[Attributes.STATUS], value];
+          }),
+        );
+
+      expect(await collectCounts()).toEqual(Object.fromEntries(ProofRecordingStatuses.map(status => [status, 0])));
+
+      counter.countPublished('forwarded');
+      counter.countPublished('bypassed');
+      counter.countPublished('forwarded');
+      expect(await collectCounts()).toEqual({ forwarded: 2, failed: 0, bypassed: 1 });
+    } finally {
+      await telemetry.stop();
+    }
   });
 });

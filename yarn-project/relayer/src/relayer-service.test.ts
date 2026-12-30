@@ -55,7 +55,6 @@ describe('RelayerService', () => {
       verifyDeployment: () => Promise.resolve(deployment),
       components: [],
       stores: new AsyncDisposableStack(),
-      publishedProofCounter: { countPublished: () => {} },
       proofSpendLimit: {
         holdProofs: () => Promise.resolve({ problem: 'Not used' }),
         adoptProofs: () => Promise.resolve(),

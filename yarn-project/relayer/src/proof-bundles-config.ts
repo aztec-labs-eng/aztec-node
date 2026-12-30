@@ -53,7 +53,7 @@ export function resolveProofBundlesConfig(
     RelayerL1Config &
     RelayerProverConfig,
   accounts: { payee: EthAddress; accounts: EthAddress[] },
-  deps: BuildersDeps = {},
+  deps: BuildersDeps & { transport?: PrivateTransport } = {},
 ): ProofBundlesSettings {
   if (config.relayerProofBundlesEnabled === false) {
     return { noBundlesReason: 'RELAYER_PROOF_BUNDLES_ENABLED is false' };
@@ -79,6 +79,9 @@ export function resolveProofBundlesConfig(
     throw new RelayerConfigError('RELAYER_BUNDLE_SIMULATION_MAX_GAS has to be an integer above 0.');
   }
   return {
-    proofBundles: { transport: createBuildersTransport(config, accounts, deps), maxSimulationGas: BigInt(maxGas) },
+    proofBundles: {
+      transport: deps.transport ?? createBuildersTransport(config, accounts, deps),
+      maxSimulationGas: BigInt(maxGas),
+    },
   };
 }

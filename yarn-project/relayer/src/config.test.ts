@@ -853,6 +853,7 @@ describe('relayer configuration', () => {
             ['0x02'],
           );
         const { transport: ofExecutions } = sender.route as BuildersRelayRoute;
+        expect(ofExecutions).toBe(proofBundles!.transport);
         const opts = { targetTimeMs: Date.now() + 60_000 };
         await expect(ofExecutions.submit(makeOffer('exit'), opts)).resolves.toMatchObject({ status: 'accepted' });
         await expect(proofBundles!.transport.submit(makeOffer('proof'), opts)).resolves.toMatchObject({

@@ -68,6 +68,8 @@ export type ProofOffersDeps = {
   getAccounts: () => EthAddress[];
   /** The builders that can get something from the node, with their keys. */
   builders?: L1Builder[];
+  /** Already validated for the same accounts, builder pool and refund recipient. */
+  buildersTransport?: PrivateTransport;
   /** Where the proofs with exits go, if the node makes them. */
   joint?: PrivateTransport;
   /** Returns the account that signs the requests of the `protect` route. Only called once there is a proof to send. */
@@ -212,7 +214,7 @@ function createProtectTransport(
 function createBuildersTransport(
   config: ProofRouteConfig,
   routes: ProofRoutes,
-  { getAccounts, builders = [], refundRecipient, builderMetrics, dateProvider }: ProofOffersDeps,
+  { getAccounts, builders = [], buildersTransport, refundRecipient, builderMetrics, dateProvider }: ProofOffersDeps,
 ): PrivateTransport | undefined {
   const setting = getSettingOf(routes, route => route === 'builders');
   if (!setting) {
@@ -225,14 +227,17 @@ function createBuildersTransport(
         'default builder takes proofs without exits.',
     );
   }
-  return createPrivateBundleTransport({
-    ...config,
-    builders: forProofs,
-    accounts: getAccounts(),
-    refundRecipient,
-    dateProvider,
-    metrics: builderMetrics,
-  });
+  return (
+    buildersTransport ??
+    createPrivateBundleTransport({
+      ...config,
+      builders: forProofs,
+      accounts: getAccounts(),
+      refundRecipient,
+      dateProvider,
+      metrics: builderMetrics,
+    })
+  );
 }
 
 function checkSameBlockPublish(

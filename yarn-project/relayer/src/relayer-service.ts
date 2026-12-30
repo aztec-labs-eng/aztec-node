@@ -10,7 +10,6 @@ import type {
   CollectPendingResult,
   PendingCollection,
   ProofSpendLimit,
-  PublishedProofCounter,
   RelayerApi,
   RelayerState,
   RelayerStatus,
@@ -62,8 +61,6 @@ export type RelayerServiceDeps = {
   components: RelayerComponent[];
   /** What the components use while the service exists. Closed after they stop for good. */
   stores: AsyncDisposable;
-  /** One of the components, for the prover of the node. */
-  publishedProofCounter: PublishedProofCounter;
   /** One of the components, which knows what the operator is owed. */
   collector: Pick<SettlementWorker, 'getPendingCollection' | 'collectPending'>;
   /** One of the components, if the prover of the node can use it. */
@@ -84,8 +81,6 @@ export type RelayerServiceDeps = {
  * away, errors only show up in the status and in the logs, and `stop` does not wait for longer than its timeout.
  */
 export class RelayerService implements RelayerApi {
-  /** Keeps the latency tips that the prover of the node can win. Throws while the relayer does not run. */
-  public readonly publishedProofCounter: PublishedProofCounter;
   /** Prepares exits for the prover of the node, if the operator wants that. Has none while the relayer does not run. */
   public readonly exitPlanner: ExitPlanner | undefined;
   /** Limits what the partial proofs of the node can cost, also while the relayer does not run. Rejects once it stops. */
@@ -119,7 +114,6 @@ export class RelayerService implements RelayerApi {
     this.vault = deps.vault;
     this.components = deps.components;
     this.stores = deps.stores;
-    this.publishedProofCounter = deps.publishedProofCounter;
     this.collector = deps.collector;
     this.exitPlanner = deps.exitPlanner;
     this.proofSpendLimit = deps.proofSpendLimit;

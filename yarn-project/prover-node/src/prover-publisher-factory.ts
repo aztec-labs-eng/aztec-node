@@ -37,7 +37,6 @@ function hasPrivateTransaction(publisher: L1TxUtils): boolean {
 
 export class ProverPublisherFactory {
   private readonly forwarderChecker: RelayProofForwarderChecker | undefined;
-  private publishedProofCounter: PublishedProofCounter | undefined;
   private readonly log: Logger;
   /** Gas limit of the last proof sent through the relay proof forwarder, and of the last one sent without it. */
   private readonly lastGasLimits = new Map<boolean, bigint>();
@@ -55,6 +54,8 @@ export class ProverPublisherFactory {
       relayProofForwarder?: EthAddress;
       /** Relay vault of the node, if any. The forwarder has to be for the same one. */
       relayVault?: EthAddress;
+      /** Counts the proofs that L1 accepts, if the node has a relayer. */
+      publishedProofCounter?: PublishedProofCounter;
       telemetry?: TelemetryClient;
     },
     private bindings?: LoggerBindings,
@@ -88,11 +89,6 @@ export class ProverPublisherFactory {
     } else {
       log.info(`Sending proofs to the rollup at ${rollup}`, { rollup });
     }
-  }
-
-  /** Sets who counts the proofs that L1 accepts. */
-  public setPublishedProofCounter(counter: PublishedProofCounter): void {
-    this.publishedProofCounter = counter;
   }
 
   public async start() {
@@ -289,7 +285,7 @@ export class ProverPublisherFactory {
         l1TxUtils: l1Publisher,
         proofSubmissionTarget: this.deps.proofSubmissionTarget,
         relayProofForwarder: this.forwarderChecker,
-        getPublishedProofCounter: () => this.publishedProofCounter,
+        publishedProofCounter: this.deps.publishedProofCounter,
         telemetry: this.deps.telemetry,
         onGasLimit: (gasLimit, recordsProof) => this.lastGasLimits.set(recordsProof, gasLimit),
       },

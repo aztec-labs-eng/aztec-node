@@ -6,7 +6,7 @@ import { Blob, getKzg } from '@aztec-labs/blob-lib';
 import { EpochCache } from '@aztec-labs/epoch-cache';
 import { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
-import { getPublicClient, makeL1HttpTransport } from '@aztec-labs/ethereum/client';
+import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { InboxContract, RegistryContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { pickL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
 import type { ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
@@ -17,7 +17,6 @@ import { DateProvider } from '@aztec-labs/foundation/timer';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
 import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
-import { L1BuilderMetrics } from '@aztec-labs/node-lib/metrics';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import {
   type ProverNode,
@@ -25,8 +24,6 @@ import {
   createProverNode,
   describeProofRoutes,
   getInactiveProofSettings,
-  resolveProofOffers,
-  resolveProofRoutes,
 } from '@aztec-labs/prover-node';
 import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
 import type { RelayManifest } from '@aztec-labs/relay-lib';
@@ -35,12 +32,10 @@ import {
   PrivateRpcIdentity,
   type RelayerService,
   SentTransactions,
+  createPublishedProofCounter,
   createRelayer,
+  createRelayerTelemetry,
   getInactiveIdentitySettings,
-  getRelayerWork,
-  loadBuilders,
-  resolvePrivateRpcIdentityConfig,
-  resolveRelayerSettings,
   resolveRelayerVault,
 } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer } from '@aztec-labs/relayer/config';
@@ -96,6 +91,7 @@ import { NodeWorldStateQueries } from './modules/node_world_state_queries.js';
 import { RelayPricesProvider } from './modules/relay_prices.js';
 import { UnseenBlockHoldOff } from './modules/unseen_block_hold_off.js';
 import { createPublisherFunder, resolvePublisherFunding } from './publisher_funding.js';
+import { resolveNodeRelaySettings } from './relay_settings.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -196,41 +192,16 @@ export async function createAztecNodeService(
   }
 
   // Fails on settings that the operator has to fix. Later, only the stores of the relayer can keep the node from starting.
-  const proofRoutes = config.enableProverNode
-    ? resolveProofRoutes(config, { hasFastProofs: getRelayerWork(config.relayerMode).provesForTips })
-    : undefined;
-  const builders = await loadBuilders(config, {
-    sendsProofs: proofRoutes?.mandatory === 'builders' || proofRoutes?.discretionary === 'builders',
-    getL1ChainId: () => getPublicClient(config).getChainId(),
-    log: log.createChild('l1-builders'),
-  });
-  const builderMetrics = new L1BuilderMetrics(
-    telemetry.getMeter('L1Builders'),
-    builders.map(({ id }) => id),
-  );
-  const relayerSettings = resolveRelayerSettings(config, keyStoreManager, { builders, builderMetrics, dateProvider });
-  const getAccounts = () => keyStoreManager?.getAllAddresses() ?? [];
-  const payee = relayerSettings?.payee;
-  const proofOffers =
-    proofRoutes &&
-    resolveProofOffers(config, proofRoutes, {
-      getAccounts,
-      builders,
-      joint: relayerSettings?.execution?.proofBundles?.transport,
+  const { proofRoutes, relayerSettings, proofOffers, identityConfig } = await resolveNodeRelaySettings(
+    config,
+    keyStoreManager,
+    {
       getPrivateRpcIdentity: () => privateRpcIdentity!.getAccount(),
-      refundRecipient: payee,
-      builderMetrics,
+      telemetry,
       dateProvider,
-    });
-  const executionRoute = relayerSettings?.execution?.sender.route;
-  const identityConfig = resolvePrivateRpcIdentityConfig(config, {
-    urls: compactArray([
-      executionRoute?.type === 'protect' ? executionRoute.url : undefined,
-      proofRoutes?.privateRpc?.url,
-    ]),
-    payee,
-    getAccounts,
-  });
+      log,
+    },
+  );
   const privateRpcIdentity =
     identityConfig &&
     new PrivateRpcIdentity({ ...identityConfig, dateProvider, log: log.createChild('private-rpc-identity') });
@@ -833,6 +804,13 @@ export async function createAztecNodeService(
       log.warn(`AutomineSequencer created but not started`);
     }
 
+    const publishedProofCounter =
+      relayerSettings && relayerVault
+        ? createPublishedProofCounter(
+            createRelayerTelemetry(telemetry, relayerSettings, relayerVault, config).telemetry,
+          )
+        : undefined;
+
     // Create prover node subsystem if enabled
     let proverNode: ProverNode | undefined;
     if (config.enableProverNode) {
@@ -853,6 +831,7 @@ export async function createAztecNodeService(
           avmSimulator,
           proofOffers,
           clearsSplits: config.relayerPartialProofsExits !== 'guarded',
+          publishedProofCounter,
           l1TxObserver: sentTransactions,
           funder,
         },
@@ -927,7 +906,6 @@ export async function createAztecNodeService(
       if (relayer.exitPlanner) {
         proverNode?.setExitPlanner(relayer.exitPlanner);
       }
-      proverNode?.setPublishedProofCounter(relayer.publishedProofCounter);
       await proverNode?.setProofSpendLimit(relayer.proofSpendLimit);
       relayer.start();
       started.push(relayer);

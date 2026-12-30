@@ -22,12 +22,7 @@ import type {
   RelayerVault,
 } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
-import {
-  Attributes,
-  type TelemetryClient,
-  TelemetryClientWithAttributes,
-  getTelemetryClient,
-} from '@aztec-labs/telemetry-client';
+import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { AccountClaims } from './account-claims.js';
 import { AccountingTracker, openAccountingDatabase } from './accounting-tracker.js';
@@ -57,6 +52,7 @@ import {
   RelaySenderMetrics,
   RelayerInfoMetrics,
   SettlementMetrics,
+  createRelayerTelemetry,
 } from './metrics.js';
 import { OxideChain, type OxideChainDeps, type RelayerWorldState } from './oxide-chain.js';
 import { PartialProofs } from './partial-proofs.js';
@@ -71,7 +67,6 @@ import { ProvableCheckpoints } from './provable-checkpoints.js';
 import { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
-import { computeRelayerId } from './relayer-identity.js';
 import { type RelayerComponent, RelayerService } from './relayer-service.js';
 import { RequestReservations } from './request-reservations.js';
 import { getRelayRequestLimits, openRelayRequestDatabase } from './request-store.js';
@@ -184,8 +179,7 @@ export async function createRelayer(
   const publisherConfig = getPublisherConfig(config);
   const { maxInFlightWei } = settings;
   const { proverIds, maxGasPrice } = settings.settlement;
-  const id = settings.id ?? computeRelayerId(node, { vault: vault.address, payee: settings.payee, proverIds });
-  const telemetry = new TelemetryClientWithAttributes(nodeTelemetry, { [Attributes.RELAYER_ID]: id });
+  const { id, telemetry } = createRelayerTelemetry(nodeTelemetry, settings, vault, node);
   const sentTransactions =
     settings.accounting &&
     (deps.sentTransactions ?? new SentTransactions(settings.accounting.accounts, log.createChild('sent-transactions')));
@@ -586,7 +580,6 @@ export async function createRelayer(
     verifyDeployment,
     components,
     stores: stores.move(),
-    publishedProofCounter: requestTracker,
     collector: settlementWorker,
     exitPlanner: execution?.exitPlanner,
     proofSpendLimit: inFlight,

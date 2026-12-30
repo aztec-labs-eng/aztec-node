@@ -3,10 +3,11 @@ import { getKeys } from '@aztec-labs/foundation/collection';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import type { StoreSize } from '@aztec-labs/kv-store';
 import {
-  type ProofRecordingStatus,
   ProofRecordingStatuses,
+  type PublishedProofCounter,
   type RelayerState,
   RelayerStates,
+  type RelayerVault,
 } from '@aztec-labs/stdlib/interfaces/server';
 import {
   Attributes,
@@ -17,6 +18,7 @@ import {
   type ObservableGauge,
   type ObservableResult,
   type TelemetryClient,
+  TelemetryClientWithAttributes,
   type UpDownCounter,
   createUpDownCounterWithDefault,
 } from '@aztec-labs/telemetry-client';
@@ -31,12 +33,42 @@ import {
   type FeeType,
 } from './accounting-ledger.js';
 import type { AccountingSnapshot } from './accounting-tracker.js';
+import type { NodeDeployment } from './deployment.js';
 import { RELEASE_REASONS, type ReleaseReason } from './in-flight-ledger.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { OUTBOUND_ERROR_REASONS, type OutboundErrorReason } from './outbound-error.js';
 import { RELAY_REJECTION_CODES, type RelayRejectionCode } from './rejection.js';
+import { computeRelayerId } from './relayer-identity.js';
 import type { RelayerMode } from './relayer-mode.js';
+import type { RelayerSettings } from './settings.js';
 import { VAULT_ACTIONS, type VaultAction } from './work-keys.js';
+
+/** Wraps the telemetry client of the node so every relayer metric carries the name of this relayer. */
+export function createRelayerTelemetry(
+  client: TelemetryClient,
+  settings: Pick<RelayerSettings, 'id' | 'payee' | 'settlement'>,
+  vault: Pick<RelayerVault, 'address'>,
+  node: Pick<NodeDeployment, 'l1ChainId' | 'rollupAddress'>,
+): { id: string; telemetry: TelemetryClient } {
+  const id =
+    settings.id ??
+    computeRelayerId(node, {
+      vault: vault.address,
+      payee: settings.payee,
+      proverIds: settings.settlement.proverIds,
+    });
+  return { id, telemetry: new TelemetryClientWithAttributes(client, { [Attributes.RELAYER_ID]: id }) };
+}
+
+/** Counts the proofs of the node that L1 accepted, by whether the relay vault got them. */
+export function createPublishedProofCounter(client: TelemetryClient): PublishedProofCounter {
+  const publishedProofs = createUpDownCounterWithDefault(
+    client.getMeter('Relayer'),
+    Metrics.RELAYER_PROOF_RECORDING_COUNT,
+    { [Attributes.STATUS]: [...ProofRecordingStatuses] },
+  );
+  return { countPublished: status => publishedProofs.add(1, { [Attributes.STATUS]: status }) };
+}
 
 /** Telemetry of the relayer. Reads the state when metrics are exported. */
 export class RelayerMetrics {
@@ -186,7 +218,6 @@ export class RequestTrackerMetrics {
   private readonly found: UpDownCounter;
   private readonly withoutPayload: UpDownCounter;
   private readonly rejected: UpDownCounter;
-  private readonly publishedProofs: UpDownCounter;
   private readonly storedRequests: ObservableGauge;
   private readonly storedPayloads: ObservableGauge;
   private readonly retainedRatio: ObservableGauge;
@@ -200,9 +231,6 @@ export class RequestTrackerMetrics {
     this.found = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_FOUND_COUNT);
     this.withoutPayload = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_WITHOUT_PAYLOAD_COUNT, []);
     this.rejected = createUpDownCounterWithDefault(meter, Metrics.RELAYER_REQUEST_REJECTED_COUNT, []);
-    this.publishedProofs = createUpDownCounterWithDefault(meter, Metrics.RELAYER_PROOF_RECORDING_COUNT, {
-      [Attributes.STATUS]: [...ProofRecordingStatuses],
-    });
     this.storedRequests = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_COUNT);
     this.storedPayloads = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_PAYLOAD_SIZE);
     this.retainedRatio = meter.createObservableGauge(Metrics.RELAYER_REQUEST_STORE_RETAINED_RATIO);
@@ -225,11 +253,6 @@ export class RequestTrackerMetrics {
   /** @param reason - Why an event of the ledger is not a request. */
   public recordRejected(reason: string): void {
     this.rejected.add(1, { [Attributes.ERROR_TYPE]: reason });
-  }
-
-  /** @param status - Whether the vault got to know about a proof that L1 accepted. */
-  public recordPublishedProof(status: ProofRecordingStatus): void {
-    this.publishedProofs.add(1, { [Attributes.STATUS]: status });
   }
 
   private observeSize = async (observer: BatchObservableResult): Promise<void> => {

@@ -1,8 +1,9 @@
+import { PROTECT_ENDPOINT_ID } from '@aztec-labs/ethereum/private-bundles';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { type KeyStore, KeystoreManager, loadKeystores, mergeKeystores } from '@aztec-labs/node-keystore';
-import { getInactiveProofSettings, resolveProofOffers, resolveProofRoutes } from '@aztec-labs/prover-node';
+import { getInactiveProofSettings } from '@aztec-labs/prover-node';
 import {
   DEFAULT_DISPATCH_LEAD_MS,
   DEFAULT_FULL_PROOF_PUBLIC_AFTER_BLOCKS,
@@ -10,7 +11,7 @@ import {
   countIgnoredPublisherKeys,
   createKeyStoreForProver,
 } from '@aztec-labs/prover-node/config';
-import { type ProtectRelayRoute, getRelayerWork, loadBuilders, resolveRelayerSettings } from '@aztec-labs/relayer';
+import { type ProtectRelayRoute, getInactiveIdentitySettings } from '@aztec-labs/relayer';
 import { createKeyStoreForRelayer, relayerConfigMappings } from '@aztec-labs/relayer/config';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
@@ -18,6 +19,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { generatePrivateKey } from 'viem/accounts';
 
+import { resolveNodeRelaySettings } from '../relay_settings.js';
 import { aztecNodeConfigMappings, getConfigEnvVars } from './config.js';
 
 const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
@@ -127,20 +129,21 @@ describe('operator guide of the relayer', () => {
       ? loadKeystores(config.keyStoreDirectory)
       : compactArray([isProver ? createKeyStoreForProver(config) : undefined, createKeyStoreForRelayer(config)]);
     const manager = new KeystoreManager(mergeKeystores(keyStores));
-    const { provesForTips } = getRelayerWork(config.relayerMode);
-    const routes = isProver ? resolveProofRoutes(config, { hasFastProofs: provesForTips }) : undefined;
-    const builders = await loadBuilders(config, {
-      sendsProofs: routes?.mandatory === 'builders' || routes?.discretionary === 'builders',
+    const {
+      proofRoutes: routes,
+      relayerSettings,
+      proofOffers: offers,
+      identityConfig,
+    } = await resolveNodeRelaySettings(config, manager, {
       getL1ChainId: () => Promise.resolve(config.l1ChainId),
       log: createLogger('test:operator-guide'),
     });
-    const relayer = resolveRelayerSettings(config, manager, { builders })!;
-    const joint = relayer.execution?.proofBundles?.transport;
-    const getAccounts = () => manager.getAllAddresses();
-    const offers =
-      routes && resolveProofOffers(config, routes, { getAccounts, builders, joint, refundRecipient: relayer.payee });
-    const inactive = [...relayer.inactive, ...(routes ? getInactiveProofSettings(config, routes, offers) : [])];
-    return { config, relayer, routes, offers, inactive };
+    const inactive = [
+      ...(relayerSettings?.inactive ?? []),
+      ...(routes ? getInactiveProofSettings(config, routes, offers) : []),
+      ...getInactiveIdentitySettings(config, identityConfig),
+    ];
+    return { config, relayer: relayerSettings!, routes, offers, inactive };
   }
 
   it.each(examples)('has a valid example with $name', async ({ settings, isProver }) => {
@@ -160,6 +163,59 @@ describe('operator guide of the relayer', () => {
     expect(relayer.mode).toEqual(example.RELAYER_MODE ?? 'both');
     expect(inactive).toEqual([]);
     expect(countIgnoredPublisherKeys(config)).toEqual(0);
+  });
+
+  it('shares a builder transport across exits, joint bundles, and standalone proofs', async () => {
+    const { relayer, offers } = await startNode(
+      {
+        ...readExample(fullExample.settings),
+        RELAYER_EXECUTION_ROUTE: 'builders',
+        RELAYER_PROOF_BUNDLES_ENABLED: 'true',
+        PROVER_NODE_PROOF_ROUTE: 'protect',
+        PROVER_NODE_FAST_PROOF_ROUTE: 'builders',
+        L1_BUILDER_IDS: 'EXIT,JOINT,PROOF',
+        L1_BUILDER_EXIT_URL: 'https://exit.example.org',
+        L1_BUILDER_EXIT_USES: 'exit',
+        L1_BUILDER_JOINT_URL: 'https://joint.example.org',
+        L1_BUILDER_JOINT_USES: 'joint',
+        L1_BUILDER_JOINT_DROPPING_TX_HASHES: 'true',
+        L1_BUILDER_PROOF_URL: 'https://proof.example.org',
+        L1_BUILDER_PROOF_USES: 'proof,proposal',
+        L1_BUILDER_PROOF_DROPPING_TX_HASHES: 'true',
+        L1_BUILDER_PROOF_BLOBS: 'true',
+      },
+      true,
+    );
+    const { sender, proofBundles } = relayer.execution!;
+    const transport = proofBundles!.transport;
+    expect(sender.route.type === 'builders' && sender.route.transport).toBe(transport);
+    expect(offers!.joint).toBe(transport);
+    expect(offers!.alone.discretionary).toBe(transport);
+    expect(transport.getEndpointsFor({ type: 'exit', dataBytes: 1 })).toEqual(['EXIT']);
+    expect(transport.getEndpointsFor({ type: 'proof', dataBytes: 1, hasExits: true })).toEqual(['JOINT']);
+    expect(transport.getEndpointsFor({ type: 'proof', dataBytes: 1 })).toEqual(['PROOF']);
+    expect(transport.getEndpointsFor({ type: 'proof', dataBytes: 1, hasProposal: true })).toEqual(['PROOF']);
+    expect(offers!.alone.mandatory!.getEndpointsFor({ type: 'proof', dataBytes: 1 })).toEqual([PROTECT_ENDPOINT_ID]);
+  });
+
+  it('ignores inactive joint builders on a standalone prover', async () => {
+    const { relayer, offers } = await startNode(
+      {
+        ...readExample(fullExample.settings),
+        RELAYER_MODE: 'off',
+        PROVER_NODE_PROOF_ROUTE: 'builders',
+        L1_BUILDER_IDS: 'PROOF,JOINT',
+        L1_BUILDER_PROOF_URL: 'https://proof.example.org',
+        L1_BUILDER_PROOF_USES: 'proof',
+        L1_BUILDER_JOINT_URL: 'http://joint.example.org',
+        L1_BUILDER_JOINT_USES: 'joint',
+        L1_BUILDER_JOINT_DROPPING_TX_HASHES: 'true',
+      },
+      true,
+    );
+    expect(relayer).toBeUndefined();
+    expect(offers!.joint).toBeUndefined();
+    expect(offers!.alone.mandatory!.getEndpointsFor({ type: 'proof', dataBytes: 1 })).toEqual(['PROOF']);
   });
 
   it('has an example for each mode that starts new work', () => {

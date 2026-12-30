@@ -27,6 +27,7 @@ import type {
   ITxProvider,
   ProverConfig,
   ProvingJobBroker,
+  PublishedProofCounter,
   Service,
   WorldStateSynchronizer,
 } from '@aztec-labs/stdlib/interfaces/server';
@@ -59,6 +60,8 @@ export type ProverNodeDeps = {
   avmSimulator: AvmSimulator;
   /** How to offer the proofs to private endpoints first. Without it, they are only sent the ordinary way. */
   proofOffers?: ProofOffers;
+  /** Counts the proofs that L1 accepts, if the node has a relayer. */
+  publishedProofCounter?: PublishedProofCounter;
   /** Is told of the L1 transactions that the prover signs. */
   l1TxObserver?: IL1TxObserver;
   /** Whether the operator runs without proofs that need their exits, which lets them go again in a later run. */
@@ -138,6 +141,7 @@ export async function createProverNode(
         metrics: new PublisherManagerMetrics(telemetry, 'prover'),
         referenceSend: config.proverNodeDisableProofPublish ? undefined : SUBMIT_EPOCH_PROOF_REFERENCE_SEND,
       }),
+      publishedProofCounter: deps.publishedProofCounter,
       telemetry,
     });
 

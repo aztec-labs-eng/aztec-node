@@ -180,13 +180,15 @@ function resolveExecutionSettings(
   buildersDeps: BuildersDeps,
 ): ExecutionSettings {
   const policy = resolveExecutionPolicy(config);
+  const sender = resolveRelaySenderConfig(config, accounts, buildersDeps);
+  const transport = sender.route.type === 'builders' ? sender.route.transport : undefined;
   return {
     policy,
     worker: resolveRelayWorkerConfig({
       monitoringWindowS: config.relayerMonitoringWindowS,
       executionAuthorityIds: config.relayerExecutionAuthorityIds,
     }),
-    sender: resolveRelaySenderConfig(config, accounts, buildersDeps),
+    sender,
     lookups: {
       l1Resolvers: config.relayerL1ResolversEnabled,
       gateways: config.relayerL1ResolversEnabled && config.relayerCcipReadEnabled,
@@ -199,7 +201,7 @@ function resolveExecutionSettings(
           })
         : undefined,
     },
-    ...resolveProofBundlesConfig(config, accounts, buildersDeps),
+    ...resolveProofBundlesConfig(config, accounts, { ...buildersDeps, transport }),
   };
 }
 

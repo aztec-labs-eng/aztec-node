@@ -24,7 +24,6 @@ import {
   type ProofSpendLimit,
   type ProofSubmissionCost,
   type ProverNodeApi,
-  type PublishedProofCounter,
   type Service,
   type WorldStateSynchronizer,
   tryStop,
@@ -249,11 +248,6 @@ export class ProverNode implements ProverNodeApi, EpochProvingJobSource, Discret
    */
   public setExitPlanner(planner: ExitPlanner): void {
     this.privateAttempts?.setExitPlanner(planner);
-  }
-
-  /** Sets who counts the proofs that L1 accepts, before any of them is published. */
-  public setPublishedProofCounter(counter: PublishedProofCounter): void {
-    this.publisherFactory.setPublishedProofCounter(counter);
   }
 
   /**
