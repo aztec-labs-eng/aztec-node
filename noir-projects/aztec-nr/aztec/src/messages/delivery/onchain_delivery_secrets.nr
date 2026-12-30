@@ -318,7 +318,7 @@ fn default_messaging_secret(
                 }),
                 // Looking up the key costs a node request if the recipient had none before (as positive results are
                 // cached), which is worth making: a newly registered key makes a post-quantum handshake possible,
-                // which is preferable to every other strategy.
+                // which is preferable to every strategy that is not post-quantum.
                 has_post_quantum_public_key: get_post_quantum_public_key(recipient).is_some(),
             },
         )

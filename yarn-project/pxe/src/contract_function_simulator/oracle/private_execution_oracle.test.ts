@@ -241,7 +241,7 @@ describe('PrivateExecutionOracle', () => {
     });
 
     it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
-      'defaults a %s self-send to an existing handshake when there is one',
+      'defaults a %s self-send to the recipient tsk even when there is an existing handshake',
       async deliveryMode => {
         const account = await makeAccount();
         const oracle = makeOracle(account.oracleArgs);
@@ -251,7 +251,26 @@ describe('PrivateExecutionOracle', () => {
             account.address,
             account.address,
             deliveryMode,
-            recipientInfo({ existingHandshake: Option.some({ postQuantum: false }) }),
+            recipientInfo({ existingHandshake: Option.some({ postQuantum: true }) }),
+          ),
+        ).resolves.toEqual({
+          type: 'recipient-tsk',
+          preMessagingSecret: await recipientTskPreMessagingSecret(account),
+        });
+      },
+    );
+
+    it.each([OnchainDeliveryMode.UNCONSTRAINED, OnchainDeliveryMode.CONSTRAINED])(
+      'defaults to an existing handshake for %s delivery to a recipient outside the execution scopes',
+      async deliveryMode => {
+        const oracle = makeOracle({ scopes: [sender] });
+
+        await expect(
+          oracle.resolveMessagingSecretStrategyV3(
+            sender,
+            recipient,
+            deliveryMode,
+            recipientInfo({ existingHandshake: Option.some({ postQuantum: true }) }),
           ),
         ).resolves.toEqual({ type: 'existing-handshake' });
       },

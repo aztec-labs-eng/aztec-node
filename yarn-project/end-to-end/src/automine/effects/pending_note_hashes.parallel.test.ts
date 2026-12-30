@@ -369,14 +369,17 @@ describe('automine/effects/pending_note_hashes', () => {
       await Promise.all(times(10, () => wallet.createSchnorrAccount(Fr.random(), Fr.random(), GrumpkinScalar.random())))
     ).map(a => a.address);
 
-    // A delivery to a recipient without a handshake establishes one through a private call, and one per recipient
-    // would exceed the private calls a single function can make, so the handshakes are established up front.
-    const registry = HandshakeRegistryContract.at(HANDSHAKE_REGISTRY_ADDRESS, wallet);
-    for (const batch of chunk(recipients, APP_MAX_CALLS)) {
-      await new BatchCall(
-        wallet,
-        batch.map(recipient => registry.methods.non_interactive_handshake(owner, recipient)),
-      ).send({ from: owner });
+    // In the contracts of earlier releases, a delivery to a recipient without a handshake establishes one through a
+    // private call, and one per recipient would exceed the private calls a single function can make. Establish the
+    // handshakes up front.
+    if (!COMPILED_WITH_6_3_OR_LATER) {
+      const registry = HandshakeRegistryContract.at(HANDSHAKE_REGISTRY_ADDRESS, wallet);
+      for (const batch of chunk(recipients, APP_MAX_CALLS)) {
+        await new BatchCall(
+          wallet,
+          batch.map(recipient => registry.methods.non_interactive_handshake(owner, recipient)),
+        ).send({ from: owner });
+      }
     }
 
     await deployedContract.methods
