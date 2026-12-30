@@ -140,6 +140,45 @@ describe('Config', () => {
     });
   });
 
+  describe('an empty env var', () => {
+    const originalEnv = process.env;
+    const parseEnv = (val: string) => val.split(',').filter(entry => entry !== '');
+    const read = (parseEmptyEnv?: boolean) =>
+      getConfigFromMappings<{ urls: string[] }>({
+        urls: {
+          env: 'ETHEREUM_HOSTS',
+          fallback: ['L1_CONSENSUS_HOST_URLS'],
+          description: 'URLs',
+          parseEnv,
+          parseEmptyEnv,
+          defaultValue: ['default'],
+        },
+      }).urls;
+
+    beforeEach(() => {
+      process.env = { ...originalEnv, ETHEREUM_HOSTS: '', L1_CONSENSUS_HOST_URLS: undefined };
+    });
+
+    afterEach(() => {
+      process.env = originalEnv;
+    });
+
+    it('counts as not set', () => {
+      expect(read()).toEqual(['default']);
+      process.env.L1_CONSENSUS_HOST_URLS = 'other';
+      expect(read()).toEqual(['other']);
+    });
+
+    it('is parsed if the setting says so, and one that is not set is not', () => {
+      process.env.L1_CONSENSUS_HOST_URLS = 'other';
+      expect(read(true)).toEqual([]);
+      delete process.env.ETHEREUM_HOSTS;
+      expect(read(true)).toEqual(['other']);
+      delete process.env.L1_CONSENSUS_HOST_URLS;
+      expect(read(true)).toEqual(['default']);
+    });
+  });
+
   describe('numberConfigHelper', () => {
     it('parses integer strings', () => {
       const { parseEnv } = numberConfigHelper(5);
