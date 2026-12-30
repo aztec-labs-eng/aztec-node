@@ -56,6 +56,9 @@
       "path": "../kv-store"
     },
     {
+      "path": "../l1-contracts.js"
+    },
+    {
       "path": "../node-keystore"
     },
     {
@@ -81,6 +84,18 @@
     },
     {
       "path": "../pxe"
+    },
+    {
+      "path": "../relay-client"
+    },
+    {
+      "path": "../relay-deployment"
+    },
+    {
+      "path": "../relay-lib"
+    },
+    {
+      "path": "../relay-testing"
     },
     {
       "path": "../sequencer-client"

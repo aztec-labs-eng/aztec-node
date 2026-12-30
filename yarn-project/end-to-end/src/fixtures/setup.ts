@@ -913,7 +913,10 @@ export async function createAndSyncProverNode(
       p2pPort: 0,
       enableProverNode: true,
       disableValidator: true,
-      proverPublisherPrivateKeys: [new SecretValue(proverNodePrivateKey)],
+      proverPublisherPrivateKeys: [
+        new SecretValue(proverNodePrivateKey),
+        ...(baseConfig.proverPublisherPrivateKeys ?? []),
+      ],
     },
     deps,
     { genesis: options.genesis, dontStartProverNode: options.dontStart },
