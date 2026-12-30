@@ -1,4 +1,4 @@
-import { EthCheatCodes, FakeBundleBuilder, describeWithAnvil } from '@aztec-labs/ethereum/test';
+import { EthCheatCodes, FakeBundleBuilder, describeWithAnvil, isAmsterdamTestRun } from '@aztec-labs/ethereum/test';
 import { BlockNumber, CheckpointNumber, EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { retryFastUntil } from '@aztec-labs/foundation/retry';
@@ -70,6 +70,13 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
       dataDirectory,
       relayVault: l1.contracts.vault,
     });
+    // Anvil 1.8.5 charges Amsterdam storage prices in eth_simulateV1 but underestimates them in eth_estimateGas.
+    // Give the signed proof enough gas for both the bundle simulation and the mined transaction.
+    if (isAmsterdamTestRun()) {
+      for (const account of publisher.accounts) {
+        account.updateConfig({ gasLimitBufferPercentage: 100 });
+      }
+    }
   });
 
   afterEach(async () => {
