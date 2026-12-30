@@ -32,13 +32,15 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### `RELAYER_MODE` uses the relayer's own keystore file for signing and funding
+### Run a relayer with `RELAYER_MODE` ([#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
 
-A relayer used to take signer defaults and top-ups from other files. Now its publishers use only an explicit account signer or their own file’s `remoteSigner`. Its file’s `fundingAccount` pays for top-ups. Without one, it receives none. Different files may have different payers. Repeat the same payer and signing settings in each file to share a sender and nonce tracker.
+Your node can now earn AZTEC by executing Ethereum calls for Aztec apps (`execute`), proving their blocks early
+(`prove`), or doing both (`both`). Use `collect` to settle and collect outstanding earnings without taking on new work.
+See the [relayer operator guide](./yarn-project/relayer/docs/operator-guide.md) for setup and requirements.
 
-**Migration** — With `KEY_STORE_DIRECTORY`, remove `RELAYER_PUBLISHER_PRIVATE_KEYS` and `RELAYER_PUBLISHER_ADDRESSES` and their CLI equivalents. Put dedicated publishers in exactly one `relayer.publisher` list, including for settlement. Set `relayer.payee` or `RELAYER_PAYEE_ADDRESS` for execution. If both are set, they must agree. In `prove` or `collect`, the local prover ID can supply the payee. Restart for publisher, signer or funding changes. Loading a file alone leaves the role off.
+**Migration** — None. The default is `off`.
 
-### Each keystore file now supplies its own validator defaults and funding accounts (potentially breaking)
+### Each keystore file now supplies its own validator defaults and `fundingAccount` (potentially breaking) ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080), [#1099](https://github.com/aztec-labs-eng/aztec-node/pull/1099))
 
 > **Warning** — Even a single keystore can now prevent startup. The sequencer and prover must use separate publishers, and a funding account cannot also publish. Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset both `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
 
@@ -50,125 +52,19 @@ Each file now supplies its own defaults, even with top-ups disabled. Previously,
 
 1. Check `publisher`, `coinbase` and `feeRecipient` for every validator block. Block settings override that file’s defaults (schema v2). With no publisher, the block uses its attester keys to pay for L1 transactions. With no coinbase, rewards go to the individual attester. Every block needs a fee recipient in its own file. Prover-only files do not. If any file uses v2, all files with validators must use v2.
 2. Repeat any shared settings in each file that needs them. A bare address uses the `remoteSigner` of the block declaring it, then the file default. Keys declared at file level use that file’s signer. Check prover and slasher keys too.
-3. Check each `fundingAccount` in both schema versions. Each validator block can override its file’s payer. The prover uses its own file’s payer. With both funding settings enabled, these accounts can now spend ETH to refill low publishers, including fallback attesters. A funder can pay for both roles and multiple files. Give it a dedicated address. The node now rejects a payer that also publishes for either enabled role, even with top-ups disabled.
+3. Check `fundingAccount` in every file, in both schema versions. When both funding settings are positive, each payer tops up publishers in its own file, including attesters used as publishers. A validator block can override its file’s payer. To share a payer, repeat the same account and signing settings in each file it funds. The node rejects a payer that also publishes, even with top-ups disabled.
 4. Use different publisher addresses for the sequencer and prover. Check fallback attester keys too. Reusing a publisher within one role shares its balance and transaction client across files. Use separate addresses to keep customers’ balances separate. A top-up benefits everyone using that address. Startup fails if one publisher has two different payers or one sender has incompatible signing settings. Use the same local key or the same remote signer and certificate settings everywhere you reference that sender.
 5. If you use environment variables instead of files, keep `SEQ_PUBLISHER_PRIVATE_KEYS` and `PROVER_PUBLISHER_PRIVATE_KEYS` separate. The CLI defaults to the first key in `VALIDATOR_PRIVATE_KEYS` for the sequencer when its publisher keys are omitted. With `WEB3_SIGNER_URL`, check that `SEQ_PUBLISHER_ADDRESSES` and `PROVER_PUBLISHER_ADDRESSES` do not overlap.
 6. When using `KEY_STORE_DIRECTORY`, remove redundant environment variables and CLI flags. The node previously ignored them. Startup and reload now reject settings that disagree with the files or fill in missing fields for an enabled role. Matching settings are allowed. Check `VALIDATOR_PRIVATE_KEYS`, `VALIDATOR_ADDRESSES`, both roles’ publisher keys and addresses, `COINBASE`, `FEE_RECIPIENT` and `WEB3_SIGNER_URL`. Account lists must match the full set and signing method, in any order. For example, `PROVER_PUBLISHER_PRIVATE_KEYS` can repeat the keys in `prover.publisher`. If the file omits the prover or specifies different keys, startup fails. The two funding settings still apply.
 7. Restart after changing publishers, their signing settings or funding assignments. This includes removing the last validator using a funded publisher. You can still reload attesters and reward addresses that use existing senders. A rejected reload leaves the running configuration intact.
+8. Update dashboards that filter L1 transactions by `aztec.l1_tx.scope`. Top-ups now use `funder` instead of `sequencer` or `prover`.
 
-### `aztec relay-test wave` runs compatible requests together ([#1089](https://github.com/aztec-labs-eng/aztec-node/pull/1089))
+### Prover nodes check their signing stores at startup ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080))
 
-The [live runbook](./spartan/terraform/deploy-relayers/RUNBOOK.md#run-compatible-requests-together) now uses named waves
-on Sepolia and mainnet. Set `--send-until` to a UTC cutoff. Repeat the command to resume. Use `--shared-proof` when
-several tipped requests may share a proof. Each request keeps its own report.
+A prover now checks `private-proof-attempts` and `l1-bundle-journal` even when publishing over a public RPC.
+If either store is unreadable, startup stops and the error names the affected directory.
 
-**Migration**: None. `aztec relay-test run` still supports standalone checks.
-
-### `node.node.relayer` enables relaying in the prover chart ([#1083](https://github.com/aztec-labs-eng/aztec-node/pull/1083))
-
-Set the mode, vault and account settings in `node.node.relayer` or Terraform's `PROVER_RELAYER`. The default is `off`.
-Put builder credentials and the private proof endpoint in Kubernetes Secrets. A mnemonic can come from an existing
-Secret. The `prove` and `both` modes replace the deprecated Oxide sidecar scheduler.
-
-**Migration**: Move any chart-provided `RELAYER_*` settings from `node.node.env` or `global.aztecEnv` to
-`node.node.relayer`. Switch the sidecar off in the same deployment that enables the scheduler. Pending sidecar jobs
-stay behind. Follow the [chart migration steps](./spartan/aztec-prover-stack/README.md#switch-from-the-oxide-sidecar-to-the-scheduler).
-
-### `RELAYER_MODE` enables the relayer role ([#1081](https://github.com/aztec-labs-eng/aztec-node/pull/1081), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-A full node can execute L1 calls (`execute`), start partial proofs in its prover (`prove`), or do both (`both`).
-Publishers spend ETH and earn AZTEC. All active modes settle and collect, including `collect` for draining.
-Automatic collection waits until seven days have passed or 0.1 ETH in value is owed, and gas is cheap and at
-most 20 gwei. For a live check use `relayer_getStatus` or `aztec.relayer.state`. General node health is independent.
-
-**Migration**: None if left `off`. Before enabling it, configure a persistent data directory, a vault address and
-dedicated funded L1 publishers. Verify the vault and give execution modes an explicit payee. The release has no
-default vault. Releases that ship a default match the exact rollup and L1 chain. Pin the address before upgrading
-to keep the same vault. Check pending tips and [drain the old vault](./yarn-project/relayer/docs/operator-guide.md#change-the-vault)
-before switching.
-
-### `relayer_getPendingCollection` and `relayer_collectPending` help drain claims ([#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-Inspect collectible value, estimated gas cost and waiting claims before forcing collection. A forced run can spend
-more than it recovers. On first start the relayer tracks from the last final L2 block. Use the original request
-store and keep the node up until `aztec.relayer.settlement.is_done` has stayed at 1 for an hour. See
-[Shut down and collect](./yarn-project/relayer/docs/operator-guide.md#shut-down-and-collect).
-
-**Migration**: None.
-
-### `RELAYER_ID` labels relayer metrics and `RELAYER_ACCOUNTING_ENABLED` controls earnings reports ([#1081](https://github.com/aztec-labs-eng/aztec-node/pull/1081))
-
-The new `aztec.relayer.*` metrics cover request storage, execution, in-flight commitments and settlement.
-Seven- and thirty-day accounting is on by default. Check `aztec.relayer.snapshot_valid` for stale gauges and
-`aztec.relayer.window.complete` before comparing costs and earnings. See
-[relayer accounting](./yarn-project/relayer/README.md#what-it-earns-and-pays) for formulas and coverage limits.
-
-**Migration**: None. Use a stable ID if you need the same series across vault or beneficiary changes. A node sharing
-a payee or prover ID with another node can count the same earnings twice.
-
-### `RELAYER_EXECUTION_TIMING` and `RELAYER_MAX_IN_FLIGHT_WEI` control when the node spends ([#1081](https://github.com/aztec-labs-eng/aztec-node/pull/1081), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-Executions default to `l1-checkpoint`. Use `RELAYER_EXECUTION_TIMING_BY_APP` for apps you trust to run earlier.
-An unproven request can leave a successful execution unpaid. The shared 0.2 ETH default caps concurrent execution
-and partial proof commitments. Losses can accumulate above it. A proof can need the full default at roughly 57 gwei.
-See [timing and spend limits](./yarn-project/relayer/docs/operator-guide.md#choose-when-to-spend).
-
-**Migration**: None. Size the cap for your expected proof fees before enabling partial proofs.
-
-### Relayers can restrict apps, argument sources and L1 addresses ([#1081](https://github.com/aztec-labs-eng/aztec-node/pull/1081))
-
-Execution serves all apps by default. Tip scheduling inherits `RELAYER_ALLOWED_APPS` unless
-`PROVER_LATENCY_TIPS_ALLOWED_APPS` overrides it. Inline calls, L1 resolutions, CCIP gateways, app servers and Oxide
-lookups are enabled by default. App-selected endpoints see your IP and request data. Restrict public DNS names
-with `RELAYER_ALLOWED_HTTP_HOSTS` and Oxide portals with `RELAYER_ALLOWED_OXIDE_PORTALS`. Screening is opt-in and fails
-closed for calls and third-party execution payees. See [the policy settings](./yarn-project/relayer/docs/operator-guide.md#configuration-reference).
-
-**Migration**: None. Review outbound access and screening before enabling execution.
-
-### `RELAYER_MODE=prove` and `both` schedule proofs for latency tips ([#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-The scheduler starts partial epoch proofs when tips cover estimated L1 costs. Set a margin for compute and
-measure proving time. Keep at least two funded prover publishers, an explicit prover ID with environment keys,
-and a verified proof forwarder. Mandatory proving has priority. In `both` mode, the experimental
-`RELAYER_PARTIAL_PROOFS_EXITS=guarded` can count exit earnings too. A builder that splits a guarded bundle can
-leave you paying for the proof without the exits. The node pauses guarded offers after a split.
-
-**Migration**: Update a separate broker before enabling fast proofs. Start with `measure` before configuring
-[guarded proofs](./yarn-project/relayer/docs/operator-guide.md#let-exits-pay-for-a-proof).
-
-### `RELAYER_EXECUTION_ROUTE` and proof routes control private delivery ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080), [#1081](https://github.com/aztec-labs-eng/aztec-node/pull/1081), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-Protect Fast is the default for executions and fast proofs on mainnet and Sepolia. It shares transactions with
-registered builders and enclave searchers. Standalone Protect executions target up to three blocks. Public
-execution is disabled on mainnet. Regular proofs default to public. With private routes, only full epoch proofs
-fall back to public delivery, after six missed blocks or near the proving deadline.
-
-A node that publishes proofs and executes can automatically offer experimental joint bundles to compatible
-builders. On mainnet the default builders see every signed joint offer. Set a custom list to restrict recipients
-or `RELAYER_PROOF_BUNDLES_ENABLED=false` to send proofs and exits separately. Planning can delay a regular proof by
-up to four seconds. `PROVER_NODE_SAME_BLOCK_PUBLISH` is separately opt-in for experimental pending checkpoint bundles.
-
-**Migration**: None. Review [delivery defaults and endpoint requirements](./yarn-project/relayer/docs/operator-guide.md#deliver-transactions-to-ethereum)
-before enabling execution, joint bundling or fast proofs.
-
-### A node stops if it cannot read required relayer or prover stores ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-The relayer needs `l1-attempt-journal`, `relayer-exposure` and `relayer-requests`. The prover checks
-`private-proof-attempts` and `l1-bundle-journal` even with public routes. The startup error names the affected
-directory. Keep pending signatures and claims across restarts, route changes and resyncs. Restore all signing
-stores from the same backup if recovery requires one. An old backup can lead to duplicate payments.
-
-**Migration**: None if storage is readable and writable. Repair permissions or storage errors before restarting.
-
-### `RELAYER_VAULT_ADDRESS` records proofs through a vault forwarder ([#1077](https://github.com/aztec-labs-eng/aztec-node/pull/1077), [#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080))
-
-The prover can submit and record a proof in one transaction even with the relayer off. Its publishers pay
-additional gas for recording. If the forwarder is unavailable, regular proofs can go to the rollup directly and
-lose their tips. A successful receipt counts as published only with the matching rollup proof event.
-See [proof recording](./yarn-project/prover-node/README.md#recording-proofs-in-a-relay-vault).
-
-**Migration**: None for existing provers. Deploy and verify the forwarder before enabling recording, and budget
-additional ETH for it.
+**Migration** — None if storage is readable and writable. Repair permissions or storage errors before restarting.
 
 ### `prover_getJobs` reports the checkpoint range and whether a job is discretionary ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
 
@@ -184,35 +80,11 @@ follows the attempt and replaces it if needed.
 
 **Migration**: None.
 
-### `fundingAccount` works across keystore files and tops up relay publishers ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080))
-
-A funding account previously ignored in a multi-file keystore can now spend when both top-up amounts are set.
-Each payer coordinates nonces for the roles that share it, preserves pending attempts across restarts and funds the
-lowest balances first. Its L1 scope is `funder`. See [publisher top-ups](./yarn-project/relayer/docs/operator-guide.md#automatic-top-ups-for-publishers).
-
-**Migration**: Check all keystore files for `fundingAccount`. Set a dedicated payer per file or repeat the same
-payer to share it. Remove both amounts to disable top-ups. Update dashboards that filter funding transactions by scope.
-
 ### Provers warn when `PROVER_PUBLISHER_PRIVATE_KEYS` contains ignored keys ([#1080](https://github.com/aztec-labs-eng/aztec-node/pull/1080))
 
-With no explicit `PROVER_ID`, only the first key is used. The node now logs how many it ignored. Fast proof
-modes require at least two active publishers.
+With no explicit `PROVER_ID`, only the first key is used. The node now logs how many it ignored.
 
 **Migration**: To use all the keys while keeping the same beneficiary, set `PROVER_ID` to the address of the first key.
-
-### `aztec_getSuggestedRelayPrices` exposes public relay pricing inputs ([#1078](https://github.com/aztec-labs-eng/aztec-node/pull/1078), [#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
-
-Any node can return the observed L1 block, base fee, execution and settlement priority fees, execution settings,
-the 10th-percentile base fee over the last 7,168 L1 blocks and the rollup's AZTEC price.
-Requests share an on-demand cache for each L1 slot. If the RPC fails,
-cached prices can be served for up to 120 seconds. The historical base fee is null when history is unavailable.
-
-The relayer and SDK use the median of the 25th-percentile tips over eight blocks for execution, with the RPC
-suggestion as a minimum and fallback. Set `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE` and
-`RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT` to tune execution bids. Settlement and collection use the RPC
-suggestion alone. The node-wide total gas price limit still applies. Sequencer and prover pricing is unchanged.
-
-**Migration**: None.
 
 ### The P2P client and the prover node no longer follow a forced rollback below the finalized block
 
