@@ -234,8 +234,13 @@ Read what it wrote to `/tmp/relayers`. The mode, the lists of apps, the route an
 
    ```bash
    kubectl -n $NS port-forward svc/operator-a-admin 8880 &        # operator-b-node-admin for B
-   admin() { curl -fsS localhost:8880 -H "x-api-key: $ADMIN_API_KEY" -H 'content-type: application/json' \
-     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":[]}" | jq .; }
+   admin() {
+     jq -cn --arg method "$1" --argjson params "${2:-[]}" \
+       '{jsonrpc:"2.0",id:1,method:$method,params:$params}' |
+       curl -fsS localhost:8880 -H @<(printf 'x-api-key: %s\n' "$ADMIN_API_KEY") \
+         -H 'content-type: application/json' --data-binary @- |
+       jq -e 'if .error then error(.error.message) else . end'
+   }
    admin relayer_getStatus
    ```
 
@@ -337,7 +342,7 @@ Use a separate window for each restart, with one outstanding request for the ope
 
 | | What to see |
 |---|---|
-| 5. Vanilla call | A executes once, after the checkpoint and before any proof |
+| 5. Vanilla control | A executes once, after the checkpoint and before any proof. Then compare [5a and 5b](#sepolia-pickup-timing-without-restarting-a) |
 | 6. Sweep with a delayed deposit | It fails in simulation, and works once after the deposit. No L1 transaction before that. The report only has executions that worked, and **a transaction of A that reverted does not show in it**, so look at the relayer publishers of A in an explorer |
 | 7. HTTP, and an L1 resolver (ERC-3668) | The known arguments on L1. Also with a slow answer, a wrong one, and failures before the right one |
 | 8. Exit without a tip | Executed once after the proof of the network. The tokens arrive |
@@ -350,6 +355,76 @@ Use a separate window for each restart, with one outstanding request for the ope
 | 15. The stop time | Let the job stop the agents once, with somebody looking, and do not do it by hand unless it fails |
 
 If another prover wins a tip, the payment to it is right. Write it down as that, and not as a failure or as a success of B.
+
+### Sepolia pickup timing without restarting A
+
+**LIVE (Sepolia rehearsal, window, budget).** Compare two fresh vanilla requests with the checkpoint control in case 5. Early execution can cost A real gas even if a request disappears. Use only the trusted test app. Keep the allowlist, price, payload and publisher configuration fixed. Check the bid covers A’s current fee estimate. A refusal for price gives no timing measurement.
+
+If case 5 needed an approved higher relay tip, use that same bid for all three measurements. In the helper below, replace the wave line with `aztec relay-test run vanilla --new --relay-tip "$RELAY_TIP" --deadline 120 --timeout 1 "${TEST[@]}" "${LIMITS[@]}" --operators "$PWD/operators.json"`. Enforce the cutoff manually and finish each standalone report before starting another vanilla request. Resume outside the helper without `--new` or `--timeout 1`.
+
+Use the private `admin` helper from step 4, forwarded to **A**. Recheck its identity and the chain against the manifest. Stop other config writers and wait for any earlier vanilla executions to finish. Keep the same Bash session. Save only the timing settings. If the fields are absent, the image cannot run this test. A successful RPC response alone is insufficient.
+
+```bash
+set -o pipefail
+VANILLA=$(jq -er 'select(.config.l1ChainId == 11155111) | .apps.vanilla' "$PWD/relay-test-$ENV/journal.json")
+operator_process() {
+  kubectl -n "$NS" get pod operator-a-0 -o json |
+    jq -er '.metadata.uid as $uid | .status.containerStatuses[] | select(.name=="aztec" and .ready) |
+      [$uid,.containerID,.restartCount] | @tsv'
+}
+read_timing() {
+  admin aztecAdmin_getConfig | jq -ce '.result | select(.relayerExecutionTiming=="l1-checkpoint") |
+    .relayerExecutionTimingByApp | select(type=="array")'
+}
+ORIGINAL=$(read_timing)
+PROCESS=$(operator_process)
+printf 'Original overrides %s\nA before %s\n' "$ORIGINAL" "$PROCESS"
+apply_timing() (
+  set -e
+  [[ $ENV == sepolia && $NS == relayers-sepolia && -n $PROCESS ]]
+  [[ $(operator_process) == "$PROCESS" ]]
+  admin aztecAdmin_setConfig "$(jq -cn --argjson rules "$1" '[{relayerExecutionTimingByApp:$rules}]')" >/dev/null
+  actual=$(read_timing)
+  jq -e --argjson expected "$1" 'sort_by(.app)==($expected|sort_by(.app))' <<<"$actual"
+  current=$(operator_process)
+  printf 'A now %s, overrides %s\n' "$current" "$actual"
+  [[ $current == "$PROCESS" ]]
+)
+timing_trial() (
+  set -e
+  [[ -n $VANILLA && -n $ORIGINAL ]]
+  jq -e --arg app "$VANILLA" 'all(.[]; .app!=$app or .timing=="l1-checkpoint")' <<<"$ORIGINAL"
+  [[ $1 == mempool || $1 == l2-block ]]
+  current_rules=$(read_timing)
+  jq -e --argjson expected "$ORIGINAL" 'sort_by(.app)==($expected|sort_by(.app))' <<<"$current_rules"
+  rules=$(jq -c --arg app "$VANILLA" --arg timing "$1" \
+    'map(select(.app!=$app)) + [{$app,$timing}]' <<<"$ORIGINAL")
+  trap 'apply_timing "$ORIGINAL"' EXIT
+  apply_timing "$rules"
+  aztec relay-test wave "$2" vanilla --timeout 1 "${WAVE[@]}"
+)
+```
+
+The node also accepts a global change through `aztecAdmin_setConfig`, for example `[{"relayerExecutionTiming":"l2-block"}]`. These trials deliberately change only the vanilla app. The array replaces **all** per-app rules. An empty array clears them. Omitting `relayerExecutionTiming` keeps the global default. These changes last until another update or restart. Save the printed original array for recovery. If interrupted, reconnect to A and check its identity. On the same container, run `apply_timing "$ORIGINAL"` and verify readback before continuing. A restart restores the startup configuration and invalidates the trial.
+
+Run one line at a time. Follow A’s logs by request ID. For the mempool trial, submit through A’s node RPC if possible (set the single `--node-url` in `TEST` before constructing `WAVE`). Confirm A actually saw the pending transaction.
+
+```bash
+timing_trial mempool sep-pool-01
+# Check the signature, execution and restored checkpoint policy before proceeding.
+timing_trial l2-block sep-block-01
+```
+
+| Case | Evidence in A’s `Signed an L1 transaction for relay request` log |
+|---|---|
+| 5a. Mempool | `executionStage=mempool` on the attempt that executed. Compare signing time with A’s first sight of the L2 block. |
+| 5b. Proposed block | `executionStage=l2-block` on that attempt. Compare signing time with the L2 block and its publication on L1. |
+
+`executionStage` records when the attempt started. Report separately if signing crossed a boundary. A later stage is a missed window, even if the call worked. Early detection or the time of the mined L1 transaction alone cannot establish pickup.
+
+Expect a nonzero exit with `Still open after 60s` if settlement is pending. The exit trap restores the policy even on timeout. Check the restore output. Treat other errors as failures. After submission, resume each named wave with the same arguments under the restored policy, omitting `--timeout 1`. Check the journal first if submission was interrupted. Never resume an unsent case under a different policy.
+
+Verify exactly one successful call and one payment per request. Save the request ID, L2 hash and submission time, first sight, block, checkpoint, signature and L1 receipt. Report submission to L1 inclusion and receipt gas minus a direct call with the same arguments simulated at the parent block. Account for shared settlement separately.
 
 ### If an L1 transaction of the requester is stuck
 
