@@ -25,20 +25,25 @@ import {
 } from 'viem';
 
 import { computeSignedTransactionHash, serializeSignedTransaction } from '../blob_tx.js';
-import { isAlreadyKnownTxError, isTransientL1RpcError } from '../client.js';
+import { UnansweredL1SendError, isAlreadyKnownTxError, isUnansweredL1SendError, mayHaveReachedL1 } from '../client.js';
 import type { ViemClient } from '../types.js';
-import { formatViemError } from '../utils.js';
+import { formatViemError, redactFromError } from '../utils.js';
 import { type L1TxUtilsConfig, l1TxUtilsConfigMappings } from './config.js';
 import { INSUFFICIENT_FUNDS_BACKOFF_MS, MAX_L1_TX_LIMIT } from './constants.js';
-import type { IL1TxMetrics, IL1TxStore } from './interfaces.js';
+import type { IL1TxGuard, IL1TxMetrics, IL1TxObserver, IL1TxStore, L1Broadcast, L1TxChannel } from './interfaces.js';
 import { type L1SimulationResult, ReadOnlyL1TxUtils, isInsufficientFundsRpcError } from './readonly_l1_tx_utils.js';
 import { Delayer, createDelayer, wrapClientWithDelayer } from './tx_delayer.js';
 import {
+  DisplacedTransactionError,
   DroppedTransactionError,
+  type FeesPerGas,
   type L1BlobInputs,
+  type L1PrivateTransaction,
   L1ReplacementFeeCapError,
   type L1TxConfig,
+  L1TxNotApprovedError,
   type L1TxRequest,
+  type L1TxSpendingControl,
   type L1TxState,
   L1TxTimeoutError,
   type SendAndMonitorOpts,
@@ -72,6 +77,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   private lastSentNonce: number | undefined;
   /** Mutex to prevent concurrent sendTransaction calls from racing on the same nonce. */
   private readonly sendMutex = new Semaphore(1);
+  /** Held while something takes the nonce of the private transaction, so that whatever comes next goes after it. */
+  private readonly replacementMutex = new Semaphore(1);
   /** Tx delayer for testing. Only set when enableDelayer config is true. */
   public delayer?: Delayer;
   /** KZG instance for blob operations. */
@@ -81,6 +88,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    * the recorded one or the backoff expires.
    */
   private insufficientFunds: { balance: bigint; atMs: number } | undefined;
+  private privateTransaction: L1PrivateTransaction | undefined;
+  /** In-memory spending-control attempt ID of the most recently dispatched attempt for each monitored tx state. */
+  private readonly spendingAttemptIds = new WeakMap<L1TxState, string>();
 
   constructor(
     public override client: ViemClient,
@@ -94,6 +104,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     protected metrics?: IL1TxMetrics,
     kzg?: BlobKzgInstance,
     delayer?: Delayer,
+    /** Owner of the nonces of the account. Without one, this instance chooses them. */
+    private readonly guard?: IL1TxGuard,
+    private readonly observer?: IL1TxObserver,
   ) {
     super(client, logger, dateProvider, config, debugMaxGasLimit);
     this.kzg = kzg;
@@ -150,6 +163,39 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       .catch(err => this.logger.error('Failed to persist L1 tx state', err));
   }
 
+  /** Whether a transaction is still being monitored, and may be replaced. */
+  public get isMonitoring(): boolean {
+    return this.txs.some(tx => !TerminalTxUtilsState.includes(tx.status));
+  }
+
+  /** Returns whether the last transaction can still be mined, even if it timed out, as far as the L1 node knows. */
+  public async canLastTransactionBeMined(): Promise<boolean> {
+    if (this.isMonitoring) {
+      return true;
+    }
+    const last = this.txs.at(-1);
+    if (last?.status !== TxUtilsState.NOT_MINED) {
+      return false;
+    }
+    const address = this.getSenderAddress().toString();
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address, blockTag: 'pending' }),
+    ]);
+    return mined <= last.nonce && pending > last.nonce;
+  }
+
+  /**
+   * Makes the account idle again after its last transaction timed out. Only for the owner of its nonces, once it knows
+   * that the nonce of that transaction was used or can be used by another.
+   */
+  public async settleTimedOutTransaction(): Promise<void> {
+    const last = this.txs.at(-1);
+    if (last?.status === TxUtilsState.NOT_MINED) {
+      await this.updateState(last, TxUtilsState.IDLE);
+    }
+  }
+
   public updateConfig(newConfig: Partial<L1TxUtilsConfig>) {
     this.config = merge(this.config, newConfig);
     this.logger.info(
@@ -164,6 +210,42 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
    */
   public resetNonce(): void {
     this.lastSentNonce = undefined;
+  }
+
+  /**
+   * Sets the transaction that someone may still mine although this account did not send it. While its nonce is free, the
+   * next transaction takes that nonce, with fees that replace it, so that only one of the two can be mined. It does not
+   * survive a restart, so its owner has to set it again before anything is sent.
+   */
+  public setPrivateTransaction(transaction: L1PrivateTransaction | undefined): void {
+    this.privateTransaction = transaction;
+  }
+
+  /** Returns the transaction that the next one would replace, if any. */
+  public getPrivateTransaction(): L1PrivateTransaction | undefined {
+    return this.privateTransaction;
+  }
+
+  /** Returns the fees that a new transaction without blobs starts with, which replace the private one if there is one. */
+  public async getInitialFeesPerGas(): Promise<FeesPerGas> {
+    const replaced = await this.findPrivateTransactionToReplace(this.getSenderAddress().toString());
+    return await this.getInitialFees({}, false, replaced);
+  }
+
+  /** Returns the next nonce if nothing that this account sent is on its way, or undefined if something is. */
+  public async getIdleNonce(): Promise<number | undefined> {
+    const address = this.getSenderAddress().toString();
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address, blockTag: 'pending' }),
+    ]);
+    const isLastUnused = this.lastSentNonce !== undefined && this.lastSentNonce >= mined;
+    return mined === pending && !this.isMonitoring && !isLastUnused ? mined : undefined;
+  }
+
+  /** Returns the highest nonce of the transactions that this account sent, as far as it remembers, or undefined. */
+  public getHighestSentNonce(): number | undefined {
+    return this.txs.length > 0 ? Math.max(...this.txs.map(({ nonce }) => nonce)) : undefined;
   }
 
   public getSenderAddress() {
@@ -269,7 +351,8 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     });
 
     for (const state of pendingStates) {
-      void this.monitorTransaction(state).catch(err => {
+      const spendingControl = state.hasSpendingControl ? this.makeControlAfterRestart(state) : undefined;
+      void this.monitorTransaction(state, spendingControl).catch(err => {
         this.logger.error(
           `Error monitoring rehydrated tx with nonce ${state.nonce} for account ${account}`,
           formatViemError(err),
@@ -279,9 +362,164 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     }
   }
 
+  /** For a transaction whose control was lost in a restart: it is not replaced, and is cancelled if it gets stuck. */
+  private makeControlAfterRestart(state: L1TxState): L1TxSpendingControl {
+    const { stallTimeMs } = merge(this.config, state.txConfigOverrides);
+    const giveUpAt = this.dateProvider.now() + stallTimeMs!;
+    return { approve: () => Promise.resolve(false), isAbandoned: () => this.dateProvider.now() >= giveUpAt };
+  }
+
   private async signTransaction(txRequest: TransactionSerializable): Promise<`0x${string}`> {
     const signature = await this.signer(txRequest, this.getSenderAddress());
     return serializeSignedTransaction(txRequest, signature);
+  }
+
+  /**
+   * Signs a transaction for another channel, without sending, storing or monitoring it, nor reading L1. Whoever gets the
+   * result can send it, so do not log it. The observer does not know of it until {@link reportPrivate}.
+   */
+  public async signWithoutSending(
+    request: Pick<L1TxRequest, 'data' | 'value'> & { to: Hex },
+    opts: { nonce: number; gasLimit: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint },
+  ): Promise<{ hash: Hex; serializedTransaction: Hex }> {
+    const serializedTransaction = await this.signTransaction({
+      type: 'eip1559',
+      chainId: this.client.chain.id,
+      gas: opts.gasLimit,
+      ...pick(request, 'to', 'data', 'value'),
+      ...pick(opts, 'nonce', 'maxFeePerGas', 'maxPriorityFeePerGas'),
+    });
+    return { hash: computeSignedTransactionHash(serializedTransaction), serializedTransaction };
+  }
+
+  /**
+   * Tells the observer, if any, that a transaction from {@link signWithoutSending} is about to go to private endpoints.
+   * Whoever sends it has to call this before, since only then it is known if others go with it. Never throws.
+   */
+  public reportPrivate(tx: {
+    hash: Hex;
+    nonce: number;
+    channel: Exclude<L1TxChannel, 'public'>;
+    /** What it is for. */
+    purpose: string;
+  }): void {
+    this.notifyObserver(tx);
+  }
+
+  /** Tells the observer, if any, of a signed transaction that everyone will see. Never throws. */
+  private reportPublic(
+    serializedTransaction: Hex,
+    nonce: number,
+    details: { purpose: string | undefined } | { replaces: Hex },
+  ): void {
+    if (this.observer) {
+      const hash = computeSignedTransactionHash(serializedTransaction);
+      this.notifyObserver({ hash, nonce, channel: 'public', ...details });
+    }
+  }
+
+  private notifyObserver(
+    tx: { hash: Hex; nonce: number; channel: L1TxChannel } & ({ purpose: string | undefined } | { replaces: Hex }),
+  ): void {
+    const { hash, nonce } = tx;
+    try {
+      this.observer?.onSigned({ sender: this.getSenderAddress(), ...tx });
+    } catch (err) {
+      this.logger.warn(`The observer of L1 transactions failed for ${hash}, sending it anyway`, { hash, nonce, err });
+    }
+  }
+
+  /** Waits for the owner of the nonces, if any, to accept a signed transaction. Returns the hash if there is one. */
+  private async awaitGuard(
+    serializedTransaction: Hex,
+    { gas, value, maxFeePerGas, maxPriorityFeePerGas }: PrepareTransactionRequestRequest,
+    nonce: number,
+    details: Pick<L1Broadcast, 'timeoutMs'> &
+      ({ kind: 'initial' } | { kind: 'speed-up' | 'cancellation'; replaces: Hex }),
+  ): Promise<Hex | undefined> {
+    if (!this.guard) {
+      return undefined;
+    }
+    const hash = computeSignedTransactionHash(serializedTransaction);
+    await this.guard.beforeBroadcast({
+      hash,
+      nonce,
+      gasLimit: gas!,
+      maxFeePerGas: maxFeePerGas!,
+      maxPriorityFeePerGas: maxPriorityFeePerGas!,
+      value: value ?? 0n,
+      ...details,
+    });
+    return hash;
+  }
+
+  /** A replacement has its own reservation. A failed signature or dispatch leaves earlier attempts intact. */
+  private async signAndDispatch(
+    control: L1TxSpendingControl | undefined,
+    { gasLimit, feesPerGas, nonce }: Pick<L1TxState, 'gasLimit' | 'feesPerGas' | 'nonce'>,
+    txData: PrepareTransactionRequestRequest,
+    gasConfig: Pick<L1TxConfig, 'txTimeoutAt' | 'txTimeoutMs'>,
+    sentAt: Date,
+    observedAt: Date,
+    beforeSend: (signed: Hex, timeoutMs: number | undefined) => Promise<void>,
+    followUnansweredSend = false,
+  ): Promise<{ hash: Hex; attemptId?: string } | undefined> {
+    const attemptId = control && crypto.randomUUID();
+    const approve = (phase: 'commit' | 'revalidate') =>
+      control &&
+      !control.isAbandoned() &&
+      control.approve({ gasLimit, feesPerGas }, { phase, attemptId: attemptId!, nonce });
+    const isAbandoned = () => this.interrupted || control?.isAbandoned();
+    const timeLeft = async () =>
+      this.getRemainingTimeMs(gasConfig, sentAt, await this.checkInterruptedOrTimedOut(gasConfig));
+    if (control && !(await approve('commit'))) {
+      return undefined;
+    }
+    let mayLand = false;
+    try {
+      if (isAbandoned()) {
+        return undefined;
+      }
+      if (control?.reserve && !(await control.reserve({ gasLimit, feesPerGas, nonce }))) {
+        return undefined;
+      }
+      if (control && ((await timeLeft()) === 0 || isAbandoned())) {
+        return undefined;
+      }
+      const signed = await this.prepareSignedTransaction(txData);
+      if (control && !(await approve('revalidate'))) {
+        return undefined;
+      }
+      const timeoutMs = control ? await timeLeft() : this.getRemainingTimeMs(gasConfig, sentAt, observedAt);
+      if (control && (isAbandoned() || timeoutMs === 0)) {
+        return undefined;
+      }
+      await beforeSend(signed, timeoutMs);
+      if (control && ((this.guard && (await timeLeft()) === 0) || isAbandoned())) {
+        return undefined;
+      }
+      try {
+        const hash = await this.sendSignedTransaction(signed, nonce);
+        mayLand = true;
+        return { hash, attemptId };
+      } catch (err) {
+        mayLand = mayHaveReachedL1(err);
+        if (!followUnansweredSend || !mayLand) {
+          throw err;
+        }
+        const hash = computeSignedTransactionHash(signed);
+        this.logger.warn(`An L1 node did not answer to tx ${hash}, monitoring it since the node can have it`, {
+          txHash: hash,
+          nonce,
+          account: this.getSenderAddress(),
+        });
+        return { hash, attemptId };
+      }
+    } finally {
+      if (!mayLand && attemptId) {
+        control?.onNotSent?.(attemptId);
+      }
+    }
   }
 
   protected async prepareSignedTransaction(txData: PrepareTransactionRequestRequest) {
@@ -316,17 +554,26 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
   /**
    * Sends a raw tx, and sends it again a few times if a failure leaves no definitive answer from the node, such as a
-   * timeout or a rate limit. viem does not retry sends, and sending the same signed tx again is safe: a node that got
-   * the first attempt answers "already known".
+   * timeout, a rate limit or a null. viem does not retry sends, and sending the same signed tx again is safe: a node that
+   * got the first attempt answers "already known". Throws {@link UnansweredL1SendError} if the last attempt was rejected
+   * and an earlier one got no answer.
    */
   private async sendRawTransaction(serializedTransaction: Hex, txHash: Hex): Promise<Hex> {
+    let wasUnanswered = false;
     try {
       return await retry(
         async () => {
           try {
             return await this.client.sendRawTransaction({ serializedTransaction });
           } catch (err) {
-            throw isTransientL1RpcError(err) ? err : new NoRetryError('L1 tx send failed', { cause: err });
+            if (this.guard) {
+              redactFromError(err, serializedTransaction);
+            }
+            if (isUnansweredL1SendError(err)) {
+              wasUnanswered = true;
+              throw err;
+            }
+            throw new NoRetryError('L1 tx send failed', { cause: err });
           }
         },
         `Sending L1 tx ${txHash}`,
@@ -335,7 +582,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         true,
       );
     } catch (err) {
-      throw err instanceof NoRetryError ? err.cause : err;
+      if (!(err instanceof NoRetryError)) {
+        throw err;
+      }
+      throw wasUnanswered ? new UnansweredL1SendError(err.cause) : err.cause;
     }
   }
 
@@ -363,10 +613,39 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     gasConfigOverrides?: L1TxConfig,
     blobInputs?: L1BlobInputs,
     stateChange: TxUtilsState = TxUtilsState.SENT,
+    opts: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose' | 'nonce'> = {},
+  ): Promise<{ txHash: Hex; state: L1TxState }> {
+    if (!this.privateTransaction) {
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, opts);
+    }
+    await this.replacementMutex.acquire();
+    try {
+      return await this.sendNewTransaction(request, gasConfigOverrides, blobInputs, stateChange, opts);
+    } finally {
+      this.replacementMutex.release();
+    }
+  }
+
+  private async sendNewTransaction(
+    request: L1TxRequest,
+    gasConfigOverrides: L1TxConfig | undefined,
+    blobInputs: L1BlobInputs | undefined,
+    stateChange: TxUtilsState,
+    {
+      spendingControl,
+      followUnansweredSend,
+      purpose,
+      nonce: requestedNonce,
+    }: Pick<SendAndMonitorOpts, 'spendingControl' | 'followUnansweredSend' | 'purpose' | 'nonce'>,
   ): Promise<{ txHash: Hex; state: L1TxState }> {
     try {
       const gasConfig = merge(this.config, gasConfigOverrides);
       const account = this.getSenderAddress().toString();
+      if (this.guard && blobInputs) {
+        throw new Error(
+          'Accounts whose nonces have another owner cannot send blobs, since it does not track their cost',
+        );
+      }
 
       // Fail fast before doing any work (gas estimation, balance check) if we've been interrupted
       // or if the caller's deadline has already passed. The same check is repeated after gas
@@ -383,27 +662,45 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       }
       this.logger.trace(`Computed gas limit ${gasLimit}`, { gasLimit, ...request });
 
-      const feesPerGas = await this.getFeesPerGas(gasConfig, !!blobInputs);
+      const replaced =
+        requestedNonce === undefined
+          ? await this.findPrivateTransactionToReplace(account)
+          : this.findSentTransaction(requestedNonce);
+      const feesPerGas = await this.getInitialFees(gasConfig, !!blobInputs, replaced);
 
       const now = await this.checkInterruptedOrTimedOut(gasConfig);
 
       let txHash: Hex;
       let nonce: number;
       let baseState: Pick<L1TxState, 'request' | 'gasLimit' | 'blobInputs' | 'feesPerGas' | 'nonce'>;
+      let attemptId: string | undefined;
 
       await this.sendMutex.acquire();
       try {
-        const chainNonce = await this.client.getTransactionCount({ address: account, blockTag: 'pending' });
-        // If a fallback RPC node returns a stale count (lower than what we last sent), use our
-        // local lower bound to avoid sending a duplicate of an already-pending transaction.
-        nonce =
-          this.lastSentNonce !== undefined && chainNonce <= this.lastSentNonce ? this.lastSentNonce + 1 : chainNonce;
+        nonce = this.guard
+          ? this.guard.getNextNonce()
+          : (requestedNonce ?? replaced?.nonce ?? (await this.chooseNonce(account)));
 
         baseState = { request, gasLimit, blobInputs, feesPerGas, nonce };
         const txData = this.makeTxData(baseState, { isCancelTx: false });
 
-        const signedRequest = await this.prepareSignedTransaction(txData);
-        txHash = await this.sendSignedTransaction(signedRequest, nonce);
+        const attempt = await this.signAndDispatch(
+          spendingControl,
+          baseState,
+          txData,
+          gasConfig,
+          now,
+          now,
+          async (signed, timeoutMs) => {
+            await this.awaitGuard(signed, txData, nonce, { kind: 'initial', timeoutMs });
+            this.reportPublic(signed, nonce, { purpose });
+          },
+          followUnansweredSend,
+        );
+        if (!attempt) {
+          throw new L1TxNotApprovedError(false);
+        }
+        ({ hash: txHash, attemptId } = attempt);
         this.lastSentNonce = nonce;
       } finally {
         this.sendMutex.release();
@@ -420,7 +717,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         sentAtL1Ts: now,
         lastSentAtL1Ts: now,
         feesPerGasHistory: [baseState.feesPerGas],
+        ...(spendingControl && { hasSpendingControl: true }),
       };
+      if (attemptId) {
+        this.spendingAttemptIds.set(l1TxState, attemptId);
+      }
 
       // And persist it
       await this.updateState(l1TxState, stateChange);
@@ -451,6 +752,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
       return { txHash, state: l1TxState };
     } catch (err: any) {
+      if (err instanceof L1TxNotApprovedError) {
+        throw err;
+      }
       if (isInsufficientFundsRpcError(err) || getErrorCause(err, InsufficientFundsError)) {
         await this.recordInsufficientFunds();
       }
@@ -460,6 +764,83 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       });
       throw viemError;
     }
+  }
+
+  private async chooseNonce(account: Hex): Promise<number> {
+    const chainNonce = await this.client.getTransactionCount({ address: account, blockTag: 'pending' });
+    // If a fallback RPC node returns a stale count (lower than what we last sent), use our
+    // local lower bound to avoid sending a duplicate of an already-pending transaction.
+    return this.lastSentNonce !== undefined && chainNonce <= this.lastSentNonce ? this.lastSentNonce + 1 : chainNonce;
+  }
+
+  /** Returns the private transaction that the next one has to replace, with the highest fees seen for its nonce. */
+  private async findPrivateTransactionToReplace(account: Hex): Promise<L1PrivateTransaction | undefined> {
+    if (!this.privateTransaction) {
+      return undefined;
+    }
+    const { nonce } = this.privateTransaction;
+    const sent = this.txs.filter(tx => tx.nonce === nonce);
+    if (sent.some(tx => !TerminalTxUtilsState.includes(tx.status))) {
+      // It is being replaced already, so this one goes after.
+      return undefined;
+    }
+    const [mined, pending] = await Promise.all([
+      this.client.getTransactionCount({ address: account, blockTag: 'latest' }),
+      this.client.getTransactionCount({ address: account, blockTag: 'pending' }),
+    ]);
+    if (mined > nonce) {
+      return undefined;
+    }
+    // An L1 reorg can take back earlier transactions too, and then nothing is mined until their nonces are used.
+    return { nonce: Math.min(nonce, pending), feesPerGas: this.getHighestFees([this.privateTransaction, ...sent]) };
+  }
+
+  /** Returns the highest fees of the transactions that this account sent with a nonce, or undefined if it knows none. */
+  private findSentTransaction(nonce: number): L1PrivateTransaction | undefined {
+    const sent = this.txs.filter(tx => tx.nonce === nonce);
+    return sent.length > 0 ? { nonce, feesPerGas: this.getHighestFees(sent) } : undefined;
+  }
+
+  private getHighestFees(transactions: { feesPerGas: FeesPerGas }[]): FeesPerGas {
+    return {
+      maxFeePerGas: maxBigint(...transactions.map(({ feesPerGas }) => feesPerGas.maxFeePerGas)),
+      maxPriorityFeePerGas: maxBigint(...transactions.map(({ feesPerGas }) => feesPerGas.maxPriorityFeePerGas)),
+    };
+  }
+
+  private async getInitialFees(
+    gasConfig: L1TxConfig,
+    isBlobTx: boolean,
+    replaced: L1PrivateTransaction | undefined,
+  ): Promise<FeesPerGas> {
+    if (replaced) {
+      try {
+        return await this.getFeesPerGas(gasConfig, isBlobTx, 1, replaced.feesPerGas);
+      } catch (err) {
+        if (!(err instanceof L1ReplacementFeeCapError)) {
+          throw err;
+        }
+        // Nodes only need higher fees if they have the other transaction, and those never get a private one.
+        this.logger.warn(`The fee cap does not allow to replace the transaction with nonce ${replaced.nonce}`, {
+          account: this.getSenderAddress(),
+          nonce: replaced.nonce,
+          minimum: err.minimum,
+          limit: err.limit,
+        });
+      }
+    }
+    return await this.getFeesPerGas(gasConfig, isBlobTx);
+  }
+
+  /** Returns the L1 time in ms until a transaction that is not a cancellation times out, or undefined if it never does. */
+  private getRemainingTimeMs(
+    { txTimeoutAt, txTimeoutMs }: Pick<L1TxConfig, 'txTimeoutAt' | 'txTimeoutMs'>,
+    sentAt: Date,
+    now: Date,
+  ): number | undefined {
+    const deadlines = [txTimeoutAt?.getTime(), txTimeoutMs ? sentAt.getTime() + txTimeoutMs : undefined];
+    const deadline = Math.min(...compactArray(deadlines));
+    return Number.isFinite(deadline) ? Math.max(deadline - now.getTime(), 0) : undefined;
   }
 
   /** Records the current sender balance as one that cannot afford a send, so selection skips it for a while. */
@@ -567,9 +948,10 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   /**
    * Monitors a transaction until completion, handling speed-ups if needed
    */
-  protected async monitorTransaction(state: L1TxState): Promise<TransactionReceipt> {
+  protected async monitorTransaction(state: L1TxState, control?: L1TxSpendingControl): Promise<TransactionReceipt> {
     const { nonce, gasLimit, blobInputs, txConfigOverrides: gasConfigOverrides } = state;
     const isCancelTx = state.cancelTxHashes.length > 0;
+    const spendingControl = isCancelTx ? undefined : control;
     const gasConfig = {
       ...merge(this.config, gasConfigOverrides),
       ...(isCancelTx && CANCELLATION_FEE_OVERRIDES),
@@ -583,6 +965,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     let currentTxHash = txHashes.at(-1)!;
     let l1Timestamp = 0;
     let speedUpBlockedByFeeCap = false;
+    /** Whether to cancel the transaction since nothing approves its cost any more. */
+    let isGivenUp = false;
+    /** Until when the pending transaction is left as it is, after a replacement that was not approved. */
+    let keepUntil = 0;
+    // Accepted by the guard, if any, but maybe not sent. A send that fails without an answer can still have arrived.
+    const guardedHashes: Hex[] = [];
 
     while (true) {
       try {
@@ -615,12 +1003,27 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
             (await this.tryGetTxReceipt(state.txHashes, nonce, false)) ??
             (await sleep(500)) ??
             (await this.tryGetTxReceipt(state.cancelTxHashes, nonce, true)) ??
-            (await this.tryGetTxReceipt(state.txHashes, nonce, false));
+            (await this.tryGetTxReceipt(state.txHashes, nonce, false)) ??
+            (await this.tryGetTxReceipt(guardedHashes, nonce, isCancelTx));
 
           if (receipt) {
             state.receipt = receipt;
             await this.updateState(state, TxUtilsState.MINED, l1Timestamp);
             return receipt;
+          }
+
+          if (this.guard) {
+            if (this.interrupted) {
+              break;
+            }
+            const winner = await this.guard.findWinner(nonce);
+            if (winner && [...state.txHashes, ...state.cancelTxHashes, ...guardedHashes].includes(winner)) {
+              throw new Error(`Receipt of mined tx ${winner} is not available yet`);
+            }
+            if (winner) {
+              await this.updateState(state, TxUtilsState.MINED, l1Timestamp);
+              throw new DisplacedTransactionError(nonce, account, winner);
+            }
           }
 
           // If we get here then we have checked all of our tx versions and not found anything.
@@ -645,9 +1048,19 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           break;
         }
 
+        if (spendingControl?.isAbandoned()) {
+          isGivenUp = true;
+          break;
+        }
+
         // Speed up the transaction if it appears to be stuck (exceeded stall time and still have retry attempts)
         const attempts = txHashes.length;
-        if (!speedUpBlockedByFeeCap && timePassed >= stallTimeMs && attempts <= maxSpeedUpAttempts) {
+        if (
+          !speedUpBlockedByFeeCap &&
+          timePassed >= stallTimeMs &&
+          attempts <= maxSpeedUpAttempts &&
+          l1Timestamp >= keepUntil
+        ) {
           const newFeesPerGas = await this.getFeesPerGas(gasConfig, isBlobTx, attempts, state.feesPerGas);
 
           this.logger.debug(
@@ -666,8 +1079,45 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           // State keeps the pool tx's fees until this send succeeds, so a failed send cannot raise the next minimum bump.
           const txData = this.makeTxData({ ...state, feesPerGas: newFeesPerGas }, { isCancelTx });
 
-          const signedRequest = await this.prepareSignedTransaction(txData);
-          const newHash = await this.sendSignedTransaction(signedRequest, nonce);
+          const replacement = await this.signAndDispatch(
+            spendingControl,
+            { gasLimit, feesPerGas: newFeesPerGas, nonce },
+            txData,
+            gasConfig,
+            state.sentAtL1Ts,
+            new Date(l1Timestamp),
+            async (signed, timeoutMs) => {
+              const guardedHash = await this.awaitGuard(signed, txData, nonce, {
+                kind: isCancelTx ? 'cancellation' : 'speed-up',
+                replaces: currentTxHash,
+                timeoutMs: isCancelTx ? gasConfig.txCancellationFinalTimeoutMs : timeoutMs,
+              });
+              guardedHashes.push(...compactArray([guardedHash]));
+              this.reportPublic(signed, nonce, { replaces: currentTxHash });
+            },
+            !!spendingControl,
+          );
+          if (!replacement) {
+            const current = this.spendingAttemptIds.get(state);
+            if (
+              !current ||
+              !spendingControl ||
+              spendingControl.isAbandoned() ||
+              !(await spendingControl.approve(
+                { gasLimit, feesPerGas: state.feesPerGas },
+                { phase: 'revalidate', attemptId: current, nonce },
+              ))
+            ) {
+              isGivenUp = true;
+              break;
+            }
+            keepUntil = l1Timestamp + stallTimeMs;
+            continue;
+          }
+          const { hash: newHash, attemptId } = replacement;
+          if (attemptId) {
+            this.spendingAttemptIds.set(state, attemptId);
+          }
           state.feesPerGas = newFeesPerGas;
           state.feesPerGasHistory?.push(newFeesPerGas);
 
@@ -718,7 +1168,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
 
         await sleep(gasConfig.checkIntervalMs!);
       } catch (err: any) {
-        if (err instanceof DroppedTransactionError || err instanceof UnknownMinedTxError) {
+        if (
+          err instanceof DroppedTransactionError ||
+          err instanceof UnknownMinedTxError ||
+          err instanceof DisplacedTransactionError
+        ) {
           throw err;
         }
 
@@ -741,12 +1195,17 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     }
 
     // Oh no, the transaction has timed out!
-    if (isCancelTx || !gasConfig.cancelTxOnTimeout) {
+    if (isCancelTx || !(isGivenUp || gasConfig.cancelTxOnTimeout)) {
       await this.updateState(state, TxUtilsState.NOT_MINED);
     } else {
       // Otherwise we fire the cancellation without awaiting to avoid blocking the caller,
       // and monitor it in the background so we can speed it up as needed.
       void this.attemptTxCancellation(state).catch(async err => {
+        // A transaction that is given up can land right before its cancellation, and then its account is free.
+        if (isGivenUp && (await this.isNonceUsed(nonce))) {
+          await this.updateState(state, TxUtilsState.MINED);
+          return;
+        }
         await this.updateState(state, TxUtilsState.NOT_MINED);
         this.logger.error(`Failed to send cancellation for timed out tx ${initialTxHash} with nonce ${nonce}`, err, {
           account,
@@ -754,6 +1213,11 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
           initialTxHash,
         });
       });
+    }
+
+    if (isGivenUp) {
+      this.logger.warn(`Giving up L1 transaction ${currentTxHash} from ${account}`, { currentTxHash, nonce, account });
+      throw new L1TxNotApprovedError(true);
     }
 
     const what = isCancelTx ? 'Cancellation L1' : 'L1';
@@ -812,12 +1276,9 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
   /** Returns when all monitor loops have stopped. */
   public async waitMonitoringStopped(timeoutSeconds = 10) {
     const account = this.getSenderAddress().toString();
-    await retryUntil(
-      () => this.txs.every(tx => TerminalTxUtilsState.includes(tx.status)),
-      `monitoring stopped for ${account}`,
-      timeoutSeconds,
-      0.1,
-    ).catch(() => this.logger.warn(`Timeout waiting for monitoring loops to stop for ${account}`));
+    await retryUntil(() => !this.isMonitoring, `monitoring stopped for ${account}`, timeoutSeconds, 0.1).catch(() =>
+      this.logger.warn(`Timeout waiting for monitoring loops to stop for ${account}`),
+    );
   }
 
   /**
@@ -832,7 +1293,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     blobInputs?: L1BlobInputs,
     opts: SendAndMonitorOpts = {},
   ): Promise<{ receipt: TransactionReceipt; state: L1TxState }> {
-    const { txHash, state } = await this.sendTransaction(request, gasConfig, blobInputs);
+    const { txHash, state } = await this.sendTransaction(request, gasConfig, blobInputs, TxUtilsState.SENT, opts);
     if (opts.onTxSent) {
       try {
         await opts.onTxSent(txHash);
@@ -841,7 +1302,7 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
       }
     }
     try {
-      const receipt = await this.monitorTransaction(state);
+      const receipt = await this.monitorTransaction(state, opts.spendingControl);
       return { receipt, state };
     } catch (err) {
       if (err instanceof TimeoutError) {
@@ -957,6 +1418,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
     // Send 0-value tx to self with higher gas price; keep state unchanged until the send succeeds.
     const txData = this.makeTxData({ ...state, feesPerGas: cancelFeesPerGas }, { isCancelTx: true });
     const signedRequest = await this.prepareSignedTransaction(txData);
+    await this.awaitGuard(signedRequest, txData, nonce, {
+      kind: 'cancellation',
+      replaces: state.txHashes.at(-1)!,
+      timeoutMs: merge(this.config, state.txConfigOverrides).txCancellationFinalTimeoutMs,
+    });
+    this.reportPublic(signedRequest, nonce, { replaces: state.txHashes.at(-1)! });
     const cancelTxHash = await this.sendSignedTransaction(signedRequest, nonce);
 
     state.feesPerGas = cancelFeesPerGas;
@@ -979,6 +1446,12 @@ export class L1TxUtils extends ReadOnlyL1TxUtils {
         cancelTxHash,
       });
     });
+  }
+
+  private async isNonceUsed(nonce: number): Promise<boolean> {
+    const address = this.getSenderAddress().toString();
+    const count = await this.client.getTransactionCount({ address, blockTag: 'latest' }).catch(() => 0);
+    return count > nonce;
   }
 
   /** Returns L1 timestamps in milliseconds */

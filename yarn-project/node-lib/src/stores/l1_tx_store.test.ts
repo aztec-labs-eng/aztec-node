@@ -67,6 +67,14 @@ describe('L1TxStore', () => {
       expect(loaded[1].id).toBe(2);
     });
 
+    it('should remember which transactions had a spending control', async () => {
+      await store.saveState('0xabc123', { ...createMockState(1), hasSpendingControl: true });
+      await store.saveState('0xabc123', createMockState(2));
+
+      const loaded = await store.loadStates('0xabc123');
+      expect(loaded.map(state => !!state.hasSpendingControl)).toEqual([true, false]);
+    });
+
     it('should return empty array for non-existent account', async () => {
       const loaded = await store.loadStates('0xnonexistent');
       expect(loaded).toEqual([]);

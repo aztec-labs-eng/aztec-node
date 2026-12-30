@@ -3,6 +3,7 @@ import { EscapeHatchAbi } from '@aztec-foundation/l1-artifacts/EscapeHatchAbi';
 import { RollupAbi } from '@aztec-foundation/l1-artifacts/RollupAbi';
 import { RollupStorage } from '@aztec-foundation/l1-artifacts/RollupStorage';
 
+import { maxBigint, minBigint } from '@aztec-labs/foundation/bigint';
 import { CheckpointNumber, EpochNumber, SlotNumber } from '@aztec-labs/foundation/branded-types';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
 import { times } from '@aztec-labs/foundation/collection';
@@ -746,9 +747,9 @@ export class RollupContract {
     return CheckpointNumber.fromBigInt(await this.rollup.read.getPendingCheckpointNumber(options));
   }
 
-  async getProvenCheckpointNumber(options?: { blockNumber?: bigint }): Promise<CheckpointNumber> {
-    await checkBlockTag(options?.blockNumber, this.client);
-    return CheckpointNumber.fromBigInt(await this.rollup.read.getProvenCheckpointNumber(options));
+  async getProvenCheckpointNumber(options?: L1ReadPin): Promise<CheckpointNumber> {
+    const block = await toBlockParams(options, this.client);
+    return CheckpointNumber.fromBigInt(await this.rollup.read.getProvenCheckpointNumber(block));
   }
 
   async getSlotNumber(options?: { blockNumber?: bigint }): Promise<SlotNumber> {
@@ -954,6 +955,19 @@ export class RollupContract {
 
   async getCurrentEpochNumber(): Promise<EpochNumber> {
     return EpochNumber.fromBigInt(await this.rollup.read.getCurrentEpoch());
+  }
+
+  /**
+   * Returns the ID of the prover that first proved a checkpoint, or undefined if it is not proven.
+   * @param blockHash - Hash of the L1 block to read from.
+   */
+  async getFirstProvenBy(checkpointNumber: CheckpointNumber, blockHash: Hex): Promise<EthAddress | undefined> {
+    // The contract reverts for a checkpoint that is not proven, which would look the same as a failed read.
+    const proven = await this.rollup.read.getProvenCheckpointNumber({ blockHash });
+    if (checkpointNumber > proven) {
+      return undefined;
+    }
+    return EthAddress.fromString(await this.rollup.read.getFirstProvenBy([BigInt(checkpointNumber)], { blockHash }));
   }
 
   async getEpochNumberForCheckpoint(checkpointNumber: CheckpointNumber): Promise<EpochNumber> {
@@ -1286,42 +1300,35 @@ export class RollupContract {
     return value;
   }
 
+  /**
+   * Computes the price of the fee asset that a checkpoint leaves, with 12 decimals.
+   * Must stay in sync with Solidity FeeLib.sol (computeNewEthPerFeeAsset).
+   * @param parentPrice - The price that its parent left.
+   * @param modifier - What its proposal changes it by, in hundredths of a percent.
+   */
+  public static computeChildEthPerFeeAsset(parentPrice: bigint, modifier: bigint): bigint {
+    const MIN_ETH_PER_FEE_ASSET = 100n;
+    const MAX_ETH_PER_FEE_ASSET = 100_000_000_000_000n; // 1e14, matches FeeLib.sol
+    const price = (maxBigint(parentPrice, MIN_ETH_PER_FEE_ASSET) * (10_000n + modifier)) / 10_000n;
+    return minBigint(maxBigint(price, MIN_ETH_PER_FEE_ASSET), MAX_ETH_PER_FEE_ASSET);
+  }
+
   /** Computes the fee header for a child checkpoint given parent fee header and child data.
-   *  Must stay in sync with Solidity FeeLib.sol (computeNewEthPerFeeAsset, clampedAdd). */
+   *  Must stay in sync with Solidity FeeLib.sol (clampedAdd). */
   public static computeChildFeeHeader(
     parentFeeHeader: FeeHeader,
     childManaUsed: bigint,
     feeAssetPriceModifier: bigint,
     manaTarget: bigint,
   ): FeeHeader {
-    const MIN_ETH_PER_FEE_ASSET = 100n;
-    const MAX_ETH_PER_FEE_ASSET = 100_000_000_000_000n; // 1e14, matches FeeLib.sol
-
     // excessMana = clampedAdd(parent.excessMana + parent.manaUsed, -manaTarget)
     const sum = parentFeeHeader.excessMana + parentFeeHeader.manaUsed;
     const excessMana = sum > manaTarget ? sum - manaTarget : 0n;
 
-    // ethPerFeeAsset = computeNewEthPerFeeAsset(max(parent.ethPerFeeAsset, MIN), modifier)
-    const parentPrice =
-      parentFeeHeader.ethPerFeeAsset > MIN_ETH_PER_FEE_ASSET ? parentFeeHeader.ethPerFeeAsset : MIN_ETH_PER_FEE_ASSET;
-    let newPrice: bigint;
-    if (feeAssetPriceModifier >= 0n) {
-      newPrice = (parentPrice * (10_000n + feeAssetPriceModifier)) / 10_000n;
-    } else {
-      const absMod = -feeAssetPriceModifier;
-      newPrice = (parentPrice * (10_000n - absMod)) / 10_000n;
-    }
-    if (newPrice < MIN_ETH_PER_FEE_ASSET) {
-      newPrice = MIN_ETH_PER_FEE_ASSET;
-    }
-    if (newPrice > MAX_ETH_PER_FEE_ASSET) {
-      newPrice = MAX_ETH_PER_FEE_ASSET;
-    }
-
     return {
       excessMana,
       manaUsed: childManaUsed,
-      ethPerFeeAsset: newPrice,
+      ethPerFeeAsset: RollupContract.computeChildEthPerFeeAsset(parentFeeHeader.ethPerFeeAsset, feeAssetPriceModifier),
       protocolFee: 0n,
       proverCost: 0n,
     };
@@ -1441,9 +1448,9 @@ export class RollupContract {
     return Fr.fromString(await this.rollup.read.archive());
   }
 
-  async archiveAt(checkpointNumber: CheckpointNumber, options?: { blockNumber?: bigint }): Promise<Fr> {
-    await checkBlockTag(options?.blockNumber, this.client);
-    return Fr.fromString(await this.rollup.read.archiveAt([BigInt(checkpointNumber)], options));
+  async archiveAt(checkpointNumber: CheckpointNumber, options?: L1ReadPin): Promise<Fr> {
+    const block = await toBlockParams(options, this.client);
+    return Fr.fromString(await this.rollup.read.archiveAt([BigInt(checkpointNumber)], block));
   }
 
   getSequencerRewards(address: Hex | EthAddress): Promise<bigint> {

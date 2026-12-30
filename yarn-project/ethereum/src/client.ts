@@ -52,6 +52,17 @@ export class L1RpcError extends Error {
 }
 
 /**
+ * Error of a transaction that an L1 node rejected after another one, or the same one before, did not answer to it. So L1
+ * can still have it.
+ */
+export class UnansweredL1SendError extends L1RpcError {
+  constructor(cause: unknown) {
+    super('An L1 RPC rejected a transaction that an earlier request can have sent', { cause });
+    this.name = 'UnansweredL1SendError';
+  }
+}
+
+/**
  * Error thrown by a single L1 RPC URL that answered null to a call where null is never a valid answer. It carries no
  * error code, so viem's fallback moves on to the next URL and its retry layer treats it as transient.
  */
@@ -199,10 +210,30 @@ export function makeL1HttpTransport(rpcUrls: string[], opts?: L1HttpTransportOpt
 /**
  * Creates a fallback over the given per-URL transports. Besides the errors viem's fallback stops at, it stops at a node
  * that already holds a sent tx: that answer is conclusive, and a later URL failing the send for another reason would
- * otherwise hide it.
+ * otherwise hide it. If a URL does not answer to a send and a later one rejects it, it throws
+ * {@link UnansweredL1SendError}, since viem only throws the last error.
  */
 function makeL1Fallback(transports: HttpTransport[]): FallbackTransport<HttpTransport[]> {
-  return fallback(transports, { shouldThrow: err => shouldThrow(err) || isAlreadyKnownTxError(err) });
+  const makeFallback = fallback(transports, { shouldThrow: err => shouldThrow(err) || isAlreadyKnownTxError(err) });
+  return config => {
+    const transport = makeFallback(config);
+    // By their parameters, which viem passes on as they are, since one transport can have many requests at once.
+    const unanswered = new WeakSet<WeakKey>();
+    transport.value?.onResponse(({ method, params, error }) => {
+      if (method === 'eth_sendRawTransaction' && Array.isArray(params) && isUnansweredL1SendError(error)) {
+        unanswered.add(params);
+      }
+    });
+    const request: typeof transport.request = async (args, options) => {
+      try {
+        return await transport.request(args, options);
+      } catch (err) {
+        const wasUnanswered = Array.isArray(args.params) && unanswered.has(args.params);
+        throw wasUnanswered && !isUnansweredL1SendError(err) ? new UnansweredL1SendError(err) : err;
+      }
+    };
+    return { ...transport, request };
+  };
 }
 
 /** Creates the transport for a single L1 RPC URL, as used inside the fallback and by the grader's probes. */
@@ -248,6 +279,19 @@ export function isTransientL1RpcError(err: unknown): boolean {
   }
   const status = httpError.status;
   return status === undefined || status === 408 || status === 429 || status >= 500;
+}
+
+/**
+ * Returns whether the send of a transaction failed without telling if the node has it. Besides the transient errors, a
+ * node can take the transaction and answer null.
+ */
+export function isUnansweredL1SendError(err: unknown): boolean {
+  return isTransientL1RpcError(err) || getErrorCause(err, L1RpcNullResultError) !== undefined;
+}
+
+/** Returns whether L1 can have a transaction although its send failed, since a node did not answer to it. */
+export function mayHaveReachedL1(err: unknown): boolean {
+  return isUnansweredL1SendError(err) || getErrorCause(err, UnansweredL1SendError) !== undefined;
 }
 
 /**
@@ -310,6 +354,8 @@ export function getPublicClient(config: Config): ViemPublicClient {
     chain: chain.chainInfo,
     transport: makeL1HttpTransport(config.l1RpcUrls, { timeout: config.l1HttpTimeoutMS }),
     pollingInterval: config.viemPollingIntervalMS,
+    // With it, a contract could make the node send requests to any URL, by reverting with the error of ERC-3668.
+    ccipRead: false,
   });
 }
 

@@ -16,11 +16,12 @@ export type RecordingRpcServer = {
   close: () => Promise<void>;
 };
 
-/** A JSON-RPC error that an `answer` callback can throw to send that exact error code and message. */
+/** A JSON-RPC error that an `answer` callback can throw to send that exact error code, message and data. */
 export class RpcErrorAnswer extends Error {
   constructor(
     public readonly code: number,
     message: string,
+    public readonly data?: unknown,
   ) {
     super(message);
     this.name = 'RpcErrorAnswer';
@@ -77,9 +78,12 @@ export async function startRecordingRpcServer(
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(requests[0]),
           });
-          const reply = (await response.json()) as { result?: unknown; error?: { code: number; message: string } };
+          const reply = (await response.json()) as {
+            result?: unknown;
+            error?: { code: number; message: string; data?: unknown };
+          };
           if (reply.error) {
-            throw new RpcErrorAnswer(reply.error.code, reply.error.message);
+            throw new RpcErrorAnswer(reply.error.code, reply.error.message, reply.error.data);
           }
           return reply.result;
         };
@@ -93,7 +97,7 @@ export async function startRecordingRpcServer(
           } catch (err) {
             const error =
               err instanceof RpcErrorAnswer
-                ? { code: err.code, message: err.message }
+                ? { code: err.code, message: err.message, data: err.data }
                 : { code: -32000, message: String(err) };
             result = { jsonrpc: '2.0', id, error };
           }

@@ -1,12 +1,12 @@
 import type { BlobKzgInstance } from '@aztec-labs/blob-lib/types';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { createDelayer, createL1TxUtils as createL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { IL1TxObserver, L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { createForwarderL1TxUtils as createForwarderL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
 import { omit } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { createLogger } from '@aztec-labs/foundation/log';
+import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
 import { createStore } from '@aztec-labs/kv-store/lmdb-v2';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
@@ -17,6 +17,23 @@ import { L1TxMetrics } from '../metrics/l1_tx_metrics.js';
 import { L1TxStore } from '../stores/l1_tx_store.js';
 
 const L1_TX_STORE_NAME = 'l1-tx-utils';
+const RELAYER_L1_TX_STORE_NAME = 'relayer-l1-tx-utils';
+
+async function openL1TxStore(name: string, config: DataStoreConfig, logger: Logger): Promise<L1TxStore> {
+  // Note that we do NOT bind them to the rollup address, since we still need to
+  // monitor and cancel txs for previous rollups to free up our nonces.
+  const noRollupConfig = omit(config, 'rollupAddress');
+  const kvStore = await createStore(name, L1TxStore.SCHEMA_VERSION, noRollupConfig, logger.getBindings());
+  return new L1TxStore(kvStore, logger);
+}
+
+/**
+ * Opens the store for the transactions of the relayer. It has its own, since it opens and closes it on its own schedule,
+ * and the same LMDB database must not be opened twice in a process.
+ */
+export function createRelayerL1TxStore(config: DataStoreConfig, logger: Logger): Promise<L1TxStore> {
+  return openL1TxStore(RELAYER_L1_TX_STORE_NAME, config, logger);
+}
 
 /**
  * Creates shared dependencies (logger, store, metrics, delayer) for L1TxUtils instances.
@@ -28,15 +45,12 @@ async function createSharedDeps(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
   },
 ) {
   const logger = deps.logger ?? createLogger('l1-tx-utils');
 
-  // Note that we do NOT bind them to the rollup address, since we still need to
-  // monitor and cancel txs for previous rollups to free up our nonces.
-  const noRollupConfig = omit(config, 'rollupAddress');
-  const kvStore = await createStore(L1_TX_STORE_NAME, L1TxStore.SCHEMA_VERSION, noRollupConfig, logger.getBindings());
-  const store = new L1TxStore(kvStore, logger);
+  const store = await openL1TxStore(L1_TX_STORE_NAME, config, logger);
 
   const meter = deps.telemetry.getMeter('L1TxUtils');
   const metrics = new L1TxMetrics(meter, config.scope ?? 'other', logger);
@@ -47,7 +61,7 @@ async function createSharedDeps(
       ? createDelayer(deps.dateProvider, { ethereumSlotDuration: config.ethereumSlotDuration }, logger.getBindings())
       : undefined;
 
-  return { logger, store, metrics, dateProvider: deps.dateProvider, delayer };
+  return { logger, store, metrics, dateProvider: deps.dateProvider, delayer, observer: deps.observer };
 }
 
 /**
@@ -61,6 +75,7 @@ export async function createL1TxUtilsFromWallets(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -82,6 +97,7 @@ export async function createL1TxUtilsFromSigners(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -121,6 +137,7 @@ export async function createForwarderL1TxUtilsFromWallets(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
@@ -145,6 +162,7 @@ export async function createForwarderL1TxUtilsFromSigners(
     telemetry: TelemetryClient;
     logger?: ReturnType<typeof createLogger>;
     dateProvider: DateProvider;
+    observer?: IL1TxObserver;
     kzg?: BlobKzgInstance;
   },
 ) {
