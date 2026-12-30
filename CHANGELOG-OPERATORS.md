@@ -32,6 +32,15 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### The new `aztec_getSuggestedRelayPrices` tells apps what the price of a relay request depends on
+
+It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the priority fee that the L1 RPC suggests, the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup. It says nothing about the settings of a relayer.
+
+- **The node only reads L1 for it when somebody asks, and at most once per L1 slot**, with three requests, however many ask. If the L1 RPC fails, it returns the last prices until they are 120 seconds old, and then an error without the URL of the RPC.
+- The percentile takes up to seven `eth_feeHistory` requests of 1,024 blocks, about every 3 minutes while somebody asks. If the L1 RPC does not have that history, the method returns the rest, with `null` for it.
+
+**Migration**: none.
+
 ### The P2P client and the prover node no longer follow a forced rollback below the finalized block
 
 Calling the `rollbackTo` admin method with `force` and a block below the finalized one still rolls back the archiver and clears the world state. The P2P client and the prover node used to move back as well. They now stay at their latest block, and log `The source's proposed tip is below the local finalized tip` each time they poll the archiver, until it has synced past that finalized block again.

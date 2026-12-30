@@ -2,6 +2,8 @@
 
 Codec for version 1 of relay requests, by which an L2 contract pays for an L1 call or for a fast proof. It also computes the IDs of withdrawals from the relay ledger, and the gas that executions quote and charge. It is pure: it does not access the network or sign anything. `@aztec-labs/relay-lib/client`, a separate entry point, reads L1 and a node through the clients that it gets.
 
+The [guide for app developers](../relayer/docs/app-developer-guide.md) shows how an app uses it, from funding to recovering what is left.
+
 | Module | What it covers |
 |---|---|
 | `core` | The five values that identify and price a request, and the terms packed in words A and B |
@@ -26,8 +28,9 @@ Codec for version 1 of relay requests, by which an L2 contract pays for an L1 ca
 | `client/withdrawal_status`, `client/request_status` | How a withdrawal or a request is, from L1 and a node |
 | `client/find_requests` | The requests of an L2 transaction, or a request by its ID. Not to be there is different from a node that does not keep it |
 | `client/app_balance` | Where the AZTEC of an app is, and which credits nobody delivered |
+| `client/market` | The prices on L1 that decide what relaying costs |
 
-The modules in `client` are only in `@aztec-labs/relay-lib/client`. They only read.
+The modules in `client` are only in `@aztec-labs/relay-lib/client`. They only read. [`@aztec-labs/relay-client`](../relay-client/README.md) uses them, and sends the transactions of an app too.
 
 Every rejection is a `RelayCodecError` with a `reason` to branch on.
 
@@ -102,7 +105,7 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 | How much does the app get back? | `computeCost(terms, { gasPayment, isLatencyTipEarned })`, as the vault splits it |
 | How much gas does it take to settle it? | `computeMaxSettlementGas([{ terms }])`, paid in ETH by whoever sends the transaction |
 
-`computeRequestCosts(request, market)` gives the first two together. The protocol fee comes from the vault. **Before there is a request**, `quoteExecution(market, { targetGas, fixedArgsLength })` gives the same from the size of the call, with the offer, the gas limit and the prices that it assumes.
+`computeRequestCosts(request, market)` gives the first two together, with the prices of `readRelayMarket`. They come from the node, and from L1 if the node is of an older version, fails or is behind. The protocol fee always comes from the vault. **Before there is a request**, `quoteExecution(market, { targetGas, fixedArgsLength })` gives the same from the size of the call, with the offer, the gas limit and the prices that it assumes.
 
 ### What to offer
 
@@ -118,11 +121,13 @@ Contracts that build their own payload with the Noir library `relay_request_lib`
 In wei, `estimateTipCosts` gives the two parts of what the tip pays for:
 
 - `settlement`: `230,000 × gas price`. The tip has a markup on it, `DEFAULT_TIP_MARKUP_BPS` or the `tipMarkupBps` of the caller.
-- `gasShortfall`: what all the gas of the request costs now above what its price caps let it pay. It is 0 with the default caps. To count it, `suggestOffer` needs the `maxTotalGasLimit` of the request. `quoteExecution` gives it.
+- `gasShortfall`: what all the gas of the request costs now above what its price caps let it pay. It is 0 with the default caps. To count it, `suggestOffer` needs the `maxTotalGasLimit` of the request. `quoteExecution` and `RelayClient` give it.
 
 The tip in AZTEC is then `ceil(ceil(wei × 10^12 / ethPerFeeAsset) × 10000 / (10000 - fee))`, with the fee at the execution deadline. Every step rounds up, so the relayer never gets less. A latency tip does not change it.
 
 **An offer is never lowered to fit a budget.** `findExceededLimits(terms, { maxCost, limits })` returns the limits of an app that some terms are above, with both numbers. `quoteExecution` takes the same limits and returns the result as `exceeded`. The contract of the app has to enforce them.
+
+**Any Aztec node tells the prices that this depends on**, with `getSuggestedRelayPrices()`: the base fee and the priority fee of L1, the low base fee that relayers wait for, and the price of AZTEC, with the L1 block and the time that they are of. It needs no relayer. If the node cannot read L1, the answer can be up to 120 seconds old, which `readAt` tells, and then it is an error. The low base fee is `null` if the node cannot tell it. The protocol fee is not there, since it depends on the vault and the deadline. `readRelayMarket` puts the two together.
 
 **The 230,000 gas are an estimate, and no limit.** `computeMaxSettlementGas` gives the most that a settlement can take. It assumes that the vault never paid the app, the relayer or the prover before, and uses the higher gas prices of Amsterdam. Other settlements take much less. A refund that is worth less than its gas can wait, since the vault sets no deadline for it, and one more request in a batch costs less than one alone.
 
@@ -223,7 +228,7 @@ const retryRecord = createRelayRequestRecord(deployment, retry, retryTxHash);
 
 The terms of the first request are not copied, except for `maxArgsLen`. That includes its latency tip: the retry has none unless its terms do.
 
-The tests of [`buildRetryRequest`](src/retry.ts) are in [`record.test.ts`](src/record.test.ts).
+The tests of [`buildRetryRequest`](src/retry.ts) are in [`record.test.ts`](src/record.test.ts). [`relay_round_trip.test.ts`](../txe/src/relay_round_trip.test.ts) executes both requests in either order on the L1 contracts, and settles them.
 
 ## Recovering a withdrawal
 
@@ -269,6 +274,16 @@ if (status.status === 'ready') {
 - `describeWithdrawalStatus` explains a status to a user. Do not show `cause`: the errors of clients can have the URLs of the RPCs, with their keys.
 
 **If some of the data is missing.** The event `WithdrawalRequested` of the ledger, in the L2 transaction, has the app, the salt, the amount and the recipient, so its hash and the deployment are enough while a node has its effects. Without them, no node can make the witness, and the withdrawal cannot be finalized until one that has them is found. The vault emits `WithdrawalFinalized` with the ID of the withdrawal when it pays, so without the transaction it is still possible to tell if it was paid. `getWithdrawalStatus` looks for that event if it knows a block to start from: pass `fromBlock`, any L1 block before the vault was deployed.
+
+`finalizeWithdrawal` of `@aztec-labs/relay-client` reads the status, simulates the call and sends it once. `aztec relay-withdrawals` does the same from the command line, with that file:
+
+```bash
+aztec relay-withdrawals status --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+aztec relay-withdrawals prepare --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+aztec relay-withdrawals finalize --l1-rpc-urls <urls> --node-url <url> --withdrawal withdrawal.json
+```
+
+`prepare` prints the call for another account to sign. `finalize` simulates it and sends it once, with the key in `PRIVATE_KEY` or `MNEMONIC`. It is safe to run again. Without the file, pass each value, and the deployment with `--manifest` or `--vault`. `aztec relay-withdrawals --help` lists the exit codes.
 
 ## Reading a request from L2
 
