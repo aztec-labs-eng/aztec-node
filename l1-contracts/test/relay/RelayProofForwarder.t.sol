@@ -9,6 +9,7 @@ import {IRelayProofForwarder} from "@aztec-node/relay/interfaces/IRelayProofForw
 import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {IRollupCore, SubmitEpochRootProofArgs} from "@aztec/core/interfaces/IRollup.sol";
 import {IVerifier} from "@aztec/core/interfaces/IVerifier.sol";
+import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 import {Errors} from "@aztec/core/libraries/Errors.sol";
 import {Epoch} from "@aztec/core/libraries/TimeLib.sol";
 import {VmSafe} from "forge-std/Vm.sol";
@@ -109,6 +110,60 @@ contract RelayProofForwarderTest is DeployedRollupFixture {
 
     vm.expectRevert();
     new RelayProofForwarder(IRelayVault(makeAddr("nothing")));
+  }
+
+  function test_SkipsRecordingAnEmptyPrefixAndRecordsTheFirstMessage() external {
+    rollup.submitEpochRootProof(makeProof(FIRST, LAST, prover));
+    messageRoot = bytes32(Constants.EMPTY_EPOCH_OUT_HASH);
+    propose(2, 0, 1);
+    messageRoot = 0;
+    propose(2, 1, 3);
+
+    SubmitEpochRootProofArgs memory args = makeProof(LAST + 1, LAST + 1, prover);
+    uint256 snapshot = vm.snapshotState();
+    uint256 direct = measure(address(rollup), args);
+    vm.revertToState(snapshot);
+    uint256 forwarded = measure(address(forwarder), args);
+    assertLt(forwarded, direct + 50_000, "should not read all 32 Outbox slots");
+    assertEq(rollup.getProvenCheckpointNumber(), LAST + 1);
+    (uint256 checkpoint,) = vault.getProofObservation(2, 0);
+    assertEq(checkpoint, 0);
+
+    forwardGuarded(makeProof(LAST + 1, LAST + 4, prover), 3);
+    (checkpoint,) = vault.getProofObservation(2, 3);
+    assertEq(checkpoint, LAST + 4);
+  }
+
+  function test_AnEmptyProofStillRecordsALongerNonemptyTip() external {
+    rollup.submitEpochRootProof(makeProof(FIRST, LAST, prover));
+    messageRoot = bytes32(Constants.EMPTY_EPOCH_OUT_HASH);
+    propose(2, 0, 1);
+    messageRoot = 0;
+    propose(2, 1, 3);
+    rollup.submitEpochRootProof(makeProof(LAST + 1, LAST + 4, makeAddr("other prover")));
+    forward(makeProof(LAST + 1, LAST + 1, prover));
+    (uint256 checkpoint,) = vault.getProofObservation(2, 3);
+    assertEq(checkpoint, LAST + 4);
+  }
+
+  function test_ReservesGasForRecordingIfTheTipCheckFails() external {
+    SubmitEpochRootProofArgs memory args = makeProof(FIRST, LAST, prover);
+    args.args.outHash = bytes32(Constants.EMPTY_EPOCH_OUT_HASH);
+    vm.etch(address(rollup), address(new GreedyRollup()).code);
+    uint256 snapshot = vm.snapshotState();
+
+    replaceVault(HostileVault.Mode.ReportGas);
+    vm.recordLogs();
+    assertTrue(submit(address(forwarder), args, 600_000));
+    VmSafe.Log[] memory logs = vm.getRecordedLogs();
+    assertEq(logs[0].emitter, address(vault));
+    assertApproxEqAbs(abi.decode(logs[0].data, (uint256)), RECORDING_GAS, 200);
+    vm.revertToState(snapshot);
+
+    replaceVault(HostileVault.Mode.BurnGas);
+    vm.expectEmit(address(forwarder));
+    emit IRelayProofForwarder.ProofNotRecorded(FIRST, LAST);
+    assertTrue(submit(address(forwarder), args, 600_000));
   }
 
   function test_RecordsAProofInTheSameTransaction() external {

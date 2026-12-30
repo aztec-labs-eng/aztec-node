@@ -19,7 +19,7 @@ interface IRelayProofForwarder {
   /**
    * @notice Submits a proof to the rollup, and then records it in the vault if it can
    * @dev Anyone can call it. It has the same arguments as the function of the rollup, and fails with the same errors.
-   * Nothing that happens while recording makes it fail.
+   * An empty proof at the current tip needs no observation. A recording failure never undoes the proof.
    * @param _args - The arguments for the rollup. They name the prover, so it does not matter who calls.
    */
   function submitEpochRootProof(SubmitEpochRootProofArgs calldata _args) external;

@@ -5,6 +5,7 @@ import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayProofForwarder} from "@aztec-node/relay/interfaces/IRelayProofForwarder.sol";
 import {IRelayVault} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {IRollupCore, SubmitEpochRootProofArgs} from "@aztec/core/interfaces/IRollup.sol";
+import {Constants} from "@aztec/core/libraries/ConstantsGen.sol";
 
 /**
  * @title RelayProofForwarder
@@ -19,9 +20,13 @@ import {IRollupCore, SubmitEpochRootProofArgs} from "@aztec/core/interfaces/IRol
 contract RelayProofForwarder is IRelayProofForwarder {
   /// @dev What IRelayVault asks callers to forward
   uint256 private constant RECORDING_GAS = 350_000;
+  /// @dev Limit for reading the proven tip after a proof without messages
+  uint256 private constant TIP_PROBE_GAS = 30_000;
   /// @dev A call gets at most 63/64 of the gas that is left, so the vault only gets all of its gas if there is more.
   /// The rest pays for starting both calls and for the event.
   uint256 private constant RESERVED_GAS = RECORDING_GAS * 64 / 63 + 15_000;
+  /// @dev Extra gas set aside when a proof has no messages, so checking the proven tip cannot take from the vault
+  uint256 private constant EMPTY_RESERVED_GAS = RESERVED_GAS + TIP_PROBE_GAS + 5000;
 
   /// @inheritdoc IRelayProofForwarder
   address public immutable override(IRelayProofForwarder) ROLLUP;
@@ -42,7 +47,7 @@ contract RelayProofForwarder is IRelayProofForwarder {
 
   /// @inheritdoc IRelayProofForwarder
   function submitEpochRootProof(SubmitEpochRootProofArgs calldata _args) external override(IRelayProofForwarder) {
-    forward(msg.data, _args.start, _args.end);
+    forward(msg.data, _args);
   }
 
   /// @inheritdoc IRelayProofForwarder
@@ -51,20 +56,23 @@ contract RelayProofForwarder is IRelayProofForwarder {
     override(IRelayProofForwarder)
   {
     assertCheckpointsProven(_args.start, _args.end, _minimumNew);
-    forward(abi.encodeCall(IRollupCore.submitEpochRootProof, (_args)), _args.start, _args.end);
+    forward(abi.encodeCall(IRollupCore.submitEpochRootProof, (_args)), _args);
   }
 
   /**
-   * @dev Submits a proof and records it
+   * @dev Submits a proof and records it, unless it has no messages and lands at the proven tip
    * @param _data - The call for the rollup. It is already in memory, since memory for a proof is not free
+   * @param _args - The proof that the rollup verifies
    */
-  function forward(bytes memory _data, uint256 _start, uint256 _end) private {
+  function forward(bytes memory _data, SubmitEpochRootProofArgs calldata _args) private {
+    bool empty = _args.args.outHash == bytes32(Constants.EMPTY_EPOCH_OUT_HASH);
+    uint256 reserved = empty ? EMPTY_RESERVED_GAS : RESERVED_GAS;
     uint256 available = gasleft();
-    require(available > RESERVED_GAS, RelayProofForwarder__NotEnoughGas(available, RESERVED_GAS));
+    require(available > reserved, RelayProofForwarder__NotEnoughGas(available, reserved));
     // The rollup is trusted not to return huge data.
     // solhint-disable avoid-low-level-calls
     // forge-lint: disable-next-line(return-bomb)
-    (bool accepted, bytes memory reason) = ROLLUP.call{gas: available - RESERVED_GAS}(_data);
+    (bool accepted, bytes memory reason) = ROLLUP.call{gas: available - reserved}(_data);
     // solhint-enable avoid-low-level-calls
     if (!accepted) {
       assembly {
@@ -73,15 +81,22 @@ contract RelayProofForwarder is IRelayProofForwarder {
     }
 
     // From here on, nothing can fail. A wrong count is harmless, and the rollup already checked the range.
+    // A stale empty proof can still record a later tip with messages.
+    if (empty) {
+      (bool success, uint256 proven) = readProvenTip();
+      if (success && proven == _args.end) {
+        return;
+      }
+    }
     uint8 count;
     unchecked {
       // forge-lint: disable-next-line(unsafe-typecast)
-      count = uint8(_end - _start + 1);
+      count = uint8(_args.end - _args.start + 1);
     }
     if (!record(count)) {
       // Only the rollup and the vault are called, and this event says nothing about their state.
       // forge-lint: disable-next-line(reentrancy-events)
-      emit ProofNotRecorded(_start, _end);
+      emit ProofNotRecorded(_args.start, _args.end);
     }
   }
 
@@ -91,6 +106,20 @@ contract RelayProofForwarder is IRelayProofForwarder {
     bytes memory data = abi.encodeWithSignature("recordProvenCheckpoint(uint8)", _checkpointCount);
     assembly {
       success := call(RECORDING_GAS, vault, 0, add(data, 32), mload(data), 0, 0)
+    }
+  }
+
+  /// @dev Reads the proven tip with bounded gas, ignoring any unexpected return data
+  function readProvenTip() private view returns (bool success, uint256 proven) {
+    address rollup = ROLLUP;
+    bytes4 selector = IAztecRollup.getProvenCheckpointNumber.selector;
+    assembly ("memory-safe") {
+      mstore(0, selector)
+      let ok := staticcall(TIP_PROBE_GAS, rollup, 0, 4, 0, 32)
+      success := and(ok, eq(returndatasize(), 32))
+      if success {
+        proven := mload(0)
+      }
     }
   }
 
