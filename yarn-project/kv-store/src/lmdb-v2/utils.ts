@@ -19,7 +19,20 @@ export function maxKey(prefix: string) {
   return toBufferKey([prefix, MAXIMUM_KEY]);
 }
 
+/** Rejects array prefixes used as complete keys. */
+export function validateKey(key: Key): void {
+  if (Array.isArray(key) && key.length < 2) {
+    throw new RangeError('LMDB v2 array keys must have at least two elements');
+  }
+}
+
 export function serializeKey(prefix: string, key: Key): Buffer {
+  validateKey(key);
+  return serializeKeyPrefix(prefix, key);
+}
+
+/** Encodes a range bound, which may be a prefix of a complete key. */
+export function serializeKeyPrefix(prefix: string, key: Key): Buffer {
   return toBufferKey([prefix, key]);
 }
 
@@ -28,6 +41,13 @@ export function deserializeKey<K extends Key>(prefix: string, key: Uint8Array): 
   const parsed = fromBufferKey(buf);
   if (!Array.isArray(parsed) || parsed[0] !== prefix) {
     return false;
+  }
+  if (parsed.length > 2) {
+    const parts = parsed.slice(1);
+    // Raw binary scalar keys can also decode to multiple fields. Tuple components are strings or numbers.
+    if (parts.every(part => typeof part === 'string' || typeof part === 'number')) {
+      return parts as K;
+    }
   }
   return parsed[1] as K;
 }

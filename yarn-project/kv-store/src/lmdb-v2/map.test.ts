@@ -1,12 +1,54 @@
 import { times } from '@aztec-labs/foundation/collection';
+import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { Buffer } from 'buffer';
 import { vi } from 'vitest';
 
+import type { Key } from '../interfaces/common.js';
 import { describeAztecMap } from '../interfaces/map_test_suite.js';
 import { openTmpStore } from './index.js';
 import { GET_CHUNK_SIZE, LMDBMessageType } from './message.js';
 
 describeAztecMap('LMDBMap', () => openTmpStore('test'), true);
+
+describe('LMDBMap tuple keys', () => {
+  it.each([{ key: [] }, { key: [1] }])('rejects $key as a whole key', async ({ key }) => {
+    const store = await openTmpStore('short-keys');
+    try {
+      const map = store.openMap<Key, string>('test');
+      await map.set(1, 'scalar');
+
+      await expect(map.getAsync(key)).rejects.toThrow(RangeError);
+      await store.transactionAsync(async () => {
+        await expect(map.set(key, 'invalid')).rejects.toThrow(RangeError);
+        await expect(map.delete(key)).rejects.toThrow(RangeError);
+        await expect(
+          map.setMany([
+            { key: [1, 2], value: 'tuple' },
+            { key, value: 'invalid' },
+          ]),
+        ).rejects.toThrow(RangeError);
+      });
+      expect(await toArray(map.entriesAsync())).toEqual([[1, 'scalar']]);
+    } finally {
+      await store.delete();
+    }
+  });
+
+  it('keeps a decoded byte key intact when the codec emits extra fields', async () => {
+    const store = await openTmpStore('binary-keys');
+    try {
+      const map = store.openMap<Uint8Array, string>('test');
+      const key = Buffer.from([1, 2, 3]);
+      await map.set(key, 'value');
+      const keys = await toArray(map.keysAsync());
+      expect(keys).toEqual([key]);
+      expect(await map.getAsync(keys[0])).toBe('value');
+    } finally {
+      await store.delete();
+    }
+  });
+});
 
 describe('LMDBMap bulk reads', () => {
   it('does not retain uncommitted values after rollback', async () => {

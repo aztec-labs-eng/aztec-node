@@ -5,6 +5,25 @@ import { openTmpStore } from './factory.js';
 
 describeAztecMultiMap('LMDBMultiMap', () => openTmpStore('test'), true);
 
+it('iterates full tuple keys within prefix bounds', async () => {
+  const store = await openTmpStore('tuple-multimap');
+  try {
+    const map = store.openMultiMap<[number, number], string>('slots');
+    await map.set([1, 2], 'a');
+    await map.set([1, 2], 'b');
+    await map.set([1, 3], 'c');
+    await map.set([2, 1], 'd');
+
+    expect(await toArray(map.entriesAsync({ start: [1], end: [2] }))).toEqual([
+      [[1, 2], 'a'],
+      [[1, 2], 'b'],
+      [[1, 3], 'c'],
+    ]);
+  } finally {
+    await store.delete();
+  }
+});
+
 describe('LMDBMultiMap numeric keys', () => {
   // A numeric key 0 is a valid key, not an absent range bound or a decode failure. Range iteration
   // (used by the p2p attestation pool's slot-keyed proposal-index cleanup) must include and iterate
