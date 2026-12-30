@@ -1,0 +1,29 @@
+{
+  "extends": "..",
+  "compilerOptions": {
+    "outDir": "dest",
+    "rootDir": "src",
+    "tsBuildInfoFile": ".tsbuildinfo"
+  },
+  "references": [
+    {
+      "path": "../constants"
+    },
+    {
+      "path": "../foundation"
+    },
+    {
+      "path": "../stdlib"
+    },
+    {
+      "path": "../ethereum"
+    },
+    {
+      "path": "../l1-contracts.js"
+    },
+    {
+      "path": "../noir-contracts.js"
+    }
+  ],
+  "include": ["src"]
+}

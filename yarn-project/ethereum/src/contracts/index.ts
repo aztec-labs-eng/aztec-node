@@ -7,6 +7,7 @@ export * from './fee_juice.js';
 export * from './governance.js';
 export * from './governance_proposer.js';
 export * from './gse.js';
+export * from './guarded_proof.js';
 export * from './inbox.js';
 export * from './log.js';
 export * from './multicall.js';

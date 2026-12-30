@@ -7,10 +7,11 @@ import { Buffer } from 'buffer';
 
 import {
   type L2ToL1MembershipWitness,
+  computeL2ToL1MembershipWitnessFromCheckpoint,
   computeL2ToL1MembershipWitnessFromMessagesInEpoch,
   getL2ToL1MessageLeafId,
 } from './l2_to_l1_membership.js';
-import { computeEpochOutHash } from './out_hash.js';
+import { computeCheckpointOutHash, computeEpochOutHash } from './out_hash.js';
 
 describe('L2 to L1 membership', () => {
   let foundLeafIds: Set<bigint>;
@@ -875,6 +876,18 @@ describe('L2 to L1 membership', () => {
         ],
       ];
       verifyMembershipForMessagesInEpoch(messagesInEpoch);
+    });
+
+    it('needs only the out hashes of the checkpoints without the message', () => {
+      const messagesInEpoch = [[[msgHashes(1)]], [[msgHashes(2), []], [msgHashes(3)]], [[[]]], [[msgHashes(1)]]];
+      const outHashes = messagesInEpoch.map((messages, i) =>
+        i === 1 ? Fr.random() : computeCheckpointOutHash(messages),
+      );
+      const message = messagesInEpoch[1][1][0][2];
+      const witness = computeL2ToL1MembershipWitnessFromCheckpoint(messagesInEpoch[1], outHashes, message, 1, 1, 0);
+      expect(witness).toEqual(computeL2ToL1MembershipWitnessFromMessagesInEpoch(messagesInEpoch, message, 1, 1, 0));
+      expect(witness.root).toEqual(computeEpochOutHash(messagesInEpoch));
+      verifyMembership(message, witness);
     });
 
     it('a complex full epoch, with multiple checkpoints, blocks, txs, and messages', () => {

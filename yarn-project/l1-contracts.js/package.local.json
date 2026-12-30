@@ -1,0 +1,7 @@
+{
+  "scripts": {
+    "build": "yarn clean && yarn generate",
+    "generate": "./scripts/generate.sh",
+    "clean": "rm -rf ./dest .tsbuildinfo ./src"
+  }
+}

@@ -52,7 +52,10 @@ export function updateInlineFndTestData(targetFileFromFndRoot: string, itemName:
 function updateInlineTestDataAt(targetFile: string, itemName: string, value: string) {
   const logger = createConsoleLogger('aztec:testing:test_data');
   const contents = readFileSync(targetFile, 'utf8').toString();
-  const regex = new RegExp(`(let|pub\\s+global|constant)\\s+${itemName}(\\s*:\\s*[^=]+)?\\s*=\\s*([\\s\\S]*?);`, 'g');
+  const regex = new RegExp(
+    `(let|pub(?:\\(crate\\))?\\s+global|constant)\\s+${itemName}(\\s*:\\s*[^=]+)?\\s*=\\s*([\\s\\S]*?);`,
+    'g',
+  );
   if (!regex.exec(contents)) {
     throw new Error(`Test data marker for ${itemName} not found in ${targetFile}`);
   }
