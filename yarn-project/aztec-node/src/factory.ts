@@ -64,6 +64,7 @@ import {
   createKeyStoreForValidator,
   resolveNodeWorldStateHistoryRetention,
 } from './aztec-node/config.js';
+import { validateKeystoreSettings } from './aztec-node/keystore_config.js';
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
 import { AztecNodeService } from './aztec-node/server.js';
 import { createSentinel } from './sentinel/factory.js';
@@ -154,6 +155,9 @@ export async function createAztecNodeService(
 
   const enabledRoles = { validators: !config.disableValidator, prover: !!config.enableProverNode };
   const accounts = keyStoreManager?.createPublisherAccounts(enabledRoles);
+  if (keyStoreProvided && keyStoreManager && accounts) {
+    validateKeystoreSettings(config, keyStoreManager, accounts, enabledRoles);
+  }
   await keyStoreManager?.validateSigners(enabledRoles);
 
   // If we are a validator, verify our configuration before doing too much more.

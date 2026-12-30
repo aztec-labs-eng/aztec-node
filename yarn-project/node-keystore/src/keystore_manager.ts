@@ -5,6 +5,7 @@
  */
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { Buffer32 } from '@aztec-labs/foundation/buffer';
+import { compactArray } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { Signature } from '@aztec-labs/foundation/eth-signature';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -114,7 +115,7 @@ export class KeystoreError extends Error {
   }
 }
 
-/** An account conflict described only by public addresses, safe to return on reload. */
+/** An account conflict described only by public addresses or setting names, safe to return on reload. */
 export class KeystoreConflictError extends KeystoreError {}
 
 /**
@@ -165,6 +166,42 @@ export class KeystoreManager {
    * Unused file-level defaults (overridden by every block in that file) and disabled roles are skipped.
    */
   async validateSigners(roles: { validators?: boolean; prover?: boolean; slasher?: boolean } = {}): Promise<void> {
+    const remoteSignersByUrl = this.collectRemoteSignerAddresses(roles);
+    // Validate each remote signer URL with all its addresses, retrying on transient failures
+    await Promise.all(
+      Array.from(remoteSignersByUrl.entries())
+        .filter(([, addresses]) => addresses.size > 0)
+        .map(([url, addresses]) =>
+          retry(
+            () => RemoteSigner.validateAccess(url, Array.from(addresses)),
+            `Validating web3signer at ${url}`,
+            makeBackoff([1, 2, 4, 8, 16]),
+          ),
+        ),
+    );
+  }
+
+  /** Compare the active endpoints, or the declared signer defaults if every key is local. */
+  public matchesRemoteSignerUrl(url: string, roles: { validators: boolean; prover: boolean }): boolean {
+    const endpoints = this.collectRemoteSignerAddresses(roles);
+    if (endpoints.size) {
+      return endpoints.size === 1 && endpoints.has(url);
+    }
+
+    const defaults = roles.validators
+      ? this.validatorBlocks.map(({ validator, file }) => validator.remoteSigner ?? file.remoteSigner)
+      : [];
+    if (roles.prover) {
+      defaults.push(this.proverEntry?.file.remoteSigner);
+    }
+    const declared = compactArray(defaults);
+    return (
+      declared.length > 0 &&
+      declared.every(signer => (typeof signer === 'string' ? signer : signer.remoteSignerUrl) === url)
+    );
+  }
+
+  private collectRemoteSignerAddresses(roles: { validators?: boolean; prover?: boolean; slasher?: boolean }) {
     const includeValidators = roles.validators ?? true;
     const includeProver = roles.prover ?? true;
     const includeSlasher = roles.slasher ?? true;
@@ -247,18 +284,7 @@ export class KeystoreManager {
       }
     }
 
-    // Validate each remote signer URL with all its addresses, retrying on transient failures
-    await Promise.all(
-      Array.from(remoteSignersByUrl.entries())
-        .filter(([, addresses]) => addresses.size > 0)
-        .map(([url, addresses]) =>
-          retry(
-            () => RemoteSigner.validateAccess(url, Array.from(addresses)),
-            `Validating web3signer at ${url}`,
-            makeBackoff([1, 2, 4, 8, 16]),
-          ),
-        ),
-    );
+    return remoteSignersByUrl;
   }
 
   /**
@@ -361,6 +387,12 @@ export class KeystoreManager {
       this.extractEthAccountsFromAttester(validator.attester),
       validator.remoteSigner ?? file.remoteSigner,
     ));
+  }
+
+  /** Whether the validator or its file declares publishers, before falling back to attesters. */
+  public hasConfiguredPublisher(index: number): boolean {
+    const { validator, file } = this.getScopedValidator(index);
+    return validator.publisher !== undefined || (file.schemaVersion === 2 && file.publisher !== undefined);
   }
 
   /** Resolve a publisher in the scope where its key was declared. */
@@ -541,17 +573,13 @@ export class KeystoreManager {
    * Get coinbase address for validator (falls back to its own v2 file's coinbase, then to the specific attester address)
    */
   getCoinbaseAddress(validatorIndex: number, attesterAddress: EthAddress): EthAddress {
-    const { validator, file } = this.getScopedValidator(validatorIndex);
+    return this.getConfiguredCoinbase(validatorIndex) ?? attesterAddress;
+  }
 
-    if (validator.coinbase) {
-      return validator.coinbase;
-    }
-
-    if (file.schemaVersion === 2 && file.coinbase) {
-      return file.coinbase;
-    }
-
-    return attesterAddress;
+  /** Coinbase declared in the block or its file, before falling back to the attester. */
+  public getConfiguredCoinbase(index: number): EthAddress | undefined {
+    const { validator, file } = this.getScopedValidator(index);
+    return validator.coinbase ?? (file.schemaVersion === 2 ? file.coinbase : undefined);
   }
 
   /**
