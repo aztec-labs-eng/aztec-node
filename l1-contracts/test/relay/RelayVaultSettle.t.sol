@@ -396,6 +396,14 @@ contract RelayVaultBatchTest is RelayVaultSettleBase {
     assertEq(recipients[0], alice);
     assertEq(amounts[0], 100 + 200 + 2 * 100);
     assertEq(relayVault.pendingCredits(APP), 900 + 1000 + 800);
+
+    RelayCall memory singleZero = makeRequest(APP, terms);
+    setReceipt(singleZero, bob, 0);
+    vm.recordLogs();
+    settle(prove(singleZero));
+    (recipients,) = getTransfers();
+    assertEq(recipients.length, 0);
+    assertEq(relayVault.pendingCredits(APP), 900 + 1000 + 800 + 1000);
   }
 
   function test_SettlesNothing() external {
@@ -419,6 +427,14 @@ contract RelayVaultBatchTest is RelayVaultSettleBase {
     relayVault.settle(items);
     assertEq(token.balanceOf(alice), 800);
     assertEq(token.balanceOf(bob), 800);
+  }
+
+  function test_SingleItemPaysAfterAccounting() external {
+    Settlement memory item = makeExecuted(APP, alice, 700);
+    vm.etch(address(token), address(new WatchfulToken(APP, 300)).code);
+    settle(item);
+    assertEq(token.balanceOf(alice), 800);
+    assertEq(relayVault.pendingCredits(APP), 300);
   }
 
   function test_RevertsAllIfAPaymentFails() external {

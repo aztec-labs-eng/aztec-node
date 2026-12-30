@@ -56,6 +56,7 @@ contract RelayVault is IRelayVault {
   bytes32 public immutable DOMAIN;
   /// @notice The domain of the withdrawal IDs, which covers the same values
   bytes32 public immutable WITHDRAWAL_DOMAIN;
+  address private immutable INITIAL_EXECUTOR;
 
   mapping(bytes32 app => OffsetBalance balance) private credits;
   mapping(address beneficiary => OffsetBalance balance) private claims;
@@ -112,6 +113,7 @@ contract RelayVault is IRelayVault {
     WITHDRAWAL_DOMAIN = RelayWithdrawalLib.computeDomain(block.chainid, version, _ledger, address(this));
 
     registerExecutor(0, _executor);
+    INITIAL_EXECUTOR = _executor;
   }
 
   /// @inheritdoc IRelayVault
@@ -137,9 +139,18 @@ contract RelayVault is IRelayVault {
 
   /// @inheritdoc IRelayVault
   function settle(Settlement[] calldata _items) external override(IRelayVault) {
-    Payment[] memory payments = new Payment[](_items.length);
+    uint256 length = _items.length;
+    if (length == 1) {
+      (address payee, uint256 amount) = settleRequest(_items[0]);
+      if (amount > 0) {
+        IERC20(AZTEC).safeTransfer(payee, amount);
+      }
+      return;
+    }
+
+    Payment[] memory payments = new Payment[](length);
     uint256 count = 0;
-    for (uint256 i = 0; i < _items.length; i++) {
+    for (uint256 i = 0; i < length; i++) {
       (address payee, uint256 amount) = settleRequest(_items[i]);
       if (amount == 0) {
         continue;
@@ -368,7 +379,7 @@ contract RelayVault is IRelayVault {
     view
     returns (address payee, uint96 gasPayment)
   {
-    address executor = executors[_terms.executionAuthorityId];
+    address executor = _terms.executionAuthorityId == 0 ? INITIAL_EXECUTOR : executors[_terms.executionAuthorityId];
     if (executor != address(0)) {
       // Never catch a failure here. It could be for lack of gas, which the caller chooses.
       (payee, gasPayment) = IRelayExecutor(executor).getReceipt(_requestId);

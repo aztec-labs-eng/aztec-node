@@ -26,7 +26,8 @@ library OffsetBalanceLib {
    */
   function add(OffsetBalance storage _self, uint256 _amount) internal {
     if (_amount > 0) {
-      _self.raw = encode(get(_self) + _amount);
+      uint256 raw = _self.raw;
+      _self.raw = (raw == 0 ? 1 : raw) + _amount;
     }
   }
 

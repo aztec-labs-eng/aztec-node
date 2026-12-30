@@ -53,6 +53,10 @@ contract OffsetBalanceLibTest is Test {
   }
 
   function test_HoldsUpToOneLessThanTheMaximum() external {
+    vm.expectRevert(stdError.arithmeticError);
+    harness.add(type(uint256).max);
+    check(0, 0);
+
     harness.add(MOST);
     check(MOST, type(uint256).max);
     vm.expectRevert(stdError.arithmeticError);
