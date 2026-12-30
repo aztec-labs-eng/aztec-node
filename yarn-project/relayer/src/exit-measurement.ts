@@ -5,19 +5,22 @@ import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compactArray, maxBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
+import { RelayCodecError } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { getTimestampRangeForEpoch } from '@aztec-labs/stdlib/epoch-helpers';
 import type { DiscretionaryProofSource, ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import { computeProfit } from './call-price.js';
+import { aztecToWei, computeProfit } from './call-price.js';
 import { describeError } from './errors.js';
 import type { L1Fees } from './l1-state.js';
 import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
+import type { MessageWitnessFinder } from './message-witnesses.js';
 import { EXIT_SCOPES, type ExitScope, type MeasuredExitOutcome, type ProofExitMetrics } from './metrics.js';
 import type { PartialProofsConfig } from './partial-proofs-config.js';
 import { type EpochPrefix, type ProofOutlook, getMarket, getStartMargin } from './partial-proofs.js';
 import { type PlannedProof, type ProofOffer, type TipMarket, landAfter, sortByEnd } from './proof-plan.js';
 import type { RelayPublisherPool } from './publisher-pool.js';
+import { RelayRejectedError } from './rejection.js';
 import { computeExecutionFees } from './relay-fees.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestStore } from './request-store.js';
@@ -37,7 +40,9 @@ export type ExitMeasurementDeps = WaitingExitsDeps & {
   maxSettlementGasPrice: bigint;
   /** Whether what the vault pays to an address is for the operator. */
   isOurs: (address: EthAddress) => boolean;
-  blockSource: Pick<L2BlockSource, 'getL1Constants'>;
+  /** Finds the canonical payment witness to attribute atomic executions and refunds. */
+  witnessFinder?: Pick<MessageWitnessFinder, 'findPaymentWitness'>;
+  blockSource: Pick<L2BlockSource, 'getL1Constants'> & Partial<Pick<L2BlockSource, 'getCheckpointData'>>;
   config: Pick<PartialProofsConfig, 'minProfitWei' | 'provingTimeS'>;
   metrics: Pick<ProofExitMetrics, 'recordFound' | 'recordEnded' | 'recordProof'>;
   log?: Logger;
@@ -269,13 +274,33 @@ export class ExitMeasurement implements RelayerComponent {
         return;
       }
       const receipt = await state.getReceipt(executor, exit.id);
-      if (!receipt && !isOver(exit)) {
+      const atomic = receipt ? undefined : await this.readAtomicOutcome(exit, state);
+      if (atomic?.status === 'pending' || (!receipt && !atomic && !isOver(exit))) {
         continue;
       }
-      const earnings = getEarnings(exit, tipFees.get(exit.terms.deadline)!, state, fees);
+      const earnings = receipt
+        ? getEarnings(exit, tipFees.get(exit.terms.deadline)!, state, fees)
+        : atomic?.status === 'executed'
+          ? atomic.realizedEarnings
+          : undefined;
       const getOutcome = async (): Promise<MeasuredExitOutcome> => {
         if (receipt) {
-          return !isOurs(receipt.payee) ? 'others' : earnings >= exit.earnings ? 'earned' : 'earned_less';
+          return !isOurs(receipt.payee) ? 'others' : earnings! >= exit.earnings ? 'earned' : 'earned_less';
+        }
+        if (atomic) {
+          if (atomic.status === 'unknown') {
+            return 'unknown';
+          }
+          if (atomic.status === 'refunded') {
+            return 'expired';
+          }
+          return !isOurs(atomic.payee)
+            ? 'others'
+            : atomic.realizedEarnings === undefined
+              ? 'unknown'
+              : atomic.realizedEarnings >= exit.earnings
+                ? 'earned'
+                : 'earned_less';
         }
         const request = await tracker.requests.get(exit.id);
         return request && !isIncluded(request) ? 'dropped' : 'expired';
@@ -285,11 +310,70 @@ export class ExitMeasurement implements RelayerComponent {
       this.hasWarnedFull = false;
       metrics.recordEnded(outcome, exit.wouldExpire, exit.value);
       const { checkpoint, value, wouldExpire } = exit;
-      const change = receipt ? earnings - exit.earnings : undefined;
+      const change = earnings !== undefined ? earnings - exit.earnings : undefined;
       this.log.info(`Without another proof, relay request ${key} ended as ${outcome}`, {
         ...{ id: key, checkpoint, outcome, wouldExpire, value, change },
       });
     }
+  }
+
+  /** Reads canonical vault settlement events when an exit's payment witness is already consumed without a receipt. */
+  private async readAtomicOutcome(
+    exit: FollowedExit,
+    state: ProofOutlook['state'],
+  ): Promise<
+    | { status: 'executed'; payee: EthAddress; realizedEarnings?: bigint }
+    | { status: 'refunded' }
+    | { status: 'pending' }
+    | { status: 'unknown' }
+    | undefined
+  > {
+    const { tracker, witnessFinder, blockSource } = this.deps;
+    if (
+      !witnessFinder ||
+      !state.getOutboxRoot ||
+      !state.isConsumed ||
+      !state.isConsumedFinalized ||
+      !state.getCanonicalSettlement
+    ) {
+      return undefined;
+    }
+    const request = await tracker.requests.get(exit.id);
+    if (!request || !isIncluded(request)) {
+      return undefined;
+    }
+    let witness;
+    try {
+      witness = await witnessFinder.findPaymentWitness(request, { getOutboxRoot: state.getOutboxRoot.bind(state) });
+    } catch (err) {
+      if (err instanceof RelayRejectedError || err instanceof RelayCodecError) {
+        return undefined;
+      }
+      throw err;
+    }
+    if (!(await state.isConsumed(witness))) {
+      return undefined;
+    }
+    if (!(await state.isConsumedFinalized(witness))) {
+      return { status: 'pending' };
+    }
+    const checkpoint = await blockSource.getCheckpointData?.({ number: request.inclusion.checkpointNumber });
+    const match =
+      checkpoint && (await state.getCanonicalSettlement(exit.id, request.core.app, checkpoint.l1.blockNumber));
+    if (match?.status !== 'found') {
+      return { status: 'unknown' };
+    }
+    const { payee, gasPayment, netRelayTip, transactionHash, blockNumber, blockHash } = match.event;
+    if (payee.isZero()) {
+      return { status: 'refunded' };
+    }
+    const txCost =
+      transactionHash && blockNumber !== undefined && blockHash && state.getTransactionCost
+        ? await state.getTransactionCost(transactionHash, blockNumber, blockHash)
+        : undefined;
+    const realizedEarnings =
+      txCost !== undefined ? aztecToWei(gasPayment + netRelayTip, state.ethPerFeeAsset) - txCost : undefined;
+    return { status: 'executed', payee, realizedEarnings };
   }
 
   /** Returns what a proof has to earn to start, in wei, or undefined if nobody knows yet what one costs. */

@@ -2,8 +2,9 @@ import { ETH_PER_FEE_ASSET_PRECISION } from '@aztec-labs/stdlib/gas';
 
 import type { RelayTerms } from './core.js';
 import { RelayCodecError } from './errors.js';
+import type { RelayExecutionMode } from './executor.js';
 import { RelayFlag, assertRelayFlags, hasFlag } from './flags.js';
-import { EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
+import { ATOMIC_SETTLE_GAS, EXECUTOR_GAS_COEFFICIENTS } from './gas_coefficients.js';
 import { assertUint } from './integers.js';
 import { assertMessageCount } from './references.js';
 import { assertTargetArgsLength, computeMinTargetArgsLength, padToWords } from './target_args.js';
@@ -108,15 +109,33 @@ export function computeMaxTotalGasLimit(params: OverheadParams, targetGas: numbe
  * the relayer adds to it and however much gas its target takes. It is higher than what the request pays for, since the
  * executor reverts unless it has some gas left on top of the one of the target. A call through another contract needs
  * more.
+ * @param mode - Selects `execute` (default) or atomic `executeAndSettle`, which additionally reserves post-target gas
+ *   for cold singleton settlement without changing the sponsor's committed `maxTotalGasLimit`.
  */
-export function computeRequiredGasLimit(params: OverheadParams, maxTotalGasLimit: number): bigint {
+export function computeRequiredGasLimit(
+  params: OverheadParams,
+  maxTotalGasLimit: number,
+  mode: RelayExecutionMode = 'execute',
+): bigint {
+  if (mode === 'execute-and-settle' && !hasFlag(params.flags, RelayFlag.REQUIRE_PROVEN)) {
+    throw new RelayCodecError(
+      'settle_requires_proven',
+      'Atomic execution via executeAndSettle requires the REQUIRE_PROVEN flag',
+    );
+  }
   const targetGas = computeTargetGas(params, maxTotalGasLimit);
   const { maxTargetArgsLength, maxCalldataLength } = computeExecutionSizeBounds(params);
   const { unmeasuredGas, callGas, finishGas } = EXECUTOR_GAS_COEFFICIENTS;
+  const requiredFinishGas = mode === 'execute-and-settle' ? finishGas + ATOMIC_SETTLE_GAS : finishGas;
   const gasBeforeCall = computeMaxExecutorGas(params, maxTargetArgsLength, maxCalldataLength) - unmeasuredGas;
   // A call cannot take the last 1/64 of the gas left.
-  const gasForCall = targetGas + callGas + Math.max(Math.ceil(targetGas / 63), finishGas);
+  const gasForCall = targetGas + callGas + Math.max(Math.ceil(targetGas / 63), requiredFinishGas);
   return BigInt(computeTransactionGas(maxCalldataLength, gasBeforeCall + gasForCall));
+}
+
+/** Returns the worst-case outer gas limit for an atomic `executeAndSettle` call to the initial executor. */
+export function computeAtomicRequiredGasLimit(params: OverheadParams, maxTotalGasLimit: number): bigint {
+  return computeRequiredGasLimit(params, maxTotalGasLimit, 'execute-and-settle');
 }
 
 /** Returns the gas that the initial executor gives the target, rejecting a total that does not cover the overhead. */

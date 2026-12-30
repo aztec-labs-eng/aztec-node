@@ -242,12 +242,15 @@ export async function assembleRelayer(
     log: log.createChild('in-flight-tracker'),
     pollIntervalMs,
   });
+  const paymentWitnessFinder = new MessageWitnessFinder(chain);
   const follower = new ExecutionFollower({
     pool: publisherPool,
     reservations,
     tracker: requestTracker,
     inFlight,
     getL1State,
+    witnessFinder: paymentWitnessFinder,
+    blockSource: chain,
     metrics: senderMetrics,
     latency:
       provingJobs &&
@@ -286,7 +289,9 @@ export async function assembleRelayer(
       dateProvider,
       log: log.createChild('outbound'),
     });
-    const assembler = new RelayCallAssembler(chain, settings.payee, node);
+    const assembler = new RelayCallAssembler(chain, settings.payee, node, {
+      atomicExecutionEnabled: workerConfig.atomicExecutionEnabled,
+    });
     const pending: PendingRequests | undefined = pendingTxSource
       ? new PendingRequests({
           txSource: pendingTxSource,
@@ -335,6 +340,7 @@ export async function assembleRelayer(
       reservations,
       policy,
       assembler,
+      witnessFinder: paymentWitnessFinder,
       lookups,
       simulator,
       pending,
@@ -446,6 +452,7 @@ export async function assembleRelayer(
           baseFees,
           maxSettlementGasPrice: maxGasPrice,
           isOurs: settlements.isOurs,
+          witnessFinder: paymentWitnessFinder,
           blockSource,
           config: settings.partialProofs,
           metrics: new ProofExitMetrics(deps.exitTelemetry ?? telemetry),

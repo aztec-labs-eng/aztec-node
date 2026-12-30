@@ -36,6 +36,7 @@ const SLOT_DURATION = 12n;
 const PAYEE = EthAddress.fromNumber(0xbeef).toString();
 const PROTOCOL_ABI = parseAbi([
   'function getEthPerFeeAsset() external view returns (uint256)',
+  'function hasMessageBeenConsumedAtEpoch(uint256 epoch, uint256 leafId) external view returns (bool)',
   'function getRootData(uint256 epoch, uint256 numCheckpointsInEpoch) external view returns (bytes32)',
 ]);
 const CALLS_ABI = [...PROTOCOL_ABI, ...RELAY_VAULT_ABI, ...RELAY_EXECUTOR_ABI];
@@ -218,6 +219,8 @@ export class FakeL1 {
     switch (functionName) {
       case 'getEthPerFeeAsset':
         return encodeFunctionResult({ abi: PROTOCOL_ABI, functionName, result: 10n ** 7n });
+      case 'hasMessageBeenConsumedAtEpoch':
+        return encodeFunctionResult({ abi: PROTOCOL_ABI, functionName, result: false });
       case 'getRootData':
         return encodeFunctionResult({ abi: PROTOCOL_ABI, functionName, result: block.outboxRoot });
       case 'getExecutionAuthority':
@@ -265,7 +268,7 @@ export class FakeL1 {
       topics: encodeEventTopics({
         abi: RELAY_EXECUTOR_ABI,
         eventName: 'CallExecuted',
-        args: { requestId, app, payee: PAYEE },
+        args: { requestId, app, payee: args[1] },
       }),
       data: encodeAbiParameters(parseAbiParameters('address, uint32, uint96'), [zeroAddress, 100_000, 1000n]),
     };

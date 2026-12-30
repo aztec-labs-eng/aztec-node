@@ -55,3 +55,8 @@ export function findCodeMismatch(
   const difference = actualBytes.findIndex((byte, index) => byte !== expectedBytes[index]);
   return difference === -1 ? undefined : `its code is different at byte ${difference}`;
 }
+
+/** Returns whether deployed bytecode matches this release's `RelayExecutor`, which supports `executeAndSettle`. */
+export function isAtomicExecutorCode(actual: Hex | undefined): boolean {
+  return findCodeMismatch(actual, RELEASE_CODE.executor) === undefined;
+}

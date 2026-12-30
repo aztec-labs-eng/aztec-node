@@ -47,3 +47,9 @@ export const SETTLEMENT_GAS_COEFFICIENTS = {
 
 /** Gas allowance per request for quoting and pricing settlement. */
 export const MARGINAL_SETTLEMENT_GAS = 230_000n;
+
+/**
+ * Extra post-target gas reserved by `RelayExecutor.executeAndSettle` for in-transaction vault settlement.
+ * Together with `EXECUTOR_GAS_COEFFICIENTS.finishGas`, covers cold singleton settlement with a latency tip and max path.
+ */
+export const ATOMIC_SETTLE_GAS = 1_000_000;

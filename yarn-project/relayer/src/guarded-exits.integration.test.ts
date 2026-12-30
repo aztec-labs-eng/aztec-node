@@ -16,7 +16,7 @@ import { createL1BundleStore } from '@aztec-labs/node-lib/factories';
 import { RollupWithCheckpoints } from '@aztec-labs/prover-node/test';
 import { deployProofForwarder, deploySubmissionGuard } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE } from '@aztec-labs/relay-deployment/test';
-import { RelayFlag, type RelayTerms } from '@aztec-labs/relay-lib';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS, RelayFlag, type RelayTerms } from '@aztec-labs/relay-lib';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -99,6 +99,8 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
     for (const { address } of [prover, otherProver]) {
       await cheatCodes.setBalance(EthAddress.fromString(address), parseEther('100'));
     }
+    // Exclude the deployment transactions from the fee history used to decide whether an exit funds a proof.
+    await cheatCodes.mine(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount);
     ethPerFeeAsset = await rollup.rollup.getEthPerFeeAsset();
   });
 
@@ -301,7 +303,7 @@ describeWithAnvil('exits that pay for the proof in front of them', () => {
     await addExit();
     await addExit();
     await addExit();
-    await addOperator();
+    await addOperator({ atomicExecution: true });
     expect(jobs.requests.map(({ toCheckpoint }) => toCheckpoint)).toEqual([3]);
 
     using bundle = await plan();

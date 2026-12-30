@@ -58,6 +58,7 @@ export const RELAY_ERROR_REASONS = [
   'unexpected_resolved_args',
   'missing_request_witness',
   'unexpected_request_witness',
+  'settle_requires_proven',
   'invalid_placeholder',
   // Lookups of arguments
   'invalid_lookup_response',

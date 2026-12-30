@@ -32,6 +32,10 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Set `RELAYER_ATOMIC_EXECUTION_ENABLED` to settle eligible requests during execution
+
+In `execute` and `both` modes, set this to `true` to let the node execute and settle a proven request in one L1 transaction. The target call rolls back if settlement fails. Exits that fund a guarded proof still use separate settlement. The default is `false`. All nodes recognize atomic executions by other operators.
+
 ### Run a relayer with `RELAYER_MODE` ([#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
 
 Your node can now earn AZTEC by executing Ethereum calls for Aztec apps (`execute`), proving their blocks early

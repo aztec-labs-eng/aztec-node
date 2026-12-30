@@ -3,7 +3,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayExecutionMode, RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { ArgsLookup } from './args-handler.js';
@@ -65,7 +65,7 @@ export type EarlyLookupsDeps = {
   provingJobs: EpochProvingJobSource;
   /** Knows which requests wait for a proof. */
   worker: Pick<RelayWorker, 'getWaitingForProof'>;
-  assembler: Pick<RelayCallAssembler, 'prepareEarlyLookup'>;
+  assembler: Pick<RelayCallAssembler, 'prepareEarlyLookup'> & Partial<Pick<RelayCallAssembler, 'canUseAtomic'>>;
   witnessFinder: Pick<ProjectedWitnessFinder, 'find' | 'load'>;
   /** The ones of the worker, which finds there what was looked up. */
   lookups: ArgsLookups;
@@ -285,7 +285,12 @@ export class EarlyLookups implements RelayerComponent {
       record.retryAt = this.dateProvider.now() + BUSY_RETRY_MS;
       return;
     }
-    const payment = await checkRequestPayment(this.deps.sender, unpackRelayTerms(request.core), state, {
+    const terms = unpackRelayTerms(request.core);
+    const mode: RelayExecutionMode = (await assembler.canUseAtomic?.(terms, payload, state))
+      ? 'execute-and-settle'
+      : 'execute';
+    const payment = await checkRequestPayment(this.deps.sender, terms, state, {
+      mode,
       onBeforeFeeRead: () => this.work.done++,
     });
     if (payment.status === 'rejected') {

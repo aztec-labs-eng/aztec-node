@@ -9,16 +9,33 @@ import { unique } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { getErrorCause } from '@aztec-labs/foundation/types';
-import { type OutboxWitness, RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '@aztec-labs/relay-lib';
+import { isAtomicExecutorCode } from '@aztec-labs/relay-deployment';
+import {
+  type AtomicExecutionEvents,
+  type CanonicalEventMatch,
+  type CanonicalSettlementEvent,
+  type OutboxWitness,
+  RELAY_EXECUTOR_ABI,
+  RELAY_EXECUTOR_METADATA_ABI,
+  RELAY_VAULT_ABI,
+  decodeAtomicExecution,
+  decodeCanonicalSettlement,
+} from '@aztec-labs/relay-lib';
+import { readInRanges } from '@aztec-labs/relay-lib/client';
+import type { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import {
   type Block,
+  ContractFunctionRevertedError,
+  ContractFunctionZeroDataError,
   type Hex,
   type Log,
   MethodNotFoundRpcError,
   MethodNotSupportedRpcError,
   RpcRequestError,
   type StateOverride,
+  TransactionReceiptNotFoundError,
   erc20Abi,
+  isAddressEqual,
   isHex,
   numberToHex,
   zeroAddress,
@@ -188,6 +205,21 @@ export class CanonicalL1State {
     );
   }
 
+  /** The pinned relay vault address. */
+  public get vault(): EthAddress {
+    return this.contracts.vault;
+  }
+
+  /** The pinned rollup address. */
+  public get rollup(): EthAddress {
+    return this.contracts.rollup;
+  }
+
+  /** The pinned outbox address. */
+  public get outbox(): EthAddress {
+    return this.contracts.outbox;
+  }
+
   /** Returns the executor that the vault accepts for an authority ID, or undefined if there is none. */
   public getExecutor(authorityId: number): Promise<Hex | undefined> {
     return remember(this.cache.executors, authorityId, async () => {
@@ -202,26 +234,83 @@ export class CanonicalL1State {
     });
   }
 
-  /** Returns whether an executor has executed a request, and whether that can no longer be undone. */
+  /**
+   * Returns whether the registered executor for `authorityId` is verified on this block to have this release's atomic
+   * `RelayExecutor` bytecode and matching vault/rollup/authority metadata. Never probes an unverified selector.
+   */
+  public supportsAtomicExecution(authorityId: number): Promise<boolean> {
+    return remember(this.cache.atomicAuthorities, authorityId, async () => {
+      const executor = await this.getExecutor(authorityId);
+      if (!executor) {
+        return false;
+      }
+      const code = await this.client.getCode({ address: executor, blockNumber: this.block.number });
+      await this.assertCanonicalTip();
+      if (!isAtomicExecutorCode(code)) {
+        return false;
+      }
+      try {
+        const [id, vault, rollup] = await Promise.all([
+          this.client.readContract({
+            address: executor,
+            abi: RELAY_EXECUTOR_METADATA_ABI,
+            functionName: 'AUTHORITY_ID',
+            blockHash: this.block.hash,
+          }),
+          this.client.readContract({
+            address: executor,
+            abi: RELAY_EXECUTOR_METADATA_ABI,
+            functionName: 'VAULT',
+            blockHash: this.block.hash,
+          }),
+          this.client.readContract({
+            address: executor,
+            abi: RELAY_EXECUTOR_METADATA_ABI,
+            functionName: 'ROLLUP',
+            blockHash: this.block.hash,
+          }),
+        ]);
+        return (
+          id === authorityId &&
+          isAddressEqual(vault, this.contracts.vault.toString()) &&
+          isAddressEqual(rollup, this.contracts.rollup.toString())
+        );
+      } catch (err) {
+        if (isContractAbsentError(err)) {
+          return false;
+        }
+        throw err;
+      }
+    });
+  }
+
+  /** Returns whether an executor has a stored receipt for a request, and whether that receipt is final. */
   public async getExecution(executor: Hex, requestId: Fr): Promise<'none' | 'reversible' | 'final'> {
     if (!(await this.getReceipt(executor, requestId))) {
       return 'none';
     }
-    // Reading the final block also fails if the executor was not deployed yet.
-    const receipt = await this.readReceipt(executor, requestId, { blockTag: 'finalized' }).catch(() => undefined);
-    return receipt ? 'final' : 'reversible';
+    try {
+      const receipt = await this.readReceipt(executor, requestId, { blockTag: 'finalized' });
+      return receipt ? 'final' : 'reversible';
+    } catch {
+      // An RPC without a finalized block cannot establish irreversible execution yet.
+      return 'reversible';
+    }
   }
 
-  /** Returns who an executor charged for the gas of a request, and how much AZTEC, or undefined if it has not executed it. */
+  /** Returns who an executor charged for the gas of a request, and how much AZTEC, or undefined if it has no stored receipt. */
   public getReceipt(executor: Hex, requestId: Fr): Promise<ExecutionReceipt | undefined> {
     return this.readReceipt(executor, requestId, { blockHash: this.block.hash });
   }
 
   /**
-   * Returns the requests that the vault settled in the blocks from one until the one of this state. If an L1 reorg replaces
-   * those blocks meanwhile, the answer can be from the new ones.
+   * Returns the requests that the vault settled from `fromBlock` through this block, anchored to `this.block.hash` so
+   * replacement-chain logs are rejected.
    */
   public async getSettledRequests(fromBlock: bigint): Promise<Fr[]> {
+    if (fromBlock > this.block.number) {
+      return [];
+    }
     const events = await this.client.getContractEvents({
       address: this.contracts.vault.toString(),
       abi: RELAY_VAULT_ABI,
@@ -230,7 +319,113 @@ export class CanonicalL1State {
       toBlock: this.block.number,
       strict: true,
     });
-    return events.map(({ args }) => Fr.fromString(args.requestId));
+    await this.assertCanonicalTip();
+    return events.filter(event => !event.removed).map(({ args }) => Fr.fromString(args.requestId));
+  }
+
+  /**
+   * Reads canonical `RequestSettled` logs for a request from `fromBlock` through
+   * `toBlock` (defaulting to `this.block.number`), verifying every matched log's block hash against the canonical chain
+   * anchored at `this.block.hash`.
+   */
+  public async getCanonicalSettlement(
+    id: Fr,
+    app: AztecAddress,
+    fromBlock: bigint,
+    toBlock: bigint = this.block.number,
+  ): Promise<CanonicalEventMatch<CanonicalSettlementEvent>> {
+    if (fromBlock > toBlock || toBlock > this.block.number) {
+      return { status: 'missing' };
+    }
+    const settledLogs = await readInRanges(fromBlock, toBlock, range =>
+      this.client.getContractEvents({
+        address: this.contracts.vault.toString(),
+        abi: RELAY_VAULT_ABI,
+        eventName: 'RequestSettled',
+        args: { requestId: id.toString() },
+        ...range,
+        strict: true,
+      }),
+    );
+    await this.assertCanonicalTip();
+    if (settledLogs.length === 0) {
+      return { status: 'missing' };
+    }
+    await this.assertCanonicalLogBlocks(settledLogs, fromBlock, toBlock);
+    await this.assertCanonicalTip();
+    return decodeCanonicalSettlement(settledLogs, { id, app, vault: this.contracts.vault });
+  }
+
+  /**
+   * Verifies that a mined transaction at `(blockNumber, blockHash)` is canonical for this state and emitted matching
+   * `CallExecuted` and `RequestSettled` events for an atomic execution.
+   */
+  public async getAtomicExecutionAtTx(
+    id: Fr,
+    app: AztecAddress,
+    executor: Hex,
+    txHash: Hex,
+    blockNumber: bigint,
+    blockHash: Hex,
+  ): Promise<CanonicalEventMatch<AtomicExecutionEvents>> {
+    if (blockNumber > this.block.number) {
+      return { status: 'missing' };
+    }
+    if ((await this.getCanonicalBlockHash(blockNumber)).toLowerCase() !== blockHash.toLowerCase()) {
+      return { status: 'missing' };
+    }
+    await this.assertCanonicalTip();
+    let receipt;
+    try {
+      receipt = await this.client.getTransactionReceipt({ hash: txHash });
+    } catch (err) {
+      if (getErrorCause(err, TransactionReceiptNotFoundError)) {
+        return { status: 'missing' };
+      }
+      throw err;
+    }
+    if (
+      receipt.status !== 'success' ||
+      receipt.transactionHash !== txHash ||
+      receipt.blockNumber !== blockNumber ||
+      receipt.blockHash.toLowerCase() !== blockHash.toLowerCase()
+    ) {
+      return { status: 'missing' };
+    }
+    await this.assertCanonicalTip();
+    return decodeAtomicExecution(
+      receipt.logs.filter(
+        log => log.transactionHash === txHash && log.blockHash === blockHash && log.blockNumber === blockNumber,
+      ),
+      {
+        id,
+        app,
+        executor: EthAddress.fromString(executor),
+        vault: this.contracts.vault,
+      },
+    );
+  }
+
+  /** Returns the actual L1 fee paid by a canonical transaction, or undefined if not found at the expected block. */
+  public async getTransactionCost(txHash: Hex, blockNumber: bigint, blockHash: Hex): Promise<bigint | undefined> {
+    if (blockNumber > this.block.number) {
+      return undefined;
+    }
+    if ((await this.getCanonicalBlockHash(blockNumber)).toLowerCase() !== blockHash.toLowerCase()) {
+      return undefined;
+    }
+    try {
+      const receipt = await this.client.getTransactionReceipt({ hash: txHash });
+      if (receipt.blockNumber !== blockNumber || receipt.blockHash.toLowerCase() !== blockHash.toLowerCase()) {
+        return undefined;
+      }
+      return receipt.gasUsed * receipt.effectiveGasPrice;
+    } catch (err) {
+      if (getErrorCause(err, TransactionReceiptNotFoundError)) {
+        return undefined;
+      }
+      throw err;
+    }
   }
 
   /** Returns what the vault takes from a tip with the given deadline, in hundredths of a percent. */
@@ -291,10 +486,23 @@ export class CanonicalL1State {
   }
 
   /** Returns whether the message of a witness was consumed, which for the payment of a request means that it is settled. */
-  public isConsumed({ epoch, leafIndex, path }: OutboxWitness): Promise<boolean> {
+  public isConsumed({ epoch, leafIndex, path }: OutboxWitness, blockHash = this.block.hash): Promise<boolean> {
     const outbox = new OutboxContract(this.client, this.contracts.outbox);
     const leafId = (1n << BigInt(path.length)) + leafIndex;
-    return outbox.hasMessageBeenConsumedAtEpoch(EpochNumber.fromBigInt(epoch), leafId, { blockHash: this.block.hash });
+    return outbox.hasMessageBeenConsumedAtEpoch(EpochNumber.fromBigInt(epoch), leafId, { blockHash });
+  }
+
+  /** Returns whether the message of a witness is already consumed in the finalized L1 block. */
+  public async isConsumedFinalized(witness: OutboxWitness): Promise<boolean> {
+    try {
+      const finalized = await this.client.getBlock({ blockTag: 'finalized', includeTransactions: false });
+      const consumed = await this.isConsumed(witness, finalized.hash);
+      await this.assertCanonicalTip();
+      return consumed;
+    } catch {
+      // An unavailable finalized block or a changed head leaves consumption tentative.
+      return false;
+    }
   }
 
   /** Returns the AZTEC that an address can collect from the vault. */
@@ -510,6 +718,41 @@ export class CanonicalL1State {
     return block.calls.map(({ status, gasUsed, data, logs = [] }) => ({ status, gasUsed, data, logs }));
   }
 
+  private async assertCanonicalTip(): Promise<void> {
+    const tip = await this.client.getBlock({ blockNumber: this.block.number, includeTransactions: false });
+    if (tip.hash.toLowerCase() !== this.block.hash.toLowerCase()) {
+      throw new RelayRejectedError('stale', 'new-state', `L1 block ${this.block.number} was replaced`);
+    }
+  }
+
+  private getCanonicalBlockHash(blockNumber: bigint): Promise<Hex> {
+    if (blockNumber === this.block.number) {
+      return Promise.resolve(this.block.hash);
+    }
+    return remember(this.cache.blockHashes, blockNumber, async () => {
+      const block = await this.client.getBlock({ blockNumber, includeTransactions: false });
+      return block.hash;
+    });
+  }
+
+  private async assertCanonicalLogBlocks(logs: readonly Log[], fromBlock: bigint, toBlock: bigint): Promise<void> {
+    for (const log of logs) {
+      if (
+        log.removed ||
+        log.blockNumber === null ||
+        log.blockHash === null ||
+        log.blockNumber < fromBlock ||
+        log.blockNumber > toBlock
+      ) {
+        throw new RelayRejectedError('stale', 'new-state', 'L1 returned a removed or out-of-range log');
+      }
+      const canonicalHash = await this.getCanonicalBlockHash(log.blockNumber);
+      if (canonicalHash.toLowerCase() !== log.blockHash.toLowerCase()) {
+        throw new RelayRejectedError('stale', 'new-state', `L1 log block ${log.blockNumber} was replaced`);
+      }
+    }
+  }
+
   private async readReceipt(
     executor: Hex,
     requestId: Fr,
@@ -589,12 +832,21 @@ async function readOutboxRoot(
 function createCache() {
   return {
     executors: new Map<number, Promise<Hex | undefined>>(),
+    atomicAuthorities: new Map<number, Promise<boolean>>(),
+    blockHashes: new Map<bigint, Promise<Hex>>(),
     roots: new Map<string, Promise<Fr>>(),
     balances: new Map<Hex | 'vault-funds', Promise<bigint>>(),
     feePolicies: new Map<bigint, Promise<FeePolicy>>(),
     provers: new Map<CheckpointNumber, Promise<EthAddress | undefined>>(),
     archives: new Map<CheckpointNumber, Promise<Fr>>(),
   };
+}
+
+function isContractAbsentError(err: unknown): boolean {
+  return (
+    getErrorCause(err, ContractFunctionZeroDataError) !== undefined ||
+    getErrorCause(err, ContractFunctionRevertedError) !== undefined
+  );
 }
 
 /** What the vault takes from the tips whose deadline is at some time or later, until the next policy. */

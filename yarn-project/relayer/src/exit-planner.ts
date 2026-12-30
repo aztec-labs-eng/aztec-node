@@ -17,14 +17,14 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { type DateProvider, execWithSignal } from '@aztec-labs/foundation/timer';
 import { FORWARDER_RESERVED_GAS } from '@aztec-labs/relay-deployment';
-import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { type RelayExecutionMode, RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { type ContractFunctionArgs, type Hex, decodeFunctionData, encodeFunctionData, keccak256, size } from 'viem';
 
 import type { ArgsLookups } from './args-lookups.js';
-import type { ProjectedRelayCall, RelayCallAssembler } from './call-assembler.js';
+import type { AssembleCallOptions, ProjectedRelayCall, RelayCallAssembler } from './call-assembler.js';
 import { type RelayPrice, computeNetRelayTip, computeProfit } from './call-price.js';
 import type { CallAfterProof, RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
@@ -85,7 +85,7 @@ export type RelayExitPlannerDeps = {
   worker: Pick<RelayWorker, 'getWaitingForProof'>;
   /** Has the accounts, and knows what became of the exits of earlier bundles. */
   pool: Pick<RelayPublisherPool, 'catchUp'>;
-  assembler: Pick<RelayCallAssembler, 'assembleAfterProof'>;
+  assembler: Pick<RelayCallAssembler, 'assembleAfterProof'> & Partial<Pick<RelayCallAssembler, 'canUseAtomic'>>;
   witnessFinder: Pick<ProjectedWitnessFinder, 'findForCall'>;
   /** The ones of the worker, which have what was looked up while the proof was being made. */
   lookups: Pick<ArgsLookups, 'hasFound' | 'getArgsAfterProof' | 'getEarlyEnd'>;
@@ -293,7 +293,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     return !reservations.isReserved(id) && !inFlight.wasFromMempool(id);
   }
 
-  private async findExits(base: Omit<Plan, 'state'>): Promise<void> {
+  private async findExits(base: Omit<Plan, 'state'>, legacy?: Set<string>): Promise<void> {
     const { proof, bundle, signal } = base;
     const timeLeftMs = Number(bundle.target.timestamp) * 1000 - this.deps.dateProvider.now();
     const items = await this.findItems(base);
@@ -304,15 +304,16 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
     this.metrics.recordTimeLeft(timeLeftMs);
     const plan = { ...base, state };
-    const ready = await this.prepareAll(items, plan);
+    const ready = await this.prepareAll(items, plan, item => !legacy?.has(item.id.toString()));
     const { reserved, others } = await this.reserve(
       ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
       maxGas,
       plan,
     );
+    const retry = legacy ? undefined : new Set<string>();
     try {
       if (reserved.length > 0 && !signal.aborted) {
-        const leftOut = await this.simulateAndSign(reserved, plan);
+        const leftOut = await this.simulateAndSign(reserved, plan, retry);
         if (leftOut > 0 && others.length > 0) {
           this.metrics.recordFreePlaces(others.slice(0, leftOut).reduce((total, { profit }) => total + profit, 0n));
         }
@@ -320,6 +321,10 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     } finally {
       reserved.forEach(({ slot }) => slot[Symbol.dispose]());
       await Promise.all(reserved.map(({ reservation }) => reservation.end()));
+    }
+    // Changing one call can change later calls. Release all reservations and simulate the new order before signing.
+    if (retry?.size && !signal.aborted) {
+      await this.findExits(base, retry);
     }
   }
 
@@ -343,7 +348,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     if (maxGas === undefined || items.length === 0) {
       return undefined;
     }
-    const ready = await this.prepareAll(items, plan);
+    // Guarded contributing exits must always use legacy `execute` because SubmissionGuard reads stored receipts.
+    const ready = await this.prepareAll(items, plan, () => false);
     const { reserved } = await this.reserve(
       ready.toSorted((a, b) => (a.profit === b.profit ? 0 : a.profit > b.profit ? -1 : 1)),
       maxGas,
@@ -608,7 +614,11 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    * Prepares some requests. If none is ready, but some only lack their arguments, waits for the first lookup that finds
    * them. One that is ready never waits for the others.
    */
-  private async prepareAll(items: ProofWaitingItem[], plan: Plan): Promise<ReadyExit[]> {
+  private async prepareAll(
+    items: ProofWaitingItem[],
+    plan: Plan,
+    allowAtomic: (item: ProofWaitingItem) => boolean,
+  ): Promise<ReadyExit[]> {
     const { lookups, startLookups } = this.deps;
     const { signal } = plan;
     let left = items;
@@ -616,7 +626,11 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     while (true) {
       const withoutArgs: ProofWaitingItem[] = [];
       const ready = await Promise.all(
-        left.map(item => this.accept(item, () => this.prepare(item, plan, () => withoutArgs.push(item)))),
+        left.map(item =>
+          this.accept(item, () =>
+            this.prepare(item, plan, () => withoutArgs.push(item), { allowAtomic: allowAtomic(item) }),
+          ),
+        ),
       );
       left = withoutArgs;
       if (ready.some(exit => exit !== undefined) || left.length === 0 || signal.aborted) {
@@ -645,6 +659,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     item: ProofWaitingItem,
     { state, expected, signal }: Plan,
     onLookupNeeded: () => void,
+    options: AssembleCallOptions,
   ): Promise<ReadyExit> {
     const { tracker, reservations, assembler, witnessFinder, lookups, sender } = this.deps;
     const candidate = await readCurrentCandidate(tracker.requests, item.id, item.inclusionKey);
@@ -657,14 +672,15 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     }
     const terms = unpackRelayTerms(candidate.request.core);
     const account = reservations.getHistories().get(item.id.toString())?.account;
-    // The three things to read from L1 before the witnesses, which are shared with the other requests. The first estimate
-    // is without the fee of the protocol, and the call needs the executor.
+    const useAtomic = (await assembler.canUseAtomic?.(terms, candidate.payload, state, options)) ?? false;
+    const mode: RelayExecutionMode = useAtomic ? 'execute-and-settle' : 'execute';
+    // Read shared L1 values before computing witnesses.
     const [, netRelayTip] = await Promise.all([
-      sender.estimateProfit({ terms, state, netRelayTip: terms.relayTip }, account).then(unwrapRelayResult),
+      sender.estimateProfit({ terms, state, netRelayTip: terms.relayTip, mode }, account).then(unwrapRelayResult),
       computeNetRelayTip(terms, state),
       state.getExecutor(terms.executionAuthorityId),
     ]);
-    const profit = unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip }, account));
+    const profit = unwrapRelayResult(await sender.estimateProfit({ terms, state, netRelayTip, mode }, account));
     signal.throwIfAborted();
     const projected = unwrapRelayResult(
       await assembler.assembleAfterProof(
@@ -672,6 +688,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         state,
         () => witnessFinder.findForCall(candidate, expected, state),
         inputs => lookups.getArgsAfterProof(item.id, inputs, state, expected),
+        options,
       ),
     );
     return { item, candidate, projected, profit };
@@ -702,14 +719,40 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
         others.push(...ready.slice(i));
         break;
       }
-      const { gasLimit, data } = exit.projected.call;
       const slotted = await this.accept(exit.item, async () => {
-        if (gasLimit > gasLeft || size(data) > bytesLeft) {
-          return rejectForRoom(exit, `The bundle has no room for ${gasLimit} more gas and ${size(data)} more bytes`);
+        const tryReserveExit = async (candidateExit: ReadyExit) => {
+          const { gasLimit, data } = candidateExit.projected.call;
+          if (gasLimit > gasLeft || size(data) > bytesLeft) {
+            return rejectForRoom(
+              candidateExit,
+              `The bundle has no room for ${gasLimit} more gas and ${size(data)} more bytes`,
+            );
+          }
+          return (
+            (await this.reserveOne(candidateExit, spend, reads, plan)) ??
+            rejectForRoom(candidateExit, 'There is no free account')
+          );
+        };
+        try {
+          return await tryReserveExit(exit);
+        } catch (err) {
+          const canFallback =
+            exit.projected.call.mode === 'execute-and-settle' &&
+            err instanceof RelayRejectedError &&
+            isBundleAtomicFallbackError(err);
+          if (!canFallback) {
+            throw err;
+          }
+          // Remove the atomic entry if rejectForRoom added it before retrying on legacy execute.
+          if (others.at(-1) === exit) {
+            others.pop();
+          }
+          const legacy = await this.prepare(exit.item, plan, () => {}, { allowAtomic: false });
+          return await tryReserveExit(legacy);
         }
-        return (await this.reserveOne(exit, spend, reads, plan)) ?? rejectForRoom(exit, 'There is no free account');
       });
       if (slotted) {
+        const { gasLimit, data } = slotted.projected.call;
         reserved.push(slotted);
         gasLeft -= gasLimit;
         bytesLeft -= size(data);
@@ -766,7 +809,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    * Runs the exits after the proof, and signs those that can go. They keep their order.
    * @returns How many the simulation left out.
    */
-  private async simulateAndSign(exits: ReservedExit[], plan: Plan): Promise<number> {
+  private async simulateAndSign(exits: ReservedExit[], plan: Plan, retry?: Set<string>): Promise<number> {
     const { proof, bundle, signal, state, stopSigning, signed } = plan;
     const simulated = await this.deps.simulator.simulateAfterProof(
       exits.map(toCallAfterProof),
@@ -780,6 +823,20 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       return 0;
     }
     const results = unwrapRelayResult(simulated);
+    if (retry) {
+      for (const [i, result] of results.entries()) {
+        if (
+          result.status === 'rejected' &&
+          result.rejection.code === 'unprofitable' &&
+          exits[i].projected.call.mode === 'execute-and-settle'
+        ) {
+          retry.add(exits[i].item.id.toString());
+        }
+      }
+      if (retry.size) {
+        return 0;
+      }
+    }
     const dropped = results.filter(({ status }) => status === 'rejected').length;
     // Once nobody waits, the screening stops, and that would count as dropped too.
     if (!signal.aborted) {
@@ -920,6 +977,16 @@ function withMargin(gasUsed: bigint): bigint {
 function toTransaction({ sender, ...proof }: PlannedProof): RelayTransaction {
   const { to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas } = proof;
   return { sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas };
+}
+
+function isBundleAtomicFallbackError({ code }: RelayRejectedError): boolean {
+  return (
+    code === 'unavailable' ||
+    code === 'spend-limit' ||
+    code === 'insufficient-funds' ||
+    code === 'unprofitable' ||
+    code === 'fee-cap-too-low'
+  );
 }
 
 function stale(message: string): RelayRejectedError {

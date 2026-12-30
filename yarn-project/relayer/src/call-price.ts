@@ -2,6 +2,7 @@ import { minBigint } from '@aztec-labs/foundation/bigint';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import {
   RelayCodecError,
+  type RelayExecutionMode,
   type RelayTerms,
   computeGasPayment,
   convertToWei,
@@ -20,6 +21,8 @@ export const MIN_TRANSACTION_GAS = 21_000n;
 /** What is needed to price a call. It is known before the call is assembled. */
 export type RelayPayment = Pick<RelayCall, 'terms' | 'netRelayTip'> & {
   state: Pick<CanonicalL1State, 'block' | 'nextBlock' | 'ethPerFeeAsset'>;
+  /** Selects legacy separate settlement vs atomic in-transaction settlement. Defaults to `'execute'`. */
+  mode?: RelayExecutionMode;
 };
 
 /** An amount of AZTEC, in its base units, and what it is worth in wei. */
@@ -47,9 +50,10 @@ export type RelayPrice = Readonly<{
 /**
  * Prices a call that uses all the gas that its request pays for, without running it. If the price caps of the request
  * are too low for these fees, it already shows here. Does not check that the next block can include the transaction.
+ * @param extraGas - Unreimbursed in-transaction gas added on top of `maxTotalGasLimit` (e.g. simulated atomic settlement).
  * @throws RelayCodecError if the request pays for less gas than any transaction uses, so it can never be executed.
  */
-export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPrice {
+export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees, extraGas = 0n): RelayPrice {
   const { terms, state } = payment;
   if (terms.maxTotalGasLimit < MIN_TRANSACTION_GAS) {
     throw new RelayCodecError(
@@ -65,7 +69,7 @@ export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPr
     baseFee: state.nextBlock.baseFee,
     ethPerFeeAsset: state.ethPerFeeAsset,
   });
-  return priceRelayCall(payment, fees, { gasUsed: BigInt(reimbursableGas), reimbursableGas, gasPayment });
+  return priceRelayCall(payment, fees, { gasUsed: BigInt(reimbursableGas) + extraGas, reimbursableGas, gasPayment });
 }
 
 /** Prices a call that was already priced as if it used the same gas in a block with another base fee. */
@@ -142,16 +146,20 @@ export async function checkRequestPayment(
   sender: Pick<RelaySender, 'checkPayment'>,
   terms: RelayTerms,
   state: Pick<CanonicalL1State, 'block' | 'nextBlock' | 'ethPerFeeAsset' | 'getTipFeeBps'>,
-  { account, onBeforeFeeRead }: { account?: EthAddress; onBeforeFeeRead?: () => void } = {},
+  {
+    account,
+    mode,
+    onBeforeFeeRead,
+  }: { account?: EthAddress; mode?: RelayExecutionMode; onBeforeFeeRead?: () => void } = {},
 ): Promise<RelayResult<void>> {
-  const gross = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip }, account);
+  const gross = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip, mode }, account);
   if (gross.status === 'rejected') {
     return gross;
   }
   onBeforeFeeRead?.();
   const netRelayTip = await toRelayResult(() => computeNetRelayTip(terms, state));
   return netRelayTip.status === 'ok'
-    ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value }, account)
+    ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value, mode }, account)
     : netRelayTip;
 }
 

@@ -109,7 +109,7 @@ export async function readAppBalance(
     spendable,
     pendingInVault,
     inTransit: credits?.filter(({ status }) => status !== 'delivered'),
-    reserved: requests && (await readReserved(app, requests, { l1, node }, view.block.hash)),
+    reserved: requests && (await readReserved(app, requests, { l1, node }, view.block.hash, fromBlock)),
   };
 }
 
@@ -200,11 +200,15 @@ async function readReserved(
   records: RelayRequestRecord[],
   clients: { l1: RelayL1Client; node: MessageNode },
   blockHash: Hex,
+  fromBlock: bigint | undefined,
 ): Promise<AppBalance['reserved']> {
   const found = await asyncMap(
     records.filter(({ core }) => core.app.equals(app)),
     async record => {
-      const { inclusion, settlement } = await getRequestStatus(record, clients, { blockHash });
+      const { inclusion, settlement } = await getRequestStatus(record, clients, {
+        blockHash,
+        fromBlock: record.fromBlock ?? fromBlock,
+      });
       if (settlement.status === 'settled' || inclusion.status === 'not-issued' || inclusion.status === 'pending') {
         return undefined;
       }

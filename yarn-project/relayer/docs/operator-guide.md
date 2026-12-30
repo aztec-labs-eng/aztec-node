@@ -215,11 +215,19 @@ The [outbound request rules](../README.md#requests-to-servers-of-apps) describe 
 ## Follow a request
 
 1. **An app reserves funds.** The L2 ledger reserves AZTEC for the gas payment and any execution and latency tips. The app sets deadlines and spending limits. A pending transaction only predicts this debit. It can still disappear.
-2. **Your node decides when to act.** It checks the app, executor, timing, required proofs, arguments and deadlines. It also checks for an existing execution receipt. An earlier timing never waives a proof requirement.
+2. **Your node decides when to act.** It checks the app, executor, timing, required proofs, arguments and deadlines. It also checks for an existing execution receipt and, when the request requires proof, whether the Outbox payment has been consumed. An earlier timing never waives a proof requirement.
 3. **Your node prices and simulates the call.** It uses the intended publisher, gas, fees and target L1 block. It checks the expected payment, screening policy and remaining budget. It reserves funds and records the signed attempt before sending.
-4. **One execution wins.** The first successful L1 call for a request records the payee and gas payment. A later duplicate reverts. If Ethereum includes that revert, you pay gas without earning a reward. Protect and compatible builders aim to leave the losing call out.
+4. **One execution wins.** The first successful L1 call for a request either stores a receipt or settles immediately. A later duplicate reverts. If Ethereum includes that revert, you pay gas without earning a reward. Protect and compatible builders aim to leave the losing call out.
 5. **A proof makes payment possible.** The vault can verify the payment message against the proven chain. Execution and latency rewards have separate deadlines. If the execution can still happen, settlement may have to wait for a receipt or expiry.
 6. **Settlement pays the winners.** Anyone can settle. The vault pays the execution payee directly, credits the winning prover and returns unused funds to the app through the ledger. The node then calls `collect` to transfer accrued tips to that prover’s address.
+
+### Settle during execution
+
+Set `RELAYER_ATOMIC_EXECUTION_ENABLED=true` to use `executeAndSettle` for eligible calls. The default is off. The request must require proof of its own payment and use a supported executor. A withdrawal proof alone does not establish that the app authorized payment.
+
+The node can use this path for a standalone call or an ordinary proof bundle. Exits that fund a guarded proof still use `execute` because the guard reads the stored receipt. The node prices the entire atomic transaction once. If settlement fails, the target call rolls back too.
+
+After atomic success, `getReceipt` returns zeros. The Outbox records consumption and the vault’s `RequestSettled` event identifies the payee. This applies even if another operator sent the transaction while your setting was off.
 
 ### Two races, two winners
 
@@ -303,7 +311,7 @@ To change how aggressively you bid for executions, set `RELAYER_EXECUTION_PRIORI
 
 The node uses the rollup’s AZTEC price to compare earnings with ETH costs. If a bundle starts with a checkpoint proposal, it uses the price that the proposal leaves. You take the risk of later price changes. It checks the request’s gas allowance and simulates the call. You can spend more than the app reimburses.
 
-- **Execution margin.** The node subtracts the L1 transaction and an estimated share of settlement costs from the gas payment and net execution tip. It budgets 230,000 gas for settlement. A new app or payee, or a latency tip, can cost more than this estimate.
+- **Execution margin.** The node subtracts the L1 transaction and an estimated share of settlement costs from the gas payment and net execution tip. It budgets 230,000 gas for separate settlement. Atomic execution includes settlement in the simulated transaction cost. A new app or payee, or a latency tip, can cost more than this estimate.
 - **Proof margin.** The node subtracts proof publication, recording, settlement and collection costs from eligible latency tips. It leaves compute, hardware and electricity to you. Set a proof floor that covers those costs. The node can start several partial proofs. It counts what each adds and gives shorter jobs priority behind mandatory work. The node counts earnings from unlocked exits toward this margin only when [guarded proof offers](#let-exits-pay-for-a-proof) are enabled. In `both` mode, set `RELAYER_PARTIAL_PROOFS_EXITS=measure` to see [how often they would matter](../README.md#exits-that-a-proof-would-make-possible). It only logs and counts them.
 - **Failed transactions.** If the target reverts, the execution reverts and earns no receipt. If a competitor gets there first, your call can also revert. A simulation describes one possible ordering. Private delivery reduces exposure but cannot guarantee success.
 - **Unpaid successes.** An L1 execution can succeed even if the app’s L2 request never gets proven. In that case the L1 action stands and the operator can lose the full gas cost.
@@ -641,6 +649,7 @@ export RELAYER_MODE=collect
 
 | Environment variable | Default | CLI flag | Keystore field | When to set it |
 |---|---|---|---|---|
+| `RELAYER_ATOMIC_EXECUTION_ENABLED` | false | `--relayer.atomicExecutionEnabled` |  | Execute and settle eligible proven requests in one transaction, except exits that fund guarded proofs. |
 | `RELAYER_VANILLA_ENABLED` | true | `--relayer.vanillaEnabled` |  | Execute requests that supply all their calldata. |
 | `RELAYER_L1_RESOLVERS_ENABLED` | true | `--relayer.l1ResolversEnabled` |  | Read extra arguments from L1 contracts. |
 | `RELAYER_CCIP_READ_ENABLED` | true | `--relayer.ccipReadEnabled` |  | Allow resolver OffchainLookup over HTTPS when L1 resolvers are enabled. |

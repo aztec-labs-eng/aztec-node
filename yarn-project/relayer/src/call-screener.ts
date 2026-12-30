@@ -99,7 +99,9 @@ export class CallScreener implements RelayCallScreener {
       return trace.participants;
     } catch (err) {
       if (err instanceof UntraceableCallError) {
-        return { status: 'refused', reason: err.message, isFinal: err instanceof TraceGasLimitError };
+        // An atomic call carries extra settlement gas; exceeding the trace gas cap does not permanently exclude legacy execute.
+        const isFinal = err instanceof TraceGasLimitError && call.mode !== 'execute-and-settle';
+        return { status: 'refused', reason: err.message, isFinal };
       }
       throw err;
     }
@@ -116,14 +118,15 @@ function refuseAddress(address: Hex, target: Hex, by: string): ScreeningVerdict 
   };
 }
 
-/** Checks that a trace shows the execution of the request. The simulation that came before it did. */
-function assertIsExecution({ logs, callees }: CallTrace, { executor, payload, request }: RelayCall): void {
+/** Checks that a trace shows the execution (and vault settlement when atomic) of the request. */
+function assertIsExecution({ logs, callees }: CallTrace, { executor, payload, request, mode, state }: RelayCall): void {
   const args = { requestId: request.id.toString() };
   const [event, requestId] = encodeEventTopics({ abi: RELAY_EXECUTOR_ABI, eventName: 'CallExecuted', args });
   const wasExecuted = logs.some(
     ({ address, topics }) => isAddressEqual(address, executor) && topics[0] === event && topics[1] === requestId,
   );
-  if (!wasExecuted || !callees.includes(payload.target.toString())) {
+  const settledInVault = mode !== 'execute-and-settle' || callees.includes(state.vault.toString().toLowerCase());
+  if (!wasExecuted || !callees.includes(payload.target.toString()) || !settledInVault) {
     throw new TraceError('The trace does not show the execution of the request');
   }
 }

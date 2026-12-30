@@ -178,7 +178,8 @@ describe('getWithdrawalStatus', () => {
                   }),
                   data: encodeAbiParameters([{ type: 'uint128' }], [withdrawal.amount]),
                   transactionHash: numberToHex(7, { size: 32 }),
-                  blockNumber: numberToHex(400),
+                  blockNumber: numberToHex(l1Block.number),
+                  blockHash: l1Block.hash,
                 })),
               );
             }

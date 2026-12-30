@@ -5,7 +5,7 @@ import { computeRootFromSiblingPath } from '@aztec-labs/foundation/trees';
 import type { AztecNode } from '@aztec-labs/stdlib/interfaces/client';
 import type { L2ToL1MembershipWitness } from '@aztec-labs/stdlib/messaging';
 import { Buffer } from 'buffer';
-import { type Hex, type PublicClient, parseAbi } from 'viem';
+import { type Hex, type Log, type PublicClient, parseAbi } from 'viem';
 
 import { RELAY_VAULT_ABI } from '../abi.js';
 import type { RelayDeployment } from '../commitments.js';
@@ -187,11 +187,11 @@ function hasErrorName(error: unknown, names: string[]): boolean {
 }
 
 /**
- * Reads events from `fromBlock` through `block.number` (inclusive) and verifies that `block.hash` is still canonical at
- * `block.number`. Returns undefined if `fromBlock` is unset or past `block.number`, if the RPC fails, or if the
- * block changed during the read.
+ * Reads events from `fromBlock` through `block.number` (inclusive), verifies that every event carrying block metadata
+ * belongs to the canonical block at its height, and verifies that `block.hash` is still canonical at `block.number`.
+ * Returns undefined if `fromBlock` is unset or past `block.number`, if the RPC fails, or if a reorg or mismatch is seen.
  */
-export async function readAnchoredEvents<T>(
+export async function readAnchoredEvents<T extends Log>(
   l1: RelayL1Client,
   block: StatusL1Block,
   fromBlock: bigint | undefined,
@@ -202,7 +202,17 @@ export async function readAnchoredEvents<T>(
   }
   try {
     const events = await readInRanges(fromBlock, block.number, read);
-    // Events are read by block number, so the block has to be still there.
+    const checked = new Map<bigint, Hex>([[block.number, block.hash]]);
+    for (const { removed, blockNumber, blockHash } of events) {
+      if (removed || blockNumber === null || !blockHash || blockNumber < fromBlock || blockNumber > block.number) {
+        return undefined;
+      }
+      const canonical = checked.get(blockNumber) ?? (await l1.getBlock({ blockNumber })).hash;
+      if (canonical !== blockHash) {
+        return undefined;
+      }
+      checked.set(blockNumber, canonical);
+    }
     const { hash } = await l1.getBlock({ blockNumber: block.number });
     return hash === block.hash ? events : undefined;
   } catch {

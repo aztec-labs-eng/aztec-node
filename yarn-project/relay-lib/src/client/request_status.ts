@@ -6,9 +6,18 @@ import { type Hex, getAbiItem, isAddressEqual, zeroAddress } from 'viem';
 
 import { RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '../abi.js';
 import { type RelayTerms, unpackRelayTerms } from '../core.js';
-import { type RelayRequestRecord, getRecordId, getSettlementMessage } from '../record.js';
-import { type SettledRequest, findSettledRequest } from '../settlement.js';
-import { type RelayRequestState, getExecutionState, getLatencyState } from '../state.js';
+import { RelayFlag, hasFlag } from '../flags.js';
+import { type RelayRequestRecord, getRecordId, getRecordPayload, getSettlementMessage } from '../record.js';
+import {
+  type CanonicalEventMatch,
+  type CanonicalExecutionEvent,
+  type CanonicalSettlementEvent,
+  type StoredExecutionReceipt,
+  decodeCanonicalExecution,
+  decodeCanonicalSettlement,
+  toSettledRequest,
+} from '../settlement.js';
+import { type RelayRequestState, getLatencyState } from '../state.js';
 import { MIN_WITNESS_PATH_LENGTH, type OutboxWitness, toOutboxWitness } from '../witness.js';
 import {
   type ClientFailure,
@@ -102,12 +111,10 @@ export type RequestStatusOptions = {
   blockHash?: Hex;
   /**
    * An L1 block from before the request, to look for its events. By default the one of the record, or the one of the known
-   * deployment. Without any, the status has no transactions and no credit.
+   * deployment. Without either, the status can lack transaction hashes, credit and atomic execution details.
    */
   fromBlock?: bigint;
 };
-
-type SettlementEvents = SettledRequest & { transactionHash: Hex };
 
 /** Status of a request paired with its checked Outbox witness, when proven on the read L1 block. */
 export type CheckedRequestStatus = {
@@ -117,8 +124,8 @@ export type CheckedRequestStatus = {
 };
 
 /**
- * Tells how a request is. It only reads. The contracts decide the state of each part, and their events only add the
- * transactions and the credit, so an RPC that does not have old events does not change what is known.
+ * Reads the status of a request. A consumed Outbox payment establishes settlement. When there is no stored receipt,
+ * the vault event distinguishes an atomic execution from a refund. Without that history execution may be unknown.
  * @throws RelayCodecError if the vault or the node are not of the deployment of the request. If a client fails, the parts
  * that depend on it are `unknown` instead.
  */
@@ -164,17 +171,25 @@ export async function readRequestStatusWithWitness(
         ? inclusion
         : ({ status: 'not-proven' } as const);
 
-  const receipt = await tryRead(() => readReceipt(view, requestId, terms));
-  const isConsumed = proof.status === 'proven' && proof.isConsumed;
-  const settledEvents =
-    isConsumed || proof.status === 'unknown'
-      ? await readAnchoredEvents(l1, view.block, fromBlock, async range => {
-          const found = await findSettlement(record, l1, range);
-          return found ? [found] : [];
-        })
-      : undefined;
-  const settled = settledEvents?.[0];
-  const isSettled = isConsumed || settled !== undefined;
+  const receiptRead = await tryRead(() => readReceipt(view, requestId, terms));
+  const hasExecutionTerms = terms.deadline !== 0n;
+  const executor = isUnknown(receiptRead) ? undefined : receiptRead.executor;
+  const storageReceipt = isUnknown(receiptRead) ? undefined : receiptRead.receipt;
+  const mayBeAtomic = canRequestBeAtomic(record, hasExecutionTerms, receiptRead);
+  const isConsumed = proof.status === 'proven' ? proof.isConsumed : undefined;
+  const shouldReadSettlement =
+    isConsumed === true || proof.status === 'unknown' || (!storageReceipt && mayBeAtomic && proof.status !== 'proven');
+
+  const settlementRead = shouldReadSettlement
+    ? await readCanonicalSettlement(record, requestId, view, fromBlock, terms.latencyTip > 0n)
+    : undefined;
+  const settlementEvent = settlementRead?.match.status === 'found' ? settlementRead.match.event : undefined;
+  const settlementConflict = settlementRead?.match.status === 'conflict';
+  const execution =
+    storageReceipt && executor ? await readExecutionEvent(record, requestId, view, executor, fromBlock) : undefined;
+  const isSettled = isConsumed === true || settlementEvent !== undefined;
+  const conflictCause =
+    settlementRead?.match.status === 'conflict' ? new Error(settlementRead.match.reason) : undefined;
 
   const { block, timestamp } = view;
   return {
@@ -189,28 +204,41 @@ export async function readRequestStatusWithWitness(
           : proof.status === 'unknown'
             ? proof
             : { status: 'pending' },
-      execution: await describeExecution(terms, view, requestId, receipt, fromBlock),
-      latency: await readLatency(terms, view, proof, isSettled, settled),
-      settlement: isSettled
-        ? { status: 'settled', credit: settled?.credit, transactionHash: settled?.transactionHash }
-        : proof.status === 'unknown'
-          ? proof
-          : { status: 'open' },
+      execution: describeExecution(
+        terms,
+        view,
+        receiptRead,
+        proof,
+        mayBeAtomic,
+        settlementEvent,
+        execution,
+        settlementRead?.historyUnavailable || settlementConflict,
+      ),
+      latency: await readLatency(
+        terms,
+        view,
+        proof,
+        isSettled,
+        settlementRead?.tipUnavailable ? undefined : settlementEvent,
+        settlementConflict,
+        conflictCause,
+      ),
+      settlement: describeSettlement(isSettled, settlementEvent, proof, settlementConflict, conflictCause),
     },
     witness: proof.status === 'proven' ? toOutboxWitness(proof.witness) : undefined,
   };
 }
 
-type ExecutionReceipt = { executor: Hex; payee: EthAddress; gasPayment: bigint };
+type ReceiptRead = { executor?: Hex; receipt?: StoredExecutionReceipt };
 
 /** Reads the receipt of an execution in the executor that the vault has for the request. */
 async function readReceipt(
   { l1, vault, block }: L1View,
   requestId: Fr,
   { deadline, executionAuthorityId }: RelayTerms,
-): Promise<ExecutionReceipt | undefined> {
+): Promise<ReceiptRead> {
   if (deadline === 0n) {
-    return undefined;
+    return {};
   }
   return await ask('l1-failed', async () => {
     const blockHash = block.hash;
@@ -222,7 +250,7 @@ async function readReceipt(
       blockHash,
     });
     if (isAddressEqual(executor, zeroAddress)) {
-      return undefined;
+      return {};
     }
     const [payee, gasPayment] = await l1.readContract({
       address: executor,
@@ -232,9 +260,28 @@ async function readReceipt(
       blockHash,
     });
     return isAddressEqual(payee, zeroAddress)
-      ? undefined
-      : { executor, payee: EthAddress.fromString(payee), gasPayment };
+      ? { executor }
+      : { executor, receipt: { payee: EthAddress.fromString(payee), gasPayment } };
   });
+}
+
+/** Returns whether atomic execution cannot be excluded from known payload flags and authority state. */
+function canRequestBeAtomic(
+  record: RelayRequestRecord,
+  hasExecutionTerms: boolean,
+  receiptRead: ReceiptRead | UnknownRequestPart,
+): boolean {
+  if (!hasExecutionTerms) {
+    return false;
+  }
+  if (!isUnknown(receiptRead) && receiptRead.executor === undefined) {
+    return false;
+  }
+  if (record.payloadFields === undefined) {
+    return true;
+  }
+  const payload = getRecordPayload(record);
+  return payload !== undefined && hasFlag(payload.flags, RelayFlag.REQUIRE_PROVEN);
 }
 
 function describeInclusion(
@@ -254,30 +301,56 @@ function describeInclusion(
   }
 }
 
-async function describeExecution(
+function describeExecution(
   terms: RelayTerms,
   view: L1View,
-  requestId: Fr,
-  receipt: ExecutionReceipt | undefined | UnknownRequestPart,
-  fromBlock: bigint | undefined,
-): Promise<RelayRequestStatus['execution']> {
-  if (isUnknown(receipt)) {
-    return receipt;
+  receiptRead: ReceiptRead | UnknownRequestPart,
+  proof: Awaited<ReturnType<typeof readMessageProof>> | UnknownRequestPart,
+  mayBeAtomic: boolean,
+  settlement: CanonicalSettlementEvent | undefined,
+  execution: CanonicalExecutionEvent | undefined,
+  historyUnavailable: boolean,
+): RelayRequestStatus['execution'] {
+  if (terms.deadline === 0n) {
+    return { status: 'none' };
   }
-  if (receipt) {
-    const { executor, payee, gasPayment } = receipt;
-    const events = await readAnchoredEvents(view.l1, view.block, fromBlock, range =>
-      view.l1.getLogs({
-        address: executor,
-        event: getAbiItem({ abi: RELAY_EXECUTOR_ABI, name: 'CallExecuted' }),
-        args: { requestId: requestId.toString() },
-        ...range,
-      }),
-    );
-    return { status: 'executed', payee, gasPayment, transactionHash: events?.[0]?.transactionHash };
+  if (!isUnknown(receiptRead) && receiptRead.receipt) {
+    const { payee, gasPayment } = receiptRead.receipt;
+    const matches = execution?.payee.equals(payee) && execution.gasPayment === gasPayment;
+    return { status: 'executed', payee, gasPayment, transactionHash: matches ? execution?.transactionHash : undefined };
   }
-  const execution = getExecutionState(terms, { timestamp: view.timestamp, isExecuted: false });
-  return { status: execution as Exclude<typeof execution, 'executed'> };
+  if (settlement) {
+    const { payee, gasPayment } = settlement;
+    if (payee.isZero()) {
+      return { status: 'expired' };
+    }
+    // Only an empty receipt distinguishes atomic execution from an earlier, separately settled call.
+    const transactionHash = isUnknown(receiptRead) ? undefined : settlement.transactionHash;
+    return { status: 'executed', payee, gasPayment, transactionHash };
+  }
+  if (isUnknown(receiptRead)) {
+    return receiptRead;
+  }
+  if (mayBeAtomic && (proof.status === 'proven' ? proof.isConsumed : historyUnavailable)) {
+    return proof.status === 'unknown' ? proof : { status: 'unknown', reason: 'l1-failed' };
+  }
+  return { status: view.timestamp > terms.deadline ? 'expired' : 'pending' };
+}
+
+function describeSettlement(
+  isSettled: boolean,
+  settlement: CanonicalSettlementEvent | undefined,
+  proof: Awaited<ReturnType<typeof readMessageProof>> | UnknownRequestPart,
+  settlementConflict: boolean,
+  conflictCause: Error | undefined,
+): RelayRequestStatus['settlement'] {
+  if (isSettled) {
+    return { status: 'settled', credit: settlement?.credit, transactionHash: settlement?.transactionHash };
+  }
+  if (settlementConflict) {
+    return { status: 'unknown', reason: 'l1-failed', cause: conflictCause };
+  }
+  return proof.status === 'unknown' ? proof : { status: 'open' };
 }
 
 async function readLatency(
@@ -285,13 +358,22 @@ async function readLatency(
   { l1, vault, block, timestamp }: L1View,
   proof: Awaited<ReturnType<typeof readMessageProof>> | UnknownRequestPart,
   isSettled: boolean,
-  settled: SettlementEvents | undefined,
+  settlement: CanonicalSettlementEvent | undefined,
+  settlementConflict: boolean,
+  conflictCause: Error | undefined,
 ): Promise<RelayRequestStatus['latency']> {
-  if (terms.latencyTip > 0n && !settled && proof.status === 'unknown') {
+  if (terms.latencyTip === 0n) {
+    return { status: 'none' };
+  }
+  if (settlementConflict) {
+    return { status: 'unknown', reason: 'l1-failed', cause: conflictCause };
+  }
+  const settled = settlement && toSettledRequest(settlement);
+  if (!settled && proof.status === 'unknown') {
     return proof;
   }
   const proofObservedAt =
-    terms.latencyTip > 0n && !settled && proof.status === 'proven'
+    !settled && proof.status === 'proven'
       ? await tryRead(() =>
           ask('l1-failed', async () => {
             const [, observedAt] = await l1.readContract({
@@ -323,30 +405,70 @@ function getCheckpointIndex({ leafIndex, siblingPath }: L2ToL1MembershipWitness)
   return leafIndex >> BigInt(siblingPath.pathSize - MIN_WITNESS_PATH_LENGTH);
 }
 
-async function findSettlement(
+async function readCanonicalSettlement(
   record: RelayRequestRecord,
-  l1: RelayL1Client,
-  range: { fromBlock: bigint; toBlock: bigint },
-): Promise<SettlementEvents | undefined> {
-  const requestId = getRecordId(record);
+  requestId: Fr,
+  view: L1View,
+  fromBlock: bigint | undefined,
+  hasTip: boolean,
+): Promise<{
+  match: CanonicalEventMatch<CanonicalSettlementEvent>;
+  historyUnavailable: boolean;
+  tipUnavailable?: boolean;
+}> {
   const filter = { address: record.deployment.vault.toString(), args: { requestId: requestId.toString() } };
-  const [settled] = await l1.getLogs({
-    ...filter,
-    event: getAbiItem({ abi: RELAY_VAULT_ABI, name: 'RequestSettled' }),
-    ...range,
-  });
-  if (!settled) {
-    return undefined;
+  const settledLogs = await readAnchoredEvents(view.l1, view.block, fromBlock, range =>
+    view.l1.getLogs({
+      ...filter,
+      event: getAbiItem({ abi: RELAY_VAULT_ABI, name: 'RequestSettled' }),
+      ...range,
+    }),
+  );
+  if (settledLogs === undefined) {
+    return { match: { status: 'missing' }, historyUnavailable: true };
   }
-  // The vault emits it in the same transaction.
-  const tips = await l1.getLogs({
-    ...filter,
-    event: getAbiItem({ abi: RELAY_VAULT_ABI, name: 'LatencyTipAccrued' }),
-    fromBlock: settled.blockNumber,
-    toBlock: settled.blockNumber,
-  });
-  const found = findSettledRequest([settled, ...tips], requestId, record.deployment);
-  return found && { ...found, transactionHash: settled.transactionHash };
+  const identity = { id: requestId, app: record.core.app, vault: record.deployment.vault };
+  const match = decodeCanonicalSettlement(settledLogs, identity);
+  if (match.status !== 'found' || !hasTip || !match.event.blockHash) {
+    return { match, historyUnavailable: false };
+  }
+  // A pruned tip log must not erase a known settlement. Query only its block, even on long histories.
+  try {
+    const { blockHash } = match.event;
+    const tips = await view.l1.getLogs({
+      ...filter,
+      event: getAbiItem({ abi: RELAY_VAULT_ABI, name: 'LatencyTipAccrued' }),
+      blockHash,
+    });
+    const withTip = decodeCanonicalSettlement([...settledLogs, ...tips], identity);
+    if (withTip.status === 'found') {
+      return { match: withTip, historyUnavailable: false };
+    }
+  } catch {
+    // Fall back to the proof observation.
+  }
+  return { match, historyUnavailable: false, tipUnavailable: true };
+}
+
+async function readExecutionEvent(
+  record: RelayRequestRecord,
+  requestId: Fr,
+  view: L1View,
+  executor: Hex,
+  fromBlock: bigint | undefined,
+): Promise<CanonicalExecutionEvent | undefined> {
+  const logs = await readAnchoredEvents(view.l1, view.block, fromBlock, range =>
+    view.l1.getLogs({
+      address: executor,
+      args: { requestId: requestId.toString() },
+      event: getAbiItem({ abi: RELAY_EXECUTOR_ABI, name: 'CallExecuted' }),
+      ...range,
+    }),
+  );
+  const match =
+    logs &&
+    decodeCanonicalExecution(logs, { id: requestId, app: record.core.app, executor: EthAddress.fromString(executor) });
+  return match?.status === 'found' ? match.event : undefined;
 }
 
 async function tryRead<T>(read: () => Promise<T>): Promise<T | UnknownRequestPart> {

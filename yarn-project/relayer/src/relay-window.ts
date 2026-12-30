@@ -117,8 +117,9 @@ export function assertCanEarnEnough(
   fees: L1Fees,
   settlement: SettlementCost,
   minProfitWei: bigint,
+  extraGas = 0n,
 ): bigint {
-  return assertRelayProfit(estimateRelayPrice(payment, fees), payment.state, settlement, minProfitWei);
+  return assertRelayProfit(estimateRelayPrice(payment, fees, extraGas), payment.state, settlement, minProfitWei);
 }
 
 /** Checks the same in the last block of a window too, where the base fee can be higher than in the next one. */
@@ -126,23 +127,38 @@ export function assertWindowCanEarnEnough(
   payment: RelayPayment,
   window: ExecutionWindow,
   { settlement, minProfitWei }: Pick<ExecutionWindowPricing, 'settlement' | 'minProfitWei'>,
+  extraGas = 0n,
 ): void {
   const { fees, highestBaseFee } = window;
-  assertCanEarnEnough(payment, fees, settlement, minProfitWei);
+  assertCanEarnEnough(payment, fees, settlement, minProfitWei, extraGas);
   if (window.blocks > 1) {
-    assertCanEarnEnough(withBaseFee(payment, highestBaseFee), fees, settlement, minProfitWei);
+    assertCanEarnEnough(withBaseFee(payment, highestBaseFee), fees, settlement, minProfitWei, extraGas);
   }
+}
+
+/** Returns the unreimbursed in-transaction gas observed in simulation for an atomic execution, or 0 for legacy. */
+export function getAtomicExtraGas(
+  payment: Pick<RelayPayment, 'mode'>,
+  price: Pick<RelayPrice, 'gasUsed' | 'reimbursableGas'>,
+): bigint {
+  return payment.mode === 'execute-and-settle' ? maxBigint(0n, price.gasUsed - BigInt(price.reimbursableGas)) : 0n;
 }
 
 /** Rejects a simulated call that earns too little at the window's highest base fee. */
 export function assertWindowWorthIt(
   price: RelayPrice,
   payment: RelayPayment,
-  { fees, highestBaseFee }: ExecutionWindow,
-  { settlement, minProfitWei }: Pick<ExecutionWindowPricing, 'settlement' | 'minProfitWei'>,
+  window: ExecutionWindow,
+  pricing: Pick<ExecutionWindowPricing, 'settlement' | 'minProfitWei'>,
 ): void {
+  const { fees, highestBaseFee } = window;
+  const { settlement, minProfitWei } = pricing;
   const last = withBaseFee(payment, highestBaseFee);
   assertRelayProfit(repriceRelayCall(price, payment, fees, highestBaseFee), last.state, settlement, minProfitWei);
+  const extraGas = getAtomicExtraGas(payment, price);
+  if (extraGas > 0n) {
+    assertWindowCanEarnEnough(payment, window, pricing, extraGas);
+  }
 }
 
 /** Finds the longest window that passes the checks possible before a simulation. */

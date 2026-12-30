@@ -143,6 +143,11 @@ export type OxideWithdrawalCall = {
    * host name and the default port, and cannot have a user or password.
    */
   fleetUrl: string;
+  /**
+   * Whether to commit `REQUIRE_PROVEN` and quote the payment witness, making the request eligible for atomic
+   * `executeAndSettle`. Defaults to false.
+   */
+  requireProven?: boolean;
 };
 
 /**
@@ -152,13 +157,14 @@ export type OxideWithdrawalCall = {
  */
 export function buildOxideRequest(
   context: RelayRequestContext,
-  { withdrawal, message, fleetUrl }: OxideWithdrawalCall,
+  { withdrawal, message, fleetUrl, requireProven = false }: OxideWithdrawalCall,
   terms: ExecutionTerms,
 ): BuiltRelayRequest {
   const call = {
     target: OXIDE_WITHDRAWAL_ADAPTER_ADDRESS,
     calldata: encodeOxideWithdrawal(withdrawal),
     messages: [message],
+    requireProven,
   };
   const payload = buildPayload(RelayPayloadType.OXIDE_WITHDRAWAL, call, Buffer.from(fleetUrl));
   const { maxArgsLen = computeMaxArgsLength(getCallShape(payload), OXIDE_RESOLVED_ARGS_LENGTH) } = terms;
@@ -181,18 +187,27 @@ export function buildProofRequest(context: RelayRequestContext, terms: LatencyTe
   });
 }
 
+/** Options for building a relayed ledger withdrawal finalization request. */
+export type FinalizeWithdrawalOptions = Omit<MessageReference, 'hash'> & {
+  /**
+   * Whether to commit `REQUIRE_PROVEN` and quote the payment witness, making the request eligible for atomic
+   * `executeAndSettle`. Defaults to false.
+   */
+  requireProven?: boolean;
+};
+
 /**
  * Builds a request for the call that finalizes a withdrawal from the ledger, so that its recipient needs no ETH. Only the
  * app can withdraw, so it needs a function that calls `withdraw` in the ledger, in the same transaction or, if the message
  * has a `txHash`, in an earlier one. An app that leaves for good cannot pay for this with what it withdraws. It has to keep
  * the withdrawal and its transaction hash, and finalize it on L1 with `encodeFinalizeWithdrawal`.
- * @param source - Where the withdrawal is, if it is not in the transaction of the request.
+ * @param options - Where the withdrawal is, if it is not in the transaction of the request, and whether to commit `REQUIRE_PROVEN`.
  */
 export function buildFinalizeWithdrawalRequest(
   context: RelayRequestContext,
   withdrawal: RelayWithdrawal,
   terms: ExecutionTerms,
-  source: Omit<MessageReference, 'hash'> = {},
+  { requireProven = false, ...source }: FinalizeWithdrawalOptions = {},
 ): BuiltRelayRequest {
   const { deployment } = context;
   assertWithdrawal(withdrawal, deployment);
@@ -200,6 +215,7 @@ export function buildFinalizeWithdrawalRequest(
     target: deployment.vault,
     calldata: encodeFinalizeWithdrawal(withdrawal, []),
     messages: [{ hash: computeWithdrawalMessage(withdrawal, deployment), ...source }],
+    requireProven,
   };
   return buildVanillaRequest(context, call, terms);
 }

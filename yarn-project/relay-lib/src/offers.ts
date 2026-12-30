@@ -184,6 +184,8 @@ export type QuoteOptions = Omit<OfferOptions, 'maxTotalGasLimit'> &
     messageCount?: number;
     /** Length of the longest bytes that a resolver or a server can give, if the call takes some. */
     resolvedArgsLength?: number;
+    /** Whether the request commits `REQUIRE_PROVEN` and quotes the additional payment witness. */
+    requireProven?: boolean;
   };
 
 /** What a request for a call would offer and cost, and what that assumes. */
@@ -207,10 +209,19 @@ export type RelayQuote<Market extends RelayMarket = RelayMarket> = {
  * values, built with the same prices, costs the same.
  */
 export function quoteExecution<Market extends RelayMarket>(market: Market, options: QuoteOptions): RelayQuote<Market> {
-  const { targetGas, fixedArgsLength, messageCount = 0, resolvedArgsLength, latencyTip = 0n } = options;
+  const {
+    targetGas,
+    fixedArgsLength,
+    messageCount = 0,
+    resolvedArgsLength,
+    requireProven = false,
+    latencyTip = 0n,
+  } = options;
   const { maxAztecPerGas, maxPriorityAztecPerGas, relayTip, tipMarkupBps, maxCost, limits } = options;
   const flags =
-    (messageCount > 0 ? RelayFlag.WITNESSES : 0) | (resolvedArgsLength === undefined ? 0 : RelayFlag.RESOLVED_ARGS);
+    (messageCount > 0 ? RelayFlag.WITNESSES : 0) |
+    (resolvedArgsLength === undefined ? 0 : RelayFlag.RESOLVED_ARGS) |
+    (requireProven ? RelayFlag.REQUIRE_PROVEN : 0);
   const call = { flags, fixedArgsLength, messageCount };
   const maxArgsLen = computeMaxArgsLength(call, resolvedArgsLength ?? 0);
   const params = { ...call, maxArgsLen };

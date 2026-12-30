@@ -21,7 +21,7 @@ export type ExecutionHistory = {
   publicAttempts: number;
   /** Whether one can land in its target block, or has an outcome that an L1 reorg can undo. Nothing else can be signed. */
   isPending: boolean;
-  /** Whether one that was not a cancellation was mined for good. If the executor has no receipt then, it failed. */
+  /** Whether one that was not a cancellation was mined for good. Atomic executions leave no receipt. */
   wasMined: boolean;
   /** The only account that can try again, since a transaction of it can still be mined after its target. */
   account?: EthAddress;

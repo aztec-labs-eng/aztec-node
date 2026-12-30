@@ -1,8 +1,8 @@
 import type { PlannedProposal } from '@aztec-labs/ethereum/private-bundles';
-import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { Semaphore } from '@aztec-labs/foundation/queue';
-import { RELAY_EXECUTOR_ABI } from '@aztec-labs/relay-lib';
-import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseEventLogs, size, slice } from 'viem';
+import { type RelayExecutionMode, decodeAtomicExecution, decodeCanonicalExecution } from '@aztec-labs/relay-lib';
+import { type Hex, type Log, decodeErrorResult, parseAbi, size, slice } from 'viem';
 
 import type { AssembledRelayCall, ProjectedRelayCall, RelayCall } from './call-assembler.js';
 import { CallParticipants } from './call-participants.js';
@@ -24,11 +24,29 @@ import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult 
  */
 const MAX_CONCURRENT_SIMULATIONS = 4;
 
-/** Errors of the executor that depend on the state of L1. */
-const EXECUTOR_ERRORS_ABI = parseAbi([
+/** Errors of the executor, call library, vault, Outbox and fee token decoded from failed simulations. */
+const SIMULATION_ERRORS_ABI = parseAbi([
   'error TargetCallFailed(bytes revertData)',
+  'error RelayExecutor__AlreadyExecuted(bytes32 requestId)',
+  'error RelayExecutor__DeadlinePassed(uint40 deadline)',
   'error RelayExecutor__InvalidTarget(address target)',
   'error RelayExecutor__InsufficientGas(uint256 available, uint256 required)',
+  'error RelayExecutor__SettleRequiresProven()',
+  'error RelayExecutor__WrongAuthority(uint16 authorityId)',
+  'error RelayExecutor__InvalidPayee(address payee)',
+  'error RelayExecutor__UnexpectedRequestWitness()',
+  'error RelayExecutor__TargetArgsTooLong(uint256 length, uint256 maxArgsLen)',
+  'error RelayExecutor__PayloadHashMismatch(bytes32 expected, bytes32 actual)',
+  'error RelayCall__MissingRoot(uint256 epoch, uint256 numCheckpointsInEpoch)',
+  'error RelayCall__MessageAlreadyConsumed(uint256 epoch, uint256 leafId)',
+  'error RelayCall__InvalidRequestWitness()',
+  'error RelayCall__InvalidWitness(uint256 index)',
+  'error Outbox__AlreadyNullified(uint256 epoch, uint256 leafId)',
+  'error Outbox__NothingToConsumeAtEpoch(uint256 epoch)',
+  'error MerkleLib__InvalidRoot(bytes32 expected, bytes32 actual)',
+  'error RelayVault__OutcomePending(bytes32 requestId, uint40 deadline)',
+  'error RelayVault__InvalidReceipt(bytes32 requestId, address payee, uint96 gasPayment)',
+  'error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed)',
 ]);
 
 /** What a screener thinks of a call. The rejection of a request has the start of `reason`. */
@@ -75,7 +93,13 @@ export type CallAfterProof = {
 };
 
 /** What a call did, as numbers and a few addresses, so that nothing else that its target produced stays in memory. */
-type Execution = { gasUsed: bigint; reimbursableGas: number; gasPayment: bigint; participants?: CallParticipants };
+type Execution = {
+  gasUsed: bigint;
+  reimbursableGas: number;
+  gasPayment: bigint;
+  netRelayTip: bigint;
+  participants?: CallParticipants;
+};
 
 /** What a proof, the calls after it and the check that goes last did in a simulation. */
 export type GuardedSimulation = {
@@ -182,7 +206,13 @@ export class RelayCallSimulator {
     return toRelayResult(async () => {
       const { executions, gasUsed } = await this.runAfterProof(calls, proof, { check });
       const prices = executions.map((result, i) =>
-        result.status === 'ok' ? priceRelayCall(calls[i].projected.call, calls[i].fees, result.value) : undefined,
+        result.status === 'ok'
+          ? priceRelayCall(
+              { ...calls[i].projected.call, netRelayTip: result.value.netRelayTip },
+              calls[i].fees,
+              result.value,
+            )
+          : undefined,
       );
       return { proofGasUsed: gasUsed.proof, checkGasUsed: gasUsed.check, prices };
     });
@@ -262,7 +292,7 @@ export class RelayCallSimulator {
     if ((await call.state.getBalance(tx.sender)) < tx.gasLimit * tx.maxFeePerGas) {
       throw new RelayRejectedError('insufficient-funds', 'new-state', 'The sender cannot pay for the transaction');
     }
-    return priceRelayCall(call, fees, execution);
+    return priceRelayCall({ ...call, netRelayTip: execution.netRelayTip }, fees, execution);
   }
 
   private async screenExecution(
@@ -303,12 +333,15 @@ export class RelayCallSimulator {
 
   private readExecution(call: RelayCall, { status, gasUsed, data, logs }: SimulatedTransaction): Execution {
     if (status === 'failure') {
-      throw toExecutionError(data);
+      throw toExecutionError(data, call.mode);
     }
+    const settled = readSimulatedEvents(call, logs);
     const maxAddresses = this.screener?.maxSimulatedAddresses;
     const participants = maxAddresses === undefined ? undefined : new CallParticipants(maxAddresses);
-    logs.forEach(log => participants?.addLog(log));
-    return { gasUsed, ...findGasPayment(call, logs), participants };
+    if (participants) {
+      logs.forEach(log => participants.addLog(log));
+    }
+    return { gasUsed, ...settled, participants };
   }
 }
 
@@ -328,37 +361,89 @@ function makeTransaction(
   return Object.freeze({ sender: sender.toString(), to, data, gasLimit, maxFeePerGas, maxPriorityFeePerGas });
 }
 
-/** Finds what the executor charged. The target can emit the same event, but not from the address of the executor. */
-function findGasPayment(
-  { executor, request }: RelayCall,
+/** Validates canonical executor and (for atomic calls) vault events, checking payee and amounts. */
+function readSimulatedEvents(
+  call: RelayCall,
   logs: Log[],
-): { reimbursableGas: number; gasPayment: bigint } {
-  const [event] = parseEventLogs({
-    abi: RELAY_EXECUTOR_ABI,
-    eventName: 'CallExecuted',
-    args: { requestId: request.id.toString() },
-    logs: logs.filter(log => isAddressEqual(log.address, executor)),
-  });
-  if (!event) {
-    throw new Error('The simulated call succeeded without an event of the executor');
+): { reimbursableGas: number; gasPayment: bigint; netRelayTip: bigint } {
+  const { executor, request, payee, mode, netRelayTip, state } = call;
+  const executorAddress = EthAddress.fromString(executor);
+  if (mode === 'execute-and-settle') {
+    const match = decodeAtomicExecution(logs, {
+      id: request.id,
+      app: request.app,
+      executor: executorAddress,
+      vault: state.vault,
+    });
+    if (match.status !== 'found') {
+      throw new Error(
+        match.status === 'conflict'
+          ? `Conflicting events in simulated atomic execution: ${match.reason}`
+          : 'The simulated atomic call succeeded without matching CallExecuted and RequestSettled events',
+      );
+    }
+    const { execution, settlement } = match.event;
+    if (!settlement.payee.equals(payee)) {
+      throw new Error(`Simulated atomic settlement paid ${settlement.payee} instead of ${payee}`);
+    }
+    return {
+      reimbursableGas: execution.reimbursableGas,
+      gasPayment: settlement.gasPayment,
+      netRelayTip: settlement.netRelayTip,
+    };
   }
-  const { reimbursableGas, gasPayment } = event.args;
-  return { reimbursableGas, gasPayment };
+
+  const match = decodeCanonicalExecution(logs, { id: request.id, app: request.app, executor: executorAddress });
+  if (match.status !== 'found') {
+    throw new Error(
+      match.status === 'conflict'
+        ? `Conflicting events in simulated execution: ${match.reason}`
+        : 'The simulated call succeeded without an event of the executor',
+    );
+  }
+  if (!match.event.payee.equals(payee)) {
+    throw new Error(`Simulated execution paid ${match.event.payee} instead of ${payee}`);
+  }
+  return { reimbursableGas: match.event.reimbursableGas, gasPayment: match.event.gasPayment, netRelayTip };
 }
 
-function toExecutionError(data: Hex): RelayRejectedError {
-  const error = decodeExecutorError(data);
+function toExecutionError(data: Hex, mode: RelayExecutionMode): RelayRejectedError {
+  const error = decodeSimulationError(data);
   if (error?.errorName === 'TargetCallFailed') {
     const [revertData] = error.args;
     return new RelayRejectedError('target-reverted', 'new-state', 'The target rejected the call', { revertData });
   }
-  const name = error?.errorName ?? (size(data) >= 4 ? `error ${slice(data, 0, 4)}` : 'no data');
-  return new RelayRejectedError('executor-reverted', 'new-state', `The executor reverted with ${name}`);
+  switch (error?.errorName) {
+    case 'RelayExecutor__AlreadyExecuted':
+    case 'RelayCall__MessageAlreadyConsumed':
+    case 'Outbox__AlreadyNullified':
+      return new RelayRejectedError(
+        'already-executed',
+        'new-state',
+        `The request is already executed or consumed (${error.errorName})`,
+      );
+    case 'RelayExecutor__DeadlinePassed':
+      return new RelayRejectedError('expired', 'new-state', 'The deadline of the request has passed');
+    case 'RelayCall__MissingRoot':
+    case 'Outbox__NothingToConsumeAtEpoch':
+      return new RelayRejectedError(
+        'not-proven',
+        'new-state',
+        `The Outbox root is not available on L1 (${error.errorName})`,
+      );
+    case 'MerkleLib__InvalidRoot':
+      return new RelayRejectedError('root-mismatch', 'new-state', 'The Outbox witness does not match the current root');
+    default: {
+      const name = error?.errorName ?? (size(data) >= 4 ? `error ${slice(data, 0, 4)}` : 'no data');
+      const label = mode === 'execute-and-settle' ? 'atomic execution' : 'executor';
+      return new RelayRejectedError('executor-reverted', 'new-state', `The ${label} reverted with ${name}`);
+    }
+  }
 }
 
-function decodeExecutorError(data: Hex) {
+function decodeSimulationError(data: Hex) {
   try {
-    return decodeErrorResult({ abi: EXECUTOR_ERRORS_ABI, data });
+    return decodeErrorResult({ abi: SIMULATION_ERRORS_ABI, data });
   } catch {
     return undefined;
   }
