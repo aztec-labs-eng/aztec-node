@@ -43,6 +43,18 @@
       "path": "../pxe"
     },
     {
+      "path": "../relay-client"
+    },
+    {
+      "path": "../relay-deployment"
+    },
+    {
+      "path": "../relay-lib"
+    },
+    {
+      "path": "../relay-testing"
+    },
+    {
       "path": "../standard-contracts"
     },
     {

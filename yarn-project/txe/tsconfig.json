@@ -47,6 +47,24 @@
     },
     {
       "path": "../world-state"
+    },
+    {
+      "path": "../ethereum"
+    },
+    {
+      "path": "../l1-contracts.js"
+    },
+    {
+      "path": "../noir-contracts.js"
+    },
+    {
+      "path": "../noir-test-contracts.js"
+    },
+    {
+      "path": "../relay-deployment"
+    },
+    {
+      "path": "../relay-lib"
     }
   ],
   "include": ["src"]
