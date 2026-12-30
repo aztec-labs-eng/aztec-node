@@ -21,7 +21,7 @@ interface IRelayExecutorMetadata {
 
   /**
    * @notice Returns the most gas that the executor can spend around the target call. The target gets the rest of the
-   * total gas limit of the request.
+   * total gas limit of the request. The caller separately budgets for vault settlement in `executeAndSettle`.
    * @param _maxArgsLen - Limit on the encoded arguments of the target call, in bytes
    * @param _fixedArgsLength - Length of the arguments that the request commits to, in bytes
    * @param _flags - Flags of the request

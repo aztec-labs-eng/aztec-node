@@ -11,6 +11,12 @@
     {
       "contract": "executor",
       "type": "function",
+      "signature": "executeAndSettle(((bytes32,bytes32,bytes32,uint256,uint256),bytes32,bytes32,bytes32,bytes,bytes,bytes,bytes),address)",
+      "selector": "0x76c217b9"
+    },
+    {
+      "contract": "executor",
+      "type": "function",
       "signature": "getReceipt(bytes32)",
       "selector": "0xfcecbb61"
     },

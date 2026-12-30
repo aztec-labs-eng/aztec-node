@@ -7,6 +7,7 @@ import {RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
 import {
   MAX_WITNESS_PATH_LENGTH,
   MIN_WITNESS_PATH_LENGTH,
+  OutboxWitness,
   RESOLVED_ARGS_FLAG,
   WITNESS_HEADER_LENGTH,
   WITNESSES_FLAG
@@ -60,31 +61,29 @@ library RelayCallLib {
   error RelayCall__TrailingWitnessBytes(uint256 length);
   error RelayCall__InvalidRequestWitness();
   error RelayCall__MissingRoot(uint256 epoch, uint256 numCheckpointsInEpoch);
+  error RelayCall__MessageAlreadyConsumed(uint256 epoch, uint256 leafId);
   error RelayCall__UnexpectedResolvedArgs();
 
   /**
-   * @notice Checks that a proven epoch has a message, without consuming it
-   * @dev Reverts if the Outbox has no root for the checkpoints of the witness. If the root covers too few of them for
-   * the message, no path leads from it to the root, so it reverts as for any wrong path.
+   * @notice Checks that a proven epoch has an unconsumed message, without consuming it
+   * @dev Reverts if the Outbox has no root for the checkpoints of the witness, if no path leads to the root, or if the
+   * message was already consumed. Membership is authenticated before checking consumption.
    * @param _outbox - The Outbox
    * @param _messageHash - The hash of the message
    * @param _packed - The witness of the message, whose format is valid
    */
   function requireProvenMessage(IAztecOutbox _outbox, bytes32 _messageHash, bytes calldata _packed) internal view {
-    (uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, uint256 pathLength) =
-      loadWitnessHeader(_packed, 0);
-    bytes32[] calldata path;
-    assembly ("memory-safe") {
-      path.offset := add(_packed.offset, WITNESS_HEADER_LENGTH)
-      path.length := pathLength
-    }
+    (uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] calldata path) =
+      readRequestWitness(_packed);
     bytes32 root = _outbox.getRootData(epoch, numCheckpointsInEpoch);
     require(root != 0, RelayCall__MissingRoot(epoch, numCheckpointsInEpoch));
     MerkleLib.verifyMembership(path, _messageHash, leafIndex, root);
+    uint256 leafId = (1 << path.length) + leafIndex;
+    require(!_outbox.hasMessageBeenConsumedAtEpoch(epoch, leafId), RelayCall__MessageAlreadyConsumed(epoch, leafId));
   }
 
   /**
-   * @notice Checks that the calldata of the current call to `execute` is the canonical encoding of its arguments
+   * @notice Checks that the calldata of the current call to `execute` or `executeAndSettle` is canonically encoded
    * @dev Rejects offsets other than the ones of the standard encoder, dirty padding, and missing or extra bytes. After
    * it, the length of the calldata only depends on the ones of the byte strings, none of which exceeds it.
    */
@@ -218,6 +217,31 @@ library RelayCallLib {
   function requireValidRequestWitness(bytes calldata _packed) internal pure {
     (bool isValid, uint256 end) = checkWitness(_packed, 0);
     require(isValid && end == _packed.length, RelayCall__InvalidRequestWitness());
+  }
+
+  /**
+   * @notice Unpacks a single validated witness into an `OutboxWitness`
+   * @param _packed - The packed witness, whose format is valid
+   * @return The unpacked witness
+   */
+  function unpackWitness(bytes calldata _packed) internal pure returns (OutboxWitness memory) {
+    (uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] calldata path) =
+      readRequestWitness(_packed);
+    return OutboxWitness({epoch: epoch, numCheckpointsInEpoch: numCheckpointsInEpoch, leafIndex: leafIndex, path: path});
+  }
+
+  /// @dev Both proof verification and settlement use the same validated request witness.
+  function readRequestWitness(bytes calldata _packed)
+    private
+    pure
+    returns (uint256 epoch, uint256 numCheckpointsInEpoch, uint256 leafIndex, bytes32[] calldata path)
+  {
+    uint256 pathLength;
+    (epoch, numCheckpointsInEpoch, leafIndex, pathLength) = loadWitnessHeader(_packed, 0);
+    assembly ("memory-safe") {
+      path.offset := add(_packed.offset, WITNESS_HEADER_LENGTH)
+      path.length := pathLength
+    }
   }
 
   /// @dev Checks that packed witnesses are as many as expected, and that nothing follows them

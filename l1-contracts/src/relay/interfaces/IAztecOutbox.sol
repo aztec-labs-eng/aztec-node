@@ -19,4 +19,5 @@ interface IAztecOutbox {
 
   function getRootData(uint256 _epoch, uint256 _numCheckpointsInEpoch) external view returns (bytes32);
   function getRoots(uint256 _epoch) external view returns (bytes32[32] memory);
+  function hasMessageBeenConsumedAtEpoch(uint256 _epoch, uint256 _leafId) external view returns (bool);
 }

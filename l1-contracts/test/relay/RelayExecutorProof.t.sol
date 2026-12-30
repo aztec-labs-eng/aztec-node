@@ -46,6 +46,25 @@ contract RelayExecutorProofTest is ExecutorFixture {
     outbox.consume(message, witness.epoch, witness.numCheckpointsInEpoch, witness.leafIndex, witness.path);
   }
 
+  function test_RevertWhen_TheMessageWasAlreadyConsumed() external {
+    RelayCall memory relayCall = buildProvenCall();
+    OutboxWitness memory witness = proveRequest(relayCall, 7);
+    DataStructures.L2ToL1Msg memory message = requestMessage(relayCall);
+    vm.prank(vault);
+    outbox.consume(message, witness.epoch, witness.numCheckpointsInEpoch, witness.leafIndex, witness.path);
+
+    uint256 leafId = (1 << witness.path.length) + witness.leafIndex;
+    expectError(
+      relayCall, abi.encodeWithSelector(RelayCallLib.RelayCall__MessageAlreadyConsumed.selector, witness.epoch, leafId)
+    );
+    assertNoReceipt(relayCall);
+
+    // Membership is authenticated before checking consumption.
+    RelayCall memory other = buildProvenCall();
+    other.requestWitness = relayCall.requestWitness;
+    expectPartialError(other, Errors.MerkleLib__InvalidRoot.selector);
+  }
+
   function test_RevertWhen_TheOutboxHasNoRoot() external {
     RelayCall memory relayCall = buildProvenCall();
     OutboxWitness memory witness = proveRequest(relayCall, 7);

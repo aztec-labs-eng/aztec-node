@@ -28,7 +28,7 @@ struct RelayCall {
 /**
  * @title IRelayExecutor
  * @author Aztec Labs
- * @notice Executes the L1 calls of relay requests, and keeps a receipt of each one for the vault to pay
+ * @notice Executes the L1 calls of relay requests, and supplies the vault with receipts
  */
 interface IRelayExecutor {
   /**
@@ -67,11 +67,23 @@ interface IRelayExecutor {
   function execute(RelayCall calldata _relayCall, address _payee) external;
 
   /**
+   * @notice Executes the call of a proven request and settles it with the vault in one call, without storing a receipt
+   * @dev Only accepts requests that committed to `REQUIRE_PROVEN_FLAG`, with a valid unconsumed payment witness.
+   * Reverts atomically if execution or vault settlement fails. Leaves no persistent receipt, so `getReceipt` returns
+   * zeros after it returns. The calldata has to be the canonical ABI encoding of the arguments, with nothing after
+   * them.
+   * @param _relayCall - The request and its inputs
+   * @param _payee - The account that the vault has to pay
+   */
+  function executeAndSettle(RelayCall calldata _relayCall, address _payee) external;
+
+  /**
    * @notice Returns the receipt of a request
-   * @dev A request without one can still be executed until its deadline, that second included. It has none during its
-   * own call either. So its funds can only be returned after the deadline.
+   * @dev An empty receipt does not imply that the request was never executed. During the target call there is no
+   * receipt yet. After `executeAndSettle` returns, only the Outbox records consumption. Use `CallExecuted` and
+   * the vault's `RequestSettled` event for the payment details.
    * @param _requestId - The ID of the request
-   * @return payee - The account to pay, or zero if the request was not executed
+   * @return payee - The account to pay, or zero if the request has no stored receipt
    * @return gasPayment - The gas reimbursement
    */
   function getReceipt(bytes32 _requestId) external view returns (address payee, uint96 gasPayment);

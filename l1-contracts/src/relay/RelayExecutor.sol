@@ -5,6 +5,7 @@ import {IAztecOutbox} from "@aztec-node/relay/interfaces/IAztecOutbox.sol";
 import {IAztecRollup} from "@aztec-node/relay/interfaces/IAztecRollup.sol";
 import {IRelayExecutor, RelayCall} from "@aztec-node/relay/interfaces/IRelayExecutor.sol";
 import {IRelayExecutorMetadata} from "@aztec-node/relay/interfaces/IRelayExecutorMetadata.sol";
+import {IRelayVault, Settlement} from "@aztec-node/relay/interfaces/IRelayVault.sol";
 import {CallDescriptor, RelayCallLib} from "@aztec-node/relay/libraries/RelayCallLib.sol";
 import {RelayGasCoefficients} from "@aztec-node/relay/libraries/RelayGasCoefficients.sol";
 import {GasPrices, OverheadParams, RelayGasLib} from "@aztec-node/relay/libraries/RelayGasLib.sol";
@@ -18,7 +19,7 @@ import {Math} from "@oz/utils/math/Math.sol";
 /**
  * @title RelayExecutor
  * @author Aztec Labs
- * @notice Executes the calls of relay requests, once each, and keeps for good a receipt of what to pay for their gas
+ * @notice Executes the calls of relay requests, once each, and settles or stores a receipt for the vault
  * @dev It has no owner, and makes any call that it is asked for. So it must never hold funds or have any permission,
  * since anyone could use them. It only knows if a request was made on L2 if the request asks to check that,
  * but the vault always does before it pays.
@@ -44,6 +45,9 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
 
   uint256 private constant MAX_REVERT_DATA_LENGTH = 256;
 
+  /// @dev Together with FINISH_GAS, covers a singleton settlement with a latency tip and cold payment slots.
+  uint256 private constant ATOMIC_SETTLE_GAS = 1_000_000;
+
   /// @inheritdoc IRelayExecutorMetadata
   uint16 public immutable override(IRelayExecutorMetadata) AUTHORITY_ID;
   /// @inheritdoc IRelayExecutorMetadata
@@ -62,6 +66,11 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
 
   mapping(bytes32 requestId => Receipt receipt) private receipts;
 
+  /// @dev Temporary receipt published only while `executeAndSettle` calls into the vault
+  bytes32 private transient transientReceiptId;
+  address private transient transientReceiptPayee;
+  uint96 private transient transientReceiptGasPayment;
+
   error RelayExecutor__InvalidRollup(address rollup);
   error RelayExecutor__InvalidVault();
   error RelayExecutor__InvalidLedger(bytes32 ledger);
@@ -74,6 +83,7 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
   error RelayExecutor__InvalidPayee(address payee);
   error RelayExecutor__InvalidTarget(address target);
   error RelayExecutor__UnexpectedRequestWitness();
+  error RelayExecutor__SettleRequiresProven();
   error RelayExecutor__TargetArgsTooLong(uint256 length, uint256 maxArgsLen);
   error RelayExecutor__InsufficientGas(uint256 available, uint256 required);
 
@@ -99,28 +109,12 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
 
   /// @inheritdoc IRelayExecutor
   function execute(RelayCall calldata _relayCall, address _payee) external override(IRelayExecutor) {
-    uint256 gasAtStart = gasleft();
-    lock();
+    run(_relayCall, _payee, false);
+  }
 
-    Execution memory execution = prepare(_relayCall, _payee);
-    bool exposesContext = RelayGasLib.hasFlag(execution.flags, EXPOSE_CONTEXT_FLAG);
-    if (exposesContext) {
-      bool isProven = RelayGasLib.hasFlag(execution.flags, REQUIRE_PROVEN_FLAG);
-      exposeContext(execution.requestId, _relayCall.request, _payee, isProven);
-    }
-
-    // Two sections, so that rules that return gas during a call could not pay for the work before it. The ones of
-    // Amsterdam only return it to a contract that paid for new storage, and this one writes none before the call.
-    uint256 gasBeforeCall = gasleft();
-    callTarget(execution);
-    if (exposesContext) {
-      hideContext();
-    }
-    uint256 measuredGas = RelayGasLib.computeSectionGas(gasBeforeCall, gasleft())
-      + RelayGasLib.computeSectionGas(gasAtStart, gasBeforeCall);
-
-    storeReceipt(execution, _relayCall.request.app, _payee, measuredGas);
-    unlock();
+  /// @inheritdoc IRelayExecutor
+  function executeAndSettle(RelayCall calldata _relayCall, address _payee) external override(IRelayExecutor) {
+    run(_relayCall, _payee, true);
   }
 
   /// @inheritdoc IRelayExecutor
@@ -130,6 +124,10 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
     override(IRelayExecutor)
     returns (address payee, uint96 gasPayment)
   {
+    address transientPayee = transientReceiptPayee;
+    if (transientPayee != address(0) && _requestId == transientReceiptId) {
+      return (transientPayee, transientReceiptGasPayment);
+    }
     Receipt storage receipt = receipts[_requestId];
     return (receipt.payee, receipt.gasPayment);
   }
@@ -151,34 +149,75 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
     return uint32(maxOverheadGas);
   }
 
-  /// @dev The gas that this takes is not measured, so it is part of RelayGasCoefficients.UNMEASURED_GAS
-  function storeReceipt(Execution memory _execution, bytes32 _app, address _payee, uint256 _measuredGas) private {
-    uint32 reimbursableGas =
-      RelayGasLib.computeReimbursableGas(_execution.terms.maxTotalGasLimit, msg.data.length, _measuredGas);
-    uint96 gasPayment = RelayGasLib.computeGasPayment(
-      reimbursableGas,
-      GasPrices({
-        gasPrice: tx.gasprice,
-        baseFee: block.basefee,
-        ethPerFeeAsset: _execution.ethPerFeeAsset,
-        maxAztecPerGas: _execution.terms.maxAztecPerGas,
-        maxPriorityAztecPerGas: _execution.terms.maxPriorityAztecPerGas
-      })
-    );
-    receipts[_execution.requestId] = Receipt({payee: _payee, gasPayment: gasPayment});
-    // Nothing can enter this contract during the call, except to read.
+  function run(RelayCall calldata _relayCall, address _payee, bool _settle) private {
+    uint256 gasAtStart = gasleft();
+    lock();
+
+    uint256 finishGas = _settle ? RelayGasCoefficients.FINISH_GAS + ATOMIC_SETTLE_GAS : RelayGasCoefficients.FINISH_GAS;
+    Execution memory execution = prepare(_relayCall, _payee, _settle, finishGas);
+    bool exposesContext = RelayGasLib.hasFlag(execution.flags, EXPOSE_CONTEXT_FLAG);
+    if (exposesContext) {
+      bool isProven = RelayGasLib.hasFlag(execution.flags, REQUIRE_PROVEN_FLAG);
+      exposeContext(execution.requestId, _relayCall.request, _payee, isProven);
+    }
+
+    // Two sections, so that rules that return gas during a call could not pay for the work before it. The ones of
+    // Amsterdam only return it to a contract that paid for new storage, and this one writes none before the call.
+    uint256 gasBeforeCall = gasleft();
+    callTarget(execution, finishGas);
+    if (exposesContext) {
+      hideContext();
+    }
+    GasPrices memory prices = GasPrices({
+      gasPrice: tx.gasprice,
+      baseFee: block.basefee,
+      ethPerFeeAsset: execution.ethPerFeeAsset,
+      maxAztecPerGas: execution.terms.maxAztecPerGas,
+      maxPriorityAztecPerGas: execution.terms.maxPriorityAztecPerGas
+    });
+    uint256 measuredGas = RelayGasLib.computeSectionGas(gasBeforeCall, gasleft())
+      + RelayGasLib.computeSectionGas(gasAtStart, gasBeforeCall);
+
+    // Everything from here to the end of ordinary execution is covered by RelayGasCoefficients.UNMEASURED_GAS.
+    (uint32 reimbursableGas, uint96 gasPayment) = computePayment(execution.terms.maxTotalGasLimit, measuredGas, prices);
+    if (!_settle) {
+      receipts[execution.requestId] = Receipt({payee: _payee, gasPayment: gasPayment});
+    }
+    // The execution lock covers both the target and settlement.
     // forge-lint: disable-next-line(reentrancy-events)
-    emit CallExecuted(_execution.requestId, _app, msg.sender, _payee, reimbursableGas, gasPayment);
+    emit CallExecuted(execution.requestId, _relayCall.request.app, msg.sender, _payee, reimbursableGas, gasPayment);
+    if (_settle) {
+      settleInVault(_relayCall, execution.requestId, _payee, gasPayment);
+    }
+    unlock();
+  }
+
+  /// @dev Publishes a temporary receipt in transient storage, settles in the vault, and clears it before returning
+  function settleInVault(RelayCall calldata _relayCall, bytes32 _requestId, address _payee, uint96 _gasPayment)
+    private
+  {
+    transientReceiptId = _requestId;
+    transientReceiptPayee = _payee;
+    transientReceiptGasPayment = _gasPayment;
+
+    Settlement[] memory items = new Settlement[](1);
+    items[0] =
+      Settlement({request: _relayCall.request, paymentWitness: RelayCallLib.unpackWitness(_relayCall.requestWitness)});
+    IRelayVault(VAULT).settle(items);
+
+    transientReceiptId = 0;
+    transientReceiptPayee = address(0);
+    transientReceiptGasPayment = 0;
   }
 
   /// @dev Gives the target exactly its gas, or reverts. Ignores what the target returns, so that it cannot make this
   /// contract pay for a copy of it.
-  function callTarget(Execution memory _execution) private {
+  function callTarget(Execution memory _execution, uint256 _finishGas) private {
     address target = _execution.target;
     uint256 targetGas = _execution.targetGas;
     bytes memory targetCall = _execution.targetCall;
 
-    requireGasFor(targetGas);
+    requireGasFor(targetGas, _finishGas);
     bool success;
     assembly ("memory-safe") {
       success := call(targetGas, target, 0, add(targetCall, 32), mload(targetCall), 0, 0)
@@ -197,7 +236,11 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
   }
 
   /// @dev Runs all checks, from the cheapest to the ones that depend on the length of the calldata
-  function prepare(RelayCall calldata _relayCall, address _payee) private view returns (Execution memory execution) {
+  function prepare(RelayCall calldata _relayCall, address _payee, bool _settle, uint256 _finishGas)
+    private
+    view
+    returns (Execution memory execution)
+  {
     RelayCallLib.requireCanonicalCalldata();
     RelayRequest calldata request = _relayCall.request;
     RelayTerms memory terms = checkRequest(request);
@@ -220,13 +263,16 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
       terms.maxTotalGasLimit
     );
     bool requiresProven = RelayGasLib.hasFlag(descriptor.flags, REQUIRE_PROVEN_FLAG);
+    if (_settle) {
+      require(requiresProven, RelayExecutor__SettleRequiresProven());
+    }
     if (requiresProven) {
       RelayCallLib.requireValidRequestWitness(_relayCall.requestWitness);
     } else {
       require(_relayCall.requestWitness.length == 0, RelayExecutor__UnexpectedRequestWitness());
     }
     // It has to be checked again before the call, but there is no point in going on without it.
-    requireGasFor(execution.targetGas);
+    requireGasFor(execution.targetGas, _finishGas);
     uint256 argsLength = RelayCallLib.computeTargetArgsLength(_relayCall, descriptor);
     require(argsLength <= terms.maxArgsLen, RelayExecutor__TargetArgsTooLong(argsLength, terms.maxArgsLen));
     require(
@@ -268,11 +314,20 @@ contract RelayExecutor is RelayExecutionContext, IRelayExecutor, IRelayExecutorM
   }
 
   /// @dev A call keeps 1/64 of the gas left, and silently gives the target less than asked if the rest is not enough
-  function requireGasFor(uint256 _targetGas) private view {
-    uint256 requiredGas = _targetGas + RelayGasCoefficients.CALL_GAS
-      + Math.max(Math.ceilDiv(_targetGas, 63), RelayGasCoefficients.FINISH_GAS);
+  function requireGasFor(uint256 _targetGas, uint256 _finishGas) private view {
+    uint256 requiredGas =
+      _targetGas + RelayGasCoefficients.CALL_GAS + Math.max(Math.ceilDiv(_targetGas, 63), _finishGas);
     uint256 availableGas = gasleft();
     require(availableGas >= requiredGas, RelayExecutor__InsufficientGas(availableGas, requiredGas));
+  }
+
+  function computePayment(uint32 _maxTotalGasLimit, uint256 _measuredGas, GasPrices memory _prices)
+    private
+    pure
+    returns (uint32 reimbursableGas, uint96 gasPayment)
+  {
+    reimbursableGas = RelayGasLib.computeReimbursableGas(_maxTotalGasLimit, msg.data.length, _measuredGas);
+    gasPayment = RelayGasLib.computeGasPayment(reimbursableGas, _prices);
   }
 
   function isCanonicalField(bytes32 _value) private pure returns (bool) {

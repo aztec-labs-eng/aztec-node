@@ -19,7 +19,7 @@ import {IRelayFactory} from "@aztec-node/relay/interfaces/IRelayFactory.sol";
 contract RelayFactory is IRelayFactory {
   /// @inheritdoc IRelayFactory
   bytes32 public constant override(IRelayFactory) EXECUTOR_CODE_HASH =
-    0xdb0e772dc36ee3d5ff5043a1410627f338cee91b7f1ce226235941c674c8d819;
+    0x61012638cce49ca5bd057768e35ef3128064ddc71f677cd095faf2615687fd48;
   /// @inheritdoc IRelayFactory
   bytes32 public constant override(IRelayFactory) VAULT_CODE_HASH =
     0xe3b3e0566d46e6f643b1345c8cbf334206e051b1219bb6c32e2a3df072e6f27a;

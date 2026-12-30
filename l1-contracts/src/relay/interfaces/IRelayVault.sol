@@ -188,7 +188,8 @@ interface IRelayVault {
    * - It can never change. It is not a proxy, and not an account that delegates to other code.
    * - It only stores a receipt for a request that it executed, once, by its deadline, and with a correct payment.
    * - The payee of a receipt is never zero or the vault, since the request could not be settled.
-   * - Receipts never change, and `getReceipt` never fails, always has a low cost, and returns zeros without a receipt.
+   * - Receipts remain available and unchanged until settlement. Atomic execution may clear them afterwards.
+   * - `getReceipt` never fails, always has a low cost, and returns zeros without a receipt.
    * @param _id - An ID that is not in use
    * @param _executor - The contract to read the receipts of the ID from
    */
