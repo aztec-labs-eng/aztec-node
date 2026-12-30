@@ -8,6 +8,7 @@ import { type Anvil, EthCheatCodes, startAnvil } from '@aztec-labs/ethereum/test
 import type { ExtendedViemWalletClient } from '@aztec-labs/ethereum/types';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jsonStringify } from '@aztec-labs/foundation/json-rpc';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { RelayRelease } from '@aztec-labs/relay-deployment';
@@ -21,11 +22,25 @@ import type { Hex } from 'viem';
 import { foundry } from 'viem/chains';
 
 import { LiveTestError } from './errors.js';
-import { LiveJournal } from './journal.js';
-import { type LiveSession, type LiveSessionOptions, openLiveSession } from './session.js';
-import { assertReady, setUpLiveTest } from './setup.js';
+import { type LiveFixtures, computeLiveFixtures } from './fixtures.js';
+import { type LiveConfig, LiveJournal } from './journal.js';
+import type { LiveSession, LiveSessionOptions } from './session.js';
 import { makeLiveApps, makeTemporaryDirectory } from './test/config.js';
 import { FakeL2 } from './test/fake_l2.js';
+
+// Each restart reads the journal again, but the contract addresses depend only on its configuration.
+let cached: { key: string; fixtures: LiveFixtures } | undefined;
+jest.unstable_mockModule('./fixtures.js', () => ({
+  computeLiveFixtures: async (config: LiveConfig) => {
+    const key = jsonStringify(config);
+    if (cached?.key !== key) {
+      cached = { key, fixtures: await computeLiveFixtures(config) };
+    }
+    return cached.fixtures;
+  },
+}));
+const { openLiveSession } = await import('./session.js');
+const { assertReady, setUpLiveTest } = await import('./setup.js');
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
 const PRIVATE_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
@@ -91,6 +106,7 @@ describe('setup of a live test', () => {
   });
 
   beforeEach(async () => {
+    cached = undefined;
     directory = await makeTemporaryDirectory();
     l2 = new FakeL2(manifest, account);
     options = {
