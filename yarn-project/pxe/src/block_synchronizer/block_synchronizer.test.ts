@@ -24,7 +24,6 @@ import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
 import type { BlockSynchronizerConfig } from '../config/index.js';
-import type { ContractSyncService } from '../contract/contract_sync_service.js';
 import { type CachingAztecNode, withCache } from '../node/caching_aztec_node.js';
 import { AnchorBlockStore } from '../storage/anchor_block_store/anchor_block_store.js';
 import { NoteStore } from '../storage/note_store/note_store.js';
@@ -48,7 +47,6 @@ describe('BlockSynchronizer', () => {
   let aztecNode: MockProxy<AztecNode>;
   let getBlock: NodeGetBlockMock;
   let blockStream: MockProxy<L2BlockStream>;
-  let contractSyncService: MockProxy<ContractSyncService>;
   let cachedNode: CachingAztecNode;
 
   const TestSynchronizer = class extends BlockSynchronizer {
@@ -61,15 +59,7 @@ describe('BlockSynchronizer', () => {
     config: Partial<BlockSynchronizerConfig> = {},
     storesToRollBack: Rollbackable[] = rollbackables,
   ) => {
-    return new TestSynchronizer(
-      cachedNode,
-      store,
-      anchorBlockStore,
-      storesToRollBack,
-      tipsStore,
-      contractSyncService,
-      config,
-    );
+    return new TestSynchronizer(cachedNode, store, anchorBlockStore, storesToRollBack, tipsStore, config);
   };
 
   // Builds the BlockResponse the node returns for a block (handlers read its header to update the anchor).
@@ -116,7 +106,6 @@ describe('BlockSynchronizer', () => {
     anchorBlockStore = new AnchorBlockStore(store);
     noteStore = new NoteStore(store);
     rollbackables = [mock<Rollbackable>(), mock<Rollbackable>()];
-    contractSyncService = mock<ContractSyncService>();
     cachedNode = withCache(aztecNode);
     synchronizer = createSynchronizer();
   });
@@ -136,7 +125,7 @@ describe('BlockSynchronizer', () => {
     expect(obtainedHeader.equals(block.header)).toBe(true);
   });
 
-  it('wipes the contract sync and node read caches when the anchor block changes', async () => {
+  it('wipes the node read cache when the anchor block changes', async () => {
     const block = await L2Block.random(BlockNumber(1));
     const referenceBlock = BlockHash.random();
     const contractAddress = await AztecAddress.random();
@@ -148,7 +137,6 @@ describe('BlockSynchronizer', () => {
 
     await synchronizer.handleBlockStreamEvent(await proposedEvent(block));
 
-    expect(contractSyncService.wipe).toHaveBeenCalled();
     // The anchor update wiped the node read cache: the same read reaches the node again.
     await cachedNode.getPublicStorageAt(referenceBlock, contractAddress, storageSlot);
     expect(aztecNode.getPublicStorageAt).toHaveBeenCalledTimes(2);
@@ -574,7 +562,6 @@ describe('BlockSynchronizer', () => {
         anchorBlockStore,
         rollbackables,
         tipsStore,
-        contractSyncService,
         { syncChainTip: 'proposed' },
       );
     });
