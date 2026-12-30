@@ -39,7 +39,6 @@ import {
 } from './settlement-batch.js';
 import type { RelaySettlementConfig } from './settlement-config.js';
 import type { SettlementTracker } from './settlement-tracker.js';
-import { getPayments } from './settlement.js';
 import { VAULT_GAS } from './vault-costs.js';
 import type { VaultSender } from './vault-sender.js';
 import { SETTLEMENT_TASK, getCollectionTask, getVaultAction, isExecutionWorkKey } from './work-keys.js';
@@ -795,10 +794,7 @@ export class SettlementWorker implements RelayerComponent {
     }
 
     await this.saveCollectionTimes(batch.items);
-    const payees = getPayments(batch.call.logs, batch.items, vault).filter(
-      ({ role, beneficiary }) => role === 'payee' && !isOurs(beneficiary),
-    );
-    const canSign = () => payees.every(({ beneficiary }) => canStillPay(beneficiary));
+    const canSign = () => batch.payees.every(canStillPay);
     const isSigned = await sender.send(slot, batch.call, this.stopping.signal, canSign);
     if (isSigned) {
       this.hasWarnedGasPrice = false;

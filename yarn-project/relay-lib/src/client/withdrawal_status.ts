@@ -20,6 +20,7 @@ import {
   ask,
   assertNode,
   findDeploymentBlock,
+  readAnchoredEvents,
   readL1View,
 } from './l1_view.js';
 import { type MessageNode, isProven, readMessageInclusion, readMessageProof } from './message_status.js';
@@ -239,28 +240,21 @@ async function findPayment(
   fromBlock: bigint,
   status: Extract<WithdrawalStatus, { status: 'unknown' | 'mismatch' }>,
 ): Promise<WithdrawalStatus> {
-  if (fromBlock > l1Block.number) {
-    return status;
-  }
-  try {
-    const [payment] = await l1.getLogs({
+  const events = await readAnchoredEvents(l1, l1Block, fromBlock, range =>
+    l1.getLogs({
       address: deployment.vault.toString(),
       event: getAbiItem({ abi: RELAY_VAULT_ABI, name: 'WithdrawalFinalized' }),
       args: { withdrawalId: computeWithdrawalId(withdrawal, deployment).toString() },
-      fromBlock,
-      toBlock: l1Block.number,
-    });
-    // Events are read by block number, so the block has to be still there.
-    const { hash } = await l1.getBlock({ blockNumber: l1Block.number });
-    if (hash !== l1Block.hash) {
-      return status;
-    }
-    if (payment) {
-      return { status: 'finalized', l1Block, transactionHash: payment.transactionHash };
-    }
-    return status.status === 'unknown' ? { ...status, hasNoPayment: true } : status;
-  } catch {
+      ...range,
+    }),
+  );
+  if (!events) {
     // RPCs can limit the events that they return. The status says that nobody looked.
     return status;
   }
+  const [payment] = events;
+  if (payment) {
+    return { status: 'finalized', l1Block, transactionHash: payment.transactionHash };
+  }
+  return status.status === 'unknown' ? { ...status, hasNoPayment: true } : status;
 }

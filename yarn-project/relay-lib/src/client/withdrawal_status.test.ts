@@ -394,6 +394,7 @@ describe('getWithdrawalStatus', () => {
 
       // RPCs answer that there are no events after the last block.
       expect(await getStatus({ fromBlock: l1Block.number + 1n })).toMatchObject({ hasNoPayment: false });
+      expect(logRequests).toHaveLength(1);
       failingMethods.add('eth_getLogs');
       expect(await getStatus({ fromBlock: 100n })).toMatchObject({ status: 'unknown', hasNoPayment: false });
     });

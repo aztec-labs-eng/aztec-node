@@ -1,10 +1,10 @@
 import { sumBigint } from '@aztec-labs/foundation/bigint';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { type SettlementItem, encodeSettle } from '@aztec-labs/relay-lib';
+import { type SettlementItem, decodeSettlementLogs, encodeSettle } from '@aztec-labs/relay-lib';
 import type { Hex } from 'viem';
 
 import { aztecToWei } from './call-price.js';
-import { type SettlementPayment, getPayments } from './settlement.js';
+import { type SettlementPayment, getSettlementPayments } from './settlement.js';
 import { computeLeastBatchShare } from './vault-costs.js';
 import type { SimulatedVaultCall } from './vault-sender.js';
 
@@ -25,7 +25,13 @@ export type ReadySettlement = SettlementItem & {
 };
 
 /** A transaction that settles some requests and pays the operator for each one. */
-export type SettlementBatch = { items: ReadySettlement[]; income: bigint; call: SimulatedVaultCall };
+export type SettlementBatch = {
+  items: ReadySettlement[];
+  /** Other operators' execution payees from the final batch simulation. */
+  payees: EthAddress[];
+  income: bigint;
+  call: SimulatedVaultCall;
+};
 
 /** Returns the requests that may be worth their share of a batch. The simulation of the batch has the last word. */
 export function getWorthwhile(items: ReadySettlement[], gasPrice: bigint, ethPerFeeAsset: bigint): ReadySettlement[] {
@@ -76,14 +82,15 @@ export async function buildSettlementBatch(
   },
 ): Promise<SettlementBatch | undefined> {
   /** Adds to a batch as many as it can of some requests, looking by halves for those that make it fail. */
+  type SimulatedBatch = Pick<SettlementBatch, 'items' | 'call'>;
   const add = async (
-    batch: SettlementBatch | undefined,
+    batch: SimulatedBatch | undefined,
     added: ReadySettlement[],
-  ): Promise<SettlementBatch | undefined> => {
+  ): Promise<SimulatedBatch | undefined> => {
     const items = [...(batch?.items ?? []), ...added];
     const call = await simulate(encodeSettle(items));
     if (call) {
-      return { items, call, income: sumIncome(getPayments(call.logs, items, vault), isOurs) };
+      return { items, call };
     }
     if (added.length > 1) {
       const middle = added.length >> 1;
@@ -103,18 +110,29 @@ export async function buildSettlementBatch(
     }
     const { cost } = batch.call;
     const totalGas = sumBigint(batch.items.map(({ gasUsed }) => gasUsed));
-    items = batch.items.filter(item => {
-      const payments = getPayments(batch.call.logs, [item], vault);
-      if (sumIncome(payments, isOurs) === 0n) {
+    const settlements = decodeSettlementLogs(batch.call.logs, { vault });
+    const payees: EthAddress[] = [];
+    let income = 0n;
+    items = [];
+    for (const item of batch.items) {
+      const payments = getSettlementPayments(settlements, item.id);
+      const received = sumIncome(payments, isOurs);
+      if (received === 0n) {
         onRefused(item);
-        return false;
+        continue;
       }
       const payee = findOtherPayee(payments, isOurs);
       const isWorthIt = !hasToPayGas || aztecToWei(item.income, ethPerFeeAsset) * totalGas > cost * item.gasUsed;
-      return isWorthIt && (!payee || canPay(payee));
-    });
+      if (isWorthIt && (!payee || canPay(payee))) {
+        items.push(item);
+        income += received;
+        if (payee) {
+          payees.push(payee);
+        }
+      }
+    }
     if (items.length === batch.items.length) {
-      return batch;
+      return { ...batch, payees, income };
     }
   }
   return undefined;

@@ -8,8 +8,8 @@ import { RELAY_EXECUTOR_ABI, RELAY_VAULT_ABI } from '../abi.js';
 import { type RelayTerms, unpackRelayTerms } from '../core.js';
 import { type RelayRequestRecord, getRecordId, getSettlementMessage } from '../record.js';
 import { type SettledRequest, findSettledRequest } from '../settlement.js';
-import { type RelayRequestState, getRelayRequestState } from '../state.js';
-import { MIN_WITNESS_PATH_LENGTH } from '../witness.js';
+import { type RelayRequestState, getExecutionState, getLatencyState } from '../state.js';
+import { MIN_WITNESS_PATH_LENGTH, type OutboxWitness, toOutboxWitness } from '../witness.js';
 import {
   type ClientFailure,
   type L1View,
@@ -19,10 +19,10 @@ import {
   ask,
   assertNode,
   findDeploymentBlock,
+  readAnchoredEvents,
   readL1View,
 } from './l1_view.js';
 import { type MessageNode, isProven, readMessageInclusion, readMessageProof } from './message_status.js';
-import { readInRanges } from './ranges.js';
 
 /** Part of a request that nobody can tell from what the clients answered. The other parts can still be known. */
 export type UnknownRequestPart = {
@@ -109,6 +109,13 @@ export type RequestStatusOptions = {
 
 type SettlementEvents = SettledRequest & { transactionHash: Hex };
 
+/** Status of a request paired with its checked Outbox witness, when proven on the read L1 block. */
+export type CheckedRequestStatus = {
+  status: RelayRequestStatus;
+  /** Validated against the Outbox root on `status.l1Block`, when `status.proof.status === 'proven'`. */
+  witness?: OutboxWitness;
+};
+
 /**
  * Tells how a request is. It only reads. The contracts decide the state of each part, and their events only add the
  * transactions and the credit, so an RPC that does not have old events does not change what is known.
@@ -117,14 +124,29 @@ type SettlementEvents = SettledRequest & { transactionHash: Hex };
  */
 export async function getRequestStatus(
   record: RelayRequestRecord,
+  clients: { l1: RelayL1Client; node: MessageNode },
+  options?: RequestStatusOptions,
+): Promise<RelayRequestStatus> {
+  return (await readRequestStatusWithWitness(record, clients, options)).status;
+}
+
+/**
+ * Reads the status of a request along with the Outbox witness validated against the pinned L1 view, if proven.
+ * @throws RelayCodecError if the vault or the node are not of the deployment of the request. If a client fails, the parts
+ * that depend on it are `unknown` instead.
+ */
+export async function readRequestStatusWithWitness(
+  record: RelayRequestRecord,
   { l1, node }: { l1: RelayL1Client; node: MessageNode },
   { blockHash, fromBlock = record.fromBlock ?? findDeploymentBlock(record.deployment) }: RequestStatusOptions = {},
-): Promise<RelayRequestStatus> {
+): Promise<CheckedRequestStatus> {
   const requestId = getRecordId(record);
   const terms = unpackRelayTerms(record.core);
   const view = await tryRead(() => readL1View(l1, record.deployment, blockHash));
   if (isUnknown(view)) {
-    return { requestId, inclusion: view, proof: view, execution: view, latency: view, settlement: view };
+    return {
+      status: { requestId, inclusion: view, proof: view, execution: view, latency: view, settlement: view },
+    };
   }
 
   const { txHash, messageHash } = getSettlementMessage(record);
@@ -144,31 +166,38 @@ export async function getRequestStatus(
 
   const receipt = await tryRead(() => readReceipt(view, requestId, terms));
   const isConsumed = proof.status === 'proven' && proof.isConsumed;
-  const settled =
+  const settledEvents =
     isConsumed || proof.status === 'unknown'
-      ? await tryFindEvents(view, fromBlock, range => findSettlement(record, l1, range))
+      ? await readAnchoredEvents(l1, view.block, fromBlock, async range => {
+          const found = await findSettlement(record, l1, range);
+          return found ? [found] : [];
+        })
       : undefined;
+  const settled = settledEvents?.[0];
   const isSettled = isConsumed || settled !== undefined;
 
   const { block, timestamp } = view;
   return {
-    requestId,
-    l1Block: { ...block, timestamp },
-    nodeL1Timestamp: isUnknown(nodeL1Timestamp) ? undefined : nodeL1Timestamp,
-    inclusion: describeInclusion(inclusion),
-    proof:
-      proof.status === 'proven'
-        ? { status: 'proven', epoch: proof.witness.epochNumber }
+    status: {
+      requestId,
+      l1Block: { ...block, timestamp },
+      nodeL1Timestamp: isUnknown(nodeL1Timestamp) ? undefined : nodeL1Timestamp,
+      inclusion: describeInclusion(inclusion),
+      proof:
+        proof.status === 'proven'
+          ? { status: 'proven', epoch: proof.witness.epochNumber }
+          : proof.status === 'unknown'
+            ? proof
+            : { status: 'pending' },
+      execution: await describeExecution(terms, view, requestId, receipt, fromBlock),
+      latency: await readLatency(terms, view, proof, isSettled, settled),
+      settlement: isSettled
+        ? { status: 'settled', credit: settled?.credit, transactionHash: settled?.transactionHash }
         : proof.status === 'unknown'
           ? proof
-          : { status: 'pending' },
-    execution: await describeExecution(terms, view, requestId, receipt, fromBlock),
-    latency: await readLatency(terms, view, proof, isSettled, settled),
-    settlement: isSettled
-      ? { status: 'settled', credit: settled?.credit, transactionHash: settled?.transactionHash }
-      : proof.status === 'unknown'
-        ? proof
-        : { status: 'open' },
+          : { status: 'open' },
+    },
+    witness: proof.status === 'proven' ? toOutboxWitness(proof.witness) : undefined,
   };
 }
 
@@ -237,18 +266,17 @@ async function describeExecution(
   }
   if (receipt) {
     const { executor, payee, gasPayment } = receipt;
-    const event = await tryFindEvents(view, fromBlock, async range => {
-      const [found] = await view.l1.getLogs({
+    const events = await readAnchoredEvents(view.l1, view.block, fromBlock, range =>
+      view.l1.getLogs({
         address: executor,
         event: getAbiItem({ abi: RELAY_EXECUTOR_ABI, name: 'CallExecuted' }),
         args: { requestId: requestId.toString() },
         ...range,
-      });
-      return found;
-    });
-    return { status: 'executed', payee, gasPayment, transactionHash: event?.transactionHash };
+      }),
+    );
+    return { status: 'executed', payee, gasPayment, transactionHash: events?.[0]?.transactionHash };
   }
-  const { execution } = getRelayRequestState(terms, { timestamp: view.timestamp, isExecuted: false });
+  const execution = getExecutionState(terms, { timestamp: view.timestamp, isExecuted: false });
   return { status: execution as Exclude<typeof execution, 'executed'> };
 }
 
@@ -281,19 +309,11 @@ async function readLatency(
     return proofObservedAt;
   }
   const isObservedInTime = !!proofObservedAt && proofObservedAt <= terms.latencyDeadline;
-  const { latency } = getRelayRequestState(terms, {
+  const latency = getLatencyState(terms, {
     timestamp,
-    isExecuted: false,
     proofObservedAt,
     // Once it is settled, nobody can earn a tip that was not earned.
-    settlement: isSettled
-      ? {
-          isLatencyTipEarned: settled?.isLatencyTipEarned ?? isObservedInTime,
-          credit: 0n,
-          isCreditSent: false,
-          isCreditDelivered: false,
-        }
-      : undefined,
+    settlement: isSettled ? { isLatencyTipEarned: settled?.isLatencyTipEarned ?? isObservedInTime } : undefined,
   });
   return { status: latency };
 }
@@ -327,28 +347,6 @@ async function findSettlement(
   });
   const found = findSettledRequest([settled, ...tips], requestId, record.deployment);
   return found && { ...found, transactionHash: settled.transactionHash };
-}
-
-/** Looks for something in the events until the L1 block of a view, and returns undefined if the RPC cannot tell. */
-async function tryFindEvents<T>(
-  { l1, block }: L1View,
-  fromBlock: bigint | undefined,
-  find: (range: { fromBlock: bigint; toBlock: bigint }) => Promise<T | undefined>,
-): Promise<T | undefined> {
-  if (fromBlock === undefined || fromBlock > block.number) {
-    return undefined;
-  }
-  try {
-    const [found] = await readInRanges(fromBlock, block.number, async range => {
-      const event = await find(range);
-      return event ? [event] : [];
-    });
-    // Events are read by block number, so the block has to be still there.
-    const { hash } = await l1.getBlock({ blockNumber: block.number });
-    return hash === block.hash ? found : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 async function tryRead<T>(read: () => Promise<T>): Promise<T | UnknownRequestPart> {

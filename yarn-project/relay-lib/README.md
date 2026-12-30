@@ -332,8 +332,7 @@ An app sets `maxTotalGasLimit` to `computeMaxTotalGasLimit(params, targetGas)`, 
 The formulas hold for any executor with the calldata of `IRelayExecutor`. What depends on its bytecode is in `gas_coefficients`. After any change to that bytecode, measure it again:
 
 1. In `l1-contracts`, run `forge test --match-contract RelayExecutorCalibration -vv`, and again with `FOUNDRY_PROFILE=amsterdam`. The tests print what each part of the executor costs with the gas rules of each fork next to its bound, and fail if a bound is too low. Take the higher cost of the two.
-2. Change `src/gas_coefficients.ts`, and run the tests with `AZTEC_GENERATE_TEST_DATA=1` twice. It updates `gas.json` and the vectors for Noir.
-3. Copy the values to `RelayGasCoefficients.sol` and to `gas/coefficients.nr`. The Solidity and Noir tests fail until they match.
+2. Change `src/gas_coefficients.ts`, and run the tests with `AZTEC_GENERATE_TEST_DATA=1` twice. It updates `gas.json`, `RelayGasCoefficients.sol`, `gas/coefficients.nr`, and the vectors for Noir.
 
 `unmeasuredGas` is part of every charge, so it only has to cover the cost of the longest calls. The others are only part of the maximum, and need a margin. `callGas` and `finishGas` are not part of it: they are what the executor requires to be left before the call. Measure `requestProofGas` with a path of `MAX_WITNESS_PATH_LENGTH` siblings, which a test compares with the largest epoch that a node can build. If a new release allows longer paths, that constant has to grow in the three languages, which takes a new executor.
 

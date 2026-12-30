@@ -38,6 +38,12 @@ describe('request state', () => {
       { execution: 'expired' },
     ],
     [
+      'recognizes an execution recorded with a zero gas payment',
+      {},
+      { settlement: { ...settlement, gasPayment: 0n } },
+      { execution: 'executed' },
+    ],
+    [
       'pays all that it can',
       {},
       { settlement: { ...settlement, gasPayment: 1n, isLatencyTipEarned: true } },

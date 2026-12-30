@@ -9,16 +9,18 @@ import {
   buildSettlementItem,
   computeCost,
   computeMaxSettlementGas,
+  decodeSettlementLogs,
   encodePushCredits,
   encodeSettle,
-  findSettledRequest,
   getRecordId,
-  getSettlementMessage,
-  toOutboxWitness,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
-import { type ClientFailure, type RelayRequestStatus, getRequestStatus } from '@aztec-labs/relay-lib/client';
-import type { L2ToL1MembershipWitness } from '@aztec-labs/stdlib/messaging';
+import {
+  type CheckedRequestStatus,
+  type ClientFailure,
+  type RelayRequestStatus,
+  readRequestStatusWithWitness,
+} from '@aztec-labs/relay-lib/client';
 import type { Hex } from 'viem';
 
 import { type RelayClientContext, assertDeployment } from './context.js';
@@ -176,8 +178,9 @@ export async function settle(
     try {
       const call = makeVaultCall(context, encodeSettle(batch.map(({ item }) => item)));
       const { transactionHash, logs } = await senders.sendL1(`settle:${ids.join(',')}`, call);
+      const settled = decodeSettlementLogs(logs, deployment);
       for (const { requestId } of batch) {
-        const { credit } = findSettledRequest(logs, requestId, deployment)!;
+        const { credit } = settled.get(requestId.toString())!;
         results.set(requestId.toString(), { status: 'settled', requestId, transactionHash, credit });
       }
     } catch (cause) {
@@ -243,30 +246,27 @@ async function checkSettlement(
   context: RelayClientContext,
   record: RelayRequestRecord,
 ): Promise<ReadySettlement | SettlementResult> {
-  const { l1, node } = context;
+  const { l1 } = context;
   const requestId = getRecordId(record);
-  let status = await readStatus(context, record);
-  let witness: L2ToL1MembershipWitness | undefined;
+  let { status, witness } = await readStatusWithWitness(context, record);
   try {
     if (status.inclusion.status === 'unknown' && status.inclusion.reason === 'transaction-not-found') {
       // The wallet can have replaced the transaction with another one that pays more.
       const other = await findRequestById(context, record);
       record = other.status === 'found' ? other.record : record;
-      status = await readStatus(context, record);
+      ({ status, witness } = await readStatusWithWitness(context, record));
     }
-    const early = findReasonNotToSettle(status);
-    if (early) {
-      return { requestId, ...early };
-    }
-    const { txHash, messageHash } = getSettlementMessage(record);
-    witness = await node.getL2ToL1MembershipWitness(txHash, messageHash);
   } catch (cause) {
     return { requestId, status: 'unknown', reason: 'node-failed', cause };
+  }
+  const early = findReasonNotToSettle(status);
+  if (early) {
+    return { requestId, ...early };
   }
   if (!witness) {
     return { requestId, status: 'unknown', reason: 'node-behind' };
   }
-  const item = buildSettlementItem(record, toOutboxWitness(witness));
+  const item = buildSettlementItem(record, witness);
   const { to, data } = makeVaultCall(context, encodeSettle([item]));
   let gas: bigint;
   try {
@@ -276,7 +276,7 @@ async function checkSettlement(
     if (!findRevertData(err)) {
       return { requestId, status: 'unknown', reason: 'l1-failed', cause: err };
     }
-    const after = await readStatus(context, record);
+    const { status: after } = await readStatusWithWitness(context, record);
     const reason = findReasonNotToSettle(after);
     if (reason) {
       return { requestId, ...reason };
@@ -297,9 +297,9 @@ async function checkSettlement(
   return { requestId, status: 'ready', item, credit, gas };
 }
 
-function readStatus(context: RelayClientContext, record: RelayRequestRecord): Promise<RelayRequestStatus> {
+function readStatusWithWitness(context: RelayClientContext, record: RelayRequestRecord): Promise<CheckedRequestStatus> {
   const fromBlock = record.fromBlock ?? BigInt(context.manifest.preparedAtBlock);
-  return getRequestStatus(record, context, { fromBlock });
+  return readRequestStatusWithWitness(record, context, { fromBlock });
 }
 
 type NotReady<T = SettlementResult> = T extends unknown ? Omit<T, 'requestId'> : never;

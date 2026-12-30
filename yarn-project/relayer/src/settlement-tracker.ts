@@ -9,10 +9,10 @@ import { RelayCodecError, type SettlementItem, unpackRelayTerms } from '@aztec-l
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { CollectionWaitReason } from '@aztec-labs/stdlib/interfaces/server';
 
-import { computeNetRelayTip, computeNetTip } from './call-assembler.js';
-import { aztecToWei } from './call-price.js';
+import { aztecToWei, computeNetRelayTip, computeNetTip } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { MessageWitnessFinder } from './message-witnesses.js';
+import { PendingRequestIds } from './pending-request-ids.js';
 import { RelayRejectedError } from './rejection.js';
 import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
@@ -126,7 +126,7 @@ export class SettlementTracker {
   private readonly requests = new Map<string, TrackedRequest>();
   private readonly tips = new Map<string, UndecidedTip>();
   /** Requests that changed in the store since the last update. */
-  private readonly changed = new Map<string, Fr>();
+  private readonly changed = new PendingRequestIds();
   private isLoaded = false;
   private beneficiaries = new Set<string>();
   private provers = new Set<string>();
@@ -159,8 +159,8 @@ export class SettlementTracker {
   public readonly isOurs = (address: EthAddress): boolean => this.beneficiaries.has(address.toString());
 
   /** Has to be called after each change to the store of requests. */
-  public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
-    [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
+  public onRequestsChanged(changes: RelayRequestChanges): void {
+    this.changed.mark(changes);
   }
 
   public get hasChanges(): boolean {
@@ -399,22 +399,16 @@ export class SettlementTracker {
       }
       this.isLoaded = true;
     }
-    for (const [key, id] of this.changed) {
+    await this.changed.drain(async id => {
       signal.throwIfAborted();
-      // Before reading it, so that another change in the meantime is not lost.
-      this.changed.delete(key);
-      try {
-        const request = await requests.get(id);
-        this.requests.delete(key);
-        this.tips.delete(key);
-        if (request) {
-          this.track(request);
-        }
-      } catch (err) {
-        this.changed.set(key, id);
-        throw err;
+      const request = await requests.get(id);
+      const key = id.toString();
+      this.requests.delete(key);
+      this.tips.delete(key);
+      if (request) {
+        this.track(request);
       }
-    }
+    });
   }
 
   private track(request: RelayRequest): void {

@@ -23,6 +23,7 @@ import {
   createRelayWithdrawalRecord,
   encodeExecuteCalldata,
   encodePushCredits,
+  getSettlementMessage,
   parseRelayRequestRecord,
   serializeRelayRequestRecord,
 } from '@aztec-labs/relay-lib';
@@ -318,6 +319,14 @@ describeWithAnvil('recovery of the funds of apps', () => {
       { status: 'settled', credit: computeMaxCost(cheap.terms).total },
       { status: 'already-settled' },
     ]);
+  });
+
+  it('can settle even if the node loses the witness after the proof check', async () => {
+    const [record] = await issueExpired(1);
+    const { txHash, messageHash } = getSettlementMessage(record);
+    const witness = await l2.node.getL2ToL1MembershipWitness(txHash, messageHash);
+    l2.node.getL2ToL1MembershipWitness.mockResolvedValueOnce(witness).mockResolvedValue(undefined);
+    expect(await client.settle([record])).toMatchObject([{ status: 'settled' }]);
   });
 
   it('finds a request whose transaction was replaced', async () => {

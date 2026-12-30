@@ -1,6 +1,7 @@
-import { EthAddress } from '@aztec-labs/foundation/eth-address';
-import { RELAY_VAULT_ABI, type SettlementItem, encodeSettle } from '@aztec-labs/relay-lib';
-import { type Hex, type Log, decodeErrorResult, isAddressEqual, parseAbi, parseEventLogs, size, slice } from 'viem';
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { type DecodedSettlement, type SettlementItem, decodeSettlementLogs, encodeSettle } from '@aztec-labs/relay-lib';
+import { type Hex, decodeErrorResult, parseAbi, size, slice } from 'viem';
 
 import type { CanonicalL1State } from './l1-state.js';
 
@@ -51,49 +52,37 @@ export async function evaluateSettlements(
   const open = items.filter((_, i) => !areConsumed[i]);
   const calls = open.map(item => ({ to: vault.toString(), data: encodeSettle([item]), gasLimit: MAX_ITEM_GAS }));
   const results = calls.length > 0 ? await state.simulateCalls(calls) : [];
+  let next = 0;
   return items.map((item, i) => {
     if (areConsumed[i]) {
       return { status: 'settled' };
     }
-    const { status, gasUsed, data, logs } = results[open.indexOf(item)];
+    const { status, gasUsed, data, logs } = results[next++];
     return status === 'failure'
       ? { status: 'refused', reason: describeVaultError(data) }
-      : { status: 'ready', payments: getPayments(logs, [item], vault), gasUsed };
+      : { status: 'ready', payments: getSettlementPayments(decodeSettlementLogs(logs, { vault }), item.id), gasUsed };
   });
 }
 
-/**
- * Returns who the vault pays for some requests, according to the events of the transaction that settles them.
- * @throws If the vault did not settle one of them.
- */
-export function getPayments(logs: Log[], items: Pick<SettlementItem, 'id'>[], vault: EthAddress): SettlementPayment[] {
-  const events = parseEventLogs({
-    abi: RELAY_VAULT_ABI,
-    eventName: ['RequestSettled', 'LatencyTipAccrued'],
-    logs: logs.filter(log => isAddressEqual(log.address, vault.toString())),
-  });
-  return items.flatMap(({ id }) => {
-    const own = events.filter(({ args }) => args.requestId === id.toString());
-    if (!own.some(({ eventName }) => eventName === 'RequestSettled')) {
-      throw new Error(`The vault did not say that it settled relay request ${id}`);
-    }
-    return own
-      .map(
-        ({ eventName, args }): SettlementPayment =>
-          eventName === 'RequestSettled'
-            ? {
-                role: 'payee',
-                beneficiary: EthAddress.fromString(args.payee),
-                amount: args.gasPayment + args.netRelayTip,
-              }
-            : {
-                role: 'prover',
-                beneficiary: EthAddress.fromString(args.prover),
-                amount: args.netTip,
-              },
-      )
-      .filter(({ amount }) => amount > 0n);
-  });
+/** Returns who the vault pays for a settled request. Throws if its settlement event is missing. */
+export function getSettlementPayments(
+  settlements: ReadonlyMap<string, DecodedSettlement>,
+  id: Fr,
+): SettlementPayment[] {
+  const settlement = settlements.get(id.toString());
+  if (!settlement) {
+    throw new Error(`The vault did not say that it settled relay request ${id}`);
+  }
+  const { payee, gasPayment, netRelayTip, latencyTip } = settlement;
+  const payments: SettlementPayment[] = [];
+  const payeeAmount = gasPayment + netRelayTip;
+  if (payeeAmount > 0n) {
+    payments.push({ role: 'payee', beneficiary: payee, amount: payeeAmount });
+  }
+  if (latencyTip && latencyTip.netTip > 0n) {
+    payments.push({ role: 'prover', beneficiary: latencyTip.prover, amount: latencyTip.netTip });
+  }
+  return payments;
 }
 
 /** Names the error with which the vault reverted. */

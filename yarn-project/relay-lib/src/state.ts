@@ -61,9 +61,14 @@ export function getRelayRequestState(
   };
 }
 
-function getExecutionState(
+/** Tells how the execution of a request is. */
+export function getExecutionState(
   { deadline }: Pick<RelayTerms, 'deadline'>,
-  { timestamp, isExecuted, settlement }: RelayRequestFacts,
+  {
+    timestamp,
+    isExecuted,
+    settlement,
+  }: Pick<RelayRequestFacts, 'timestamp' | 'isExecuted'> & { settlement?: Pick<SettledRequest, 'gasPayment'> },
 ): RelayRequestState['execution'] {
   if (deadline === 0n) {
     return 'none';
@@ -77,9 +82,16 @@ function getExecutionState(
   return timestamp > deadline ? 'expired' : 'pending';
 }
 
-function getLatencyState(
+/** Tells how the latency tip of a request is. */
+export function getLatencyState(
   { latencyTip, latencyDeadline }: Pick<RelayTerms, 'latencyTip' | 'latencyDeadline'>,
-  { timestamp, proofObservedAt, settlement }: RelayRequestFacts,
+  {
+    timestamp,
+    proofObservedAt,
+    settlement,
+  }: Pick<RelayRequestFacts, 'timestamp' | 'proofObservedAt'> & {
+    settlement?: Pick<SettledRequest, 'isLatencyTipEarned'>;
+  },
 ): RelayRequestState['latency'] {
   if (latencyTip === 0n) {
     return 'none';

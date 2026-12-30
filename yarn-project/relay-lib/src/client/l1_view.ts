@@ -12,6 +12,7 @@ import type { RelayDeployment } from '../commitments.js';
 import { RELAY_DEPLOYMENTS } from '../deployments.js';
 import { RelayCodecError } from '../errors.js';
 import { assertWitness, toOutboxWitness } from '../witness.js';
+import { readInRanges } from './ranges.js';
 
 export const OUTBOX_ABI = parseAbi([
   'function getRootData(uint256 epoch, uint256 numCheckpointsInEpoch) external view returns (bytes32)',
@@ -183,6 +184,30 @@ export async function ask<T>(reason: ClientFailure, request: () => Promise<T>): 
 /** Compares names, since the client can be from another copy of viem. */
 function hasErrorName(error: unknown, names: string[]): boolean {
   return error instanceof Error && (names.includes(error.name) || hasErrorName(error.cause, names));
+}
+
+/**
+ * Reads events from `fromBlock` through `block.number` (inclusive) and verifies that `block.hash` is still canonical at
+ * `block.number`. Returns undefined if `fromBlock` is unset or past `block.number`, if the RPC fails, or if the
+ * block changed during the read.
+ */
+export async function readAnchoredEvents<T>(
+  l1: RelayL1Client,
+  block: StatusL1Block,
+  fromBlock: bigint | undefined,
+  read: (range: { fromBlock: bigint; toBlock: bigint }) => Promise<T[]>,
+): Promise<T[] | undefined> {
+  if (fromBlock === undefined || fromBlock > block.number) {
+    return undefined;
+  }
+  try {
+    const events = await readInRanges(fromBlock, block.number, read);
+    // Events are read by block number, so the block has to be still there.
+    const { hash } = await l1.getBlock({ blockNumber: block.number });
+    return hash === block.hash ? events : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Returns the L1 block that deployed the contracts, if this version knows the deployment. */
