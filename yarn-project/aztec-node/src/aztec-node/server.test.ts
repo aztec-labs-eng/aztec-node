@@ -1762,44 +1762,21 @@ describe('aztec node', () => {
         expect(service['keyStoreManager']!.getValidatorCount()).toBe(2);
       });
 
-      it('requires a restart when self-funding overlap state or prover publisher changes', async () => {
-        const pub1 = ethPrivateKeySchema.parse(generatePrivateKey());
-        const pub2 = ethPrivateKeySchema.parse(generatePrivateKey());
-        const proverKey = ethPrivateKeySchema.parse(generatePrivateKey());
-        const proverNode = mock<ProverNode>();
-        const service = createValidatorNode(
-          {
-            schemaVersion: 1,
-            fundingAccount: proverKey,
-            validators: [
-              {
-                attester: ethPrivateKeySchema.parse(validatorPrivateKey),
-                publisher: pub1,
-                feeRecipient: AztecAddress.ZERO,
-              },
-            ],
-            prover: proverKey,
-          },
-          { proverNode },
-        );
-
-        // Changing prover publisher changes both prover publishers and self-funding overlap state.
-        writeFileSync(
-          join(keyStoreDir, 'keystore.json'),
-          JSON.stringify({
-            schemaVersion: 1,
-            fundingAccount: proverKey,
-            validators: [
-              {
-                attester: validatorPrivateKey,
-                publisher: pub1,
-                feeRecipient: AztecAddress.ZERO.toString(),
-              },
-            ],
-            prover: pub2,
-          }),
-        );
-        await expect(service.reloadKeystore()).rejects.toThrow(/restart/i);
+      it('rejects role conflicts on reload and requires a restart for a valid prover publisher change', async () => {
+        const publisher = ethPrivateKeySchema.parse(generatePrivateKey());
+        const prover = ethPrivateKeySchema.parse(generatePrivateKey());
+        const keyStore = {
+          ...makeKeyStore({ attester: ethPrivateKeySchema.parse(validatorPrivateKey), publisher }),
+          prover,
+        };
+        const service = createValidatorNode(keyStore, { proverNode: mock<ProverNode>() });
+        const reload = (changes: object) => {
+          writeFileSync(join(keyStoreDir, 'keystore.json'), JSON.stringify({ ...keyStore, ...changes }));
+          return service.reloadKeystore();
+        };
+        await expect(reload({ prover: publisher })).rejects.toThrow(/invalid publisher configuration/i);
+        await expect(reload({ fundingAccount: prover })).rejects.toThrow(/invalid publisher configuration/i);
+        await expect(reload({ prover: generatePrivateKey() })).rejects.toThrow(/restart/i);
       });
 
       it('accepts a new attester when the same publisher keeps its payer through an override', async () => {

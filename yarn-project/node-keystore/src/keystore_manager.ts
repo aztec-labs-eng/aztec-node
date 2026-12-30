@@ -53,7 +53,7 @@ export type ResolvedPublisherAccount = {
 
 /**
  * Credential-free snapshot of active sender relationships captured at startup and compared on hot reload.
- * Stores only normalized addresses, opaque signing source fingerprints, and funding/overlap state.
+ * Stores only normalized addresses, opaque signing source fingerprints, and funding assignments.
  */
 export type PublisherSenderSnapshot = {
   /** Normalized lowercase address -> credential-free signing source ID for active publishers and funders. */
@@ -62,12 +62,11 @@ export type PublisherSenderSnapshot = {
   readonly validatorPublishers: ReadonlySet<string>;
   /** Normalized lowercase prover publisher addresses, when prover role is enabled and configured. */
   readonly proverPublishers?: ReadonlySet<string>;
-  /** Funding assignments, enabled roles and self-funding overlap at startup. */
+  /** Funding assignments for enabled roles at startup. */
   readonly fundingAssignments: readonly {
     role: 'validators' | 'prover';
     publisher: string;
     funder: string;
-    disabled: boolean;
   }[];
 };
 
@@ -444,48 +443,48 @@ export class KeystoreManager {
   /** Resolve each publisher and its optional payer once across the enabled roles. */
   public createPublisherAccounts(roles: { validators: boolean; prover: boolean }): ResolvedPublisherAccounts {
     type Role = 'validators' | 'prover';
-    type Sender = {
-      account: ResolvedSenderAccount;
-      source: string;
-      validators?: ResolvedPublisherAccount;
-      prover?: ResolvedPublisherAccount;
-    };
-    const senders = new Map<string, Sender>();
-    const resolve = (signer: EthSigner): Sender => {
+    type Account = { signer: EthSigner; funder?: ResolvedSenderAccount };
+    const senders = new Map<string, { account: Account; source: string; role: Role | 'funder' }>();
+    const validators: ResolvedPublisherAccount[] = [];
+    const prover: ResolvedPublisherAccount[] = [];
+
+    const resolve = (signer: EthSigner, role: Role | 'funder') => {
       const address = signer.address.toString();
       const source = getSigningSourceId(signer);
-      let sender = senders.get(address);
-      if (!sender) {
-        sender = { account: { signer }, source };
-        senders.set(address, sender);
-      } else if (sender.source !== source) {
+      const existing = senders.get(address);
+      if (!existing) {
+        const account: Account = { signer };
+        senders.set(address, { account, source, role });
+        if (role !== 'funder') {
+          (role === 'validators' ? validators : prover).push(account);
+        }
+        return { account, isNew: true };
+      }
+      if (existing.role !== role) {
+        if (existing.role === 'funder' || role === 'funder') {
+          throw new KeystoreError(`Funding account ${address} cannot also be a publisher`);
+        }
+        throw new KeystoreError(`Publisher ${address} cannot be used by both the sequencer and the prover`);
+      }
+      if (existing.source !== source) {
         throw new KeystoreError(`Incompatible signer configurations for account ${address}`);
       }
-      return sender;
+      return { account: existing.account, isNew: false };
     };
 
-    const validators = new Set<Sender>();
-    const prover = new Set<Sender>();
     const add = (role: Role, publishers: EthSigner[], payer?: EthSigner) => {
-      const funder = payer && resolve(payer).account;
+      const funder = payer && resolve(payer, 'funder').account;
       for (const signer of publishers) {
-        const sender = resolve(signer);
-        const previous = sender[role];
-        const other = role === 'validators' ? sender.prover : sender.validators;
-        const existingFunder = previous?.funder ?? other?.funder;
-        if (funder && existingFunder && existingFunder !== funder) {
+        const { account, isNew } = resolve(signer, role);
+        if (funder && account.funder && account.funder !== funder) {
           throw new KeystoreError(`Conflicting funding accounts for publisher ${signer.address}`);
         }
-        if (previous && !!previous.funder !== !!funder) {
+        if (!isNew && !!account.funder !== !!funder) {
           logger.warn('Funded and unfunded validators share a publisher balance', {
             publisher: signer.address.toString(),
           });
         }
-        // Each role may only initiate top-ups when it declared a payer.
-        if (!previous || (!previous.funder && funder)) {
-          sender[role] = other && other.funder === funder ? other : { signer: sender.account.signer, funder };
-        }
-        (role === 'validators' ? validators : prover).add(sender);
+        account.funder ??= funder;
       }
     };
 
@@ -505,35 +504,20 @@ export class KeystoreManager {
     if (proof?.signers.length && this.proverEntry) {
       add('prover', proof.signers, this.fileFunder(this.proverEntry));
     }
-    const validatorAccounts = [...validators].map(s => s.validators!);
-    const proverAccounts = [...prover].map(s => s.prover!);
-    const validatorPublishers = new Set(validatorAccounts.map(p => p.signer.address.toString()));
-    const proverPublishers = proof && new Set(proverAccounts.map(p => p.signer.address.toString()));
     const assignments = (role: Role, entries: ResolvedPublisherAccount[]) =>
       entries
-        .flatMap(({ signer, funder }) => {
-          if (!funder) {
-            return [];
-          }
-          const address = funder.signer.address.toString();
-          return [
-            {
-              role,
-              publisher: signer.address.toString(),
-              funder: address,
-              disabled: validatorPublishers.has(address) || !!proverPublishers?.has(address),
-            },
-          ];
-        })
+        .flatMap(({ signer, funder }) =>
+          funder ? [{ role, publisher: signer.address.toString(), funder: funder.signer.address.toString() }] : [],
+        )
         .sort((a, b) => a.publisher.localeCompare(b.publisher));
     return {
-      validators: validatorAccounts,
-      prover: proof && { id: proof.id, publishers: proverAccounts },
+      validators,
+      prover: proof && { id: proof.id, publishers: prover },
       snapshot: {
         senderSources: new Map([...senders].map(([address, sender]) => [address, sender.source])),
-        validatorPublishers,
-        proverPublishers,
-        fundingAssignments: [...assignments('validators', validatorAccounts), ...assignments('prover', proverAccounts)],
+        validatorPublishers: new Set(validators.map(p => p.signer.address.toString())),
+        proverPublishers: proof && new Set(prover.map(p => p.signer.address.toString())),
+        fundingAssignments: [...assignments('validators', validators), ...assignments('prover', prover)],
       },
     };
   }

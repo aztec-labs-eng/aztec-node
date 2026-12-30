@@ -24,7 +24,7 @@ class TestPublisherManager extends PublisherManager {
   }
 }
 
-describe('publisher funding and shared senders from keystores', () => {
+describe('publisher funding and address ownership from keystores', () => {
   const publisherA = EthAddress.random().toString();
   const publisherB = EthAddress.random().toString();
   const funderA = EthAddress.random().toString();
@@ -177,19 +177,19 @@ describe('publisher funding and shared senders from keystores', () => {
     expect(await topUps([file])).toEqual([paymentA]);
   });
 
-  it('disables an overlapping funder without preventing other accounts from paying or creating a second client', async () => {
-    const createCalls: { address: string; opts: CreateNodeSenderOpts }[] = [];
-    const { nodePublishers } = await assemble(
-      [{ ...fileA, remoteSigner: fileB.remoteSigner, fundingAccount: publisherB }, fileB],
-      { createCalls },
-    );
-    expect(nodePublishers.validators[0].funder).toBeUndefined();
-    expect(nodePublishers.validators[1].funder).toBeDefined();
-    // Exactly one sender per distinct address (publisherA, publisherB, funderB) — no duplicate client for publisherB.
-    expect(createCalls.filter(c => c.address === publisherB.toLowerCase())).toHaveLength(1);
-    expect(await topUps([{ ...fileA, remoteSigner: fileB.remoteSigner, fundingAccount: publisherB }, fileB])).toEqual([
-      paymentB,
-    ]);
+  it('rejects a publisher used by both sequencer and prover, including implicit publishers', () => {
+    expect(() => resolve([{ ...fileA, prover: publisherA }])).toThrow(/sequencer.*prover/i);
+    const validator = { ...fileA, publisher: undefined, validators: [{ attester: publisherA, feeRecipient }] };
+    const prover = { schemaVersion: 2, remoteSigner: fileA.remoteSigner, prover: publisherA };
+    expect(() => resolve([prover, validator])).toThrow(/sequencer.*prover/i);
+  });
+
+  it('rejects a publisher used as a funder by either role in any file order', () => {
+    const a = { ...fileA, remoteSigner: fileB.remoteSigner, fundingAccount: publisherB };
+    expect(() => resolve([a, fileB])).toThrow(/funding account.*publisher/i);
+    expect(() => resolve([fileB, a])).toThrow(/funding account.*publisher/i);
+    expect(() => resolve([{ ...a, prover: publisherB }])).toThrow(/funding account.*publisher/i);
+    expect(() => resolve([{ ...fileA, fundingAccount: publisherA }])).toThrow(/funding account.*publisher/i);
   });
 
   it('shares the same sender and funder objects across files and collapses repeated publishers within a role', async () => {
@@ -204,7 +204,7 @@ describe('publisher funding and shared senders from keystores', () => {
 
     expect(nodePublishers.validators).toHaveLength(2);
     expect(nodePublishers.validators[0].funder).toBe(nodePublishers.validators[1].funder);
-    expect(nodePublishers.validators[0].funder!.sender).toBe(nodePublishers.validators[1].funder!.sender);
+    expect(nodePublishers.funders).toHaveLength(1);
     expect(createCalls).toHaveLength(3);
     expect(await topUps([fileA, sharedFileB])).toEqual([paymentA, { ...paymentB, from: funderA }]);
   });
@@ -220,64 +220,18 @@ describe('publisher funding and shared senders from keystores', () => {
     expect(await topUps([unfundedSamePub, fileA])).toEqual([paymentA]);
   });
 
-  it('shares one sender and funder object across roles without topping up a common publisher twice', async () => {
-    const files = [{ ...fileA, prover: { id: publisherB, publisher: [publisherA, publisherB] } }];
-    const createCalls: { address: string; opts: CreateNodeSenderOpts }[] = [];
-    const { nodePublishers } = await assemble(files, { createCalls });
-
-    expect(nodePublishers.validators).toHaveLength(1);
-    expect(nodePublishers.prover!.publishers).toHaveLength(2);
-    // Shared publisher shares both SharedL1Sender and underlying L1TxUtils across sequencer and prover.
-    expect(nodePublishers.validators[0].sharedSender).toBe(nodePublishers.prover!.publishers[0].sharedSender);
-    expect(nodePublishers.validators[0].sender).toBe(nodePublishers.prover!.publishers[0].sender);
-    // Shared funder shares the exact same SharedL1Sender object across roles.
-    expect(nodePublishers.validators[0].funder).toBe(nodePublishers.prover!.publishers[0].funder);
-    expect(nodePublishers.validators[0].funder).toBe(nodePublishers.prover!.publishers[1].funder);
-    // Shared publisher gets sequencer scope, prover-only publisher gets prover scope, funder created once.
-    expect(createCalls).toEqual(
-      expect.arrayContaining([
-        { address: publisherA.toLowerCase(), opts: expect.objectContaining({ role: 'sequencer', scope: 'sequencer' }) },
-        { address: publisherB.toLowerCase(), opts: expect.objectContaining({ role: 'prover', scope: 'prover' }) },
-        { address: funderA.toLowerCase(), opts: expect.objectContaining({ role: 'funder', scope: 'sequencer' }) },
-      ]),
-    );
-    expect(await topUps(files)).toEqual([paymentA, { ...paymentB, from: funderA }]);
-  });
-
-  it('does not spend the dormant prover’s funds for an unfunded validator sharing the same sender', async () => {
-    const { sequencer, prover, transfers, nodePublishers } = await managers([
-      { ...fileA, fundingAccount: undefined },
-      { schemaVersion: 2, remoteSigner: fileA.remoteSigner, prover: publisherA, fundingAccount: funderA },
-    ]);
-    expect(nodePublishers.validators[0].sender).toBe(nodePublishers.prover!.publishers[0].sender);
-    expect(nodePublishers.validators[0].funder).toBeUndefined();
-    expect(nodePublishers.prover!.publishers[0].funder).toBeDefined();
-
-    await sequencer.start();
-    await sequencer.stop();
-    expect(transfers).toEqual([]);
-
-    await prover.start();
-    await prover.stop();
-    expect(transfers).toEqual([paymentA]);
-  });
-
-  it('funds a shared publisher from whichever funded manager is running and hands off cleanly', async () => {
-    const { sequencer, prover, transfers } = await managers([{ ...fileA, prover: publisherA }]);
-    await prover.start();
-    await prover.stop();
-    expect(transfers).toEqual([paymentA]);
-
-    transfers.length = 0;
+  it('shares a single funder between roles and keeps funding the prover after the sequencer stops', async () => {
+    const { sequencer, prover, transfers, nodePublishers } = await managers([{ ...fileA, prover: publisherB }]);
+    expect(nodePublishers.funders).toHaveLength(1);
+    expect(nodePublishers.validators[0].funder).toBe(nodePublishers.funders[0]);
+    expect(nodePublishers.prover!.publishers[0].funder).toBe(nodePublishers.funders[0]);
     await sequencer.start();
     await prover.start();
-    await prover.trigger();
     await sequencer.stop();
-    const whileBothRunning = [...transfers];
     await prover.trigger();
     await prover.stop();
-    expect(whileBothRunning).toEqual([paymentA]);
-    expect(transfers).toEqual([paymentA, paymentA]);
+    const proofPayment = { ...paymentB, from: funderA };
+    expect(transfers).toEqual([paymentA, proofPayment, proofPayment]);
   });
 
   it('rejects different payers for one resolved publisher before sending any transfers', () => {
@@ -322,7 +276,7 @@ describe('publisher funding and shared senders from keystores', () => {
       ]),
     ).toEqual([paymentA, paymentB]);
     expect(() => resolve([fileA, { ...prover, remoteSigner: fileA.remoteSigner, prover: publisherA }])).toThrow(
-      /Conflicting funding accounts/,
+      /sequencer.*prover/i,
     );
   });
 
@@ -348,9 +302,9 @@ describe('publisher funding and shared senders from keystores', () => {
     expect(() => resolve([missing, fileB])).toThrow(/No remote signer configuration/);
   });
 
-  it('uses the injected prover sender for the same sequencer address without constructing a duplicate', async () => {
-    const accounts = resolve([{ ...fileA, prover: publisherA }]);
-    const injected = mock<L1TxUtils>({ getSenderAddress: () => EthAddress.fromString(publisherA) });
+  it('uses the injected prover sender only for its own publisher', async () => {
+    const accounts = resolve([{ ...fileA, prover: publisherB }]);
+    const injected = mock<L1TxUtils>({ getSenderAddress: () => EthAddress.fromString(publisherB) });
     const { validators, prover } = await createNodePublishers(mockViemClient(), accounts, baseConfig, {
       telemetry: getTelemetryClient(),
       dateProvider: new DateProvider(),
@@ -362,21 +316,21 @@ describe('publisher funding and shared senders from keystores', () => {
         return mock<L1TxUtils>({ getSenderAddress: () => signer.address });
       },
     });
-    expect(validators[0].sender).toBe(injected);
-    expect(prover!.publishers[0]).toBe(validators[0]);
+    expect(validators[0].sender).not.toBe(injected);
+    expect(prover!.publishers[0].sender).toBe(injected);
   });
 
-  it('builds real interned L1TxUtils with shared delayer, sequencer kzg, direct funding, and rejects forwarder+prover sharing', async () => {
-    const sharedPubKey = generatePrivateKey();
+  it('shares the delayer and direct funder while forwarding only sequencer transactions', async () => {
+    const sequencerKey = generatePrivateKey();
     const proverOnlyKey = generatePrivateKey();
     const funderKey = generatePrivateKey();
     const accounts = resolve([
       {
         schemaVersion: 2,
-        publisher: sharedPubKey,
+        publisher: sequencerKey,
         fundingAccount: funderKey,
         validators: [{ attester: generatePrivateKey(), feeRecipient }],
-        prover: { id: EthAddress.random().toString(), publisher: [sharedPubKey, proverOnlyKey] },
+        prover: { id: EthAddress.random().toString(), publisher: proverOnlyKey },
       },
     ]);
 
@@ -392,12 +346,10 @@ describe('publisher funding and shared senders from keystores', () => {
     );
 
     const seqSender = nodePublishers.validators[0].sender;
-    const proverSharedSender = nodePublishers.prover!.publishers[0].sender;
-    const proverOnlySender = nodePublishers.prover!.publishers[1].sender;
-    const funderSender = nodePublishers.validators[0].funder!.sender;
+    const proverOnlySender = nodePublishers.prover!.publishers[0].sender;
+    const funderSender = nodePublishers.validators[0].funder!;
 
     expect(seqSender).toBeInstanceOf(L1TxUtils);
-    expect(seqSender).toBe(proverSharedSender);
     expect(proverOnlySender).not.toBe(seqSender);
     expect(nodePublishers.validators[0].funder).toBe(nodePublishers.prover!.publishers[0].funder);
     // Shared delayer is attached across sequencer, prover, and funder senders.
@@ -405,33 +357,9 @@ describe('publisher funding and shared senders from keystores', () => {
     expect(proverOnlySender.delayer).toBe(seqSender.delayer);
     expect(funderSender.delayer).toBe(seqSender.delayer);
 
-    // Reject incompatible forwarded sequencer + direct prover sharing the same address.
-    await expect(
-      createNodePublishers(
-        mockViemClient(),
-        accounts,
-        { ...baseConfig, sequencerPublisherForwarderAddress: EthAddress.random() },
-        {
-          telemetry: getTelemetryClient(),
-          dateProvider: new DateProvider(),
-          kzg: Blob.getViemKzgInstance(),
-        },
-      ),
-    ).rejects.toThrow(/cannot be shared between a forwarded sequencer publisher and a direct prover publisher/);
-
-    // Non-overlapping forwarded sequencer + direct prover + direct funder works cleanly.
-    const separateAccounts = resolve([
-      {
-        schemaVersion: 2,
-        publisher: sharedPubKey,
-        fundingAccount: funderKey,
-        validators: [{ attester: generatePrivateKey(), feeRecipient }],
-        prover: { id: EthAddress.random().toString(), publisher: proverOnlyKey },
-      },
-    ]);
     const forwarded = await createNodePublishers(
       mockViemClient(),
-      separateAccounts,
+      accounts,
       { ...baseConfig, sequencerPublisherForwarderAddress: EthAddress.random() },
       {
         telemetry: getTelemetryClient(),
@@ -441,6 +369,6 @@ describe('publisher funding and shared senders from keystores', () => {
     );
     expect(forwarded.validators[0].sender).toBeInstanceOf(ForwarderL1TxUtils);
     expect(forwarded.prover!.publishers[0].sender).not.toBeInstanceOf(ForwarderL1TxUtils);
-    expect(forwarded.validators[0].funder!.sender).not.toBeInstanceOf(ForwarderL1TxUtils);
+    expect(forwarded.validators[0].funder!).not.toBeInstanceOf(ForwarderL1TxUtils);
   });
 });
