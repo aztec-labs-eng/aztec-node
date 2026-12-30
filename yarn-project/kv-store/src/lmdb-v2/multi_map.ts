@@ -24,9 +24,7 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
    * @param val - The value to set
    */
   set(key: K, val: V): Promise<void> {
-    return execInWriteTx(this.store, async tx => {
-      await tx.setIndex(serializeKey(this.prefix, key), this.encoder.pack(val));
-    });
+    return execInWriteTx(this.store, tx => tx.setIndex(serializeKey(this.prefix, key), this.encoder.pack(val)));
   }
 
   async setMany(entries: { key: K; value: V }[]): Promise<void> {
@@ -61,9 +59,7 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
    * @param key - The key to delete the value at
    */
   delete(key: K): Promise<void> {
-    return execInWriteTx(this.store, async tx => {
-      await tx.removeIndex(serializeKey(this.prefix, key));
-    });
+    return execInWriteTx(this.store, tx => tx.removeIndex(serializeKey(this.prefix, key)));
   }
 
   getAsync(key: K): Promise<V | undefined> {
@@ -146,9 +142,7 @@ export class LMDBMultiMap<K extends Key, V extends Value> implements AztecAsyncM
   }
 
   deleteValue(key: K, val: V | undefined): Promise<void> {
-    return execInWriteTx(this.store, async tx => {
-      await tx.removeIndex(serializeKey(this.prefix, key), this.encoder.pack(val));
-    });
+    return execInWriteTx(this.store, tx => tx.removeIndex(serializeKey(this.prefix, key), this.encoder.pack(val)));
   }
 
   async *getValuesAsync(key: K): AsyncIterableIterator<V> {

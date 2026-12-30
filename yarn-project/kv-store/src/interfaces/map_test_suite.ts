@@ -250,7 +250,7 @@ export function describeAztecMap(
       });
     }
 
-    it('bounds a range over tuple keys by a prefix of them', async () => {
+    it('returns complete tuple keys and values within prefix bounds', async () => {
       await map.set(['a', 1, 0], 'a-1-0');
       await map.set(['a', 1, 1], 'a-1-1');
       await map.set(['a', 2, 0], 'a-2-0');
@@ -264,6 +264,15 @@ export function describeAztecMap(
       // Sorting before its extensions also means a prefix does not include them as a reverse start.
       // The boundary for "everything at or below group N" is therefore the prefix of group N + 1.
       expect(await valuesIn({ start: ['a'], end: ['a', 3], reverse: true, limit: 1 })).toEqual(['a-2-0']);
+
+      const [last] = await keys({ start: ['a'], end: ['b'], reverse: true, limit: 1 });
+      expect(last).toEqual(['a', 2, 0]);
+      expect(await get(last)).toBe('a-2-0');
+      await map.delete(last);
+      expect(await keys({ start: [], end: ['b'] })).toEqual([
+        ['a', 1, 0],
+        ['a', 1, 1],
+      ]);
     });
   });
 }

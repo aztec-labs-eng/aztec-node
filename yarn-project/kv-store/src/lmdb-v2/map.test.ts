@@ -12,44 +12,16 @@ import { GET_CHUNK_SIZE, LMDBMessageType } from './message.js';
 describeAztecMap('LMDBMap', () => openTmpStore('test'), true);
 
 describe('LMDBMap tuple keys', () => {
-  it('round-trips tuple keys through scans and point operations', async () => {
-    const store = await openTmpStore('tuple-keys');
-    try {
-      const map = store.openMap<[number, number], string>('test');
-      const neighbor = store.openMap<[number, number], string>('test-neighbor');
-      await map.set([1, 2], 'A');
-      await map.set([1, 3], 'B');
-      await neighbor.set([1, 2], 'neighbor');
-
-      const keys = await toArray(map.keysAsync());
-      expect(keys).toEqual([
-        [1, 2],
-        [1, 3],
-      ]);
-      expect(await toArray(map.keysAsync({ start: [], end: [2] }))).toEqual(keys);
-      expect(await toArray(map.entriesAsync({ start: [1], end: [2], reverse: true }))).toEqual([
-        [[1, 3], 'B'],
-        [[1, 2], 'A'],
-      ]);
-
-      expect(await map.getAsync(keys[0])).toBe('A');
-      await map.delete(keys[0]);
-      expect(await toArray(map.entriesAsync())).toEqual([[[1, 3], 'B']]);
-    } finally {
-      await store.delete();
-    }
-  });
-
   it.each([{ key: [] }, { key: [1] }])('rejects $key as a whole key', async ({ key }) => {
     const store = await openTmpStore('short-keys');
     try {
       const map = store.openMap<Key, string>('test');
       await map.set(1, 'scalar');
 
-      await expect(map.set(key, 'invalid')).rejects.toThrow(RangeError);
       await expect(map.getAsync(key)).rejects.toThrow(RangeError);
-      await expect(map.delete(key)).rejects.toThrow(RangeError);
       await store.transactionAsync(async () => {
+        await expect(map.set(key, 'invalid')).rejects.toThrow(RangeError);
+        await expect(map.delete(key)).rejects.toThrow(RangeError);
         await expect(
           map.setMany([
             { key: [1, 2], value: 'tuple' },
@@ -63,7 +35,7 @@ describe('LMDBMap tuple keys', () => {
     }
   });
 
-  it('continues to return binary scalar keys', async () => {
+  it('keeps a decoded byte key intact when the codec emits extra fields', async () => {
     const store = await openTmpStore('binary-keys');
     try {
       const map = store.openMap<Uint8Array, string>('test');

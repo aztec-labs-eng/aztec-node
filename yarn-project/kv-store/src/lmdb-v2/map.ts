@@ -23,9 +23,7 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
    * @param val - The value to set
    */
   set(key: K, val: V): Promise<void> {
-    return execInWriteTx(this.store, async tx => {
-      await tx.set(serializeKey(this.prefix, key), this.encoder.pack(val));
-    });
+    return execInWriteTx(this.store, tx => tx.set(serializeKey(this.prefix, key), this.encoder.pack(val)));
   }
 
   /**
@@ -65,9 +63,7 @@ export class LMDBMap<K extends Key, V extends Value> implements AztecAsyncMap<K,
    * @param key - The key to delete the value at
    */
   delete(key: K): Promise<void> {
-    return execInWriteTx(this.store, async tx => {
-      await tx.remove(serializeKey(this.prefix, key));
-    });
+    return execInWriteTx(this.store, tx => tx.remove(serializeKey(this.prefix, key)));
   }
 
   getAsync(key: K): Promise<V | undefined> {
