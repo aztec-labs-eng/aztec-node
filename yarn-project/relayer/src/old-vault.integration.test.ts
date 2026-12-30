@@ -115,7 +115,6 @@ describeWithAnvil('a relayer that goes back to an old vault', () => {
       vault: newVault.contracts.vault,
       leftVault: oldVault.contracts.vault,
       requests: 2,
-      blocks: 0,
       hasBalance: true,
     };
     expect(getLeft()).toEqual([expect.objectContaining(left)]);

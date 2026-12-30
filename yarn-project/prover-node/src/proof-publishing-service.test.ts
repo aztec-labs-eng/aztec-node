@@ -13,7 +13,7 @@ import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { jest } from '@jest/globals';
 import { type MockProxy, mock } from 'jest-mock-extended';
 
-import type { PrivateProofAttempt } from './private-attempts/attempt.js';
+import { type PrivateProofAttempt, getFullProofId } from './private-attempts/attempt.js';
 import {
   type PrivateAttemptsLike,
   ProofPublishingService,
@@ -96,12 +96,14 @@ describe('ProofPublishingService', () => {
 
   /** An attempt of another epoch, whose transaction can still be mined. */
   function makeAttempt(): PrivateProofAttempt {
+    const epoch = EpochNumber(2);
     return {
       id: 'attempt',
       l1ChainId: 1,
       rollup: EthAddress.random(),
       obligation: 'epoch:2',
-      epoch: EpochNumber(2),
+      proofId: getFullProofId(epoch),
+      epoch,
       isDiscretionary: false,
       toCheckpoint: CheckpointNumber(2),
       endBlock: BlockNumber(16),

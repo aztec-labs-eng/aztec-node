@@ -188,7 +188,7 @@ export async function createRelayer(
   await using stores = new AsyncDisposableStack();
   const attemptStore = await createL1AttemptStore(config, log.getBindings());
   stores.defer(() => attemptStore.close());
-  const ledgerOptions = { limit: maxInFlightWei, l1ChainId: node.l1ChainId, now: dateProvider.now() };
+  const ledgerOptions = { limit: maxInFlightWei, l1ChainId: node.l1ChainId };
   const ledger = await openInFlightLedger(config, ledgerOptions, log.getBindings());
   stores.defer(() => ledger.close());
   const database = await openRelayRequestDatabase(config, log.getBindings());

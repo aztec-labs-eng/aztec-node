@@ -443,7 +443,7 @@ export class TestOperator {
     const stores = new AsyncDisposableStack();
     const attemptStore = await createL1AttemptStore(storeConfig);
     stores.defer(() => attemptStore.close());
-    const ledgerOptions = { limit: maxInFlightWei, l1ChainId, now: dateProvider.now() };
+    const ledgerOptions = { limit: maxInFlightWei, l1ChainId };
     const ledger = await openInFlightLedger(storeConfig, ledgerOptions);
     stores.defer(() => ledger.close());
     const database = await openRelayRequestDatabase(storeConfig);

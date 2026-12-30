@@ -477,9 +477,7 @@ There is a route for each kind of proof, since they have different needs. A mand
   relayer, which the node creates and keeps, also without a relayer. If the node has a payee for its relayer, Flashbots gets
   it as the recipient of the refunds.
 - **A setting that does nothing because of the mode of the relayer is not an error**, so that a change of mode is only that.
-  The log has a list of them. The node does not start with a URL if both routes are set to something other than `protect`,
-  nor with a setting that does not exist any more: `PROVER_NODE_DISCRETIONARY_FALLBACK`, and the route `ordinary`, which is
-  now `public`.
+  The log has a list of them. The node does not start with a URL if both routes are set to something other than `protect`.
 - When the node starts, its log says where each kind of proof goes, with the server or the IDs of the builders.
 
 `ProofPublishingService` decides which proof goes, and when. `PrivateProofAttempts` says what can be done with it now,

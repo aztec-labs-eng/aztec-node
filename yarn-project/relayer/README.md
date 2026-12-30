@@ -20,7 +20,7 @@ To run a relayer, start with the [guide for operators](docs/operator-guide.md). 
 
 **No key, amount, URL or vault starts any work by itself.** `collect` is for an operator that stops: it starts nothing new, and finishes what an earlier mode left. See [how to retire a relayer](#how-to-retire-a-relayer).
 
-**To stop some of the work, change only the mode.** The settings of the work that the mode does not have do nothing, and the log lists them when the node starts. Only a value that the node cannot read, such as a route that does not exist, is an error in every mode, and so are the settings that [do not exist any more](#settings-that-do-not-exist-any-more).
+**To stop some of the work, change only the mode.** The settings of the work that the mode does not have do nothing, and the log lists them when the node starts. Only a value that the node cannot read, such as a route that does not exist, is an error in every mode.
 
 The node checks everything that the mode needs before it starts, and an error names the setting to fix:
 
@@ -100,18 +100,6 @@ The relayer never borrows an account from another role. The node does not start 
 The payee gets what the executions earn, so a relayer with `execute` or `both` does not start without one. The latency tips go to the ID of the prover that won them, whoever the payee is.
 
 With `prove` and `collect`, the payee is the ID of the prover in the accounts of the node if you set none, and the log says so. If the node has no prover, set it. The payee is part of [the name of the relayer in the metrics](#its-name-in-the-metrics), and the vault still pays the executions of an earlier mode to the payee that they had.
-
-### Settings that do not exist any more
-
-The node does not start if its environment has one of these, also with the relayer off, since it would not do what the operator asked for. None of them was in a release:
-
-| Setting | In its place |
-|---|---|
-| `RELAYER_ENABLED`, `RELAYER_PARTIAL_PROOFS_ENABLED` | `RELAYER_MODE` |
-| `RELAYER_MAX_EXPOSURE_WEI`, `RELAYER_EXPOSURE_REFILL_ID` | `RELAYER_MAX_IN_FLIGHT_WEI` |
-| `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE` | Nothing. A bundle that misses is offered again for the next L1 block. Only the proof of a full epoch goes to the public pool in the end, after `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` L1 blocks or when only 2 minutes are left before its deadline |
-| `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Nothing. The waits after a failure start at 1 second, and double up to 15 minutes |
-| The routes `private`, `ordinary` and `none` | `protect`, `public`, and the mode `prove` or `collect` |
 
 ## Which vault
 
@@ -318,12 +306,6 @@ Those with the lowest tips go first, by their amount of AZTEC. A tip that was wo
 **A proof that the node has to send does not depend on the store**, whether it is full or fails. The prover does not tell the relayer about it before it sends it.
 
 The relayer finds out who won a tip that did not pay for a proof from L1, once L1 has the proof. So `completion` can be [`done`](#when-nothing-is-left) for some minutes while such a proof is on its way.
-
-#### After an update from an earlier version
-
-Builds from before this one saved other things, which the first start converts. It keeps all the tips that a prover of the operator had won or could win with a proof that was on its way, as if they had paid for it, above any limit. For such a proof, that includes the tips in blocks that the relayer reads later, until all the blocks of the proof are final. It also includes the tips that had no room, of which only the number of the L2 block was saved: the relayer reads those blocks from the node, once.
-
-If the node does not have one of those blocks, the relayer logs a warning with its number, and `relayer_getPendingCollection` has it in `problems`, with `unknown` as `completion`. It tries again every 10 minutes, and at each start. **The vault still owes those tips.** If the node never gets the block, start the relayer on a node that has it, with the same data directory.
 
 #### A store full of requests to settle
 
@@ -1364,7 +1346,6 @@ A request that is refused does not hold back the others. Once it ends, the relay
 
 - The vault owes nothing for any request in the store, in a final L1 block. That includes tips that are worth less than their gas.
 - No proof that the relayer asked for can still win a tip that paid for it, and no prover of the operator won one that is not final.
-- An earlier version left no L2 block [to read again](#after-an-update-from-an-earlier-version).
 - The vault has no balance for any payee or prover that the operator has had, not even one that is worth less than a wei, on the last L1 block and on the last final one.
 - The relayer read all of it a few minutes ago at most, and the node has all the L2 blocks that provers of the operator proved.
 

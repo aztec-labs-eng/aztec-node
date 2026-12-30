@@ -19,7 +19,6 @@ import {
   type RelayTerms,
   buildRelayCall,
   computeMaxTotalGasLimit,
-  computeRelayDomain,
   encodeExecuteCalldata,
   encodeSettle,
   toOutboxWitness,
@@ -1920,19 +1919,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
         expect(getCollection()).toMatchObject({ completion: 'done', waiting: [] });
       });
 
-      it('does not say that it is done if it cannot read a block that an earlier version left for later', async () => {
-        await addRequest('execution');
-        const domain = computeRelayDomain(l1.deployment);
-        await stack.database.openMap<number, number>(`${domain}_incomplete_blocks`).set(1, 1);
-        await restart();
-        await mine();
-        expect(getCollection()).toMatchObject({
-          completion: 'unknown',
-          isComplete: false,
-          problems: [expect.stringMatching(/\b1\b/)],
-        });
-      });
-
       it('does not say that it is done if the node does not have the blocks that its prover proved', async () => {
         await addRequest('proof-only');
         await prove();
@@ -2600,74 +2586,6 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
       await expect(isSettled(request)).resolves.toBe(true);
       await expect(getTokens(l1, prover)).resolves.toEqual(1_000n * AZTEC);
       expect(countItems()).toEqual([1, 'collect']);
-    });
-  });
-
-  describe('with a transaction of an earlier version that records a proof', () => {
-    /** Leaves in the journal a transaction that an earlier version signed, and returns it. */
-    const signRecord = async () => {
-      await retryFastUntil(() => stack.pool.getFreeAccounts().length > 0, 'the account');
-      const block = await l1.publicClient.getBlock();
-      const maxFeePerGas = parseGwei('50');
-      using lease = await stack.pool.tryAcquireLease({
-        requirement: { gasLimit: 700_000n, blobCount: 0 },
-        expiresInMs: 60_000,
-      });
-      const { attempt, serializedTransaction } = await lease!.signForMempool({
-        to: l1.contracts.vault.toString(),
-        data: RECORD_PROOF,
-        gasLimit: 700_000n,
-        maxFeePerGas,
-        maxPriorityFeePerGas: parseGwei('1'),
-        target: { blockNumber: block.number + 1n, parentHash: block.hash },
-        role: 'vault',
-        work: [{ key: `record-proof:${chain.length}@${accounts[0]}` }],
-      });
-      return { ...attempt, serializedTransaction };
-    };
-
-    beforeEach(async () => {
-      await restart({ minAmountWei: 10n ** 30n });
-      await addRequest('proof-only');
-      await prove();
-    });
-
-    it('does not send it again, and settles with its nonce if no block has it', async () => {
-      const { nonce, maxFeePerGas, hash } = await signRecord();
-      await restart();
-      await mine(6);
-      expect(getSent()).toEqual([]);
-      expect(stack.pool.attempts.getAttempts()).toMatchObject([{ hash, state: { type: 'missed' } }]);
-
-      await restart({ minAmountWei: 0n });
-      await mine(2);
-      expect(countItems()).toEqual([1, 'collect']);
-      const [settlement] = getSent();
-      expect(settlement.nonce).toEqual(nonce);
-      expect(settlement.maxFeePerGas! * 10n).toBeGreaterThanOrEqual(maxFeePerGas * 11n);
-      await passTime(60);
-      await passTime(60);
-      expect(countItems()).toEqual([1, 'collect']);
-      expect(stack.pool.attempts.getAttempts()).toEqual([]);
-      recorded.delete(hash);
-    });
-
-    it('goes on with the next nonce if a block has it', async () => {
-      const { nonce, hash, serializedTransaction } = await signRecord();
-      await stack.stop();
-      await l1.publicClient.sendRawTransaction({ serializedTransaction });
-      await mineOnly();
-      await expect(l1.publicClient.getTransactionReceipt({ hash })).resolves.toMatchObject({ status: 'success' });
-      stack = await start();
-      await mine(4);
-      expect(getSent()).toEqual([]);
-      expect(stack.pool.attempts.getAttempts()).toEqual([]);
-
-      await restart({ minAmountWei: 0n });
-      await mine(2);
-      expect(countItems()).toEqual([1, 'collect']);
-      expect(getSent()[0].nonce).toEqual(nonce + 1);
-      recorded.delete(hash);
     });
   });
 });

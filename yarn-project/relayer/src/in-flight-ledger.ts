@@ -13,7 +13,6 @@ import type { NonceSpend } from '@aztec-labs/stdlib/interfaces/server';
 import type { DataStoreConfig } from '@aztec-labs/stdlib/kv-store';
 import { z } from 'zod';
 
-/** Earlier versions gave it this name. With another one, what they reserved would not count. */
 const IN_FLIGHT_STORE_NAME = 'relayer-exposure';
 const IN_FLIGHT_STORE_SCHEMA_VERSION = 1;
 
@@ -32,8 +31,7 @@ export type ReleaseReason = (typeof RELEASE_REASONS)[number];
  * What L1 did with the transactions for a request with one nonce, as of the last L1 block that was compared:
  * - `pending`: one can still be mined, if any was signed.
  * - `mined`, `displaced`: one of them, or another transaction, used the nonce. An L1 reorg can undo it until it is final.
- * - `unknown`: a final block used the nonce, and the journal does not know if it was one of them. It also is the state of
- *   the reservations of earlier versions, which could forget it.
+ * - `unknown`: a final block used the nonce, and the journal does not know if it was one of them.
  */
 export type SpendState =
   | { type: 'pending' }
@@ -100,16 +98,12 @@ const SpendStateSchema: ZodFor<SpendState> = z.discriminatedUnion('type', [
   z.object({ type: z.literal('unknown') }),
 ]);
 
-const reservationKeyFields = {
+const ReservationSchema: ZodFor<InFlightReservation> = z.object({
   id: schemas.Fr,
   sender: schemas.EthAddress,
   nonce: z.number().int().nonnegative(),
   fromMempool: z.boolean(),
   lastInclusion: schemas.BigInt,
-};
-
-const ReservationSchema: ZodFor<InFlightReservation> = z.object({
-  ...reservationKeyFields,
   maxSpend: schemas.BigInt,
   reservedAt: z.number(),
   spend: SpendStateSchema,
@@ -129,24 +123,6 @@ const ProofReservationSchema: ZodFor<ProofReservation> = z.object({
   maxSpend: schemas.BigInt,
   reservedAt: z.number(),
 });
-
-/** A reservation of an earlier version, whose limit was for what was lost too. */
-const LegacyReservationSchema = z
-  .object({
-    ...reservationKeyFields,
-    amount: schemas.BigInt,
-    outcome: z.enum(['unknown', 'unsigned', 'included', 'reverted']),
-  })
-  .transform(({ amount, outcome, ...reservation }): Omit<InFlightReservation, 'reservedAt'> => {
-    const isMined = outcome === 'included' || outcome === 'reverted';
-    return {
-      ...reservation,
-      maxSpend: amount,
-      spend: isMined
-        ? { type: 'mined', cost: amount, isFinal: true }
-        : { type: outcome === 'unsigned' ? 'pending' : 'unknown' },
-    };
-  });
 
 /**
  * Opens the record of what is in flight in the data directory. Throws if there is one that cannot be read, since an
@@ -200,14 +176,13 @@ export class InFlightLedger {
   }
 
   /**
-   * Reads what is reserved. Takes over the reservations of earlier versions, also what they counted as lost.
+   * Reads what is reserved.
    * @param opts.limit - Most that can be committed at once, in wei. Unset if there is no limit.
-   * @param opts.now - In milliseconds.
    * @throws If the record is of another L1 chain, where the same nonces are for other transactions.
    */
   public static async open(
     store: AztecAsyncKVStore,
-    { limit, l1ChainId, now }: { limit?: bigint; l1ChainId: number; now: number },
+    { limit, l1ChainId }: { limit?: bigint; l1ChainId: number },
   ): Promise<InFlightLedger> {
     const chain = store.openSingleton<number>('l1ChainId');
     const recorded = await chain.getAsync();
@@ -222,19 +197,11 @@ export class InFlightLedger {
     for (const [key, value] of await toArray(proofMap.entriesAsync())) {
       ledger.proofs.set(key, jsonParseWithSchema(value, ProofReservationSchema));
     }
-    const migrated: InFlightReservation[] = [];
-    for (const [key, value] of await toArray(ledger.map.entriesAsync())) {
-      if ('spend' in JSON.parse(value)) {
-        ledger.reservations.set(key, jsonParseWithSchema(value, ReservationSchema));
-      } else {
-        migrated.push({ ...LegacyReservationSchema.parse(JSON.parse(value)), reservedAt: now });
-      }
+    for (const [key, value] of await toArray(map.entriesAsync())) {
+      ledger.reservations.set(key, jsonParseWithSchema(value, ReservationSchema));
     }
     // Only now that everything could be read, since a record that cannot be opened must not change.
-    await store.transactionAsync(async () => {
-      await chain.set(l1ChainId);
-      await ledger.change(migrated, []);
-    });
+    await store.transactionAsync(() => chain.set(l1ChainId));
     return ledger;
   }
 

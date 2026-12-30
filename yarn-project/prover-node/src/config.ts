@@ -1,7 +1,6 @@
 import type { ACVMConfig, BBConfig } from '@aztec-labs/bb-prover/config';
 import {
   type ConfigMappingsType,
-  type EnvVar,
   type SecretValue,
   booleanConfigHelper,
   enumConfigHelper,
@@ -178,7 +177,7 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'the end, after PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS. Does not change the contract that they go to. ' +
       "Defaults to 'public'.",
     // Without a default here, so that the node knows if the operator chose it.
-    parseEnv: value => parseProofRoute('PROVER_NODE_PROOF_ROUTE', value),
+    parseEnv: parseProofRoute,
   },
   proverNodeFastProofRoute: {
     env: 'PROVER_NODE_FAST_PROOF_ROUTE',
@@ -186,7 +185,7 @@ export const specificProverNodeConfigMappings: ConfigMappingsType<SpecificProver
       'The same for the proofs of part of an epoch that latency tips pay for, which the relayer asks for if RELAYER_MODE ' +
       "is 'prove' or 'both'. They never go through the L1 RPC unless this is 'public': one that a private route does not " +
       "get into a block while it pays is lost. Defaults to 'protect'.",
-    parseEnv: value => parseProofRoute('PROVER_NODE_FAST_PROOF_ROUTE', value),
+    parseEnv: parseProofRoute,
   },
   proverNodePrivateRpcUrl: {
     env: 'PROVER_NODE_PRIVATE_RPC_URL',
@@ -345,9 +344,6 @@ export function createKeyStoreForProver(config: ProverNodeConfig): KeyStore | un
   return createKeyStoreFromPublisherKeys(config);
 }
 
-function parseProofRoute(env: EnvVar, value: string): ProofRoute {
-  if (value.trim().toLowerCase() === 'ordinary') {
-    throw new Error(`${env} cannot be '${value.trim()}'. It is called 'public' now.`);
-  }
-  return enumConfigHelper<ProofRoute>([...PROOF_ROUTES]).parseEnv!(value)!;
+function parseProofRoute(value: string): ProofRoute {
+  return enumConfigHelper([...PROOF_ROUTES]).parseEnv!(value)!;
 }

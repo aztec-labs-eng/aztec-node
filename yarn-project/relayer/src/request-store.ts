@@ -1,6 +1,6 @@
 import { asyncMap } from '@aztec-labs/foundation/async-map';
 import { BlockNumber, type CheckpointNumber } from '@aztec-labs/foundation/branded-types';
-import { chunk, compactArray, times, unique } from '@aztec-labs/foundation/collection';
+import { chunk, compactArray, times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
@@ -63,8 +63,6 @@ export type LeftDeployment = {
   deployment: RelayDeployment;
   /** Requests that the relayer had to settle, or whose latency tips it had won or had selected. */
   requests: number;
-  /** L2 blocks with latency tips that an earlier version had no room for. */
-  blocks: number;
   /** Whether the vault had something for one of its addresses. */
   hasBalance: boolean;
 };
@@ -215,17 +213,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly byValue: RequestIndex;
   private readonly byPayloadValue: RequestIndex;
   private readonly indexes: RequestIndex[];
-  /** Set once the one-time conversion of earlier request rows finishes for this deployment. */
-  private readonly requestsConverted: AztecAsyncSingleton<boolean>;
-
-  /** Proofs that earlier versions saved before they sent them, whose latency tips the operator may have won. */
-  private readonly earlierProofs: AztecAsyncMap<string, [from: number, to: number, prover: string]>;
-  /**
-   * L2 blocks with latency tips that earlier versions had no room for. The key is the number of the block, and the value
-   * its checkpoint, or a list that starts with it.
-   */
-  private readonly earlierBlocks: AztecAsyncMap<number, number | [checkpoint: number, ...unknown[]]>[];
-
   private lastTotals = EMPTY_TOTALS;
 
   constructor(
@@ -269,18 +256,12 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.byValue = openIndex('by_value', getRequestRank);
     this.byPayloadValue = openIndex('by_payload_value', getPayloadRank);
     this.indexes = [...Object.values(this.byBlock), this.byDeadline, this.byValue, this.byPayloadValue];
-
-    this.requestsConverted = store.openSingleton(`${domain}_requests_converted`);
-    this.earlierProofs = store.openMap(`${domain}_committed_proofs`);
-    this.earlierBlocks = ['incomplete', 'deferred', 'missing'].map(kind => store.openMap(`${domain}_${kind}_blocks`));
   }
 
   /** Has to be called before anything else, for `isFull` to know what is there. */
   public async load(): Promise<void> {
     await this.deployments.set(this.domain, jsonStringify(this.options.deployment));
     this.lastTotals = await this.getTotals();
-    await this.convertEarlierRequests();
-    await this.keepTipsOfEarlierProofs();
   }
 
   /**
@@ -295,7 +276,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       }
       const deployment = jsonParseWithSchema(value, RelayDeploymentSchema);
       const owed = await new RelayRequestStore(this.store, { ...this.options, deployment }).getOwed();
-      if (owed.requests > 0 || owed.blocks > 0 || owed.hasBalance) {
+      if (owed.requests > 0 || owed.hasBalance) {
         left.push({ deployment, ...owed });
       }
     }
@@ -307,9 +288,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     for await (const request of this.getAll()) {
       requests += isProtected(request) || request.tipProver ? 1 : 0;
     }
-    const blocks = (await this.getEarlierBlocks()).length;
     const balances = await toArray(this.collectibleSince.keysAsync({ limit: 1 }));
-    return { requests, blocks, hasBalance: balances.length > 0 };
+    return { requests, hasBalance: balances.length > 0 };
   }
 
   /** Whether the requests that cannot be dropped leave no room for other optional work, as of the last change. */
@@ -347,7 +327,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     const blockHash = (await block.hash()).toString();
     await this.commit(async changes => {
       const finalTimestamp = await this.getFinalTimestamp();
-      const canEarlierProofWin = await this.getEarlierProofFilter();
       for (const { txIndexInBlock, messageIndexInTx, payload, ...request } of captured) {
         const inclusion = { ...getBlockPosition(block, blockHash), txIndexInBlock, messageIndexInTx };
         await this.update(
@@ -364,7 +343,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
                   attempted: current?.attempted ?? false,
                   expired: false,
                 };
-            const isTipSelected = (current?.isTipSelected ?? false) || canEarlierProofWin({ ...next, inclusion });
+            const isTipSelected = current?.isTipSelected ?? false;
             return applyDeadlines({ ...next, isTipSelected }, finalTimestamp);
           },
           changes,
@@ -454,12 +433,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
       payload: { status: 'unavailable', reason: 'not-seen' },
     }));
     await this.updateUpTo(this.byDeadline, Number(timestamp), current => applyDeadlines(current, timestamp));
-    // The blocks that these proofs include are saved, with their marks, and cannot change.
-    for (const [key, [, to]] of await toArray(this.earlierProofs.entriesAsync())) {
-      if (to <= event.checkpoint.number) {
-        await this.earlierProofs.delete(key);
-      }
-    }
     await this.tips.handleBlockStreamEvent(event);
   }
 
@@ -701,103 +674,6 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   public async setCollectionRun(run: SavedCollectionRun): Promise<void> {
     await this.collectionRun.set(run);
-  }
-
-  // What earlier versions saved
-
-  /**
-   * Writes the requests of an earlier version as this one does, with the mark that they get when they are read. Marks
-   * the deployment done only after the final batch commits, so an interrupted conversion repeats safely on the next
-   * start. Requests written later by an older binary still fall back in {@link StoredRelayRequestSchema} on read.
-   */
-  private async convertEarlierRequests(): Promise<void> {
-    if (await this.requestsConverted.getAsync()) {
-      return;
-    }
-    let start: string | undefined;
-    do {
-      start = await this.store.transactionAsync(async () => {
-        const entries = await toArray(this.requests.entriesAsync({ start, limit: BATCH_SIZE }));
-        for (const [id, value] of entries) {
-          if (!value.includes('"isTipSelected"')) {
-            await this.requests.set(id, serializeRequest(parseRequest(id, value)!));
-          }
-        }
-        if (entries.length < BATCH_SIZE) {
-          await this.requestsConverted.set(true);
-          return undefined;
-        }
-        // The first key after the last one, since IDs have the same length.
-        return `${entries.at(-1)![0]}0`;
-      });
-    } while (start);
-  }
-
-  /**
-   * Keeps the latency tips of the proofs that an earlier version may have sent, which did not save the ones it chose.
-   * Those in blocks that are read later get their mark then, so the proofs stay until all of their blocks are final.
-   */
-  private async keepTipsOfEarlierProofs(): Promise<void> {
-    const canWin = await this.getEarlierProofFilter();
-    if ((await this.earlierProofs.sizeAsync()) > 0) {
-      for await (const request of this.getRequests()) {
-        if (canWin(request)) {
-          await this.selectTips([{ id: request.id, checkpoint: request.inclusion.checkpointNumber }]);
-        }
-      }
-    }
-  }
-
-  /** Returns a function that says whether one of those proofs can win the latency tip of a request. */
-  private async getEarlierProofFilter(): Promise<
-    (request: Pick<IncludedRelayRequest, 'core' | 'inclusion'>) => boolean
-  > {
-    const ranges = await toArray(this.earlierProofs.valuesAsync());
-    return ({ core, inclusion: { checkpointNumber } }) =>
-      ranges.some(([from, to]) => from <= checkpointNumber && checkpointNumber <= to) &&
-      unpackRelayTerms(core).latencyTip > 0n;
-  }
-
-  /** Returns the L2 blocks with latency tips that an earlier version had no room for, and that are still not read again. */
-  public async getEarlierBlocks(): Promise<BlockNumber[]> {
-    const numbers = await asyncMap(this.earlierBlocks, map => toArray(map.keysAsync()));
-    return unique(numbers.flat())
-      .sort((a, b) => a - b)
-      .map(number => BlockNumber(number));
-  }
-
-  /**
-   * Keeps all the latency tips of one of those blocks until a final L1 block says who won them, and forgets the block.
-   * @param tips - The requests of the block with a latency tip. Ignored if a reorg replaced the block since.
-   */
-  public async restoreEarlierBlock(block: L2Block, tips: CapturedRequest[]): Promise<void> {
-    const blockHash = (await block.hash()).toString();
-    await this.commit(async changes => {
-      const finalTimestamp = await this.getFinalTimestamp();
-      const saved = compactArray(await asyncMap(this.earlierBlocks, map => map.getAsync(block.number)));
-      const [checkpoint] = saved.flat();
-      const currentHash = await this.tips.getL2BlockHash(block.number);
-      const isSame = checkpoint === block.checkpointNumber && (currentHash ?? blockHash) === blockHash;
-      for (const { txIndexInBlock, messageIndexInTx, payload, ...request } of isSame ? tips : []) {
-        const found: RelayRequest = {
-          ...request,
-          inclusion: { ...getBlockPosition(block, blockHash), txIndexInBlock, messageIndexInTx },
-          payload: payload.status === 'none' ? payload : { status: 'unavailable', reason: 'dropped' },
-          attempted: false,
-          isTipSelected: true,
-          expired: false,
-        };
-        await this.update(
-          request.id.toString(),
-          current => applyDeadlines(current ? { ...current, isTipSelected: true } : found, finalTimestamp),
-          changes,
-        );
-      }
-      await this.enforceLimits(changes);
-      for (const map of this.earlierBlocks) {
-        await map.delete(block.number);
-      }
-    });
   }
 
   /** Runs a change in a transaction, and reports it once it is saved. */

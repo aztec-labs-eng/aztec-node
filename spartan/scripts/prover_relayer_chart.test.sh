@@ -228,12 +228,6 @@ expect_failure "scheduler and proof submission target" "PROVER_NODE_PROOF_SUBMIS
   scheduler <<< 'node: { node: { env: { PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS: "0x4444444444444444444444444444444444444444" } } }'
 expect_failure "mode that does not exist" "relayer.mode cannot be true. Set relayer.mode to off, execute, prove" \
   scheduler <<< 'node: { node: { relayer: { mode: true } } }'
-expect_failure "switch of an earlier version" "relayer.enabled and relayer.partialProofs.enabled do not exist any more. Set relayer.mode" \
-  vault <<< 'node: { node: { relayer: { enabled: false } } }'
-expect_failure "switch of the scheduler of an earlier version" "relayer.enabled and relayer.partialProofs.enabled do not exist any more. Set relayer.mode" \
-  scheduler <<< 'node: { node: { relayer: { partialProofs: { enabled: true } } } }'
-expect_failure "setting to record proofs that was removed" "relayer.recordProofs is not a setting" \
-  scheduler <<< 'node: { node: { relayer: { recordProofs: true } } }'
 expect_failure "scheduler with one prover publisher" "Set PUBLISHERS_PER_PROVER to 2 or more" \
   scheduler <<< 'node: { node: { env: { PUBLISHERS_PER_PROVER: "1" }, relayer: { publisherCount: 1 } } }'
 expect_failure "scheduler that does not publish" "Set PROVER_NODE_DISABLE_PROOF_PUBLISH to false" \
@@ -280,10 +274,10 @@ expect_node "route to L1 builders on mainnet" '.env.RELAYER_EXECUTION_ROUTE == "
   scheduler <<< '{ global: { customAztecNetwork: { l1ChainId: 1 } }, node: { node: { relayer: { executionRoute: builders } } } }'
 expect_node "a Secret cannot change the route in the values" '.explicitEnv.RELAYER_EXECUTION_ROUTE == "builders"' \
   scheduler <<< 'node: { node: { envFrom: { secrets: [{ name: relayer }] }, relayer: { executionRoute: builders } } }'
-for route in private ordinary none; do
-  expect_failure "route of an earlier version ($route)" "relayer.executionRoute has to be one of protect, builders, public. It is protect if it is not set. To not execute requests, set relayer.mode" \
-    scheduler <<< "node: { node: { relayer: { executionRoute: $route } } }"
-done
+expect_failure "invalid execution route" "relayer.executionRoute has to be one of protect, builders, public" \
+  scheduler <<< 'node: { node: { relayer: { executionRoute: invalid } } }'
+expect_failure "unknown partial proof setting" "relayer.partialProofs.minimumProfitWei is not a setting" \
+  scheduler <<< 'node: { node: { relayer: { partialProofs: { minimumProfitWei: "1000" } } } }'
 expect_failure "no mnemonic" "relayer requires a mnemonic, to derive its L1 accounts" \
   scheduler <<< 'node: { node: { secret: { mnemonic: null } } }'
 expect_failure "mnemonic in the values and in a Secret" "Remove one of them" \
@@ -294,12 +288,6 @@ expect_node "early executions, whose limit has a default in the node" '.env.RELA
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block" } } } }'
 expect_node "early executions with another limit" '.env.RELAYER_EXECUTION_TIMING == "l2-block" and .env.RELAYER_MAX_IN_FLIGHT_WEI == "1000"' \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_EXECUTION_TIMING: "l2-block", RELAYER_MAX_IN_FLIGHT_WEI: "1000" } } } }'
-expect_failure "limit of an earlier version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more. Set RELAYER_MAX_IN_FLIGHT_WEI" \
-  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_MAX_EXPOSURE_WEI: "1000" } } } }'
-expect_failure "delay of an earlier version" "RELAYER_RETRY_MAX_DELAY_MS does not exist any more. Remove it" \
-  scheduler <<< 'node: { node: { relayer: { mode: collect, env: { RELAYER_RETRY_MAX_DELAY_MS: "1000" } } } }'
-expect_failure "switch of an earlier version in env" "RELAYER_ENABLED does not exist any more. Set relayer.mode" \
-  scheduler <<< 'node: { node: { relayer: { env: { RELAYER_ENABLED: "true" } } } }'
 expect_failure "secret in the values" "relayer.env.RELAYER_SCREENING_API_KEY can hold a secret" \
   scheduler <<< 'node: { node: { relayer: { env: { RELAYER_SCREENING_API_KEY: "abc" } } } }'
 expect_failure "identity of the relayer in the values" "relayer.env.RELAYER_PRIVATE_RPC_AUTH_KEY can hold a secret" \

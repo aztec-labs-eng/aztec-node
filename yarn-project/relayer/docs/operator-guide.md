@@ -670,9 +670,3 @@ export RELAYER_MODE=collect
 | `L1_TX_MONITOR_CANCEL_TX_ON_TIMEOUT` | true for general node use | Relay publishers always disable automatic cancellation. |
 | `L1_TX_MONITOR_TX_CANCELLATION_TIMEOUT_MS` | 288000 | Time to wait for a cancellation on roles that use cancellation. |
 | `L1_TX_MONITOR_TX_UNSEEN_CONSIDERED_DROPPED_MS` | 72000 | Wait before treating an unseen transaction as dropped. A private signature may remain valid. |
-
-## Upgrading an existing operator
-
-Translate the old switches before changing the deployment. The node does not start while one is set, and the error says what to use instead. The [relayer README](../README.md#settings-that-do-not-exist-any-more) lists them. Preserve your vault, account assignments, outstanding claims and any explicit restrictions on outbound traffic.
-
-Before restarting, review the 0.2 ETH budget, Protect Fast, automatic builder delivery, Oxide, direct app servers and CCIP gateways. To preserve an old opt-out, set the relevant switch explicitly to false. Remove obsolete values from secrets as well as environment files. After startup, verify the vault and beneficiaries with `relayer_getStatus` and reconcile outstanding work with `relayer_getPendingCollection`.

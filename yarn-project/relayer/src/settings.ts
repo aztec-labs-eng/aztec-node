@@ -37,7 +37,6 @@ import {
 import { type ProofBundlesSettings, resolveProofBundlesConfig } from './proof-bundles-config.js';
 import { resolveRelayerId } from './relayer-identity.js';
 import { type RelayerMode, getRelayerWork } from './relayer-mode.js';
-import { assertNoRemovedSettings } from './removed-settings.js';
 import { type RelayScreeningConfig, resolveRelayScreeningConfig } from './screening-config.js';
 import { type RelaySenderConfig, resolveRelaySenderConfig } from './sender-config.js';
 import { type RelaySettlementConfig, resolveRelaySettlementConfig } from './settlement-config.js';
@@ -127,7 +126,6 @@ export function resolveRelayerSettings(
   keyStoreManager: KeystoreManager | undefined,
   buildersDeps: BuildersDeps = {},
 ): RelayerSettings | undefined {
-  assertNoRemovedSettings();
   const { relayerMode: mode } = config;
   if (mode === 'off') {
     return undefined;

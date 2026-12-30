@@ -4,7 +4,7 @@ import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import { type RelayDeployment, computeRelayDomain } from '@aztec-labs/relay-lib';
+import type { RelayDeployment } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -12,14 +12,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { numberToHex } from 'viem';
 
-import {
-  AccountingLedger,
-  type AccountingWindow,
-  FEE_ROUTES,
-  FEE_TYPES,
-  type FeeStatus,
-  type FeeType,
-} from './accounting-ledger.js';
+import { type AccountingWindow, FEE_ROUTES, FEE_TYPES, type FeeStatus, type FeeType } from './accounting-ledger.js';
 import { AccountingTracker, type AccountingTrackerDeps, openAccountingDatabase } from './accounting-tracker.js';
 import { SentTransactions } from './sent-transactions.js';
 import { FakeAccountingL1, type FakeBlockContent } from './test/fake_accounting_l1.js';
@@ -529,26 +522,6 @@ describe('AccountingTracker', () => {
         expect(tracker.getSnapshot()?.asOf).toBe(BigInt(timestamp));
         expect(getWindow()).toMatchObject({ isComplete: false });
         await mine({}, 7 * DAY_S);
-        expect(getWindow()).toMatchObject({ isComplete: true });
-      });
-
-      it('counts it if an earlier version went on without the account', async () => {
-        await stop();
-        const database = await openAccountingDatabase({ dataDirectory, dataStoreMapSizeKb: 10_000 });
-        const ledger = new AccountingLedger(database, computeRelayDomain(deployment).toString());
-        await ledger.load();
-        const { number, hash, timestamp } = l1.mine(12);
-        await ledger.advance({
-          cursor: { number, hash, timestamp: BigInt(timestamp) },
-          completeSince: ledger.getState()!.completeSince,
-          blocks: [],
-          nonces: [{ sender: account, nonce: 0 }],
-          reviewedUnpaid: [],
-        });
-        await ledger.close();
-        await start();
-        await mine({ transactions: [pending] });
-        expect(getTotalFees('success')).toBe(20n);
         expect(getWindow()).toMatchObject({ isComplete: true });
       });
 

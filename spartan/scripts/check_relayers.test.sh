@@ -170,8 +170,6 @@ for pair in sepolia:rehearsal mainnet:independent; do
   for value in '""' '"0"' '"-1"' '"0.1"'; do
     reject "limit is $value" "operator-a: RELAYER_MAX_IN_FLIGHT_WEI must be more than 0" "$executing_a" "$a_env.RELAYER_MAX_IN_FLIGHT_WEI = $value"
   done
-  reject "limit of an old version" "RELAYER_MAX_EXPOSURE_WEI does not exist any more" "$executing_a" "$a_env.RELAYER_MAX_EXPOSURE_WEI = \"1000\""
-  reject "switch of an old version" "operator-a: RELAYER_ENABLED does not exist any more" "$a" "$a_env.RELAYER_ENABLED = \"true\""
   reject "other route" "RELAYER_EXECUTION_ROUTE is not" "$a" "$a_env.RELAYER_EXECUTION_ROUTE = \"builders\""
   reject "no minimum profit" "RELAYER_MIN_PROFIT_WEI must be set" "$a" "$a_env.RELAYER_MIN_PROFIT_WEI = \"\""
   reject "relayer off" "operator-a: RELAYER_MODE is not execute, as the profile says" "$a" "$a_env.RELAYER_MODE = \"off\""
@@ -301,7 +299,6 @@ expect_failure "mainnet: bundles in another profile" mainnet combined "RELAYER_P
 expect_failure "mainnet: another builder" mainnet bundled "L1_BUILDER_IDS must be BUILDERNET" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET,OTHER\""
 expect_failure "mainnet: builder with another use" mainnet bundled "L1_BUILDER_BUILDERNET_USES must be joint" "$b" "$b_env.L1_BUILDER_BUILDERNET_USES = \"joint,proof\""
 expect_failure "mainnet: builder that does not drop exits" mainnet bundled "L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES must be true" "$b" "$b_env.L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES = \"false\""
-expect_failure "mainnet: setting that does not exist any more" mainnet bundled "PROVER_NODE_DISCRETIONARY_FALLBACK is set, and the node does not start" "$b" "$b_env.PROVER_NODE_DISCRETIONARY_FALLBACK = \"ordinary\""
 expect_failure "mainnet: builder in another profile" mainnet combined "operator-b-node: L1_BUILDER_IDS is set, and only" "$b" "$b_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: builder in A" mainnet bundled "operator-a: L1_BUILDER_IDS is set, and only" "$a" "$a_env.L1_BUILDER_IDS = \"BUILDERNET\""
 expect_failure "mainnet: endpoint of a builder in the values" mainnet bundled "operator-a: L1_BUILDER_OTHER_URL has its value in the release" "$a" "$a_env.L1_BUILDER_OTHER_URL = \"https://builder.invalid\""

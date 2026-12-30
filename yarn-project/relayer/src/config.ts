@@ -250,8 +250,7 @@ export const relayerConfigMappings: ConfigMappingsType<RelayerConfig> = {
       '(experimental). Without that setting on Ethereum mainnet, those are all the default builders of this release: ' +
       'Titan, BuilderNet, Quasar, Bombora and Eureka, which then see every execution before it is on L1. A list replaces ' +
       "them. Use 'public' to send through the L1 RPC of the node, which is not available on mainnet.",
-    parseEnv: parseRoute,
-    defaultValue: 'protect',
+    ...enumConfigHelper([...RELAY_ROUTE_TYPES], 'protect'),
   },
   relayerPrivateRpcUrl: {
     env: 'RELAYER_PRIVATE_RPC_URL',
@@ -609,21 +608,6 @@ function parseAddress(env: EnvVar, value: string, index?: number): EthAddress {
     throw new RelayerConfigError(`${describeSetting(env, index)} is not an L1 address.`);
   }
   return EthAddress.fromString(trimmed);
-}
-
-/** Says what to set instead of the values of earlier versions, which a node cannot take for others. */
-const REMOVED_ROUTES: Record<string, string> = {
-  private: "It is called 'protect' now",
-  ordinary: "It is called 'public' now",
-  none: "Remove it, and set RELAYER_MODE to 'collect', or to 'prove' to also ask for proofs that latency tips pay for",
-};
-
-function parseRoute(value: string): RelayRouteType {
-  const removed = REMOVED_ROUTES[value.trim().toLowerCase()];
-  if (removed) {
-    throw new RelayerConfigError(`RELAYER_EXECUTION_ROUTE cannot be '${value.trim()}'. ${removed}.`);
-  }
-  return enumConfigHelper<RelayRouteType>([...RELAY_ROUTE_TYPES]).parseEnv!(value)!;
 }
 
 /** Parses an amount that the operator has to choose, so a blank one is not 0. */

@@ -23,10 +23,8 @@ export type PrivateProofAttempt = {
   rollup: EthAddress;
   /** What the proof is for. See {@link getObligation}. */
   obligation: string;
-  /**
-   * Which proof it is. See {@link getProofId}. Unset in those of earlier versions, which only offered each proof once.
-   */
-  proofId?: string;
+  /** Which proof it is. */
+  proofId: string;
   epoch: EpochNumber;
   isDiscretionary: boolean;
   /** Whether the proof could only be in the block of the pending proposal that went in front of it. */
@@ -53,7 +51,7 @@ export const PrivateProofAttemptSchema: ZodFor<PrivateProofAttempt> = z.object({
   l1ChainId: z.number().int(),
   rollup: schemas.EthAddress,
   obligation: z.string().min(1),
-  proofId: optional(z.string().min(1)),
+  proofId: z.string().min(1),
   epoch: EpochNumberSchema,
   isDiscretionary: z.boolean(),
   hasProposal: optional(z.boolean()),

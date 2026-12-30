@@ -1302,26 +1302,6 @@ describe('private attempts of proofs', () => {
       expect(builder.bundles).toHaveLength(2);
     });
 
-    it('sends one from before that had its only attempt to the pool', async () => {
-      await startNode({
-        openAttemptStore: async () => {
-          const store = await createPrivateProofAttemptStore({ dataDirectory, dataStoreMapSizeKb: 10_000 });
-          const save = store.save.bind(store);
-          store.save = ({ proofId: _, ...attempt }) => save(attempt);
-          store.saveProgress = () => Promise.resolve();
-          return store;
-        },
-      });
-      await submit();
-      await waitForBundle();
-      await restartNode();
-      const { outcome } = await submit();
-      await expectReplacement();
-      await mine();
-      await expect(outcome).resolves.toEqual('published');
-      expect(builder.bundles).toHaveLength(1);
-    });
-
     it('reads as much of L1 for each new block after many misses as after one', async () => {
       const counts = new Map<string, number>();
       const counted = new Proxy(client, {

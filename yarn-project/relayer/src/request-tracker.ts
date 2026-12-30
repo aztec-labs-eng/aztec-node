@@ -6,7 +6,7 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
-import { type IssuedRelayRequest, type RelayDeployment, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import type { IssuedRelayRequest, RelayDeployment } from '@aztec-labs/relay-lib';
 import {
   BlockHash,
   EventDrivenL2BlockStream,
@@ -43,8 +43,6 @@ const DEFAULT_MAX_RETRIES_PER_PASS = 2000;
 const POOL_QUERY_SIZE = 200;
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 const DEFAULT_RETRY_DELAY_MS = 10_000;
-/** Each try reads whole blocks, and warns about each one that is not there. */
-const EARLIER_TIPS_RETRY_DELAY_MS = 600_000;
 
 /** Where to get full transactions from. They are only there until some time after their block is final. */
 export interface FullTxSource {
@@ -109,8 +107,6 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   private lastError: RelayerComponentHealth['lastError'];
   /** Block at which to continue looking for full transactions. */
   private nextRetryBlock: BlockNumber | undefined;
-  /** When to read again the blocks that an earlier version had no room for. */
-  private earlierTipsCheckAt = 0;
 
   constructor(private readonly deps: RelayRequestTrackerDeps) {
     this.dateProvider = deps.dateProvider ?? new DateProvider();
@@ -210,9 +206,6 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
             // The stream does not repeat an event that failed after its block was saved.
             await this.retryMissingPayloads();
           }
-          if (this.dateProvider.now() >= this.earlierTipsCheckAt) {
-            await this.restoreEarlierTips(store, deployment);
-          }
           return store.getL2Tips();
         });
       },
@@ -231,43 +224,9 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
     stream.start();
   }
 
-  /**
-   * Reads again the L2 blocks whose latency tips an earlier version had no room for, to keep those tips. A block that it
-   * cannot read stays in the store, which the relayer reports, and a later pass tries again.
-   */
-  private async restoreEarlierTips(store: RelayRequestStore, deployment: RelayDeployment): Promise<void> {
-    const blockNumbers = await store.getEarlierBlocks();
-    this.earlierTipsCheckAt = Infinity;
-    for (const blockNumber of blockNumbers) {
-      this.throwIfStopping();
-      try {
-        const block = await this.deps.blockSource.getBlock({ number: blockNumber });
-        if (!block) {
-          throw new Error('The node does not have it');
-        }
-        const tips: CapturedRequest[] = [];
-        for (const [txIndexInBlock, effects] of block.body.txEffects.entries()) {
-          const { requests } = await findRequests(effects, deployment, this.log);
-          for (const request of requests.filter(({ core }) => unpackRelayTerms(core).latencyTip > 0n)) {
-            tips.push(toCapturedRequest(request, effects, txIndexInBlock, getPayloadWithoutTx(request)));
-          }
-        }
-        await store.restoreEarlierBlock(block, tips);
-        this.log.info(`Found again the latency tips of L2 block ${blockNumber}`, { blockNumber, tips: tips.length });
-      } catch (err) {
-        this.earlierTipsCheckAt = this.dateProvider.now() + EARLIER_TIPS_RETRY_DELAY_MS;
-        const reason = describeError(err);
-        this.log.warn(`Cannot read again L2 block ${blockNumber}, with latency tips that the operator may have won`, {
-          blockNumber,
-          reason,
-        });
-      }
-    }
-  }
-
   /** What another vault owes stays there, and nothing else would tell the operator to go back for it. */
   private async warnAboutLeftDeployments(store: RelayRequestStore, current: RelayDeployment): Promise<void> {
-    for (const { deployment, requests, blocks, hasBalance } of await store.findLeftDeployments()) {
+    for (const { deployment, requests, hasBalance } of await store.findLeftDeployments()) {
       const { l1ChainId, rollupVersion, vault } = deployment;
       const isSameRollup = l1ChainId === current.l1ChainId && rollupVersion === current.rollupVersion;
       const where = isSameRollup
@@ -275,11 +234,11 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
         : `, on a node for version ${rollupVersion} of the rollup on L1 chain ${l1ChainId}`;
       this.log.warn(
         `The relay vault at ${vault} may still owe something to this relayer, which now works with the one at ` +
-          `${current.vault}. The relayer had ${requests} requests to settle or with latency tips there, ` +
-          `${blocks} L2 blocks with more tips, and ${hasBalance ? 'a balance' : 'no balance'} to collect. It keeps ` +
-          `them on disk, but does nothing with them. To settle and collect them, set RELAYER_VAULT_ADDRESS to ` +
+          `${current.vault}. The relayer had ${requests} requests to settle or with latency tips there, and ` +
+          `${hasBalance ? 'a balance' : 'no balance'} to collect. It keeps them on disk, but does nothing with them. ` +
+          `To settle and collect them, set RELAYER_VAULT_ADDRESS to ` +
           `${vault} and RELAYER_MODE to collect${where}.`,
-        { vault: current.vault, leftVault: vault, l1ChainId, rollupVersion, requests, blocks, hasBalance },
+        { vault: current.vault, leftVault: vault, l1ChainId, rollupVersion, requests, hasBalance },
       );
     }
   }

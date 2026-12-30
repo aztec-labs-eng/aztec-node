@@ -209,21 +209,18 @@ const inclusionSchema: ZodFor<RelayRequestInclusion> = z.object({
 });
 
 /** Reads a request, except for its ID, from what {@link toStoredRequest} returns. */
-export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z
-  .object({
-    core: z.array(schemas.Fr).transform(relayCoreFromFields),
-    messageHash: schemas.Fr,
-    txHash: TxHash.schema,
-    inclusion: optional(inclusionSchema),
-    anchorTimestamp: optional(schemas.BigInt),
-    payload: payloadStateSchema,
-    attempted: z.boolean(),
-    isTipSelected: optional(z.boolean()),
-    tipProver: optional(schemas.EthAddress),
-    expired: z.boolean(),
-  })
-  // Earlier versions kept all the tips with a prover, and do not say which ones justified a proof.
-  .transform(request => ({ ...request, isTipSelected: request.isTipSelected ?? request.tipProver !== undefined }));
+export const StoredRelayRequestSchema: ZodFor<StoredRelayRequest> = z.object({
+  core: z.array(schemas.Fr).transform(relayCoreFromFields),
+  messageHash: schemas.Fr,
+  txHash: TxHash.schema,
+  inclusion: optional(inclusionSchema),
+  anchorTimestamp: optional(schemas.BigInt),
+  payload: payloadStateSchema,
+  attempted: z.boolean(),
+  isTipSelected: z.boolean(),
+  tipProver: optional(schemas.EthAddress),
+  expired: z.boolean(),
+});
 
 /** Converts a request to what is serialized under its ID. Its fields always have the same order. */
 export function toStoredRequest(request: RelayRequest) {

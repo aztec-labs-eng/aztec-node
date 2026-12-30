@@ -62,12 +62,6 @@ The relayer and SDK use the median of the 25th-percentile tips from the last eig
 
 **Migration**: none for default settings. To tune execution bids, use the two relayer settings above. The node-wide priority fee bumps and minimum no longer apply to relays. The node-wide total gas price limit still applies.
 
-### Relayers skip the request format conversion after it succeeds
-
-The relayer records completion separately for each deployment and retries an interrupted conversion on restart. Requests subsequently written by an older binary can still be read and their pending claims recovered.
-
-**Migration**: none.
-
 ### The new `aztec_getSuggestedRelayPrices` tells apps what the price of a relay request depends on
 
 It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the execution priority fee (`priorityFee`), the RPC suggestion for settlement (`settlementPriorityFee`), the percentile and block count (`priorityFeeSettings`), the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup.
@@ -213,12 +207,7 @@ The proofs of part of an epoch that the node sends share the limit with the exec
 
 The metrics `aztec.relayer.in_flight.*` say how much is committed, and `aztec.relayer.snapshot_valid` if that is up to date. The [README of the relayer](./yarn-project/relayer/README.md#what-the-relayer-has-in-flight) has the details.
 
-**Migration**: none, unless you ran an unreleased version with `RELAYER_MAX_EXPOSURE_WEI` or `RELAYER_EXPOSURE_REFILL_ID`. Those do not exist any more, and a node does not start while one of them is set, also without a relayer:
-
-1. Set `RELAYER_MAX_IN_FLIGHT_WEI`, if you want something other than its default. The old amount works, but it means something else: it limited all that could ever be lost until a refill, and the new one only what is committed at once.
-2. Remove the two old variables, or their flags `--relayer.relayerMaxExposureWei` and `--relayer.relayerExposureRefillId`.
-3. Keep the data directory. What is still open there goes on counting, and what was lost stops counting once its request is proven or can no longer be included.
-4. Replace the metrics `aztec.relayer.exposure.amount` and `aztec.relayer.exposure.outcome_count` in dashboards and alerts with `aztec.relayer.in_flight.*`. Nothing replaces the status `lost`. `aztec.relayer.execution.outcome_count` and `aztec.relayer.execution.cost` have the reverts and what they cost.
+**Migration**: none.
 
 ### `PROVER_NODE_SAME_BLOCK_PUBLISH` offers a proof in the block of its last checkpoint (experimental)
 
@@ -256,7 +245,7 @@ Each offer is recorded in `DATA_DIRECTORY`, and there is only one for each L1 bl
 
 The requests to `PROVER_NODE_PRIVATE_RPC_URL` are signed with the same key as those of the relayer: `RELAYER_PRIVATE_RPC_AUTH_KEY`, or the one that the node keeps in the `relayer-private-rpc-key` file of `DATA_DIRECTORY`. When the node starts, its log says where each kind of proof goes, and which of these settings do nothing.
 
-**Migration**: none, unless you ran an unreleased version. Change `PROVER_NODE_PROOF_ROUTE=ordinary` to `public`, and remove `PROVER_NODE_DISCRETIONARY_FALLBACK`. A node does not start with either. `PROVER_NODE_PROOF_ROUTE` is no longer for the proofs that latency tips pay for, so set `PROVER_NODE_FAST_PROOF_ROUTE` too if you do not want those to go to Flashbots.
+**Migration**: none.
 
 ### `RELAYER_PROOF_BUNDLES_ENABLED` offers each proof to L1 builders with the relay requests that wait for it (experimental)
 
@@ -298,7 +287,7 @@ The proof of a full epoch goes alone to the public pool after `PROVER_NODE_FULL_
 
 The metrics `aztec.prover_node.private_proof_attempt.count`, `aztec.relayer.exit_plan.count` and `aztec.l1_builder.offer_count` say how it goes. The last one counts what each builder answered, by its ID, with the reason of its errors in `aztec.reason`: `replacement-fee`, `nonce` or `other`. In the `aztec-prover-stack` chart, the URLs and the keys of the builders have to be in a Kubernetes Secret.
 
-**Migration**: none, unless you ran an unreleased version. Remove `RELAYER_PROOF_BUNDLES_MIN_WINDOW_SHARE`, since a node does not start with it. If you had `RELAYER_PROOF_BUNDLES_ENABLED` unset to not have bundles, set it to `false`.
+**Migration**: none.
 
 ### `RELAYER_EXECUTION_ROUTE=builders` sends executions to L1 builders (experimental)
 
@@ -332,7 +321,7 @@ A node that runs both a relayer and a prover can now prove the first checkpoints
 | `RELAYER_PARTIAL_PROOFS_EXITS` | `--relayer.partialProofsExits` | `measure` to log and count the executions that more of these proofs would make possible, and what became of them, in the metrics `aztec.relayer.proof_exit.*`. It does not start any proof for them. `guarded` lets those executions pay for proofs, as [below](#exits-can-pay-for-proofs-experimental). Only matters with the mode `both`. Defaults to `off`. |
 | `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` | `--relayer.partialProofsExitShare` | How much of what those executions are worth counts to start a proof, above 0 and at most 1. Required with `RELAYER_PARTIAL_PROOFS_EXITS=guarded`, without a default. |
 
-**The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With `PROVER_PUBLISHER_PRIVATE_KEYS`, that also takes `PROVER_ID`. **The node does not start** with a single account, without `ENABLE_PROVER_NODE`, with a prover that is not in `RELAYER_PROVER_IDS`, or with settings that would keep the prover from earning tips: `PROVER_NODE_DISABLE_PROOF_PUBLISH`, `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`, or `PROVER_NODE_MAX_PENDING_JOBS` set to 1. It also needs the proof forwarder of the vault, which [records the proofs](#a-prover-node-with-relayer_vault_address-records-its-proofs-in-that-relay-vault). While proofs go straight to the rollup, the relayer logs a warning and asks for nothing, since no tip would be paid. The forwarder has to be the one of this version, which can make the transaction of such a proof fail if it does not add the checkpoints that pay for it. Deploy it again if yours is of an earlier build.
+**The prover needs two publisher accounts or more**, with enough ETH for a proof each, because one always stays free for the other proofs. With `PROVER_PUBLISHER_PRIVATE_KEYS`, that also takes `PROVER_ID`. **The node does not start** with a single account, without `ENABLE_PROVER_NODE`, with a prover that is not in `RELAYER_PROVER_IDS`, or with settings that would keep the prover from earning tips: `PROVER_NODE_DISABLE_PROOF_PUBLISH`, `PROVER_NODE_PROOF_SUBMISSION_TARGET_ADDRESS`, or `PROVER_NODE_MAX_PENDING_JOBS` set to 1. It also needs the proof forwarder of the vault, which [records the proofs](#a-prover-node-with-relayer_vault_address-records-its-proofs-in-that-relay-vault). While proofs go straight to the rollup, the relayer logs a warning and asks for nothing, since no tip would be paid.
 
 **If the proving broker runs apart from the prover node, update the broker first.** An older one does not keep the jobs of these proofs behind the others, so they can delay the proofs that the node has to send.
 
@@ -354,7 +343,7 @@ With `RELAYER_PARTIAL_PROOFS_EXITS=guarded`, a proof that latency tips do not pa
 
 If L1 ever has only a part of such a bundle, also because of a reorg, the node logs an error with the transaction and its block. It offers no other one until you start it once with `RELAYER_PARTIAL_PROOFS_EXITS` set to `off` or `measure`.
 
-The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go, with `latency_tips` or `exits` in `aztec.reason` for what pays for them. In `ended_count`, `aztec.status` is `published`, `unprofitable`, `superseded`, `replaced` or `failed`. **If you ran an earlier build of this feature**, `unprofitable` takes the place of `tips` and `gas`, and a proof whose checkpoints L1 already has counts as `superseded`, so update the panels and alerts that use those. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
+The metrics `aztec.relayer.partial_proof.started_count`, `ended_count` and `expected_income` say how they go, with `latency_tips` or `exits` in `aztec.reason` for what pays for them. In `ended_count`, `aztec.status` is `published`, `unprofitable`, `superseded`, `replaced` or `failed`. The jobs of `prover_getJobs` have a new optional field: `isDiscretionary`, which is `true` for them.
 
 **Migration**: nothing changes unless `RELAYER_MODE` is `prove` or `both`. Before you set it, update the proving broker to this version.
 
@@ -396,9 +385,7 @@ A relay vault pays latency tips to a prover only if it learns of its proof befor
 
 **Without the relayer**, the `aztec-prover-stack` chart also gives the prover `relayer.vaultAddress` and `relayer.proofForwarderAddress`, or `vault_address` and `proof_forwarder_address` of `PROVER_RELAYER`, if they are set.
 
-**Migration**: if you set `RELAYER_VAULT_ADDRESS` in a prover node, check that the forwarder is deployed before you update. `aztec relay-contracts deploy-forwarder`, with the manifest of the vault, deploys it from any account, or finds it if it is there, and prints its address. `aztec relay-contracts verify` then checks it. Once the node runs, look for `Sending proofs through the relay proof forwarder` in its log.
-
-Builds from before this change could also record proofs from the accounts of the relayer, with `RELAYER_RECORD_PROOFS`, `--relayer.relayerRecordProofs`, `recordProofs` in the `aztec-prover-stack` chart and `record_proofs` in `PROVER_RELAYER`. None of these exists now, and those accounts no longer spend anything on that. Remove them: the node ignores the variable and Terraform its field, but the node does not start with the flag, and the chart rejects its setting. A relayer that collects the tips of a prover in another node needs that prover to use the forwarder. Keep the `l1-attempt-journal` directory as it is.
+**Migration**: none. Before setting `RELAYER_VAULT_ADDRESS` in a prover node, check that the forwarder is deployed. `aztec relay-contracts deploy-forwarder`, with the manifest of the vault, deploys it from any account, or finds it if it is there, and prints its address. `aztec relay-contracts verify` then checks it. Once the node runs, look for `Sending proofs through the relay proof forwarder` in its log.
 
 ### `RELAYER_MODE` adds an optional relayer role to the node, which executes L1 calls that L2 contracts pay for
 
@@ -457,7 +444,7 @@ To stop some of the work, change only the mode. The settings of the work that it
 
 **By default, executions go to Flashbots Protect in its fast mode**, on mainnet and Sepolia. Flashbots, all the builders that it has registered and the searchers in its secure enclaves then see each call before it is mined, and other searchers only see its hash. Set `RELAYER_PRIVATE_RPC_FAST` to `false` to share the calls only with Flashbots, `RELAYER_PRIVATE_RPC_URL` to use another endpoint, or `RELAYER_EXECUTION_ROUTE` to choose another route. The log says the route, and whether it is fast, when the node starts. With `RELAYER_MIN_PROFIT_WEI` at its default of `0`, an execution only has to cover its gas and its settlement. The proofs of a prover have [their own route](#prover_node_proof_route-offers-proofs-to-a-private-rpc-or-to-l1-builders-experimental), which does not change.
 
-**The relayer sends requests to servers that strangers choose, unless you turn that off.** They have the arguments of some relay requests, and they see the IP address of the node and which requests it is about to execute. Unreleased builds only did so with `RELAYER_APP_SERVERS_ENABLED` or `RELAYER_OXIDE_ENABLED` set to `true`. Now `RELAYER_APP_SERVERS_ENABLED`, `RELAYER_CCIP_READ_ENABLED` and `RELAYER_OXIDE_ENABLED` are all `true` by default, and each one only turns off its own servers: `RELAYER_APP_SERVERS_ENABLED=false` does not turn off the gateways of L1 contracts any more. Set all three to `false` for a relayer that calls none of them, or list the ones that it can call in [`RELAYER_ALLOWED_HTTP_HOSTS`](#relayer_allowed_http_hosts-limits-the-servers-of-apps-that-a-relayer-sends-requests-to).
+**The relayer sends requests to servers that strangers choose, unless you turn that off.** They have the arguments of some relay requests, and they see the IP address of the node and which requests it is about to execute. `RELAYER_APP_SERVERS_ENABLED`, `RELAYER_CCIP_READ_ENABLED` and `RELAYER_OXIDE_ENABLED` are all `true` by default, and each one only turns off its own servers: `RELAYER_APP_SERVERS_ENABLED=false` leaves CCIP gateways enabled. Set all three to `false` for a relayer that calls none of them, or list the ones that it can call in [`RELAYER_ALLOWED_HTTP_HOSTS`](#relayer_allowed_http_hosts-limits-the-servers-of-apps-that-a-relayer-sends-requests-to).
 
 **The endpoint can include each execution in any of the next three L1 blocks**, counting the last one. The relayer uses fewer if the fees, the account, `RELAYER_MAX_IN_FLIGHT_WEI` or the deadline of the request do not allow three. If the endpoint accepted the transaction and none of the blocks has it, the relayer makes another one at once with the same account and nonce, without waiting longer each time. An account is busy until the last block, even if someone else executes the request first, and the transaction can pay up to 26.6% more base fee than in the next block. Set `RELAYER_PRIVATE_RPC_MAX_BLOCKS` to `1` for transactions that are only for the next block. The [README of the relayer](./yarn-project/relayer/README.md#several-blocks-for-each-transaction) explains when to change it.
 
@@ -495,20 +482,7 @@ The relayer needs its own L1 accounts, with ETH, which nothing else may use, not
 
 The first time that it runs, the relayer starts looking for requests at the last final L2 block. **It does not capture earlier ones**, nor those that became final while its `relayer-requests` directory was missing. After a restart, it goes on from where it was. The directory holds up to 1 GiB of request payloads, or less with a low `DATA_STORE_MAP_SIZE_KB`. If the relayer cannot write to it, for example because the disk is full, its state is `retrying` until it can, and the node continues to sync. The new `aztec.relayer.request.*` metrics count the requests that it finds, those that it cannot execute, and what the store holds. The new `aztec.relayer.execution.*` metrics count the transactions, their outcomes, what they cost and what the vault owes, the new `aztec.relayer.settlement.*` metrics what it is owed, for how long, and what it costs to get it, and `aztec.relayer.account.*` the accounts that are free or held by a transaction that was not mined. The balances of the accounts are in `aztec.l1_publisher.balance`, and how many executions they can pay for in `aztec.l1_publisher.sends_affordable`, with `relayer` in `aztec.l1_tx.scope`. If the requests that it still has to settle fill the directory by themselves, the relayer takes no new ones until some are settled. Its state is then `retrying`, it logs a warning, and the metric `aztec.relayer.request.store_retained_ratio` is 1 or more.
 
-**Migration**: none, unless you ran an unreleased version with a relayer. Nothing changes until you set `RELAYER_MODE`.
-
-For an unreleased version, change these. The node does not start while one of the old variables, flags or routes is set, and the chart does not render with its old values:
-
-| Before | Now |
-|---|---|
-| `RELAYER_ENABLED=false`, `--relayer-enabled`, or `enabled` in the chart and in `PROVER_RELAYER` | `RELAYER_MODE=off`, `--relayer.mode`, `mode` |
-| `RELAYER_ENABLED=true`, with a route other than `none` | `RELAYER_MODE=execute`, or `both` if you had `RELAYER_PARTIAL_PROOFS_ENABLED` |
-| `RELAYER_ENABLED=true`, with the route `none` | `RELAYER_MODE=collect`, or `prove` if you had `RELAYER_PARTIAL_PROOFS_ENABLED`. Remove the route |
-| `RELAYER_PARTIAL_PROOFS_ENABLED`, `partialProofs.enabled` in the chart, `partial_proofs.enabled` in `PROVER_RELAYER` | Nothing. The mode says it |
-| The routes `private` and `ordinary` | `protect` and `public` |
-| `RELAYER_RETRY_INITIAL_DELAY_MS`, `RELAYER_RETRY_MAX_DELAY_MS` | Nothing. The waits after a failure start at 1 second, and double up to 15 minutes |
-| The flags `--relayer.relayer<Name>`, such as `--relayer.relayerVaultAddress` | `--relayer.<name>`, such as `--relayer.vaultAddress` |
-| `executor`, `fast_prover`, `combined` and `settler` in `aztec.role`, in `aztec.relayer.info` | `execute`, `prove`, `both` and `collect` |
+**Migration**: none. Nothing changes until you set `RELAYER_MODE`.
 
 ### The P2P client and the prover node no longer follow a forced rollback below the finalized block
 

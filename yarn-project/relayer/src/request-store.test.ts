@@ -4,8 +4,8 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { toArray } from '@aztec-labs/foundation/iterable';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
-import type { AztecAsyncKVStore, AztecAsyncMap, Key } from '@aztec-labs/kv-store';
-import { type RelayDeployment, type RelayTerms, computeRelayDomain } from '@aztec-labs/relay-lib';
+import type { AztecAsyncKVStore, AztecAsyncMap } from '@aztec-labs/kv-store';
+import type { RelayDeployment, RelayTerms } from '@aztec-labs/relay-lib';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block, type L2BlockId } from '@aztec-labs/stdlib/block';
 import { DATABASE_VERSION_FILE_NAME } from '@aztec-labs/stdlib/database-version/manager';
@@ -697,179 +697,6 @@ describe('RelayRequestStore', () => {
       expect(changes).toEqual([{ updated: [higher.id], removed: [lowWon.id] }]);
       await expect(getIds('all')).resolves.toEqual([won.id, higher.id]);
     });
-
-    describe('that an earlier version saved', () => {
-      const domain = computeRelayDomain(deployment).toString();
-      const openMap = <V>(name: string) => database.openMap<Key, V>(`${domain}_${name}`);
-
-      /** Writes a request again as an earlier version did: without `isTipSelected`, and with its own marks. */
-      const saveAsEarlier = async ({ id }: { id: Fr }, marks: { tipProver?: string; isTipDeferred?: boolean } = {}) => {
-        const requests = openMap<string>('requests');
-        const { isTipSelected: _, ...saved } = JSON.parse((await requests.getAsync(id.toString()))!);
-        await requests.set(id.toString(), JSON.stringify({ ...saved, ...marks }));
-        if (marks.tipProver) {
-          // It left out of this index what it had to keep, and counted it.
-          const byValue = openMap<[rank: string, id: string]>('by_value');
-          const keys = await toArray(byValue.valuesAsync());
-          await byValue.delete(keys.find(([, other]) => other === id.toString())!);
-          const totals = database.openSingleton<{ retainedRequests: number }>(`${domain}_totals`);
-          const current = (await totals.getAsync())!;
-          await totals.set({ ...current, retainedRequests: current.retainedRequests + 1 });
-        }
-      };
-
-      it('keeps the ones that it had for a prover', async () => {
-        const [kept, other] = times(2, () => makeProofOnly({ latencyTip: 1n }));
-        await addBlock(1, [kept, other]);
-        await saveAsEarlier(kept, { tipProver: prover.toString() });
-        await saveAsEarlier(other);
-        await pushOut();
-        await expect(getIds('all')).resolves.toEqual([kept.id]);
-        await expect(store.getSize()).resolves.toMatchObject({ requests: 1, retainedRequests: 1 });
-        await store.setTipProver([kept.id], undefined);
-        await pushOut();
-        await expect(store.get(kept.id)).resolves.toBeUndefined();
-      });
-
-      it('keeps the ones that it had for a prover, although a reorg comes before anything else', async () => {
-        const [kept, other] = times(2, () => makeProofOnly({ latencyTip: 1n }));
-        await addBlock(1);
-        await addBlock(2, [kept, other]);
-        await saveAsEarlier(kept, { tipProver: prover.toString() });
-        await saveAsEarlier(other);
-        await open();
-        await store.load();
-        const saved = await openMap<string>('requests').getAsync(kept.id.toString());
-        expect(JSON.parse(saved!)).toMatchObject({ isTipSelected: true });
-        await pruneTo(1);
-        await pushOut();
-        await expectPruned(kept.id);
-        await expect(store.get(other.id)).resolves.toBeUndefined();
-        await addBlock(3, [{ ...kept, txHash: TxHash.random() }]);
-        await pushOut();
-        await expect(store.get(kept.id)).resolves.toMatchObject({ isTipSelected: true, inclusion: { blockNumber: 3 } });
-      });
-
-      it('keeps the ones of the proofs that it had saved, also in blocks that it reads later or again', async () => {
-        const makeTip = () => makeProofOnly({ latencyTip: 1n });
-        const [before, saved, replaced, read, last, after] = times(6, makeTip);
-        for (const [i, request] of [before, saved, replaced].entries()) {
-          await addBlock(i + 1, [request, makeRequest()]);
-          await saveAsEarlier(request);
-        }
-        await openMap('committed_proofs').set(`2:4:${prover}`, [2, 4, prover.toString()]);
-        await open();
-        await store.load();
-        await pruneTo(2);
-        const replacement = makeTip();
-        await addBlock(3, [read, replacement, makeRequest()]);
-        await open();
-        await store.load();
-        await addBlock(4, [last]);
-        await addBlock(5, [after]);
-        await finalize(3, 1000n, 3);
-        await expect(openMap('committed_proofs').sizeAsync()).resolves.toEqual(1);
-        await finalize(4, 1000n, 4);
-        await expect(openMap('committed_proofs').sizeAsync()).resolves.toEqual(0);
-        await pushOut();
-        const expected = [saved, read, replacement, last].map(({ id }) => id.toString());
-        expect(new Set((await getIds('all')).map(String))).toEqual(new Set(expected));
-        await expectPruned(replaced.id);
-      });
-
-      it('does not forget what it saved if it fails to keep a tip', async () => {
-        const tip = makeProofOnly({ latencyTip: 1n });
-        const block = await addBlock(1, [tip]);
-        await saveAsEarlier(tip);
-        await openMap('committed_proofs').set(`1:1:${prover}`, [1, 1, prover.toString()]);
-        await openMap('incomplete_blocks').set(1, 1);
-        await open();
-        // The first write is the one that converts it.
-        failWrite('_requests', 1);
-        await expect(store.load()).rejects.toThrow('disk full');
-        failWrite('_requests');
-        await expect(store.restoreEarlierBlock(block, [tip])).rejects.toThrow('disk full');
-        await open();
-        await expect(store.getEarlierBlocks()).resolves.toEqual([1]);
-        await store.load();
-        await expect(isSelected(tip)).resolves.toBe(true);
-      });
-
-      it('keeps the ones of the blocks that it had no room for, above the limits, and forgets the blocks', async () => {
-        const [deferred, dropped] = [makeProofOnly(), makeRequest({ terms: { latencyTip: 1n } })];
-        const lost = { ...dropped, payload: awaiting };
-        const executable = makeRequest({ terms: { latencyTip: 1n, latencyDeadline: 5000n } });
-        const block = await addBlock(1, [executable]);
-        await addBlock(2);
-        await saveAsEarlier(executable, { isTipDeferred: true });
-        const key = `${'1'.padStart(32, '0')}${deferred.id}`;
-        await openMap('deferred_blocks').set(1, [1, prover.toString(), key]);
-        await openMap('missing_blocks').set(2, [2, prover.toString(), null]);
-        await openMap('incomplete_blocks').set(3, 3);
-        await pushOut();
-        await expect(store.getEarlierBlocks()).resolves.toEqual([1, 2, 3]);
-
-        await store.restoreEarlierBlock(block, [deferred, lost, executable]);
-        await expect(store.getEarlierBlocks()).resolves.toEqual([2, 3]);
-        await pushOut();
-        const kept = await Promise.all([deferred, lost, executable].map(({ id }) => store.get(id)));
-        const inclusion = { blockNumber: 1, blockHash: (await block.hash()).toString() };
-        expect(kept).toMatchObject([
-          { isTipSelected: true, inclusion, payload: { status: 'none' } },
-          { isTipSelected: true, inclusion, payload: { reason: 'dropped' } },
-          { isTipSelected: true, inclusion },
-        ]);
-      });
-
-      it('ignores a block that a reorg replaced', async () => {
-        await addBlock(1);
-        await addBlock(2);
-        await openMap('incomplete_blocks').set(1, 1);
-        await openMap('incomplete_blocks').set(2, 1);
-        const tip = makeProofOnly();
-        for (const number of [1, 2]) {
-          await store.restoreEarlierBlock(await makeBlock(number), [tip]);
-        }
-        await expect(store.get(tip.id)).resolves.toBeUndefined();
-        await expect(store.getEarlierBlocks()).resolves.toEqual([]);
-      });
-
-      it('repeats an interrupted conversion on restart', async () => {
-        const requests = times(250, () => makeProofOnly({ latencyTip: 1n }));
-        await addBlock(1, requests);
-        for (const request of requests) {
-          await saveAsEarlier(request);
-        }
-        await open();
-        failWrite('_requests', 220);
-        await expect(store.load()).rejects.toThrow('disk full');
-
-        await open();
-        await store.load();
-        const saved = await toArray(openMap<string>('requests').valuesAsync());
-        expect(saved).toHaveLength(250);
-        expect(saved.every(value => value.includes('"isTipSelected"'))).toBe(true);
-      });
-
-      it('skips re-scanning after conversion finishes, while protecting downgrade writes on read', async () => {
-        const downgraded = makeProofOnly({ latencyTip: 1n });
-        await addBlock(1);
-        await addBlock(2, [downgraded]);
-        await open();
-        await store.load();
-
-        await saveAsEarlier(downgraded, { tipProver: prover.toString() });
-        await open();
-        await store.load();
-        expect(await openMap<string>('requests').getAsync(downgraded.id.toString())).not.toContain('"isTipSelected"');
-        await expect(store.get(downgraded.id)).resolves.toMatchObject({ isTipSelected: true, tipProver: prover });
-
-        await pruneTo(1);
-        await pushOut();
-        await expectPruned(downgraded.id);
-        await expect(isSelected(downgraded)).resolves.toBe(true);
-      });
-    });
   });
 
   describe('attempts to look up arguments', () => {
@@ -1195,7 +1022,7 @@ describe('RelayRequestStore', () => {
       await expect(store.findLeftDeployments()).resolves.toEqual([]);
 
       await start(next);
-      const left = [{ deployment, requests: 2, blocks: 0, hasBalance: false }];
+      const left = [{ deployment, requests: 2, hasBalance: false }];
       await expect(store.findLeftDeployments()).resolves.toEqual(left);
       // It says so until somebody goes back for them, and nothing is lost meanwhile.
       await start(next);
@@ -1211,7 +1038,7 @@ describe('RelayRequestStore', () => {
     it('says whether the other vault still has a balance to collect', async () => {
       await store.setCollectibleSince(EthAddress.random(), 5n);
       await start(next);
-      const left = [{ deployment, requests: 0, blocks: 0, hasBalance: true }];
+      const left = [{ deployment, requests: 0, hasBalance: true }];
       await expect(store.findLeftDeployments()).resolves.toEqual(left);
     });
 
@@ -1221,15 +1048,7 @@ describe('RelayRequestStore', () => {
       await store.selectTips([{ id: selected.id, checkpoint: CheckpointNumber(1) }]);
       await store.setTipProver([won.id], prover);
       await start(next);
-      const left = [{ deployment, requests: 2, blocks: 0, hasBalance: false }];
-      await expect(store.findLeftDeployments()).resolves.toEqual(left);
-    });
-
-    it('says how many blocks have tips that an earlier version had no room for', async () => {
-      const blocks = database.openMap<number, number>(`${computeRelayDomain(deployment)}_incomplete_blocks`);
-      await blocks.set(5, 2);
-      await start(next);
-      const left = [{ deployment, requests: 0, blocks: 1, hasBalance: false }];
+      const left = [{ deployment, requests: 2, hasBalance: false }];
       await expect(store.findLeftDeployments()).resolves.toEqual(left);
     });
 
