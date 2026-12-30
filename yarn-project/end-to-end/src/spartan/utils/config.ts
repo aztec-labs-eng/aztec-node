@@ -1,4 +1,5 @@
 import { createLogger } from '@aztec-labs/aztec.js/log';
+import { mapValues } from '@aztec-labs/foundation/collection';
 import { schemas } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
@@ -21,8 +22,21 @@ const testConfigSchema = z.object({
 
 export type TestConfig = z.infer<typeof testConfigSchema>;
 
+/** Values that give access to something. The URLs of the RPCs often have a key. */
+const SECRET_KEYS: (keyof TestConfig)[] = [
+  'L1_RPC_URLS_JSON',
+  'L1_ACCOUNT_MNEMONIC',
+  'FUNDING_PRIVATE_KEY',
+  'AZTEC_ADMIN_API_KEY',
+];
+
+/** Returns a configuration that can be logged, which only says whether each secret is set. */
+export function redactConfig(config: TestConfig): Record<string, unknown> {
+  return mapValues(config, (value, key) => (value && SECRET_KEYS.includes(key) ? '[Redacted]' : value));
+}
+
 export function setupEnvironment(env: unknown): TestConfig {
   const config = testConfigSchema.parse(env);
-  logger.warn(`Loaded env config`, config);
+  logger.warn(`Loaded env config`, redactConfig(config));
   return config;
 }
