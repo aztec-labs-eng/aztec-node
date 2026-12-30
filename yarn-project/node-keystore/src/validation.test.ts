@@ -4,13 +4,15 @@
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import { AztecAddress } from '@aztec-labs/stdlib/aztec-address';
-import { describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { generatePrivateKey, privateKeyToAddress } from 'viem/accounts';
 
 import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
-import { KeyStoreLoadError, loadKeystoreFile, mergeKeystores } from '../src/loader.js';
+import { KeyStoreLoadError, loadKeystoreFile, loadKeystores, mergeKeystores } from '../src/loader.js';
 import type { KeyStore, ProverKeyStoreWithId } from '../src/types.js';
 import { blsPrivateKeySchema, ethPrivateKeySchema, keystoreSchema } from './schemas.js';
 
@@ -71,6 +73,78 @@ describe('Keystore Duplication Validation', () => {
     expect(() => mergeKeystores([keystore1, keystore2])).toThrow(/Multiple prover configurations found/);
     expect(() => mergeKeystores([keystore1, keystore2])).not.toThrow(keystore1.prover!);
     expect(() => mergeKeystores([keystore1, keystore2])).not.toThrow(keystore2.prover!);
+  });
+
+  it('should merge the relayer of one keystore with the roles of others', () => {
+    const relayer = { payee: EthAddress.random(), publisher: [EthAddress.random()] };
+    const prover = EthAddress.random();
+    const merged = mergeKeystores([
+      { schemaVersion: 1, prover },
+      { schemaVersion: 1, relayer },
+    ]);
+    expect(merged).toMatchObject({ prover, relayer });
+  });
+
+  it('should reject multiple relayer configurations across keystores', () => {
+    const publisher = ethPrivateKeySchema.parse('0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef');
+    const keystore: KeyStore = { schemaVersion: 1, relayer: { payee: EthAddress.random(), publisher } };
+
+    expect(() => mergeKeystores([keystore, keystore])).toThrow(KeyStoreLoadError);
+    expect(() => mergeKeystores([keystore, keystore])).toThrow(/Multiple relayer configurations found/);
+    expect(() => mergeKeystores([keystore, keystore])).not.toThrow(publisher);
+  });
+
+  describe('funding account in several files', () => {
+    const [key, otherKey] = [generatePrivateKey(), generatePrivateKey()];
+    let directory: string;
+
+    beforeEach(async () => {
+      directory = await mkdtemp(join(tmpdir(), 'keystore-funding-test-'));
+    });
+
+    afterEach(async () => {
+      await rm(directory, { recursive: true, force: true });
+    });
+
+    /** Loads a file for a prover and another one for a relayer, with something more in each. */
+    const load = async (...extras: [object, object]) => {
+      const publisher = generatePrivateKey();
+      const roles = [{ prover: publisher }, { relayer: { publisher } }];
+      await Promise.all(
+        roles.map((role, i) =>
+          writeFile(join(directory, `${i}.json`), JSON.stringify({ schemaVersion: 1, ...role, ...extras[i] })),
+        ),
+      );
+      return new KeystoreManager(mergeKeystores(loadKeystores(directory))).createFundingSigner();
+    };
+
+    it('uses the one of any file, also if others repeat it', async () => {
+      const expected = EthAddress.fromString(privateKeyToAddress(key));
+      expect((await load({}, { fundingAccount: key }))?.address).toEqual(expected);
+      expect((await load({ fundingAccount: key }, {}))?.address).toEqual(expected);
+      expect((await load({ fundingAccount: key }, { fundingAccount: key }))?.address).toEqual(expected);
+      expect(await load({}, {})).toBeUndefined();
+    });
+
+    it('asks the remote signer of its own file to sign for an address', async () => {
+      const funder = { fundingAccount: EthAddress.random().toString(), remoteSigner: 'http://funder.example' };
+      const signer = await load(funder, { remoteSigner: 'http://other.example' });
+      expect(signer).toMatchObject({ config: { remoteSignerUrl: 'http://funder.example' } });
+    });
+
+    it('rejects two different ones, with the names of the files but no keys or URLs', async () => {
+      const remote = { address: EthAddress.random().toString(), remoteSignerUrl: 'http://user:secret@funder.example' };
+      for (const other of [otherKey, remote]) {
+        const loading = load({ fundingAccount: key }, { fundingAccount: other });
+        await expect(loading).rejects.toThrow(KeyStoreLoadError);
+        const message = await loading.then(() => '', String);
+        expect(message).toContain(join(directory, '0.json'));
+        expect(message).toContain(join(directory, '1.json'));
+        expect(message).not.toMatch(/funder\.example|secret/);
+        expect(message).not.toContain(key);
+        expect(message).not.toContain(otherKey);
+      }
+    });
   });
 
   it('should reject duplicate ETH attester across keystores even if BLS differs', () => {
@@ -320,6 +394,7 @@ describe('Keystore Duplication Validation', () => {
       'validator-null.json',
       'prover-with-publishers-and-funding-account.json',
       'everything.json',
+      'simple-relayer.json',
     ];
 
     const v2ExampleFiles = ['validator-with-top-level-defaults.json'];
