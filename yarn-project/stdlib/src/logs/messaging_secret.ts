@@ -24,8 +24,8 @@ const DOM_SEP__MESSAGING_SECRET = 569875836;
 const DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET = 808584139;
 
 /**
- * A kind of messaging secret, one for each derivation of pre messaging secrets. Mirrors `MessagingSecretKind` in
- * aztec-nr.
+ * A kind of messaging secret, one for each derivation of pre messaging secrets plus one for messages to invalid
+ * recipients. Mirrors `MessagingSecretKind` in aztec-nr.
  */
 export enum MessagingSecretKind {
   /** Derived from the recipient's tagging secret key. */
@@ -42,6 +42,8 @@ export enum MessagingSecretKind {
   HYBRID = 6,
   /** Derived from an ECDH shared secret. */
   ECDH = 7,
+  /** The random secret of a message to an invalid recipient. */
+  INVALID_RECIPIENT = 8,
 }
 
 /**

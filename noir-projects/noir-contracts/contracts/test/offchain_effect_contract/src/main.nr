@@ -54,8 +54,8 @@ contract OffchainEffect {
     }
 
     #[external("private")]
-    fn emit_event_as_offchain_message_via_hybrid_secret(a: u64, b: u64, c: u64, recipient: AztecAddress) {
-        self.emit(TestEvent { a, b, c }).deliver_to(recipient, MessageDelivery::offchain().via_hybrid_secret());
+    fn emit_event_as_offchain_message(a: u64, b: u64, c: u64, recipient: AztecAddress) {
+        self.emit(TestEvent { a, b, c }).deliver_to(recipient, MessageDelivery::offchain());
     }
 
     #[external("private")]

@@ -115,7 +115,6 @@ pub unconstrained fn get_preferred_outgoing_handshake_for_constrained_delivery(
         sender,
         recipient,
         OnchainDeliveryMode::onchain_constrained(),
-        false,
     )
 }
 
@@ -155,18 +154,16 @@ pub global INTERACTIVE_HANDSHAKE_REQUEST_KIND: Field = sha256_to_field(
 
 /// Reads the `(sender, recipient)` handshake a delivery in `mode` reuses.
 ///
-/// Constrained delivery only reuses a handshake that supports it, while unconstrained delivery reuses any. If
-/// `requires_post_quantum`, only a post-quantum handshake is reused. Of those, it reuses the newest post-quantum
-/// handshake, or the newest if none is post-quantum.
+/// Constrained delivery only reuses a handshake that supports it, while unconstrained delivery reuses any. Of those, it
+/// reuses the newest post-quantum handshake, or the newest if none is post-quantum.
 ///
 /// Returns `None` when the pair has no handshake the delivery can reuse, in which case the caller decides how to source
-/// a messaging secret (see [`super::tag::resolve_onchain_delivery_secrets`]).
+/// a messaging secret (see [`super::onchain_delivery_secrets::OnchainDeliverySecrets::resolve`]).
 pub(crate) unconstrained fn get_preferred_outgoing_handshake(
     registry: AztecAddress,
     sender: AztecAddress,
     recipient: AztecAddress,
     mode: OnchainDeliveryMode,
-    requires_post_quantum: bool,
 ) -> Option<OutgoingHandshake> {
     let requires_constrained_delivery_support = if mode == OnchainDeliveryMode::onchain_constrained() {
         true
@@ -182,8 +179,7 @@ pub(crate) unconstrained fn get_preferred_outgoing_handshake(
     let handshakes = get_outgoing_handshakes(registry, sender, recipient);
     for i in 0..handshakes.len() {
         let handshake = handshakes.get(i);
-        let can_reuse = (!requires_constrained_delivery_support | handshake.details.supports_constrained_delivery())
-            & (!requires_post_quantum | handshake.details.is_post_quantum());
+        let can_reuse = !requires_constrained_delivery_support | handshake.details.supports_constrained_delivery();
         if can_reuse {
             newest = newest.or(Option::some(handshake));
             if handshake.details.is_post_quantum() {
@@ -382,25 +378,7 @@ pub(crate) mod test {
     }
 
     unconstrained fn get_preferred_outgoing_handshake_for(mode: OnchainDeliveryMode) -> Option<OutgoingHandshake> {
-        get_preferred_outgoing_handshake(
-            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-            SENDER,
-            RECIPIENT,
-            mode,
-            false,
-        )
-    }
-
-    unconstrained fn get_preferred_post_quantum_outgoing_handshake_for(
-        mode: OnchainDeliveryMode,
-    ) -> Option<OutgoingHandshake> {
-        get_preferred_outgoing_handshake(
-            STANDARD_HANDSHAKE_REGISTRY_ADDRESS,
-            SENDER,
-            RECIPIENT,
-            mode,
-            true,
-        )
+        get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, SENDER, RECIPIENT, mode)
     }
 
     #[test]
@@ -497,69 +475,6 @@ pub(crate) mod test {
                 get_preferred_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
                 Option::some(outgoing_handshake_with_constrained_delivery_support()),
             );
-        });
-    }
-
-    #[test]
-    unconstrained fn delivery_requiring_post_quantum_reuses_the_post_quantum_handshake() {
-        let env = TestEnvironment::new();
-        env.utility_context(|_| {
-            mock_outgoing_handshakes(
-                SENDER,
-                RECIPIENT,
-                BoundedVec::from_array([
-                    outgoing_handshake_with_constrained_delivery_support(),
-                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
-                ]),
-            );
-
-            assert_eq(
-                get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained()),
-                Option::some(
-                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
-                ),
-            );
-            assert_eq(
-                get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained()),
-                Option::some(
-                    post_quantum_outgoing_handshake_with_constrained_delivery_support(),
-                ),
-            );
-        });
-    }
-
-    #[test]
-    unconstrained fn delivery_requiring_post_quantum_does_not_reuse_a_handshake_that_is_not_post_quantum() {
-        let env = TestEnvironment::new();
-        env.utility_context(|_| {
-            mock_outgoing_handshakes(
-                SENDER,
-                RECIPIENT,
-                BoundedVec::from_array([outgoing_handshake_with_constrained_delivery_support()]),
-            );
-
-            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained())
-                .is_none());
-            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_unconstrained())
-                .is_none());
-        });
-    }
-
-    #[test]
-    unconstrained fn constrained_delivery_requiring_post_quantum_does_not_reuse_a_handshake_meeting_one_requirement() {
-        let env = TestEnvironment::new();
-        env.utility_context(|_| {
-            mock_outgoing_handshakes(
-                SENDER,
-                RECIPIENT,
-                BoundedVec::from_array([
-                    post_quantum_outgoing_handshake_without_constrained_delivery_support(),
-                    outgoing_handshake_with_constrained_delivery_support(),
-                ]),
-            );
-
-            assert(get_preferred_post_quantum_outgoing_handshake_for(OnchainDeliveryMode::onchain_constrained())
-                .is_none());
         });
     }
 

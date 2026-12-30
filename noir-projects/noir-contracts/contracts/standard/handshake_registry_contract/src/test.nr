@@ -6,13 +6,12 @@ use crate::sync::cursor::SyncCursor;
 use crate::sync::discovered_handshakes::{get_all_discovered_handshakes, origin_block_numbers};
 
 use aztec::{
-    context::PrivateContext,
     ephemeral::EphemeralArray,
     messages::delivery::{
         handshake::{
             AppSiloedHandshakeSecrets, GET_INCOMING_HANDSHAKES_SELECTOR, GET_OUTGOING_HANDSHAKES_SELECTOR,
-            HandshakeDetails, IncomingHandshake, INTERACTIVE_HANDSHAKE_REQUEST_KIND, INTERACTIVE_HANDSHAKE_SELECTOR,
-            NON_INTERACTIVE_HANDSHAKE_SELECTOR, OutgoingHandshake, POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            HandshakeDetails, IncomingHandshake, INTERACTIVE_HANDSHAKE_SELECTOR, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            OutgoingHandshake, POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
             VALIDATE_HANDSHAKE_FOR_CONSTRAINED_DELIVERY_SELECTOR,
         },
         MessageDelivery,
@@ -20,10 +19,7 @@ use aztec::{
         raw_tag_from_secret_and_index,
         unconstrained_log_tag_from_raw_tag,
     },
-    oracle::{
-        notes::get_next_tagging_index, nullifiers::check_nullifier_exists,
-        resolve_custom_request::resolve_custom_request,
-    },
+    oracle::{notes::get_next_tagging_index, nullifiers::check_nullifier_exists},
     protocol::{
         address::AztecAddress,
         constants::{
@@ -31,7 +27,7 @@ use aztec::{
             PRIVATE_LOG_SIZE_IN_FIELDS,
         },
         hash::{compute_log_tag, compute_siloed_private_log_first_field},
-        traits::{Deserialize, FromField, ToField},
+        traits::{FromField, ToField},
     },
     state_vars::{Map, Owned, PrivateSet, StateVariable},
     test::helpers::{
@@ -77,16 +73,6 @@ unconstrained fn setup_with_two_recipients() -> (TestEnvironment, AztecAddress, 
     let registry_address = env.deploy("HandshakeRegistry").without_initializer();
 
     (env, registry_address, sender, recipient_a, recipient_b)
-}
-
-unconstrained fn request_recipient_signature(
-    context: &mut PrivateContext,
-    recipient: AztecAddress,
-) -> RecipientSignature {
-    let payload = [recipient.to_field(), context.chain_id(), context.version()];
-    RecipientSignature::deserialize(
-        resolve_custom_request(INTERACTIVE_HANDSHAKE_REQUEST_KIND, payload),
-    )
 }
 
 unconstrained fn siloed_tag_at_index(registry_address: AztecAddress, messaging_secret: Field, index: u32) -> Field {
@@ -173,6 +159,26 @@ unconstrained fn origin_block_number_of_only_discovered_handshake(
         assert_eq(origins.len(), 1);
         origins.get(0)
     })
+}
+
+// x = 3 is a non-residue for the curve, so this address has no corresponding address point.
+global INVALID_RECIPIENT: AztecAddress = AztecAddress::from_field(3);
+
+// An invalid recipient must not be able to keep senders from establishing handshakes with it, whichever their kind.
+unconstrained fn assert_handshake_to_the_invalid_recipient_is_stored(
+    env: TestEnvironment,
+    registry_address: AztecAddress,
+    sender: AztecAddress,
+    returned_secrets: AppSiloedHandshakeSecrets,
+    details: HandshakeDetails,
+) {
+    let registry = HandshakeRegistry::at(registry_address);
+    let handshake = only_handshake(env.execute_utility_opts(
+        [sender],
+        ExecuteUtilityOptions::new().with_from(sender),
+        registry.get_outgoing_handshakes(sender, INVALID_RECIPIENT),
+    ));
+    assert_eq(handshake, OutgoingHandshake { secrets: returned_secrets, details });
 }
 
 // aztec-nr's handshake module cannot import this contract because the contract depends on aztec-nr. Assert its selector
@@ -288,17 +294,6 @@ unconstrained fn post_quantum_non_interactive_handshake_requires_the_recipient_p
     let _ = env.call_private(sender, registry.post_quantum_non_interactive_handshake(sender, recipient));
 }
 
-#[test(should_fail_with = "recipient address is not on the curve")]
-unconstrained fn post_quantum_handshake_to_invalid_recipient_panics() {
-    let (env, registry_address, sender, _, _) = setup();
-    let registry = HandshakeRegistry::at(registry_address);
-
-    // x = 3 is a non-residue for the curve, so this address has no corresponding address point.
-    let invalid_recipient = AztecAddress::from_field(3);
-
-    let _ = env.call_private(sender, registry.post_quantum_non_interactive_handshake(sender, invalid_recipient));
-}
-
 // A recipient with an invalid key must not be able to keep senders from establishing handshakes with them: the
 // handshake is established, but the recipient cannot discover it.
 #[test]
@@ -322,20 +317,63 @@ unconstrained fn post_quantum_handshake_with_an_invalid_post_quantum_public_key_
     assert_eq(discovered.len(), 0);
 }
 
-// The DH-direct flow lifts `recipient` to a curve point and fails loud if the address has no
-// corresponding point. We deliberately do not replicate `create_app_siloed_ecdh_shared_secret`'s fallback to a random
-// secret here: a fallback would insert a permanent note recording a handshake with an invalid recipient,
-// polluting registry state.
-#[test(should_fail_with = "recipient address is not on the curve")]
-unconstrained fn handshake_to_invalid_recipient_panics() {
+#[test]
+unconstrained fn non_interactive_handshake_to_an_invalid_recipient_is_established() {
     let (env, registry_address, sender, _, _) = setup();
     let registry = HandshakeRegistry::at(registry_address);
 
-    // x = 3 is a non-residue for the curve, so this address has no corresponding address point.
-    let invalid_recipient = AztecAddress::from_field(3);
-    assert(!invalid_recipient.is_valid());
+    let returned_secrets = env.call_private(sender, registry.non_interactive_handshake(sender, INVALID_RECIPIENT));
 
-    let _ = env.call_private(sender, registry.non_interactive_handshake(sender, invalid_recipient));
+    assert_handshake_to_the_invalid_recipient_is_stored(
+        env,
+        registry_address,
+        sender,
+        returned_secrets,
+        HandshakeDetails::non_interactive(),
+    );
+    env.call_private(
+        sender,
+        registry.validate_handshake_for_constrained_delivery(sender, INVALID_RECIPIENT, returned_secrets),
+    );
+}
+
+#[test]
+unconstrained fn post_quantum_non_interactive_handshake_to_an_invalid_recipient_is_established() {
+    let (env, registry_address, sender, _, _) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let returned_secrets =
+        env.call_private(sender, registry.post_quantum_non_interactive_handshake(sender, INVALID_RECIPIENT));
+
+    assert_handshake_to_the_invalid_recipient_is_stored(
+        env,
+        registry_address,
+        sender,
+        returned_secrets,
+        HandshakeDetails::post_quantum_non_interactive(),
+    );
+}
+
+// TXE configures no `resolveCustomRequest` resolver (see `interactive_handshake_requires_a_resolver`), so this only
+// succeeds if the registry does not ask for a signature.
+#[test]
+unconstrained fn interactive_handshake_to_an_invalid_recipient_is_established_without_a_signature() {
+    let (env, registry_address, sender, _, _) = setup();
+    let registry = HandshakeRegistry::at(registry_address);
+
+    let returned_secrets = env.call_private(sender, registry.interactive_handshake(sender, INVALID_RECIPIENT));
+
+    assert_handshake_to_the_invalid_recipient_is_stored(
+        env,
+        registry_address,
+        sender,
+        returned_secrets,
+        HandshakeDetails::interactive(),
+    );
+    env.call_private(
+        sender,
+        registry.validate_handshake_for_constrained_delivery(sender, INVALID_RECIPIENT, returned_secrets),
+    );
 }
 
 // `interactive_handshake` must obtain the recipient's signature from a `resolveCustomRequest` resolver before
@@ -354,7 +392,7 @@ unconstrained fn interactive_handshakes_requested_from_an_inlined_private_contex
     let (env, registry_address, _, _, recipient) = setup_with_interactive_handshakes_signed();
 
     env.private_context_at(registry_address, |context| {
-        let response = request_recipient_signature(context, recipient);
+        let response = RecipientSignature::request(recipient, context.chain_id(), context.version());
         response.verify(recipient, context.chain_id(), context.version(), registry_address);
     });
 }
@@ -1089,7 +1127,8 @@ unconstrained fn interactive_handshake_message_takes_an_index_the_tx_has_not_use
         // As the note of a handshake that the recipient establishes as sender does.
         let index_taken_before = get_next_tagging_index(messaging_secret, MessageDelivery::onchain_unconstrained());
 
-        let message = request_recipient_signature(context, recipient).interactive_handshake_message;
+        let message = RecipientSignature::request(recipient, context.chain_id(), context.version())
+            .interactive_handshake_message;
         assert_eq(message.raw_tag, raw_tag_from_secret_and_index(messaging_secret, index_taken_before + 1));
 
         let index_taken_after = get_next_tagging_index(messaging_secret, MessageDelivery::onchain_unconstrained());

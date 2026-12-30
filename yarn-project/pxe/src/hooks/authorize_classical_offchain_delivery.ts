@@ -20,9 +20,7 @@ export type ClassicalOffchainDeliveryAuthorizationRequest = {
  * obtains the message and is able to break that key, for example with a quantum computer, can then decrypt it. If
  * authorization is denied, the execution that delivers the message fails.
  *
- * The recipient can be one of the wallet's own accounts, for example if the message is for a change note. The hook is
- * not called for messages that the contract requires to be encrypted with a post-quantum secret, as delivering those
- * fails instead.
+ * The recipient can be one of the wallet's own accounts, for example if the message is for a change note.
  */
 export type AuthorizeClassicalOffchainDelivery = (
   request: ClassicalOffchainDeliveryAuthorizationRequest,

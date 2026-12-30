@@ -40,25 +40,18 @@ use sync::handshake_registry_sync;
 pub contract HandshakeRegistry {
     use crate::{
         handshake_note::{find_handshake_secret, HandshakeNote},
-        handshake_secret::{
-            compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier,
-            compute_interactive_handshake_secret,
-        },
-        interactive_handshake_message::InteractiveHandshakeMessage,
-        non_interactive_handshake_message::NonInteractiveHandshakeMessage,
+        handshake_secret::{compute_handshake_pre_messaging_secret, compute_handshake_secret_nullifier},
+        interactive_handshake_message::{create_interactive_handshake, InteractiveHandshakeMessage},
+        non_interactive_handshake_message::create_non_interactive_handshake,
         post_quantum_non_interactive_handshake_message::create_post_quantum_non_interactive_handshake,
-        recipient_signature::RecipientSignature,
         sync::discovered_handshakes::get_all_discovered_handshakes,
     };
     use aztec::{
         ephemeral::EphemeralArray,
-        keys::{ecdh_shared_secret::create_app_siloed_ecdh_shared_secret, getters::get_public_keys},
+        keys::getters::get_public_keys,
         macros::{functions::{external, internal}, storage::storage},
         messages::delivery::{
-            handshake::{
-                AppSiloedHandshakeSecrets, HandshakeDetails, IncomingHandshake, INTERACTIVE_HANDSHAKE_REQUEST_KIND,
-                OutgoingHandshake,
-            },
+            handshake::{AppSiloedHandshakeSecrets, HandshakeDetails, IncomingHandshake, OutgoingHandshake},
             MessageDelivery,
         },
         note::{
@@ -66,12 +59,11 @@ pub contract HandshakeRegistry {
             note_interface::NoteProperties,
             note_viewer_options::NoteViewerOptions,
         },
-        oracle::{random::random, resolve_custom_request::resolve_custom_request},
-        protocol::{address::AztecAddress, traits::{Deserialize, ToField}},
+        oracle::random::random,
+        protocol::address::AztecAddress,
         state_vars::{Map, Owned, PrivateSet},
         utils::comparison::Comparator,
     };
-    use std::embedded_curve_ops::EmbeddedCurvePoint;
 
     #[storage]
     struct Storage<Context> {
@@ -82,8 +74,11 @@ pub contract HandshakeRegistry {
     /// Performs a non-interactive handshake from `sender` to `recipient`.
     ///
     /// Returns the [app-siloed handshake secrets][AppSiloedHandshakeSecrets] for the calling contract. The recipient
-    /// does not participate: they discover the handshake later from the [`NonInteractiveHandshakeMessage`] emitted
-    /// here. [`HandshakeRegistry::interactive_handshake`] is the variant the recipient signs.
+    /// does not participate: they discover the handshake later from the [`NonInteractiveHandshakeMessage`](
+    /// crate::non_interactive_handshake_message::NonInteractiveHandshakeMessage) emitted here.
+    /// [`HandshakeRegistry::interactive_handshake`] is the variant the recipient signs.
+    ///
+    /// If `recipient` is not a valid address, the handshake is established with a random secret.
     ///
     /// ## Privacy
     ///
@@ -94,12 +89,12 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If `recipient` is not a valid curve point, or if the transaction has no access to `sender`'s keys.
+    /// If the transaction has no access to `sender`'s keys.
     #[external("private")]
     fn non_interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
-        let (eph_pk, handshake_secret) = self.internal._generate_handshake_secret(recipient);
+        let (message, handshake_secret) = create_non_interactive_handshake(recipient, self.context.this_address());
 
-        NonInteractiveHandshakeMessage::new(recipient, eph_pk.x).emit(self.context);
+        message.emit(self.context);
 
         self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::non_interactive())
     }
@@ -116,6 +111,9 @@ pub contract HandshakeRegistry {
     ///
     /// The handshake does not support constrained delivery.
     ///
+    /// If `recipient` is not a valid address, or its post-quantum public key is not valid, the handshake is established
+    /// with a random secret.
+    ///
     /// ## Privacy
     ///
     /// As with [`HandshakeRegistry::non_interactive_handshake`], anyone who knows `recipient`'s address can tell that
@@ -124,8 +122,8 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If `recipient` is not a valid curve point or has not registered a post-quantum public key, or if the
-    /// transaction has no access to `sender`'s keys.
+    /// If `recipient` is a valid address that has not registered a post-quantum public key, or if the transaction has
+    /// no access to `sender`'s keys.
     #[external("private")]
     fn post_quantum_non_interactive_handshake(
         sender: AztecAddress,
@@ -148,6 +146,8 @@ pub contract HandshakeRegistry {
     /// recipient signed, without learning who initiated the handshake. They also sign a message that the sender emits,
     /// from which they later discover the handshake.
     ///
+    /// If `recipient` is not a valid address, the handshake is established with a random secret, without a signature.
+    ///
     /// ## Privacy
     ///
     /// Unlike a [non-interactive handshake][`HandshakeRegistry::non_interactive_handshake`], the transaction does not
@@ -155,21 +155,15 @@ pub contract HandshakeRegistry {
     ///
     /// ## Panics
     ///
-    /// If `recipient` is not a valid address, if the recipient's signature does not verify, or if the transaction has
-    /// no access to `sender`'s keys. A transaction that stores a handshake with a shared secret that was already stored
-    /// for `recipient` is invalid.
+    /// If the recipient's signature does not verify, or if the transaction has no access to `sender`'s keys. A
+    /// transaction that stores a handshake with a shared secret that was already stored for `recipient` is invalid.
     #[external("private")]
     fn interactive_handshake(sender: AztecAddress, recipient: AztecAddress) -> AppSiloedHandshakeSecrets {
-        let recipient_signature = self.internal._request_and_verify_signature(recipient);
+        let (message, handshake_secret) = create_interactive_handshake(self.context, recipient);
 
-        recipient_signature.interactive_handshake_message.emit(self.context);
+        message.emit(self.context);
 
-        self.internal._store(
-            sender,
-            recipient,
-            compute_interactive_handshake_secret(recipient_signature.shared_secret, recipient),
-            HandshakeDetails::interactive(),
-        )
+        self.internal._store(sender, recipient, handshake_secret, HandshakeDetails::interactive())
     }
 
     /// Asserts that `secrets` belong to a handshake supporting constrained delivery.
@@ -283,27 +277,6 @@ pub contract HandshakeRegistry {
         })
     }
 
-    /// Generates the ephemeral key and handshake secret of a non-interactive handshake with `recipient`.
-    ///
-    /// Returns `(eph_pk, handshake_secret)`: the ephemeral public key the recipient learns, and the handshake secret,
-    /// which is the ECDH shared secret `S = eph_sk * recipient_point` siloed to this contract.
-    ///
-    /// ## Panics
-    ///
-    /// If `recipient` is not a valid curve point.
-    #[internal("private")]
-    fn _generate_handshake_secret(recipient: AztecAddress) -> (EmbeddedCurvePoint, Field) {
-        // `create_app_siloed_ecdh_shared_secret` returns a random secret for an invalid recipient
-        // instead of panicking, so the recipient is checked here.
-        // TODO(F-1022): skip invalid recipients instead of panicking.
-        assert(recipient.to_address_point().is_some(), f"recipient address is not on the curve: {recipient}");
-
-        // The recipient's PXE reveals an ECDH secret only siloed to the contract that asks for it, so siloing `S` to
-        // this contract is what lets the recipient's side of this contract derive the same handshake secret.
-        let ecdh_shared_secret = create_app_siloed_ecdh_shared_secret(recipient, self.context.this_address());
-        (ecdh_shared_secret.eph_pk, ecdh_shared_secret.secret)
-    }
-
     /// Stores a handshake from `sender` to `recipient` with `handshake_secret` and `details`.
     ///
     /// Returns the app-siloed secrets for the caller (`msg_sender()`).
@@ -352,30 +325,5 @@ pub contract HandshakeRegistry {
             .via_recipient_tsk_secret());
 
         note.app_siloed_secrets_for(self.msg_sender())
-    }
-
-    /// Requests and verifies the recipient's handshake authorization.
-    ///
-    /// Fetches the recipient's response through a
-    /// [`resolve_custom_request`](aztec::oracle::resolve_custom_request::resolve_custom_request) oracle call. The
-    /// request payload carries `recipient` plus the chain context: it doesn't carry `sender`, so the recipient
-    /// authorizes the handshake without learning who initiated it. The response deserializes into a
-    /// [`RecipientSignature`], which contains the shared secret and all the data needed to verify the signature
-    /// in-circuit.
-    ///
-    /// ## Panics
-    ///
-    /// If the returned public keys do not derive `recipient`'s address, the signing key does not match, or the
-    /// signature does not verify.
-    #[internal("private")]
-    fn _request_and_verify_signature(recipient: AztecAddress) -> RecipientSignature {
-        let payload = [recipient.to_field(), self.context.chain_id(), self.context.version()];
-        // Safety: the response is unconstrained, but `RecipientSignature::verify` fully constrains it below: it binds
-        // the returned public keys to the recipient's address and verifies the signature over an in-circuit message.
-        let response = RecipientSignature::deserialize(
-            unsafe { resolve_custom_request(INTERACTIVE_HANDSHAKE_REQUEST_KIND, payload) },
-        );
-        response.verify(recipient, self.context.chain_id(), self.context.version(), self.context.this_address());
-        response
     }
 }

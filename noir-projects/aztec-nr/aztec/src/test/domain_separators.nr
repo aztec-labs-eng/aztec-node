@@ -14,7 +14,8 @@ use crate::keys::hybrid_shared_secret::{DOM_SEP__APP_SILOED_HYBRID_SHARED_SECRET
 use crate::keys::post_quantum::registry::DOM_SEP__POST_QUANTUM_PUBLIC_KEY_REGISTRY_LOG_TAG;
 use crate::macros::functions::initialization_utils::DOM_SEP__INITIALIZATION_NULLIFIER;
 use crate::messages::delivery::constrained_delivery::{
-    DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER, DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
+    DOM_SEP__HANDSHAKE_SEQUENCE_NULLIFIER, DOM_SEP__INVALID_RECIPIENT_NULLIFIER,
+    DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
 };
 use crate::messages::delivery::messaging_secret_derivation::{
     DOM_SEP__MESSAGING_SECRET, DOM_SEP__RECIPIENT_TSK_PRE_MESSAGING_SECRET,
@@ -168,6 +169,13 @@ unconstrained fn domain_separators_are_valid() {
             derived(
                 DOM_SEP__RECIPIENT_TSK_SEQUENCE_NULLIFIER,
                 "recipient_tsk_sequence_nullifier",
+            ),
+        );
+    all = all
+        .push_back(
+            derived(
+                DOM_SEP__INVALID_RECIPIENT_NULLIFIER,
+                "invalid_recipient_nullifier",
             ),
         );
     all = all.push_back(derived(DOM_SEP__SALTED_MESSAGING_SECRET, "salted_messaging_secret"));

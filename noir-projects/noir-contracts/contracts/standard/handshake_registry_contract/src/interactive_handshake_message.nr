@@ -1,5 +1,6 @@
 use crate::{
     handshake_secret::{compute_handshake_secret_nullifier, compute_interactive_handshake_secret},
+    recipient_signature::RecipientSignature,
     sync::discovered_handshakes::{DiscoveredHandshake, record_discovered_handshake},
 };
 use aztec::{
@@ -15,12 +16,14 @@ use aztec::{
         msg_type::custom_msg_type_id,
         processing::ResolvedTx,
     },
-    oracle::nullifiers::get_nullifier_statuses,
-    protocol::{address::AztecAddress, logging::warn_log_format, traits::{Deserialize, Serialize}},
+    oracle::{nullifiers::get_nullifier_statuses, random::random},
+    protocol::{address::AztecAddress, logging::warn_log_format, traits::{Deserialize, Serialize, ToField}},
 };
 
 /// Message type of [`InteractiveHandshakeMessage`]. Its content is the shared secret of the handshake.
 global INTERACTIVE_HANDSHAKE_MSG_TYPE_ID: u64 = custom_msg_type_id(0);
+
+global U64_MAX: u64 = 0xffffffffffffffff;
 
 /// The message from which a recipient discovers an interactive handshake they signed.
 ///
@@ -70,6 +73,21 @@ impl InteractiveHandshakeMessage {
         Self { expiration_timestamp, raw_tag: raw_tag_from_secret_and_index(secret, index), encrypted_message }
     }
 
+    /// Creates a message that nobody discovers a handshake from.
+    ///
+    /// It looks like those that [`new`](Self::new) creates, but emitting it does not change the transaction's
+    /// expiration timestamp.
+    pub(crate) unconstrained fn random() -> Self {
+        Self {
+            expiration_timestamp: U64_MAX,
+            raw_tag: random(),
+            encrypted_message: aes256::encrypt_with_messaging_secret(
+                encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [random()]),
+                random(),
+            ),
+        }
+    }
+
     /// Emits the message in a private log, in a transaction that expires by the message's expiration timestamp.
     pub fn emit(self, context: &mut PrivateContext) {
         context.set_expiration_timestamp(self.expiration_timestamp);
@@ -83,6 +101,41 @@ impl InteractiveHandshakeMessage {
             ),
         );
     }
+}
+
+/// Creates an interactive handshake with `recipient`, who signs it.
+///
+/// Returns the message the recipient discovers it from, which they create, and its handshake secret. If `recipient`
+/// is not a valid address, nobody signs the handshake, and its secret is random.
+///
+/// ## Panics
+///
+/// If the recipient's signature does not verify.
+pub(crate) fn create_interactive_handshake(
+    context: &mut PrivateContext,
+    recipient: AztecAddress,
+) -> (InteractiveHandshakeMessage, Field) {
+    let (shared_secret, message) = if recipient.is_valid() {
+        // Safety: `verify` constrains the response: it binds the returned public keys to the recipient's address and
+        // verifies the signature over an in-circuit message.
+        let recipient_signature =
+            unsafe { RecipientSignature::request(recipient, context.chain_id(), context.version()) };
+        recipient_signature.verify(recipient, context.chain_id(), context.version(), context.this_address());
+        (recipient_signature.shared_secret, recipient_signature.interactive_handshake_message)
+    } else {
+        // An invalid address has no keys to sign with. For the same reason that Aztec.nr delivers messages to an
+        // invalid address with a random secret, we use one here instead of failing.
+        warn_log_format(
+            "Using a random secret for an interactive handshake with {0}, as its address is invalid",
+            [recipient.to_field()],
+        );
+        // Safety: `recipient` is proven invalid, so nothing relies on the secret or the message.
+        unsafe {
+            (random(), InteractiveHandshakeMessage::random())
+        }
+    };
+
+    (message, compute_interactive_handshake_secret(shared_secret, recipient))
 }
 
 /// Records the handshake of an [`InteractiveHandshakeMessage`].
@@ -159,7 +212,7 @@ mod test {
         },
         protocol::{address::AztecAddress, traits::Hash},
         test::helpers::test_environment::TestEnvironment,
-        utils::array,
+        utils::{array, point::point_from_x_coord_and_sign},
     };
     use std::test::OracleMock;
 
@@ -315,6 +368,46 @@ mod test {
             InteractiveHandshakeMessage::new(recipient, SHARED_SECRET, INDEX, expiration_timestamp).emit(context);
 
             assert_eq((*context).finish().expiration_timestamp, expiration_timestamp);
+        });
+    }
+
+    #[test]
+    unconstrained fn emitting_a_random_message_does_not_change_the_transaction_expiration() {
+        let (env, registry_address, _) = setup();
+
+        env.private_context_at(registry_address, |context| {
+            let expiration_timestamp = (*context).finish().expiration_timestamp;
+
+            InteractiveHandshakeMessage::random().emit(context);
+
+            assert_eq((*context).finish().expiration_timestamp, expiration_timestamp);
+        });
+    }
+
+    #[test]
+    unconstrained fn random_message_looks_like_a_real_one() {
+        let (env, registry_address, recipient) = setup();
+
+        env.private_context_at(registry_address, |context| {
+            emit_message(context, recipient);
+            InteractiveHandshakeMessage::random().emit(context);
+            InteractiveHandshakeMessage::random().emit(context);
+
+            let logs = (*context).finish().private_logs;
+            assert_eq(logs.length, 3);
+            for i in 1..logs.length {
+                let log = logs.array[i].inner.log;
+                assert_eq(log.length, logs.array[0].inner.log.length);
+                // The field after the tag is the x-coordinate of a point in every message.
+                assert(point_from_x_coord_and_sign(log.fields[1], true).is_some());
+            }
+
+            // A field that repeated across random messages would give them away.
+            let log = logs.array[1].inner.log;
+            let other_log = logs.array[2].inner.log;
+            for i in 0..log.length {
+                assert(log.fields[i] != other_log.fields[i]);
+            }
         });
     }
 
