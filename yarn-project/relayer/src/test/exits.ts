@@ -2,9 +2,8 @@ import { CheckpointNumber } from '@aztec-labs/foundation/branded-types';
 import { type ExecutionPayload, type RelayDeployment, RelayFlag, type RelayTerms } from '@aztec-labs/relay-lib';
 
 import type { ExitMeasurementDeps } from '../exit-measurement.js';
-import type { RelayCandidate } from '../request.js';
+import { type RelayCandidate, getInclusionKey } from '../request.js';
 import { VAULT_GAS } from '../vault-costs.js';
-import { getInclusionKey } from '../work-queue.js';
 import { makeCapturedRequest, makeExecutionPayload } from './requests.js';
 
 const GAS_TERMS = { maxTotalGasLimit: 1_000_000, maxArgsLen: 1000 };
@@ -38,10 +37,10 @@ export class TestExits implements Pick<ExitMeasurementDeps, 'tracker' | 'worker'
       [...this.candidates.values()]
         .filter(({ request }) => request.inclusion.checkpointNumber > this.proven)
         .map(({ request }) => ({
-          ...{ id: request.id, inclusionKey: getInclusionKey(request), attempted: false, isTipSelected: false },
-          ...{ relayTip: 0n, endsAt: 0n, tries: 0, misses: 0, errors: 0, turn: 0 },
-          ...{ wasUnlucky: false, hasNewArgs: false, waitedForProof: true },
-          ...{ waitsForCheckpoint: true, warnedOfLimit: false },
+          id: request.id,
+          inclusionKey: getInclusionKey(request),
+          waitsForCheckpoint: true,
+          relayTip: 0n,
         })),
   };
 

@@ -3,23 +3,25 @@ import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { RunningPromise } from '@aztec-labs/foundation/running-promise';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
+import { RelayFlag, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { EpochProvingJobSource } from '@aztec-labs/stdlib/interfaces/server';
 
 import type { ArgsLookup } from './args-handler.js';
 import type { ArgsLookups } from './args-lookups.js';
-import { type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
+import type { RelayCallAssembler } from './call-assembler.js';
+import { checkRequestPayment } from './call-price.js';
 import { describeError } from './errors.js';
 import { type ExpectedProof, ExpectedProofs } from './expected-proofs.js';
 import type { CanonicalL1State } from './l1-state.js';
 import type { ProjectedWitnessFinder } from './projected-witnesses.js';
 import type { CheckpointSource } from './provable-checkpoints.js';
-import { type RelayRejection, type RelayResult, toRelayResult } from './rejection.js';
+import { type RelayRejection, toRelayResult } from './rejection.js';
 import type { RelaySender } from './relay-sender.js';
 import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RelayRequestStore } from './request-store.js';
-import { type WorkItem, getInclusionKey } from './work-queue.js';
+import { readCurrentCandidate } from './request.js';
+import { type ProofWaitingItem, compareByRelayTipDesc } from './work-queue.js';
 
 const DEFAULT_POLL_INTERVAL_MS = 1000;
 /** Most early lookups for a request in the same L2 block, so that most of its attempts are left for later. */
@@ -172,9 +174,7 @@ export class EarlyLookups implements RelayerComponent {
    * nobody else for anything, and decides nothing about the requests. Never throws.
    */
   private async loadCheckpoints(proofs: ExpectedProof[], view: string): Promise<void> {
-    const waiting = this.deps.worker
-      .getWaitingForProof()
-      .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
+    const waiting = this.deps.worker.getWaitingForProof().toSorted(compareByRelayTipDesc);
     const best = waiting.slice(0, MAX_REQUESTS_PER_PASS);
     const blocks = unique(compactArray(best.map(({ blockNumber }) => blockNumber)));
     const wanted = `${view}|${blocks.join()}`;
@@ -217,7 +217,7 @@ export class EarlyLookups implements RelayerComponent {
    * Returns some of the requests that wait for a proof and that there may be something to do for. Takes turns between the
    * highest tip and the longest without a look, so that no kind of request can keep the others waiting.
    */
-  private getDue(view: string): Readonly<WorkItem>[] {
+  private getDue(view: string): ProofWaitingItem[] {
     const now = this.dateProvider.now();
     const due = this.deps.worker.getWaitingForProof().filter(item => {
       const record = this.getRecord(item);
@@ -229,7 +229,7 @@ export class EarlyLookups implements RelayerComponent {
       }
       return record.view !== view || (record.wasFound ? !this.deps.lookups.hasEarly(item.id) : record.retryAt <= now);
     });
-    const byTip = due.toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
+    const byTip = due.toSorted(compareByRelayTipDesc);
     const turns = new Map(due.map(item => [item, this.getRecord(item)?.lastTurn ?? 0]));
     const byTurn = due.toSorted((a, b) => turns.get(a)! - turns.get(b)!);
     const mixed = new Set(byTip.flatMap((item, i) => [item, byTurn[i]]));
@@ -237,14 +237,14 @@ export class EarlyLookups implements RelayerComponent {
   }
 
   /** Returns what was done for a request, if it is still in the same block. */
-  private getRecord({ id, inclusionKey }: Readonly<WorkItem>): EarlyRecord | undefined {
+  private getRecord({ id, inclusionKey }: ProofWaitingItem): EarlyRecord | undefined {
     const record = this.records.get(id.toString());
     return record?.inclusionKey === inclusionKey ? record : undefined;
   }
 
   /** Starts the lookup of a request in the background, if there is a proof in progress that it waits for. */
   private async tryRequest(
-    item: Readonly<WorkItem>,
+    item: ProofWaitingItem,
     proofs: ExpectedProof[],
     view: string,
     state: CanonicalL1State,
@@ -260,8 +260,8 @@ export class EarlyLookups implements RelayerComponent {
     );
     this.records.set(item.id.toString(), record);
 
-    const candidate = await tracker.requests.getExecutable(item.id);
-    if (!candidate || getInclusionKey(candidate.request) !== inclusionKey) {
+    const candidate = await readCurrentCandidate(tracker.requests, item.id, inclusionKey);
+    if (!candidate) {
       // The worker does not know yet that it changed.
       record.retryAt = this.dateProvider.now() + RETRY_MS;
       return;
@@ -285,7 +285,9 @@ export class EarlyLookups implements RelayerComponent {
       record.retryAt = this.dateProvider.now() + BUSY_RETRY_MS;
       return;
     }
-    const payment = await this.checkPayment(unpackRelayTerms(request.core), state);
+    const payment = await checkRequestPayment(this.deps.sender, unpackRelayTerms(request.core), state, {
+      onBeforeFeeRead: () => this.work.done++,
+    });
     if (payment.status === 'rejected') {
       this.waitAfter(record, payment.rejection);
       return;
@@ -330,20 +332,6 @@ export class EarlyLookups implements RelayerComponent {
     const last = await this.deps.blockSource.getCheckpointNumber();
     const next = proofs.filter(proof => this.getStage(proof) === 'root' && proof.toCheckpoint <= last);
     return [...publishing, ...next];
-  }
-
-  /** Rejects a request that pays too little, first without reading the fee of the protocol from L1. */
-  private async checkPayment(terms: RelayTerms, state: CanonicalL1State): Promise<RelayResult<void>> {
-    const { sender } = this.deps;
-    const result = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip });
-    if (result.status === 'rejected') {
-      return result;
-    }
-    this.work.done++;
-    const netRelayTip = await toRelayResult(() => computeNetRelayTip(terms, state));
-    return netRelayTip.status === 'ok'
-      ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value })
-      : netRelayTip;
   }
 
   /** Never throws. */

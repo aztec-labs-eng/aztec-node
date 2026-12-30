@@ -89,6 +89,26 @@ export function findDebitCalls(
 }
 
 /**
+ * Indexes the first surviving debit call per request ID in a transaction, preserving the first-match rule if a
+ * transaction repeats an ID.
+ */
+export function indexDebitCalls(
+  tx: TxPublicCalls,
+  effects: Pick<TxEffect, 'revertCode'>,
+  deployment: RelayDeployment,
+): Map<string, DebitCall & { id: Fr }> {
+  const calls = new Map<string, DebitCall & { id: Fr }>();
+  for (const call of findDebitCalls(tx, effects, deployment.ledger)) {
+    const id = computeRelayRequestId(call.core, deployment);
+    const key = id.toString();
+    if (!calls.has(key)) {
+      calls.set(key, { ...call, id });
+    }
+  }
+  return calls;
+}
+
+/**
  * Finds the payload of a request in the transaction that issued it. Use `decodeRequestPayload` to check and read it.
  * @param effects - The effects of the same transaction.
  */

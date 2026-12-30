@@ -5,8 +5,7 @@ import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { ProofSubmissionCost } from '@aztec-labs/stdlib/interfaces/server';
 
-import { subtractTipFee } from './call-assembler.js';
-import { aztecToWei } from './call-price.js';
+import { aztecToWei, subtractTipFee } from './call-price.js';
 import { readExecutionPayment } from './execution-payment.js';
 import { type CanonicalL1State, getPriceBehindProposal } from './l1-state.js';
 import type { LatencyTip } from './latency-tips.js';

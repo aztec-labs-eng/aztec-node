@@ -24,8 +24,8 @@ import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-
 import { type ContractFunctionArgs, type Hex, decodeFunctionData, encodeFunctionData, keccak256, size } from 'viem';
 
 import type { ArgsLookups } from './args-lookups.js';
-import { type ProjectedRelayCall, type RelayCallAssembler, computeNetRelayTip } from './call-assembler.js';
-import { type RelayPrice, computeProfit } from './call-price.js';
+import type { ProjectedRelayCall, RelayCallAssembler } from './call-assembler.js';
+import { type RelayPrice, computeNetRelayTip, computeProfit } from './call-price.js';
 import type { CallAfterProof, RelayCallSimulator } from './call-simulator.js';
 import { describeError } from './errors.js';
 import { type ExpectedProof, createExpectedProof } from './expected-proofs.js';
@@ -54,8 +54,8 @@ import type { RelayWorker } from './relay-worker.js';
 import type { RelayerComponent } from './relayer-service.js';
 import type { RequestReservation, RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
-import { type RelayCandidate, isIncluded } from './request.js';
-import { type WorkItem, getInclusionKey } from './work-queue.js';
+import { type RelayCandidate, isMarkedRequestExecutable, readCurrentCandidate } from './request.js';
+import { type ProofWaitingItem, compareByRelayTipDesc } from './work-queue.js';
 
 /** Most requests to look at for a proof. */
 const MAX_CANDIDATES = 2 * MAX_BUNDLE_EXITS;
@@ -132,7 +132,7 @@ type Plan = {
 
 /** A request that can be executed after the proof, as far as it is known without running it. */
 type ReadyExit = {
-  item: Readonly<WorkItem>;
+  item: ProofWaitingItem;
   candidate: RelayCandidate;
   projected: ProjectedRelayCall;
   /** What it would earn if it used all the gas that its request pays for, in wei. */
@@ -493,17 +493,17 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /** Returns the requests that need the proof of their own block and can pay for it, up to a limit. */
-  private async findPayingItems(terms: GuardedTerms, signal: AbortSignal): Promise<Readonly<WorkItem>[]> {
+  private async findPayingItems(terms: GuardedTerms, signal: AbortSignal): Promise<ProofWaitingItem[]> {
     const waiting = this.deps.worker
       .getWaitingForProof()
       .filter(({ id }) => this.canTake(id))
-      .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
-    const items: Readonly<WorkItem>[] = [];
+      .toSorted(compareByRelayTipDesc);
+    const items: ProofWaitingItem[] = [];
     for (const item of waiting) {
       if (items.length >= MAX_CANDIDATES || signal.aborted) {
         break;
       }
-      const candidate = await this.deps.tracker.requests.getExecutable(item.id);
+      const candidate = await readCurrentCandidate(this.deps.tracker.requests, item.id, item.inclusionKey);
       if (!candidate || !hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN)) {
         continue;
       }
@@ -523,7 +523,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     proof: { toCheckpoint: number },
     bundle: { proposal },
     signal,
-  }: Omit<Plan, 'state'>): Promise<Readonly<WorkItem>[]> {
+  }: Omit<Plan, 'state'>): Promise<ProofWaitingItem[]> {
     const { blockSource, worker } = this.deps;
     const lastCheckpoint = proposal
       ? await blockSource.getProposedCheckpointData({ number })
@@ -536,16 +536,16 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
     const waiting = worker
       .getWaitingForProof({ withNextCheckpoint: proposal !== undefined })
       .filter(({ id, blockNumber }) => blockNumber !== undefined && blockNumber <= endBlock && this.canTake(id))
-      .toSorted((a, b) => (a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1));
+      .toSorted(compareByRelayTipDesc);
     if (!proposal) {
       return waiting.slice(0, MAX_CANDIDATES);
     }
-    const items: Readonly<WorkItem>[] = [];
+    const items: ProofWaitingItem[] = [];
     for (const item of waiting) {
       if (items.length >= MAX_CANDIDATES || signal.aborted) {
         break;
       }
-      if (!item.waitsForCheckpoint || item.blockNumber! < startBlock || (await this.requiresProven(item.id))) {
+      if (!item.waitsForCheckpoint || item.blockNumber! < startBlock || (await this.requiresProven(item))) {
         items.push(item);
       }
     }
@@ -553,8 +553,8 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /** Returns whether the executor only runs the call of a request once its own block is proven. */
-  private async requiresProven(id: Fr): Promise<boolean> {
-    const candidate = await this.deps.tracker.requests.getExecutable(id);
+  private async requiresProven({ id, inclusionKey }: ProofWaitingItem): Promise<boolean> {
+    const candidate = await readCurrentCandidate(this.deps.tracker.requests, id, inclusionKey);
     return candidate !== undefined && hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN);
   }
 
@@ -593,7 +593,7 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   /** Returns what a step says about a request, or undefined if it rejects it. Never throws. */
-  private async accept<T>(item: Readonly<WorkItem>, step: () => Promise<T>): Promise<T | undefined> {
+  private async accept<T>(item: ProofWaitingItem, step: () => Promise<T>): Promise<T | undefined> {
     const result = await toRelayResult(step);
     if (result.status === 'ok') {
       return result.value;
@@ -608,13 +608,13 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    * Prepares some requests. If none is ready, but some only lack their arguments, waits for the first lookup that finds
    * them. One that is ready never waits for the others.
    */
-  private async prepareAll(items: Readonly<WorkItem>[], plan: Plan): Promise<ReadyExit[]> {
+  private async prepareAll(items: ProofWaitingItem[], plan: Plan): Promise<ReadyExit[]> {
     const { lookups, startLookups } = this.deps;
     const { signal } = plan;
     let left = items;
     let hasStarted = false;
     while (true) {
-      const withoutArgs: Readonly<WorkItem>[] = [];
+      const withoutArgs: ProofWaitingItem[] = [];
       const ready = await Promise.all(
         left.map(item => this.accept(item, () => this.prepare(item, plan, () => withoutArgs.push(item)))),
       );
@@ -642,13 +642,13 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
    * @param onLookupNeeded - Called if its arguments were not found yet.
    */
   private async prepare(
-    item: Readonly<WorkItem>,
+    item: ProofWaitingItem,
     { state, expected, signal }: Plan,
     onLookupNeeded: () => void,
   ): Promise<ReadyExit> {
     const { tracker, reservations, assembler, witnessFinder, lookups, sender } = this.deps;
-    const candidate = await tracker.requests.getExecutable(item.id);
-    if (!candidate || getInclusionKey(candidate.request) !== item.inclusionKey) {
+    const candidate = await readCurrentCandidate(tracker.requests, item.id, item.inclusionKey);
+    if (!candidate) {
       throw stale('The request changed');
     }
     if (hasFlag(candidate.payload.flags, RelayFlag.RESOLVED_ARGS) && !lookups.hasFound(item.id)) {
@@ -801,17 +801,12 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
   }
 
   private async confirmAndSign(
-    { item, candidate, reservation, slot }: ReservedExit,
+    { item, reservation, slot }: ReservedExit,
     prepared: PreparedBundledCall,
     { proof, bundle, signal }: Plan,
   ): Promise<SignedBundleTransaction> {
     const request = await reservation.mark();
-    const canExecute =
-      request &&
-      isIncluded(request) &&
-      request.payload.status === 'available' &&
-      getInclusionKey(request) === item.inclusionKey;
-    if (!canExecute || !(await this.isInChain(candidate))) {
+    if (!request?.inclusion || !(await isMarkedRequestExecutable(request, item.inclusionKey, this.deps.blockSource))) {
       throw stale('The request changed during its simulation, or it is already being executed');
     }
     signal.throwIfAborted();
@@ -824,12 +819,6 @@ export class RelayExitPlanner implements ExitPlanner, RelayerComponent {
       hash: keccak256(exit.serializedTransaction),
     });
     return exit;
-  }
-
-  /** Asks the node itself, since the tracker can be behind. */
-  private async isInChain({ request: { inclusion } }: RelayCandidate): Promise<boolean> {
-    const block = await this.deps.blockSource.getBlockData({ number: inclusion.blockNumber });
-    return block?.blockHash.toString() === inclusion.blockHash;
   }
 }
 

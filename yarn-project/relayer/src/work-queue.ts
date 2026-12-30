@@ -5,7 +5,7 @@ import { unpackRelayTerms } from '@aztec-labs/relay-lib';
 import type { TxHash } from '@aztec-labs/stdlib/tx';
 
 import type { ExecutionPolicy } from './execution-policy.js';
-import type { IncludedRelayRequest, PendingRelayRequest } from './request.js';
+import { type IncludedRelayRequest, type PendingRelayRequest, getInclusionKey } from './request.js';
 import type { RelayWorkerConfig } from './worker-config.js';
 
 /** Most L1 blocks between two tries of a request that L1 rejects. */
@@ -63,6 +63,19 @@ export type WorkItem = {
   turn: number;
 };
 
+/** The subset of a queued item needed by consumers that act on requests waiting for a proof. */
+export type ProofWaitingItem = Readonly<
+  Pick<WorkItem, 'id' | 'inclusionKey' | 'blockNumber' | 'waitsForCheckpoint' | 'relayTip'>
+>;
+
+/** Compares two items in descending order of their relay tip. */
+export function compareByRelayTipDesc(
+  a: Pick<ProofWaitingItem, 'relayTip'>,
+  b: Pick<ProofWaitingItem, 'relayTip'>,
+): number {
+  return a.relayTip === b.relayTip ? 0 : a.relayTip > b.relayTip ? -1 : 1;
+}
+
 /** What the L2 chain and the clock say about which requests are ready. */
 export type L2View = {
   nowMs: number;
@@ -73,14 +86,6 @@ export type L2View = {
 
 /** The last L1 block, and the time and base fee of the next one, in seconds and in wei. */
 export type L1View = { blockNumber: bigint; nextTimestamp: bigint; nextBaseFee: bigint };
-
-/** Returns what identifies the transaction and the block that include a request, if there is a block. */
-export function getInclusionKey({
-  txHash,
-  inclusion,
-}: Pick<IncludedRelayRequest | PendingRelayRequest, 'txHash' | 'inclusion'>): string {
-  return `${txHash}:${inclusion?.blockHash ?? 'pending'}`;
-}
 
 /**
  * The requests that can be executed, with when to try each and in which order. It is only in memory, because after a

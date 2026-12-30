@@ -20,7 +20,10 @@ import {
   readMessageReference,
 } from './references.js';
 
-/** Sizes in fields of the payloads that a debit call can carry. The ledger has one debit function for each. */
+/**
+ * Sizes in fields of the payloads that a debit call can carry. The ledger has one private `request_relay` entry point
+ * for each size, and they all enqueue the same public `_debit_v1` function.
+ */
 export const PAYLOAD_BUCKETS = [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048] as const;
 
 /** Size in fields of a payload. */

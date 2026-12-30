@@ -3,15 +3,16 @@ import { compactArray } from '@aztec-labs/foundation/collection';
 import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { RelayFlag, type RelayTerms, hasFlag, unpackRelayTerms } from '@aztec-labs/relay-lib';
 
-import { computeGasLimit, subtractTipFee } from './call-assembler.js';
-import { type RelayPayment, type RelayPrice, estimateRelayPrice } from './call-price.js';
+import { computeGasLimit } from './call-assembler.js';
+import { type RelayPayment, type RelayPrice, estimateRelayPrice, subtractTipFee } from './call-price.js';
 import type { L1Fees } from './l1-state.js';
 import { DEFAULT_EXECUTION_AUTHORITY_ID } from './latency-tips.js';
 import { toRelayResult } from './rejection.js';
 import type { RelayWorker } from './relay-worker.js';
 import type { RequestReservations } from './request-reservations.js';
 import type { RelayRequestStore } from './request-store.js';
-import { type WorkItem, getInclusionKey } from './work-queue.js';
+import { readCurrentCandidate } from './request.js';
+import type { ProofWaitingItem } from './work-queue.js';
 
 /** A request that waits for a proof of its own block. What it says about its execution never changes. */
 export type WaitingExit = Readonly<{
@@ -77,13 +78,9 @@ export class WaitingExits {
   }
 
   /** Reads a request that waits for a proof. Returns undefined if it can be executed without it, or not at all. */
-  private async read({ id, inclusionKey }: Readonly<WorkItem>): Promise<WaitingExit | undefined> {
-    const candidate = await this.deps.tracker.requests.getExecutable(id);
-    if (
-      !candidate ||
-      getInclusionKey(candidate.request) !== inclusionKey ||
-      !hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN)
-    ) {
+  private async read({ id, inclusionKey }: ProofWaitingItem): Promise<WaitingExit | undefined> {
+    const candidate = await readCurrentCandidate(this.deps.tracker.requests, id, inclusionKey);
+    if (!candidate || !hasFlag(candidate.payload.flags, RelayFlag.REQUIRE_PROVEN)) {
       return undefined;
     }
     const { core, inclusion } = candidate.request;

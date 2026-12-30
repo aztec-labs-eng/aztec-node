@@ -1,8 +1,7 @@
 import { type RelayMarket, quoteExecution } from '@aztec-labs/relay-lib';
 import { parseGwei } from 'viem';
 
-import { subtractTipFee } from './call-assembler.js';
-import { computeProfit, estimateRelayPrice } from './call-price.js';
+import { computeProfit, estimateRelayPrice, subtractTipFee } from './call-price.js';
 import { DEFAULT_RELAY_SETTLEMENT_CONFIG, resolveRelaySettlementConfig } from './settlement-config.js';
 import { estimateSettlementCost } from './vault-costs.js';
 

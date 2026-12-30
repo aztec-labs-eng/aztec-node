@@ -2,8 +2,7 @@ import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import type { RelayTerms } from '@aztec-labs/relay-lib';
 
-import { computeNetRelayTip } from './call-assembler.js';
-import { aztecToWei } from './call-price.js';
+import { aztecToWei, computeNetRelayTip } from './call-price.js';
 import type { CanonicalL1State } from './l1-state.js';
 
 /** What the vault pays for the execution of a request, once somebody settles it. */

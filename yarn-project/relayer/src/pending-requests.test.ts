@@ -242,6 +242,15 @@ describe('PendingRequests', () => {
     expect(pending.getRequest(id, txHash)).toBeUndefined();
   });
 
+  it('keeps the first matching debit call when a transaction repeats a request ID', async () => {
+    const invalidFirst = makeCall();
+    await addTx([{ ...invalidFirst, payloadFields: encodeExecutionPayload(makeExecutionPayload(64)) }, invalidFirst]);
+    const validFirst = makeCall();
+    const { id } = await addTx([validFirst, validFirst]);
+    await pending.sync();
+    expect(getIds()).toEqual([id]);
+  });
+
   describe('confirming right before paying', () => {
     let id: Fr;
     let txHash: TxHash;

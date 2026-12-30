@@ -21,6 +21,7 @@ import {
   relayCoreFromFields,
   relayCoreToFields,
 } from '@aztec-labs/relay-lib';
+import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import { TxHash } from '@aztec-labs/stdlib/tx';
 import { z } from 'zod';
 
@@ -134,6 +135,54 @@ export function isProtected({ attempted, isTipSelected }: Pick<RelayRequest, 'at
 /** Returns whether the L2 chain has the request. */
 export function isIncluded(request: RelayRequest | PendingRelayRequest): request is IncludedRelayRequest {
   return request.inclusion !== undefined;
+}
+
+/** Returns what identifies the transaction and the block that include a request, if there is a block. */
+export function getInclusionKey({
+  txHash,
+  inclusion,
+}: {
+  txHash: TxHash;
+  inclusion?: Pick<RelayRequestInclusion, 'blockHash'>;
+}): string {
+  return `${txHash}:${inclusion?.blockHash ?? 'pending'}`;
+}
+
+/**
+ * Reads an executable request from the store if its transaction and block still match an inclusion identity.
+ * Returns undefined if the request is absent, unexecutable, or changed.
+ */
+export async function readCurrentCandidate(
+  requests: { getExecutable(id: Fr): Promise<RelayCandidate | undefined> },
+  id: Fr,
+  inclusionKey: string,
+): Promise<RelayCandidate | undefined> {
+  const candidate = await requests.getExecutable(id);
+  return candidate && getInclusionKey(candidate.request) === inclusionKey ? candidate : undefined;
+}
+
+/** Asks the node itself whether the L2 block that includes a request is still in the canonical chain. */
+export async function isIncludedInChain(
+  { inclusion }: Pick<IncludedRelayRequest, 'inclusion'>,
+  blockSource: Pick<L2BlockSource, 'getBlockData'>,
+): Promise<boolean> {
+  const block = await blockSource.getBlockData({ number: inclusion.blockNumber });
+  return block?.blockHash.toString() === inclusion.blockHash;
+}
+
+/**
+ * Checks that a marked request still has an available payload for the expected inclusion identity, and if included in
+ * L2, that its L2 block is still in the canonical chain.
+ */
+export async function isMarkedRequestExecutable(
+  request: RelayRequest | undefined,
+  inclusionKey: string,
+  blockSource: Pick<L2BlockSource, 'getBlockData'>,
+): Promise<boolean> {
+  if (!request || request.payload.status !== 'available' || getInclusionKey(request) !== inclusionKey) {
+    return false;
+  }
+  return !isIncluded(request) || (await isIncludedInChain(request, blockSource));
 }
 
 type StoredRelayRequest = Omit<RelayRequest, 'id'>;

@@ -17,14 +17,13 @@ import {
   type L2BlockStreamEventHandler,
   type L2BlockStreamLocalDataProvider,
 } from '@aztec-labs/stdlib/block';
-import type { ProofRecordingStatus, PublishedProofCounter } from '@aztec-labs/stdlib/interfaces/server';
 import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 import { type TelemetryClient, getTelemetryClient } from '@aztec-labs/telemetry-client';
 
 import { describeError } from './errors.js';
 import { RequestTrackerMetrics } from './metrics.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
-import { findRequests, getPayloadWithoutTx, readPayload } from './request-capture.js';
+import { capturePayloadFields, findRequests, getPayloadWithoutTx, indexTransactionDebits } from './request-capture.js';
 import {
   type CapturedPayload,
   type CapturedRequest,
@@ -90,7 +89,7 @@ type OpenTracker = { store: RelayRequestStore; stream: EventDrivenL2BlockStream;
  * is left out, and one with a bad payload is saved without it. If it cannot save a block, it stays at the one before,
  * reports the error in its health, and tries again later. The rest of the node does not wait for it.
  */
-export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler, PublishedProofCounter {
+export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEventHandler {
   public readonly name = 'request-tracker';
 
   private readonly dateProvider: DateProvider;
@@ -155,10 +154,6 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
   /** Goes through what is new in the chain now, without waiting for the next poll. */
   public async sync(): Promise<void> {
     await this.getOpen().stream.sync();
-  }
-
-  public countPublished(status: ProofRecordingStatus): void {
-    this.metrics.recordPublishedProof(status);
   }
 
   /** Only for the block stream. */
@@ -414,8 +409,14 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
       }
       const { txHash } = effects;
       const tx = payloadBytesLeft > 0 ? await this.getTx(txHash) : undefined;
+      const debits =
+        tx && found.requests.some(({ core }) => !core.payloadHash.isZero())
+          ? indexTransactionDebits(tx, effects, deployment, this.log)
+          : undefined;
       for (const request of found.requests) {
-        const payload = tx ? readPayload(request, tx, effects, deployment, this.log) : getPayloadWithoutTx(request);
+        const payload = tx
+          ? capturePayloadFields(request, debits?.get(request.id.toString())?.payloadFields, txHash, this.log).captured
+          : getPayloadWithoutTx(request);
         payloadBytesLeft -= getPayloadBytes(payload);
         captured.push(toCapturedRequest(request, effects, txIndexInBlock, payload, tx));
       }
@@ -523,8 +524,14 @@ export class RelayRequestTracker implements RelayerComponent, L2BlockStreamEvent
         missing += group.length;
         continue;
       }
+      const debits = indexTransactionDebits(tx, effects.data, deployment, this.log);
       for (const request of group) {
-        const payload = readPayload(request, tx, effects.data, deployment, this.log);
+        const payload = capturePayloadFields(
+          request,
+          debits.get(request.id.toString())?.payloadFields,
+          txHash,
+          this.log,
+        ).captured;
         await store.addPayload(request.id, { txHash, anchorTimestamp: getAnchorTimestamp(tx), payload });
         this.recordRejectedPayload(payload);
       }

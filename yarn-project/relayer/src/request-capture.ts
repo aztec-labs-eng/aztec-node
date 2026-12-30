@@ -1,15 +1,18 @@
+import type { Fr } from '@aztec-labs/foundation/curves/bn254';
 import type { Logger } from '@aztec-labs/foundation/log';
 import {
+  type DebitCall,
+  type ExecutionPayload,
   type IssuedRelayRequest,
   RelayCodecError,
   type RelayDeployment,
   decodeRequestPayload,
   findIssuedRequests,
-  findPayloadFields,
+  indexDebitCalls,
   unpackRelayTerms,
   validateDispatch,
 } from '@aztec-labs/relay-lib';
-import type { Tx, TxEffect } from '@aztec-labs/stdlib/tx';
+import type { Tx, TxEffect, TxHash } from '@aztec-labs/stdlib/tx';
 
 import type { CapturedPayload } from './request-store.js';
 
@@ -40,34 +43,51 @@ export function getPayloadWithoutTx({ core }: IssuedRelayRequest): CapturedPaylo
   return core.payloadHash.isZero() ? { status: 'none' } : { status: 'awaiting' };
 }
 
-/**
- * Reads the payload of a request from the transaction that issued it, and checks that it is the one that the request
- * commits to and that a relayer of this version can execute it. Never throws, whatever the transaction has.
- */
-export function readPayload(
-  request: Pick<IssuedRelayRequest, 'id' | 'core'>,
+/** Indexes the first surviving debit call per request ID in a transaction. Never throws. */
+export function indexTransactionDebits(
   tx: Tx,
   effects: Pick<TxEffect, 'revertCode'>,
   deployment: RelayDeployment,
   log: Logger,
-): CapturedPayload {
+): Map<string, DebitCall & { id: Fr }> {
+  try {
+    return indexDebitCalls(tx, effects, deployment);
+  } catch (err) {
+    log.error('Unexpected error reading debit calls of a transaction', err, { txHash: tx.txHash });
+    return new Map();
+  }
+}
+
+/**
+ * Validates payload fields against the request commitment and dispatch rules, returning the durable fields and the
+ * decoded payload on success. Never throws, whatever the fields contain.
+ */
+export function capturePayloadFields(
+  request: Pick<IssuedRelayRequest, 'id' | 'core'>,
+  fields: Fr[] | undefined,
+  txHash: TxHash,
+  log: Logger,
+): { captured: CapturedPayload; payload?: ExecutionPayload } {
   if (request.core.payloadHash.isZero()) {
-    return { status: 'none' };
+    return { captured: { status: 'none' } };
+  }
+  if (!fields) {
+    return { captured: { status: 'unavailable', reason: 'invalid', detail: 'missing_payload' } };
   }
   let reason: 'invalid' | 'unsupported' = 'invalid';
   try {
-    const fields = findPayloadFields(request, tx, effects, deployment);
     const payload = decodeRequestPayload(request.core, fields);
     reason = 'unsupported';
-    if (payload) {
-      validateDispatch(payload, unpackRelayTerms(request.core).maxArgsLen);
+    if (!payload) {
+      return { captured: { status: 'none' } };
     }
-    return { status: 'available', fields };
+    validateDispatch(payload, unpackRelayTerms(request.core).maxArgsLen);
+    return { captured: { status: 'available', fields }, payload };
   } catch (err) {
     if (err instanceof RelayCodecError) {
-      return { status: 'unavailable', reason, detail: err.reason };
+      return { captured: { status: 'unavailable', reason, detail: err.reason } };
     }
-    log.error(`Unexpected error reading the payload of relay request ${request.id}`, err, { txHash: tx.txHash });
-    return { status: 'unavailable', reason };
+    log.error(`Unexpected error reading the payload of relay request ${request.id}`, err, { txHash });
+    return { captured: { status: 'unavailable', reason } };
   }
 }

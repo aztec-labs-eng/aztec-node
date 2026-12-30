@@ -126,7 +126,7 @@ describe('ExitMeasurement', () => {
     await measurement.sync();
   };
 
-  /** Adds a request that earns some units after its settlement if it uses all the gas that it is signed with. */
+  /** Adds a request that earns some units after its settlement when estimated execution gas costs are fully reimbursed. */
   const addExit = (checkpoint: number, units: number, terms: Parameters<TestExits['add']>[3] = {}): string =>
     exits.add(checkpoint, BigInt(units) * UNIT, GWEI, { deadline: LATE, ...terms });
 
@@ -272,6 +272,16 @@ describe('ExitMeasurement', () => {
       addExit(1, 0, { relayTip: 0n, maxArgsLen, maxTotalGasLimit, payload: { flags, messages } });
       await measure();
       await expect(getCounts('found_count')).resolves.toEqual({});
+    });
+
+    it('for an exit with a reimbursement shortfall, even when another exit covers settlement and gas', async () => {
+      const relayTip = VAULT_GAS.settle.marginal * GWEI;
+      addExit(1, 0, { relayTip, maxAztecPerGas: GWEI });
+      addExit(1, 0, { relayTip, maxAztecPerGas: GWEI - 1n });
+
+      await measure();
+
+      await expect(getCounts('found_count')).resolves.toEqual({ 'can wait': 1 });
     });
 
     it('for an exit whose request does not pay for the price of gas', async () => {

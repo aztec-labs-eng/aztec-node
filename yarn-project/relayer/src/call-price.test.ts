@@ -1,9 +1,16 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
 import { times } from '@aztec-labs/foundation/collection';
+import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type RelayTerms, computeGasPayment, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { parseGwei } from 'viem';
 
-import { computeMaxBaseFee, computeProfit, estimateRelayPrice, priceRelayCall } from './call-price.js';
+import {
+  checkRequestPayment,
+  computeMaxBaseFee,
+  computeProfit,
+  estimateRelayPrice,
+  priceRelayCall,
+} from './call-price.js';
 import { makeExecutionPayload, makeRelayCore } from './test/requests.js';
 import { estimateSettlementCost } from './vault-costs.js';
 
@@ -42,6 +49,66 @@ describe('estimateRelayPrice', () => {
       expect(profit).toBeGreaterThanOrEqual(least - 1n);
     }
   });
+
+  it('estimates reimbursement and cost on the same gas bound', () => {
+    const terms = unpackRelayTerms(
+      makeRelayCore(makeExecutionPayload(), {
+        maxTotalGasLimit: 300_000,
+        maxAztecPerGas: CURRENT + PRIORITY_FEE,
+        maxPriorityAztecPerGas: PRIORITY_FEE,
+        relayTip: parseGwei('100000'),
+      }),
+    );
+    const nextBlock = { number: 2n, timestamp: 1000n, baseFee: CURRENT };
+    const state = { block: { number: 1n, hash: '0x01' as const }, nextBlock, ethPerFeeAsset: ETH_PER_FEE_ASSET };
+    const fees = { maxFeePerGas: CURRENT + PRIORITY_FEE, maxPriorityFeePerGas: PRIORITY_FEE };
+    const price = estimateRelayPrice({ terms, netRelayTip: terms.relayTip, state }, fees);
+    expect(price.gasUsed).toBe(BigInt(price.reimbursableGas));
+    expect(price.cost).toBe(price.gasPayment.wei);
+    expect(computeProfit(price, { cost: 0n })).toBe(price.relayTip.wei);
+  });
+});
+
+describe('checkRequestPayment', () => {
+  const rejection = { code: 'unprofitable' as const, retry: 'new-state' as const, message: 'Too low' };
+  const terms = unpackRelayTerms(makeRelayCore(makeExecutionPayload(), { relayTip: 1000n }));
+
+  it.each([
+    { minimum: 1100n, expected: [1000n] },
+    { minimum: 900n, expected: [1000n, 'work', 'fee', 800n] },
+  ])(
+    'rejects a minimum tip of $minimum and pays for a fee read only after a sufficient gross tip',
+    async ({ minimum, expected }) => {
+      const account = EthAddress.random();
+      const steps: (bigint | string)[] = [];
+      const state = {
+        block: { number: 1n, hash: '0x01' as const },
+        nextBlock: { number: 2n, timestamp: 1000n, baseFee: CURRENT },
+        ethPerFeeAsset: ETH_PER_FEE_ASSET,
+        getTipFeeBps: () => {
+          steps.push('fee');
+          return Promise.resolve(2000);
+        },
+      };
+      const sender = {
+        checkPayment: ({ netRelayTip }: { netRelayTip: bigint }, pinned?: EthAddress) => {
+          expect(pinned).toEqual(account);
+          steps.push(netRelayTip);
+          return Promise.resolve(
+            netRelayTip < minimum
+              ? { status: 'rejected' as const, rejection }
+              : { status: 'ok' as const, value: undefined },
+          );
+        },
+      };
+      const result = await checkRequestPayment(sender, terms, state, {
+        account,
+        onBeforeFeeRead: () => steps.push('work'),
+      });
+      expect(result).toEqual({ status: 'rejected', rejection });
+      expect(steps).toEqual(expected);
+    },
+  );
 });
 
 describe('computeMaxBaseFee', () => {

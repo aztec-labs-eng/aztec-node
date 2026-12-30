@@ -24,6 +24,7 @@ import type { Hex } from 'viem';
 
 import { assertArgsFit } from './args-handler.js';
 import type { CurrentArgs } from './args-lookups.js';
+import { computeNetRelayTip } from './call-price.js';
 import type { NodeDeployment } from './deployment.js';
 import type { ExpectedProof } from './expected-proofs.js';
 import type { CanonicalL1State, OutboxRoot } from './l1-state.js';
@@ -33,8 +34,6 @@ import { type MessageSource, MessageWitnessFinder, type RelayWitnesses } from '.
 import type { ProjectedWitnesses } from './projected-witnesses.js';
 import { RelayRejectedError, type RelayResult, toRelayResult, unwrapRelayResult } from './rejection.js';
 import type { AnyRelayCandidate, IncludedRelayRequest, RelayCandidate, RelayRequestInclusion } from './request.js';
-
-const MAX_BPS = 10_000n;
 
 /**
  * Reasons that depend on what the relayer adds to a request. The arguments of the request itself fit, or it would have
@@ -281,28 +280,6 @@ export class RelayCallAssembler {
     const executor = await getExecutor(request.id, terms, payload, state);
     return { terms, gasLimit, executor };
   }
-}
-
-/** Computes what is left of the relay tip after the fee of the protocol, in AZTEC base units. */
-export function computeNetRelayTip(
-  { relayTip, deadline }: Pick<RelayTerms, 'relayTip' | 'deadline'>,
-  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
-): Promise<bigint> {
-  return computeNetTip(relayTip, deadline, state);
-}
-
-/** Computes what is left of a tip with some deadline after the fee of the protocol, in AZTEC base units. */
-export async function computeNetTip(
-  tip: bigint,
-  deadline: bigint,
-  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
-): Promise<bigint> {
-  return subtractTipFee(tip, await state.getTipFeeBps(deadline));
-}
-
-/** Returns what is left of a tip after a fee in hundredths of a percent. */
-export function subtractTipFee(tip: bigint, feeBps: number): bigint {
-  return tip - (tip * BigInt(feeBps)) / MAX_BPS;
 }
 
 /**

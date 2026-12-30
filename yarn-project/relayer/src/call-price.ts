@@ -1,9 +1,14 @@
 import { minBigint } from '@aztec-labs/foundation/bigint';
-import { RelayCodecError, computeGasPayment, convertToWei } from '@aztec-labs/relay-lib';
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { RelayCodecError, type RelayTerms, computeGasPayment, convertToWei } from '@aztec-labs/relay-lib';
 
 import type { RelayCall } from './call-assembler.js';
 import type { CanonicalL1State, L1BlockId, L1Fees } from './l1-state.js';
+import { type RelayResult, toRelayResult } from './rejection.js';
+import type { RelaySender } from './relay-sender.js';
 import type { SettlementCost } from './vault-costs.js';
+
+const MAX_BPS = 10_000n;
 
 /** Gas of an L1 transaction that does nothing. */
 export const MIN_TRANSACTION_GAS = 21_000n;
@@ -48,14 +53,14 @@ export function estimateRelayPrice(payment: RelayPayment, fees: L1Fees): RelayPr
       `Total gas limit ${terms.maxTotalGasLimit} is below the ${MIN_TRANSACTION_GAS} gas of an empty transaction`,
     );
   }
+  const reimbursableGas = terms.maxTotalGasLimit;
   const gasPayment = computeGasPayment({
     ...terms,
-    reimbursableGas: terms.maxTotalGasLimit,
+    reimbursableGas,
     gasPrice: computeGasPrice(fees, state.nextBlock.baseFee),
     baseFee: state.nextBlock.baseFee,
     ethPerFeeAsset: state.ethPerFeeAsset,
   });
-  const reimbursableGas = terms.maxTotalGasLimit;
   return priceRelayCall(payment, fees, { gasUsed: BigInt(reimbursableGas), reimbursableGas, gasPayment });
 }
 
@@ -102,10 +107,53 @@ export function priceRelayCall(
 
 /** Returns what a call earns to the relayer after its cost and that of its settlement, in wei. Negative if it loses. */
 export function computeProfit(
-  { gasPayment, relayTip, gasPrice, gasUsed }: RelayPrice,
+  { gasPayment, relayTip, cost }: RelayPrice,
   settlement: Pick<SettlementCost, 'cost'>,
 ): bigint {
-  return gasPayment.wei + relayTip.wei - gasUsed * gasPrice - settlement.cost;
+  return gasPayment.wei + relayTip.wei - cost - settlement.cost;
+}
+
+/** Computes what is left of the relay tip after the fee of the protocol, in AZTEC base units. */
+export function computeNetRelayTip(
+  { relayTip, deadline }: Pick<RelayTerms, 'relayTip' | 'deadline'>,
+  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
+): Promise<bigint> {
+  return computeNetTip(relayTip, deadline, state);
+}
+
+/** Computes what is left of a tip with some deadline after the fee of the protocol, in AZTEC base units. */
+export async function computeNetTip(
+  tip: bigint,
+  deadline: bigint,
+  state: Pick<CanonicalL1State, 'getTipFeeBps'>,
+): Promise<bigint> {
+  return subtractTipFee(tip, await state.getTipFeeBps(deadline));
+}
+
+/** Returns what is left of a tip after a fee in hundredths of a percent. */
+export function subtractTipFee(tip: bigint, feeBps: number): bigint {
+  return tip - (tip * BigInt(feeBps)) / MAX_BPS;
+}
+
+/**
+ * Checks that a request pays enough, rejecting against the gross tip before reading the protocol tip fee from L1.
+ * Calls `onBeforeFeeRead` just before that L1 read so callers can charge work only when the gross check passes.
+ */
+export async function checkRequestPayment(
+  sender: Pick<RelaySender, 'checkPayment'>,
+  terms: RelayTerms,
+  state: Pick<CanonicalL1State, 'block' | 'nextBlock' | 'ethPerFeeAsset' | 'getTipFeeBps'>,
+  { account, onBeforeFeeRead }: { account?: EthAddress; onBeforeFeeRead?: () => void } = {},
+): Promise<RelayResult<void>> {
+  const gross = await sender.checkPayment({ terms, state, netRelayTip: terms.relayTip }, account);
+  if (gross.status === 'rejected') {
+    return gross;
+  }
+  onBeforeFeeRead?.();
+  const netRelayTip = await toRelayResult(() => computeNetRelayTip(terms, state));
+  return netRelayTip.status === 'ok'
+    ? sender.checkPayment({ terms, state, netRelayTip: netRelayTip.value }, account)
+    : netRelayTip;
 }
 
 /**

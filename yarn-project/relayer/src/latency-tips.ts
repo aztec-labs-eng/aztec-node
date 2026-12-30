@@ -6,6 +6,7 @@ import { type RelayTerms, unpackRelayTerms } from '@aztec-labs/relay-lib';
 import { isDeepStrictEqual } from 'util';
 
 import type { AllowedApps } from './allowed-apps.js';
+import { PendingRequestIds } from './pending-request-ids.js';
 import type { RelayRequestChanges, RelayRequestStore } from './request-store.js';
 import { type RelayRequest, isIncluded, mayBeExecutedByRelayer } from './request.js';
 
@@ -45,7 +46,7 @@ export type LatencyTipsDeps = {
 export class LatencyTips {
   private readonly tips = new Map<string, LatencyTip>();
   /** Requests that changed in the store since the last update. */
-  private readonly changed = new Map<string, Fr>();
+  private readonly changed = new PendingRequestIds();
   private isLoaded = false;
   private version = 0;
   /** Ends once nothing is reading the store. Never rejects. */
@@ -60,8 +61,8 @@ export class LatencyTips {
   }
 
   /** Has to be called after each change to the store of requests. */
-  public onRequestsChanged({ updated, removed }: RelayRequestChanges): void {
-    [...updated, ...removed].forEach(id => this.changed.set(id.toString(), id));
+  public onRequestsChanged(changes: RelayRequestChanges): void {
+    this.changed.mark(changes);
   }
 
   /** Changes when any tip does. The store also reports changes to the rest of what a request has. */
@@ -99,17 +100,10 @@ export class LatencyTips {
       }
       this.isLoaded = true;
     }
-    for (const [key, id] of this.changed) {
+    await this.changed.drain(async id => {
       signal.throwIfAborted();
-      // Before reading it, so that another change in the meantime is not lost.
-      this.changed.delete(key);
-      try {
-        this.track(id, await requests.get(id));
-      } catch (err) {
-        this.changed.set(key, id);
-        throw err;
-      }
-    }
+      this.track(id, await requests.get(id));
+    });
   }
 
   private track(id: Fr, request: RelayRequest | undefined): void {

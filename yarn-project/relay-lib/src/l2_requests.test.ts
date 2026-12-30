@@ -6,7 +6,7 @@ import { PublicLog } from '@aztec-labs/stdlib/logs';
 
 import { computeLedgerMessageLeaf, computeRelayRequestId, computeWithdrawalId } from './commitments.js';
 import { type RelayCore, packRelayTerms, relayCoreToFields } from './core.js';
-import { findIssuedRequests, findPayloadFields } from './l2_requests.js';
+import { findIssuedRequests, findPayloadFields, indexDebitCalls } from './l2_requests.js';
 import { RELAY_REQUESTED_EVENT_SELECTOR_V1, RELAY_WITHDRAWAL_REQUESTED_EVENT_SELECTOR_V1 } from './ledger.js';
 import { type TestDebitCall, makeLedgerEvent, makeRelayTx, makeRequestEffects } from './test/index.js';
 
@@ -127,6 +127,24 @@ describe('requests of an L2 transaction', () => {
       const core = makeCore();
       const calls = [{ core, payloadFields, ...overrides }];
       await expect(findFor(core, calls, revertCode)).rejects.toMatchObject({ reason: 'missing_payload' });
+    });
+
+    it('indexes the first matching debit call per request ID and respects phase reverts', async () => {
+      const [first, second] = [makeCore(), makeCore()];
+      const [firstId, secondId] = [getId(first), getId(second)];
+      const { tx, effects } = await makeRelayTx(deployment, [
+        { core: first, payloadFields: [new Fr(1)], phase: 'setup' },
+        { core: first, payloadFields: [new Fr(2)], phase: 'app' },
+        { core: second, payloadFields: [new Fr(3)], phase: 'app' },
+      ]);
+
+      const okIndex = indexDebitCalls(tx, effects, deployment);
+      expect(okIndex.get(firstId.toString())?.payloadFields).toEqual([new Fr(1)]);
+      expect(okIndex.get(secondId.toString())?.payloadFields).toEqual([new Fr(3)]);
+
+      const revertedIndex = indexDebitCalls(tx, { revertCode: RevertCode.REVERTED }, deployment);
+      expect(revertedIndex.get(firstId.toString())?.payloadFields).toEqual([new Fr(1)]);
+      expect(revertedIndex.get(secondId.toString())).toBeUndefined();
     });
   });
 });

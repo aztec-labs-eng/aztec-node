@@ -9,9 +9,6 @@ import {
   type RelayDeployment,
   RelayFlag,
   computeLedgerMessageLeaf,
-  computeRelayRequestId,
-  decodeRequestPayload,
-  findDebitCalls,
   hasFlag,
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
@@ -25,7 +22,7 @@ import type { ExecutionPolicy } from './execution-policy.js';
 import type { CanonicalL1State } from './l1-state.js';
 import { RelayRejectedError, type RelayResult, toRelayResult } from './rejection.js';
 import type { RelayerComponent, RelayerComponentHealth } from './relayer-service.js';
-import { findRequests, readPayload } from './request-capture.js';
+import { capturePayloadFields, findRequests, indexTransactionDebits } from './request-capture.js';
 import type { CapturedPayload } from './request-store.js';
 import type { FullTxSource } from './request-tracker.js';
 import { type PendingCandidate, type PendingRelayRequest, needsProofOfOwnBlock } from './request.js';
@@ -262,16 +259,14 @@ export class PendingRequests implements RelayerComponent {
     const effects = { revertCode: RevertCode.OK };
     const now = BigInt(Math.floor(dateProvider.now() / 1000));
     const found: FoundPendingRequest[] = [];
-    for (const { core } of findDebitCalls(tx, effects, deployment.ledger)) {
+    for (const { id, core, payloadFields } of indexTransactionDebits(tx, effects, deployment, log).values()) {
       const { deadline, executionAuthorityId } = unpackRelayTerms(core);
       const isForThisRelayer = executionAuthorityIds.includes(executionAuthorityId);
       const waitsForBlock = policy.getTiming(core.app) !== 'mempool';
       if (core.payloadHash.isZero() || deadline < now || !isForThisRelayer || waitsForBlock) {
         continue;
       }
-      const id = computeRelayRequestId(core, deployment);
-      const captured = readPayload({ id, core }, tx, effects, deployment, log);
-      const payload = captured.status === 'available' ? decodeRequestPayload(core, captured.fields) : undefined;
+      const { captured, payload } = capturePayloadFields({ id, core }, payloadFields, tx.txHash, log);
       // The rest needs a block, or a proof.
       if (!payload || needsProofOfOwnBlock(payload) || hasFlag(payload.flags, RelayFlag.RESOLVED_ARGS)) {
         continue;
@@ -339,11 +334,14 @@ export class PendingRequests implements RelayerComponent {
       return [];
     }
     const { log } = this.deps;
-    const issued = (await findRequests(txEffect, this.deployment!, log)).requests;
+    const deployment = this.deployment!;
+    const issued = (await findRequests(txEffect, deployment, log)).requests;
+    const debits = indexTransactionDebits(tx, txEffect, deployment, log);
     return requests.filter(
       ({ request: { id, core, messageHash } }) =>
         issued.some(other => other.id.equals(id) && other.messageHash.equals(messageHash)) &&
-        readPayload({ id, core }, tx, txEffect, this.deployment!, log).status === 'available',
+        capturePayloadFields({ id, core }, debits.get(id.toString())?.payloadFields, tx.txHash, log).captured.status ===
+          'available',
     );
   }
 
