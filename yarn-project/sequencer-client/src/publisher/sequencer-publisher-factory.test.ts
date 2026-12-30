@@ -234,7 +234,7 @@ describe('SequencerPublisherFactory', () => {
 
       factory = new SequencerPublisherFactory(mockConfig, {
         telemetry: getTelemetryClient(),
-        publisherManager: new PublisherManager([mockL1TxUtils], {}),
+        publisherManager: new PublisherManager([{ sender: mockL1TxUtils }], {}),
         blobClient: mockBlobClient,
         dateProvider: mockDateProvider,
         epochCache: mockEpochCache,

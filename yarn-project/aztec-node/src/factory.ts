@@ -606,6 +606,20 @@ export async function createAztecNodeService(
         proverL1TxUtils: deps.proverNodeDeps?.l1TxUtils,
       }));
 
+    // Both roles may use the same funder. Keep it running until both have stopped.
+    const publisherFunders = [];
+    for (const funder of nodePublishers?.funders ?? []) {
+      const monitor = {
+        async stop() {
+          funder.interrupt();
+          await funder.waitMonitoringStopped();
+        },
+      };
+      started.push(monitor);
+      publisherFunders.push(monitor);
+      await funder.loadStateAndResumeMonitoring();
+    }
+
     if (!config.disableValidator && validatorClient) {
       // Create and start the sequencer client
       const checkpointsBuilder = new CheckpointsBuilder(
@@ -725,6 +739,7 @@ export async function createAztecNodeService(
       validatorsSentinel,
       stopStartedWatchers,
       l1RpcGraders,
+      publisherFunders,
       l1ChainId: ethereumChain.chainInfo.id,
       version: config.rollupVersion,
       globalVariableBuilder,

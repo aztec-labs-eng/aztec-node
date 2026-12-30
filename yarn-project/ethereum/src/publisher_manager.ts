@@ -156,123 +156,16 @@ export class NoAffordablePublisherError extends Error {
 
 type PublisherWithBalance<UtilsType> = { publisher: UtilsType; balance: bigint };
 
-/**
- * Coordinates lifecycle and top-up ownership for an {@link L1TxUtils} instance shared across roles or publishers.
- * Starts monitoring once on first use, keeps it running until the last active user releases it, and tracks which
- * active funded manager currently owns top-ups for this sender.
- */
-export class SharedL1Sender<UtilsType extends L1TxUtils = L1TxUtils> {
-  private readonly activeUsers = new Set<object>();
-  private readonly startingUsers = new Set<object>();
-  private readonly activeFundedOwners = new Set<object>();
-  private starting?: Promise<void>;
-  private stopping?: Promise<void>;
-
-  constructor(public readonly sender: UtilsType) {}
-
-  /** Starts and resumes monitoring on first use, sharing in-flight startup across concurrent callers. */
-  public async acquire(user: object): Promise<void> {
-    if (this.activeUsers.has(user)) {
-      return;
-    }
-    while (this.stopping) {
-      await this.stopping;
-    }
-    if (this.activeUsers.has(user)) {
-      return;
-    }
-
-    this.startingUsers.add(user);
-    let startPromise = this.starting;
-    if (!startPromise && this.activeUsers.size === 0) {
-      this.sender.restart();
-      startPromise = this.sender.loadStateAndResumeMonitoring();
-      this.starting = startPromise;
-    }
-
-    try {
-      if (startPromise) {
-        await startPromise;
-      }
-      this.activeUsers.add(user);
-    } finally {
-      this.startingUsers.delete(user);
-      if (this.starting === startPromise && this.startingUsers.size === 0) {
-        this.starting = undefined;
-      }
-    }
-  }
-
-  /** Releases a user's lease; interrupts and drains monitoring only once the last user has released it. */
-  public async release(user: object): Promise<void> {
-    this.activeFundedOwners.delete(user);
-    if (!this.activeUsers.delete(user)) {
-      return;
-    }
-    if (this.activeUsers.size === 0 && this.startingUsers.size === 0) {
-      if (!this.stopping) {
-        this.sender.interrupt();
-        const stopPromise = this.sender.waitMonitoringStopped().finally(() => {
-          if (this.stopping === stopPromise) {
-            this.stopping = undefined;
-          }
-        });
-        this.stopping = stopPromise;
-      }
-      await this.stopping;
-    }
-  }
-
-  /** Registers `owner` as an active manager authorized to top up this publisher. */
-  public claimFundingOwnership(owner: object): void {
-    this.activeFundedOwners.add(owner);
-  }
-
-  /** Returns whether `owner` is the single active funded manager currently owning top-ups for this publisher. */
-  public ownsFunding(owner: object): boolean {
-    const first = this.activeFundedOwners.values().next();
-    return !first.done && first.value === owner;
-  }
-
-  /** Returns whether another active or starting user besides `user` currently holds this sender. */
-  public hasOtherActiveUsers(user: object): boolean {
-    for (const active of this.activeUsers) {
-      if (active !== user) {
-        return true;
-      }
-    }
-    for (const starting of this.startingUsers) {
-      if (starting !== user) {
-        return true;
-      }
-    }
-    return false;
-  }
-}
-
-/** Runtime publisher binding a shared L1 sender with its optional shared funding sender for one role. */
-export class Publisher<UtilsType extends L1TxUtils = L1TxUtils> {
-  /** Shared lifecycle handle for the underlying publisher sender. */
-  public readonly sharedSender: SharedL1Sender<UtilsType>;
-  /** Underlying L1TxUtils sender used for transactions. */
-  public readonly sender: UtilsType;
-  /** Optional shared funding sender authorized to top up this publisher in this role. */
-  public readonly funder?: SharedL1Sender;
-
-  constructor(sender: UtilsType | SharedL1Sender<UtilsType>, funder?: SharedL1Sender) {
-    this.sharedSender = sender instanceof SharedL1Sender ? sender : new SharedL1Sender(sender);
-    this.sender = this.sharedSender.sender;
-    this.funder = funder;
-  }
-}
+/** Each role owns its publishers. The node owns funders, which can be shared across roles. */
+export type Publisher<UtilsType extends L1TxUtils = L1TxUtils> = {
+  readonly sender: UtilsType;
+  readonly funder?: L1TxUtils;
+};
 
 export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private static readonly BALANCE_CHECK_INTERVAL_MS = 60 * 1000;
   protected log: Logger;
-  public readonly publishers: readonly Publisher<UtilsType>[];
-  private readonly disabledFunders: ReadonlySet<SharedL1Sender>;
-  private readonly funders: SharedL1Sender[];
-  private readonly senders: SharedL1Sender[];
+  private readonly funders: L1TxUtils[];
   private config: PublisherManagerConfig;
   protected readonly balanceCheckPromise: RunningPromise;
   private started = false;
@@ -284,7 +177,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
   private readonly lastLowBalanceWarningAt = new Map<string, number>();
 
   constructor(
-    publishers: readonly (Publisher<UtilsType> | UtilsType)[],
+    public readonly publishers: readonly Publisher<UtilsType>[],
     config: PublisherManagerConfig,
     opts?: {
       bindings?: LoggerBindings;
@@ -299,7 +192,6 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     this.metrics = opts?.metrics;
     this.referenceSend = opts?.referenceSend;
     this.log = createLogger('publisher:manager', opts?.bindings);
-    this.publishers = publishers.map(pub => (pub instanceof Publisher ? pub : new Publisher(pub)));
     this.log.info(`PublisherManager initialized with ${this.publishers.length} publishers.`);
     this.config = pick(
       config,
@@ -315,28 +207,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       this.log.warn(`Incomplete funding config: both publisherFundingThreshold and publisherFundingAmount must be set`);
     }
 
-    const publisherSenders = new Set<SharedL1Sender>(this.publishers.map(entry => entry.sharedSender));
-    const publisherAddresses = new Set(
-      this.publishers.map(entry => entry.sender.getSenderAddress().toString().toLowerCase()),
-    );
-    const disabledFunders = new Set<SharedL1Sender>();
-    for (const entry of this.publishers) {
-      const funder = entry.funder;
-      if (!funder || disabledFunders.has(funder)) {
-        continue;
-      }
-      const address = funder.sender.getSenderAddress().toString();
-      if (publisherSenders.has(funder) || publisherAddresses.has(address.toLowerCase())) {
-        disabledFunders.add(funder);
-        this.log.error('Funding account is also a publisher, disabling this account to avoid self-funding', {
-          address,
-        });
-      }
-    }
-    this.disabledFunders = disabledFunders;
-    this.funders = unique(compactArray(this.publishers.map(entry => this.effectiveFunder(entry))));
-
-    this.senders = [...publisherSenders, ...this.funders];
+    this.funders = unique(compactArray(publishers.map(entry => entry.funder)));
     this.balanceCheckPromise = new RunningPromise(
       () => this.checkBalances(),
       this.log,
@@ -344,41 +215,21 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     );
   }
 
-  /** Returns whether `sender` is currently actively used by another manager besides this one. */
-  public isSharedSender(sender: UtilsType): boolean {
-    const entry = this.publishers.find(p => p.sender === sender);
-    return entry ? entry.sharedSender.hasOtherActiveUsers(this) : false;
-  }
-
-  /**
-   * Acquires all publisher and funder shared senders (starting monitoring once on first use), registers
-   * top-up ownership for funded publishers, and starts the periodic balance check. Idempotent: a start while
-   * already started is a no-op. Partial start failures release every sender acquired by this manager without
-   * disturbing other active managers sharing those senders.
-   */
+  /** Resume publisher transactions and periodically check balances. */
   public async start(): Promise<void> {
     if (this.started) {
-      this.log.debug('PublisherManager already started, ignoring start');
       return;
     }
-
-    const acquired: SharedL1Sender[] = [];
     try {
       await allToCompletion(
-        this.senders.map(async sender => {
-          await sender.acquire(this);
-          acquired.push(sender);
+        this.publishers.map(async ({ sender }) => {
+          sender.restart();
+          await sender.loadStateAndResumeMonitoring();
         }),
       );
     } catch (err) {
-      await allToCompletion(acquired.map(sender => sender.release(this)));
+      await this.stopPublishers();
       throw err;
-    }
-
-    for (const publisher of this.publishers) {
-      if (this.effectiveFunder(publisher)) {
-        publisher.sharedSender.claimFundingOwnership(this);
-      }
     }
     this.loggedBalanceSummary = false;
     this.lastLowBalanceWarningAt.delete(NO_AFFORDABLE_PUBLISHER_WARNING_KEY);
@@ -387,16 +238,24 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
     this.started = true;
   }
 
-  /**
-   * Stops and drains the balance check loop, releases top-up ownership, and releases all shared publisher
-   * and funder senders (interrupting and awaiting monitoring shutdown only once the last active user stops).
-   * Idempotent, and the manager may be restarted afterwards via {@link start}.
-   */
+  /** Drain the balance check before shutting down publisher monitors. */
   public async stop(): Promise<void> {
+    if (!this.started) {
+      return;
+    }
     this.started = false;
     await this.balanceCheckPromise.stop();
     this.metrics?.recordBalanceSnapshot(undefined);
-    await allToCompletion(this.senders.map(sender => sender.release(this)));
+    await this.stopPublishers();
+  }
+
+  private async stopPublishers() {
+    await allToCompletion(
+      this.publishers.map(async ({ sender }) => {
+        sender.interrupt();
+        await sender.waitMonitoringStopped();
+      }),
+    );
   }
 
   /**
@@ -471,15 +330,9 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
    * if funding is configured. Runs once a minute while started.
    */
   protected async checkBalances(): Promise<void> {
-    // Decide ownership before reading balances so a handoff cannot spend against a stale balance.
-    const ownedForFunding = new Set(
-      this.publishers.filter(
-        entry => this.effectiveFunder(entry) !== undefined && entry.sharedSender.ownsFunding(this),
-      ),
-    );
     const [publisherBalances, funderBalances] = await Promise.all([
       Promise.all(this.publishers.map(entry => this.tryGetBalance(entry.sender))),
-      Promise.all(this.funders.map(funder => this.tryGetBalance(funder.sender))),
+      Promise.all(this.funders.map(funder => this.tryGetBalance(funder))),
     ]);
     const entriesWithBalance = this.publishers.flatMap((entry, i) => {
       const balance = publisherBalances[i];
@@ -499,7 +352,7 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
               ? 0
               : Number(balance / required),
       })),
-      funders: this.funders.flatMap(({ sender }, i) => {
+      funders: this.funders.flatMap((sender, i) => {
         const balance = funderBalances[i];
         return balance === undefined ? [] : [{ address: sender.getSenderAddress().toString(), balance }];
       }),
@@ -512,16 +365,10 @@ export class PublisherManager<UtilsType extends L1TxUtils = L1TxUtils> {
       this.warnOnLowBalances(entriesWithBalance, required);
     }
 
-    const groups = Map.groupBy(entriesWithBalance, ({ entry }) =>
-      ownedForFunding.has(entry) ? this.effectiveFunder(entry) : undefined,
-    );
+    const groups = Map.groupBy(entriesWithBalance, ({ entry }) => entry.funder);
     await allToCompletion(
-      this.funders.map((funder, i) => this.fundIfNeeded(funder.sender, groups.get(funder) ?? [], funderBalances[i])),
+      this.funders.map((funder, i) => this.fundIfNeeded(funder, groups.get(funder) ?? [], funderBalances[i])),
     );
-  }
-
-  private effectiveFunder(entry: Publisher<UtilsType>): SharedL1Sender | undefined {
-    return entry.funder && !this.disabledFunders.has(entry.funder) ? entry.funder : undefined;
   }
 
   private getBalances(publishers: UtilsType[]): Promise<PublisherWithBalance<UtilsType>[]> {
