@@ -363,6 +363,20 @@ export class RollupCheatCodes {
     this.logger.warn(`Set pending checkpoint ${checkpointNumber} at slot ${slotNumber}`);
   }
 
+  /**
+   * Records who first proved a checkpoint, as a proof whose last checkpoint is that one does. Combine it with
+   * {@link setPendingCheckpoint}, {@link insertOutbox} and {@link markAsProven} to simulate the proof of an epoch.
+   */
+  public async setFirstProvenBy(checkpointNumber: CheckpointNumber, prover: EthAddress): Promise<void> {
+    // Like markAsProven, this depends on the storage layout: `firstProvenBy` is the fourth slot of the rollup store, and
+    // a bit above the address tells a recorded prover from none.
+    const mappingSlot = hexToBigInt(RollupContract.stfStorageSlot) + 3n;
+    const slot = this.ethCheatCodes.keccak256(mappingSlot, BigInt(checkpointNumber));
+    const value = (1n << 160n) | prover.toField().toBigInt();
+    await this.ethCheatCodes.store(EthAddress.fromString(this.rollup.address), slot, value);
+    this.logger.warn(`Set first prover of checkpoint ${checkpointNumber} to ${prover}`);
+  }
+
   /** Directly calls the L1 gas fee oracle. */
   public async updateL1GasFeeOracle() {
     await this.asOwner(async (account, rollup) => {
