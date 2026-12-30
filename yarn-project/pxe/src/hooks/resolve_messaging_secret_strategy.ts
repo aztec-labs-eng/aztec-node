@@ -6,6 +6,8 @@ import { OnchainDeliveryMode } from '@aztec-labs/stdlib/logs';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
 import type { PXE } from '../pxe.js';
 // eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
+import type { AuthorizeClassicalDelivery } from './authorize_classical_delivery.js';
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- only referenced by a {@link} doc tag
 import type { ResolveCustomRequest } from './resolve_custom_request.js';
 
 /**
@@ -232,17 +234,8 @@ export const defaultTaggingSecretStrategy = defaultMessagingSecretStrategy;
  * - Overrides: special-case some messages and return {@link defaultMessagingSecretStrategy} for the rest.
  * - Custom logic, such as asking the user, based on the request's fields.
  *
- * @example Ask the user before establishing a non-interactive handshake that is not post-quantum, whose secret someone
- * able to break elliptic curve keys can compute:
- * ```ts
- * resolveMessagingSecretStrategy: async request => {
- *   const strategy = await defaultMessagingSecretStrategy(request);
- *   if (strategy.type === 'new-non-interactive-handshake' && !(await confirmHandshake(request.recipient))) {
- *     throw new Error(`The user declined a handshake with ${request.recipient}`);
- *   }
- *   return strategy;
- * },
- * ```
+ * To refuse messages whose messaging secret is not post-quantum, use {@link AuthorizeClassicalDelivery} instead, which
+ * PXE calls when such a secret is used.
  */
 export type ResolveMessagingSecretStrategy = (
   request: MessagingSecretStrategyRequest,

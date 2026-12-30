@@ -191,7 +191,7 @@ impl MessagingSecretDerivation {
                 get_preferred_outgoing_handshake(STANDARD_HANDSHAKE_REGISTRY_ADDRESS, sender, recipient, mode)
             };
             if existing.is_some() {
-                OnchainDeliverySecrets::existing_handshake(existing.unwrap_unchecked().secrets)
+                OnchainDeliverySecrets::existing_handshake(existing.unwrap_unchecked())
             } else {
                 OnchainDeliverySecrets::new_handshake(
                     context,
@@ -339,15 +339,18 @@ mod test {
     #[test]
     unconstrained fn non_interactive_handshake_reuses_an_existing_handshake() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+        let handshake = OutgoingHandshake {
+            secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+            details: HandshakeDetails::non_interactive(),
+        };
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::some(secrets));
+            mock_existing_handshake(Option::some(handshake));
 
             let onchain_delivery_secrets = MessagingSecretDerivation::non_interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
                     );
-            assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(secrets));
+            assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(handshake));
         });
     }
 
@@ -357,7 +360,7 @@ mod test {
         let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
+            mock_existing_handshake(Option::none());
             mock_handshake_creation(
                 context,
                 NON_INTERACTIVE_HANDSHAKE_SELECTOR,
@@ -376,15 +379,18 @@ mod test {
     #[test]
     unconstrained fn interactive_handshake_reuses_an_existing_handshake() {
         let env = TestEnvironment::new();
-        let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
+        let handshake = OutgoingHandshake {
+            secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+            details: HandshakeDetails::non_interactive(),
+        };
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::some(secrets));
+            mock_existing_handshake(Option::some(handshake));
 
             let onchain_delivery_secrets = MessagingSecretDerivation::interactive_handshake()
                 .into_onchain_delivery_secrets(context, SENDER, RECIPIENT, OnchainDeliveryMode::onchain_unconstrained()
                     );
-            assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(secrets));
+            assert_eq(onchain_delivery_secrets, OnchainDeliverySecrets::existing_handshake(handshake));
         });
     }
 
@@ -394,7 +400,7 @@ mod test {
         let secrets = AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 };
 
         env.private_context(|context| {
-            mock_existing_handshake_secrets(Option::none());
+            mock_existing_handshake(Option::none());
             mock_handshake_creation(
                 context,
                 INTERACTIVE_HANDSHAKE_SELECTOR,
@@ -490,15 +496,11 @@ mod test {
         assert(compute_messaging_secret(MessagingSecretKind::handshake(), 7) != 7);
     }
 
-    unconstrained fn mock_existing_handshake_secrets(maybe_secrets: Option<AppSiloedHandshakeSecrets>) {
+    unconstrained fn mock_existing_handshake(maybe_handshake: Option<OutgoingHandshake>) {
         mock_outgoing_handshakes(
             SENDER,
             RECIPIENT,
-            maybe_secrets.map_or(BoundedVec::new(), |secrets| {
-                BoundedVec::from_array(
-                    [OutgoingHandshake { secrets, details: HandshakeDetails::non_interactive() }],
-                )
-            }),
+            maybe_handshake.map_or(BoundedVec::new(), |handshake| BoundedVec::from_array([handshake])),
         );
     }
 

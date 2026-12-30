@@ -28,12 +28,12 @@ import {
 } from './oracle_registry.js';
 import {
   AZTEC_ADDRESS,
-  DELIVERY_MODE,
   EPHEMERAL_ARRAY,
   FIELD,
   FIXED_BOUNDED_VEC,
   KEY_VALIDATION_REQUEST,
   LEGACY_RESOLVED_MESSAGING_SECRET_STRATEGY,
+  ONCHAIN_DELIVERY_MODE,
   PROVIDED_SECRET,
   RESOLVED_TX,
   STRUCT,
@@ -137,7 +137,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
       legacyType: [
         { name: 'sender', type: AZTEC_ADDRESS },
         { name: 'recipient', type: AZTEC_ADDRESS },
-        { name: 'deliveryMode', type: DELIVERY_MODE },
+        { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
       ],
       mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
     },
@@ -154,7 +154,7 @@ export const LEGACY_ORACLE_REGISTRY: Record<string, LegacyOracleEntry> = {
       legacyType: [
         { name: 'sender', type: AZTEC_ADDRESS },
         { name: 'recipient', type: AZTEC_ADDRESS },
-        { name: 'deliveryMode', type: DELIVERY_MODE },
+        { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
       ],
       mapping: ([sender, recipient, deliveryMode]) => [sender, recipient, deliveryMode, NO_RECIPIENT_INFO],
     },

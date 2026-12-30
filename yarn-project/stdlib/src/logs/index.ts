@@ -1,3 +1,4 @@
+export * from './delivery_mode.js';
 export * from './onchain_delivery_mode.js';
 export * from './messaging_secret.js';
 export * from './pre_tag.js';

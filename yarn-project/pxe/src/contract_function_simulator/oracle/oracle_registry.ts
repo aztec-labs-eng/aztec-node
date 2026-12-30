@@ -41,6 +41,7 @@ import {
   NOTE_VALIDATION_REQUEST,
   NULLIFIER_MEMBERSHIP_WITNESS,
   NULLIFIER_STATUS,
+  ONCHAIN_DELIVERY_MODE,
   OPTION,
   type OutputSlot,
   P521_ECDH_RESULT,
@@ -75,6 +76,7 @@ export {
   BOUNDED_VEC,
   U8,
   DELIVERY_MODE,
+  ONCHAIN_DELIVERY_MODE,
   RESOLVED_MESSAGING_SECRET_STRATEGY,
   EPHEMERAL_ARRAY,
   EVENT_VALIDATION_REQUEST,
@@ -657,7 +659,7 @@ export const ORACLE_REGISTRY = {
   aztec_prv_getNextTaggingIndex: makeEntry({
     params: [
       { name: 'secret', type: FIELD },
-      { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
     ],
     returnType: U32,
   }),
@@ -668,14 +670,17 @@ export const ORACLE_REGISTRY = {
     params: [
       { name: 'sender', type: AZTEC_ADDRESS },
       { name: 'recipient', type: AZTEC_ADDRESS },
-      { name: 'deliveryMode', type: DELIVERY_MODE },
+      { name: 'deliveryMode', type: ONCHAIN_DELIVERY_MODE },
       { name: 'recipientInfo', type: RECIPIENT_INFO },
     ],
     returnType: RESOLVED_MESSAGING_SECRET_STRATEGY,
   }),
 
-  aztec_prv_authorizeClassicalOffchainDelivery: makeEntry({
-    params: [{ name: 'recipient', type: AZTEC_ADDRESS }],
+  aztec_prv_authorizeClassicalDelivery: makeEntry({
+    params: [
+      { name: 'recipient', type: AZTEC_ADDRESS },
+      { name: 'deliveryMode', type: DELIVERY_MODE },
+    ],
   }),
 
   aztec_prv_resolveCustomRequest: makeEntry({

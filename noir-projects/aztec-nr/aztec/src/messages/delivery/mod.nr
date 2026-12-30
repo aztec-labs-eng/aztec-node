@@ -21,12 +21,12 @@ use crate::{
     },
     logging::aztecnr_warn_log_format,
     messages::{encryption::aes256, offchain_messages::deliver_offchain_message},
-    oracle::{authorize_classical_offchain_delivery::authorize_classical_offchain_delivery, tags::get_sender_for_tags},
+    oracle::{authorize_classical_delivery::authorize_classical_delivery, tags::get_sender_for_tags},
     utils::remove_constraints::remove_constraints_if,
 };
 use crate::protocol::{address::AztecAddress, traits::ToField};
 use messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind};
-use mode::DeliveryMode;
+pub(crate) use mode::DeliveryMode;
 use onchain_delivery_secrets::OnchainDeliverySecrets;
 use tag::derive_log_tag;
 
@@ -157,7 +157,7 @@ unconstrained fn create_offchain_messaging_secret(
             Option::some(hybrid_shared_secret.key_share),
         )
     } else {
-        authorize_classical_offchain_delivery(recipient);
+        authorize_classical_delivery(recipient, DeliveryMode::offchain());
 
         // The masking secret is an app-siloed ECDH shared secret, which we can therefore use directly as our
         // premessaging secret.
@@ -194,6 +194,14 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
         recipient,
         messaging_secret_derivation,
     );
+
+    // Safety: this produces no value that the message or its delivery depend on. It only lets the sender's own wallet
+    // refuse to deliver the message.
+    unsafe {
+        if onchain_delivery_secrets.is_classical() {
+            authorize_classical_delivery(recipient, mode);
+        }
+    }
 
     // The message is encrypted with the secret that tags it, which by definition is known to the recipient when they
     // find the log, and they can therefore decrypt it. Under constrained delivery the messaging secret is constrained
@@ -256,7 +264,12 @@ fn to_onchain_delivery_mode(mode: DeliveryMode) -> OnchainDeliveryMode {
 mod test {
     use crate::keys::ecdh_shared_secret::get_app_siloed_ecdh_shared_secret;
     use crate::messages::{
-        encoding::MESSAGE_PLAINTEXT_LEN, encryption::aes256, offchain_messages::split_offchain_message_payload,
+        delivery::handshake::{
+            AppSiloedHandshakeSecrets, HandshakeDetails, OutgoingHandshake, test::mock_outgoing_handshakes,
+        },
+        encoding::MESSAGE_PLAINTEXT_LEN,
+        encryption::aes256,
+        offchain_messages::split_offchain_message_payload,
         processing::offchain::OffchainMessage,
     };
     use crate::protocol::{address::AztecAddress, traits::FromField};
@@ -266,15 +279,19 @@ mod test {
         txe_oracles::derive_post_quantum_public_key,
     };
     use super::{
+        DeliveryMode,
         do_private_message_delivery,
         MessageDelivery,
         MessageDeliveryBuilder,
         messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind},
         resolve_sender,
+        ResolvedMessagingSecretStrategy,
     };
     use std::test::OracleMock;
 
     global PLAINTEXT: [Field; 3] = [1, 2, 3];
+    global SENDER: AztecAddress = AztecAddress::from_field(1);
+    global RECIPIENT: AztecAddress = AztecAddress::from_field(8);
     // x = 3 is a non-residue for this curve, resulting in an invalid address
     global INVALID_RECIPIENT: AztecAddress = AztecAddress::from_field(3);
 
@@ -296,6 +313,38 @@ mod test {
         assert_eq(messages.len(), 1);
         assert_eq(messages.get(0).recipient, recipient);
         messages.get(0)
+    }
+
+    /// Delivers a message from `SENDER` to `RECIPIENT` onchain, with a handshake with `details` that they already have.
+    unconstrained fn deliver_onchain_with_an_existing_handshake<D>(
+        env: TestEnvironment,
+        details: HandshakeDetails,
+        delivery: D,
+    )
+    where
+        D: MessageDeliveryBuilder,
+    {
+        env.private_context(|context| {
+            mock_outgoing_handshakes(
+                SENDER,
+                RECIPIENT,
+                BoundedVec::from_array([
+                    OutgoingHandshake {
+                        secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 7, sender_only: 99 },
+                        details,
+                    },
+                ]),
+            );
+            let _ = OracleMock::mock("aztec_prv_resolveMessagingSecretStrategyV3").returns(
+                ResolvedMessagingSecretStrategy::existing_handshake(),
+            );
+            // Constrained delivery proves an index other than 0 with the nullifier of the message before it, so the
+            // delivery needs no other mocks.
+            let _ = OracleMock::mock("aztec_prv_getNextTaggingIndex").returns(3);
+            let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false);
+
+            do_private_message_delivery(context, || PLAINTEXT, Option::none(), RECIPIENT, delivery);
+        });
     }
 
     /// Decrypts `message` with the messaging secret that its recipient derives for it.
@@ -335,7 +384,7 @@ mod test {
     unconstrained fn offchain_delivery_uses_a_hybrid_secret_for_a_recipient_with_a_post_quantum_public_key() {
         let (env, recipient) = setup();
         register_post_quantum_public_key(env, recipient, derive_post_quantum_public_key(recipient));
-        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery").returns(());
 
         let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
 
@@ -347,8 +396,9 @@ mod test {
     #[test]
     unconstrained fn offchain_delivery_uses_the_masking_secret_for_a_recipient_without_a_post_quantum_public_key() {
         let (env, recipient) = setup();
-        let authorize_oracle =
-            OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").with_params((recipient,)).returns(());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery")
+            .with_params((recipient, DeliveryMode::offchain()))
+            .returns(());
 
         let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
 
@@ -361,7 +411,7 @@ mod test {
     unconstrained fn offchain_delivery_uses_a_random_secret_for_a_recipient_with_an_invalid_post_quantum_public_key() {
         let (env, recipient) = setup();
         register_post_quantum_public_key(env, recipient, make_invalid_post_quantum_public_key());
-        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery").returns(());
 
         let message = deliver_offchain(env, recipient, MessageDelivery::offchain());
 
@@ -373,7 +423,7 @@ mod test {
     #[test]
     unconstrained fn offchain_delivery_uses_a_random_secret_for_an_invalid_recipient() {
         let (env, account) = setup();
-        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalOffchainDelivery").returns(());
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery").returns(());
 
         let mut message = deliver_offchain(env, INVALID_RECIPIENT, MessageDelivery::offchain());
 
@@ -383,6 +433,78 @@ mod test {
         message.recipient = account;
         assert(decrypt(env, message).is_none());
         assert(decrypt_with_masking_secret(env, message).is_none());
+        assert_eq(authorize_oracle.times_called(), 0);
+    }
+
+    #[test]
+    unconstrained fn unconstrained_delivery_with_an_existing_classical_handshake_asks_the_wallet_to_authorize_it() {
+        let env = TestEnvironment::new();
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery")
+            .with_params((RECIPIENT, DeliveryMode::onchain_unconstrained()))
+            .returns(());
+
+        deliver_onchain_with_an_existing_handshake(
+            env,
+            HandshakeDetails::non_interactive(),
+            MessageDelivery::onchain_unconstrained().with_sender(SENDER),
+        );
+
+        assert_eq(authorize_oracle.times_called(), 1);
+    }
+
+    #[test]
+    unconstrained fn constrained_delivery_with_an_existing_classical_handshake_asks_the_wallet_to_authorize_it() {
+        let env = TestEnvironment::new();
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery")
+            .with_params((RECIPIENT, DeliveryMode::onchain_constrained()))
+            .returns(());
+
+        deliver_onchain_with_an_existing_handshake(
+            env,
+            HandshakeDetails::non_interactive(),
+            MessageDelivery::onchain_constrained().with_sender(SENDER),
+        );
+
+        assert_eq(authorize_oracle.times_called(), 1);
+    }
+
+    #[test]
+    unconstrained fn onchain_delivery_with_a_classical_secret_the_contract_chooses_asks_the_wallet_to_authorize_it() {
+        let env = TestEnvironment::new();
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery")
+            .with_params((RECIPIENT, DeliveryMode::onchain_unconstrained()))
+            .returns(());
+        let _ = OracleMock::mock("aztec_prv_getAddressDerivedPreMessagingSecret").returns(Option::some(7));
+
+        env.private_context(|context| {
+            do_private_message_delivery(
+                context,
+                || PLAINTEXT,
+                Option::none(),
+                RECIPIENT,
+                MessageDelivery::onchain_unconstrained().with_sender(SENDER).via_address_derived_secret(),
+            );
+        });
+
+        assert_eq(authorize_oracle.times_called(), 1);
+    }
+
+    #[test]
+    unconstrained fn onchain_delivery_with_an_existing_post_quantum_handshake_does_not_ask_the_wallet() {
+        let env = TestEnvironment::new();
+        let authorize_oracle = OracleMock::mock("aztec_prv_authorizeClassicalDelivery").returns(());
+
+        deliver_onchain_with_an_existing_handshake(
+            env,
+            HandshakeDetails::interactive(),
+            MessageDelivery::onchain_unconstrained().with_sender(SENDER),
+        );
+        deliver_onchain_with_an_existing_handshake(
+            env,
+            HandshakeDetails::interactive(),
+            MessageDelivery::onchain_constrained().with_sender(SENDER),
+        );
+
         assert_eq(authorize_oracle.times_called(), 0);
     }
 

@@ -8,7 +8,7 @@ use crate::messages::delivery::{
     },
     handshake::{
         AppSiloedHandshakeSecrets, create_handshake, ExistingHandshake, get_preferred_outgoing_handshake,
-        HandshakeDetails,
+        HandshakeDetails, OutgoingHandshake,
     },
     messaging_secret_derivation::{compute_messaging_secret, MessagingSecretDerivation, MessagingSecretKind},
     OnchainDeliveryMode,
@@ -69,8 +69,8 @@ pub(crate) struct OnchainDeliverySecrets {
     /// The handshake's [sender-only secret][`AppSiloedHandshakeSecrets::sender_only`], for the kinds that are
     /// handshakes.
     sender_only: Option<Field>,
-    /// The details of the handshake, for the kind that establishes a new one.
-    new_handshake_details: Option<HandshakeDetails>,
+    /// The details of the handshake, for the kinds that are handshakes.
+    handshake_details: Option<HandshakeDetails>,
 }
 
 impl OnchainDeliverySecrets {
@@ -106,13 +106,13 @@ impl OnchainDeliverySecrets {
         }
     }
 
-    /// Reuses the secrets of a handshake already registered for the pair.
-    pub(crate) fn existing_handshake(secrets: AppSiloedHandshakeSecrets) -> Self {
+    /// Reuses a handshake already registered for the pair.
+    pub(crate) fn existing_handshake(handshake: OutgoingHandshake) -> Self {
         Self {
             kind: OnchainDeliverySecretsKind::existing_handshake(),
-            pre_messaging_secret: secrets.pre_messaging_secret,
-            sender_only: Option::some(secrets.sender_only),
-            new_handshake_details: Option::none(),
+            pre_messaging_secret: handshake.secrets.pre_messaging_secret,
+            sender_only: Option::some(handshake.secrets.sender_only),
+            handshake_details: Option::some(handshake.details),
         }
     }
 
@@ -135,7 +135,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::new_handshake(),
             pre_messaging_secret: secrets.pre_messaging_secret,
             sender_only: Option::some(secrets.sender_only),
-            new_handshake_details: Option::some(details),
+            handshake_details: Option::some(details),
         }
     }
 
@@ -148,7 +148,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::address_derived(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -160,7 +160,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::arbitrary_secret(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -171,7 +171,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::recipient_tsk(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -188,7 +188,7 @@ impl OnchainDeliverySecrets {
             kind: OnchainDeliverySecretsKind::invalid_recipient(),
             pre_messaging_secret,
             sender_only: Option::none(),
-            new_handshake_details: Option::none(),
+            handshake_details: Option::none(),
         }
     }
 
@@ -208,6 +208,25 @@ impl OnchainDeliverySecrets {
             MessagingSecretKind::invalid_recipient()
         } else if self.kind.is_handshake() {
             MessagingSecretKind::handshake()
+        } else {
+            let kind = self.kind.inner;
+            panic(f"unknown onchain delivery secrets kind: {kind}")
+        }
+    }
+
+    /// Whether the messaging secret is not post-quantum.
+    pub(crate) unconstrained fn is_classical(self) -> bool {
+        if self.kind.is_handshake() {
+            !self.handshake_details.unwrap().is_post_quantum()
+        } else if self.kind == OnchainDeliverySecretsKind::address_derived() {
+            true
+        } else if (self.kind == OnchainDeliverySecretsKind::recipient_tsk())
+            | (self.kind == OnchainDeliverySecretsKind::arbitrary_secret())
+            | (self.kind == OnchainDeliverySecretsKind::invalid_recipient()) {
+            // `false` for an arbitrary secret, as the wallet is expected to have created it via post-quantum means.
+            // Also `false` for an invalid recipient: the secret is random, so nobody can decrypt the message, and
+            // asking the wallet to authorize its delivery would be pointless.
+            false
         } else {
             let kind = self.kind.inner;
             panic(f"unknown onchain delivery secrets kind: {kind}")
@@ -251,7 +270,7 @@ impl OnchainDeliverySecrets {
                 // we only need to verify that the kind of handshake we created supports constrained delivery, and that
                 // the index is 0.
                 assert(
-                    self.new_handshake_details.unwrap().supports_constrained_delivery(),
+                    self.handshake_details.unwrap().supports_constrained_delivery(),
                     "the newly established handshake does not support constrained delivery",
                 );
                 assert(index == 0, "newly established handshake secret must start at index 0");
@@ -304,12 +323,7 @@ fn default_messaging_secret(
             },
         )
     };
-    strategy.into_onchain_delivery_secrets(
-        context,
-        sender,
-        recipient,
-        existing_handshake.map(|handshake| handshake.secrets),
-    )
+    strategy.into_onchain_delivery_secrets(context, sender, recipient, existing_handshake)
 }
 
 mod test {
@@ -320,10 +334,10 @@ mod test {
     };
     use crate::messages::delivery::handshake::{
         AppSiloedHandshakeSecrets, HandshakeDetails, INTERACTIVE_HANDSHAKE_SELECTOR, NON_INTERACTIVE_HANDSHAKE_SELECTOR,
-        POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR, test::mock_handshake_creation,
+        OutgoingHandshake, POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR, test::mock_handshake_creation,
     };
     use crate::messages::delivery::messaging_secret_derivation::{compute_messaging_secret, MessagingSecretKind};
-    use crate::protocol::{address::AztecAddress, traits::FromField};
+    use crate::protocol::{abis::function_selector::FunctionSelector, address::AztecAddress, traits::FromField};
     use crate::test::helpers::test_environment::TestEnvironment;
     use super::OnchainDeliverySecrets;
     use std::test::OracleMock;
@@ -342,12 +356,65 @@ mod test {
         env.private_context(|context| {
             let _ = OracleMock::mock("aztec_prv_isNullifierPending").returns(false).times(1);
 
-            let onchain_delivery_secrets = OnchainDeliverySecrets::existing_handshake(secrets);
+            let onchain_delivery_secrets = OnchainDeliverySecrets::existing_handshake(
+                OutgoingHandshake { secrets, details: HandshakeDetails::non_interactive() },
+            );
             assert_eq(onchain_delivery_secrets.messaging_secret(), secrets.messaging_secret());
 
             onchain_delivery_secrets.constrain(context, SENDER, RECIPIENT, index);
             assert_emitted_sequence_nullifier(context, secrets, index);
         });
+    }
+
+    #[test]
+    unconstrained fn existing_handshake_is_classical_if_it_is_not_post_quantum() {
+        assert(existing_handshake_with(HandshakeDetails::non_interactive()).is_classical());
+        assert(!existing_handshake_with(HandshakeDetails::interactive()).is_classical());
+        assert(!existing_handshake_with(HandshakeDetails::post_quantum_non_interactive()).is_classical());
+    }
+
+    #[test]
+    unconstrained fn new_handshake_is_classical_if_it_is_not_post_quantum() {
+        assert(new_handshake_with(
+            NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+            HandshakeDetails::non_interactive(),
+        )
+            .is_classical());
+        assert(
+            !new_handshake_with(
+                INTERACTIVE_HANDSHAKE_SELECTOR,
+                HandshakeDetails::interactive(),
+            )
+                .is_classical(),
+        );
+        assert(
+            !new_handshake_with(
+                POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_SELECTOR,
+                HandshakeDetails::post_quantum_non_interactive(),
+            )
+                .is_classical(),
+        );
+    }
+
+    #[test]
+    unconstrained fn address_derived_is_classical() {
+        assert(OnchainDeliverySecrets::address_derived(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn recipient_tsk_is_not_classical() {
+        assert(!OnchainDeliverySecrets::recipient_tsk(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn arbitrary_secret_is_not_classical() {
+        assert(!OnchainDeliverySecrets::arbitrary_secret(42).is_classical());
+    }
+
+    #[test]
+    unconstrained fn invalid_recipient_is_not_classical() {
+        let env = TestEnvironment::new();
+        env.private_context(|_| assert(!OnchainDeliverySecrets::invalid_recipient().is_classical()));
     }
 
     #[test]
@@ -561,6 +628,32 @@ mod test {
                 compute_invalid_recipient_nullifier(pre_messaging_secret),
             );
         });
+    }
+
+    unconstrained fn existing_handshake_with(details: HandshakeDetails) -> OnchainDeliverySecrets {
+        OnchainDeliverySecrets::existing_handshake(
+            OutgoingHandshake {
+                secrets: AppSiloedHandshakeSecrets { pre_messaging_secret: 42, sender_only: 7 },
+                details,
+            },
+        )
+    }
+
+    /// Establishes a handshake with `details`, which the registry function of `selector` does.
+    unconstrained fn new_handshake_with(
+        selector: FunctionSelector,
+        details: HandshakeDetails,
+    ) -> OnchainDeliverySecrets {
+        TestEnvironment::new().private_context(|context| {
+            mock_handshake_creation(
+                context,
+                selector,
+                SENDER,
+                RECIPIENT,
+                AppSiloedHandshakeSecrets { pre_messaging_secret: 42, sender_only: 7 },
+            );
+            OnchainDeliverySecrets::new_handshake(context, SENDER, RECIPIENT, details)
+        })
     }
 
     unconstrained fn assert_emitted_sequence_nullifier(

@@ -50,7 +50,7 @@
 //! (`__0`, `__1`, …).
 
 use crate::event::EventSelector;
-use crate::messages::delivery::OnchainDeliveryMode;
+use crate::messages::delivery::{DeliveryMode, OnchainDeliveryMode};
 use crate::protocol::{abis::function_selector::FunctionSelector, address::{AztecAddress, EthAddress}};
 
 /// Max capacity of [`Scenario`] names.
@@ -132,6 +132,7 @@ comptime fn scalars() -> [(Type, Quoted)] {
             )
         },
         ),
+        delivery_mode_scalar(),
         onchain_delivery_mode_scalar(),
     ]
 }
@@ -149,6 +150,21 @@ comptime fn synthesizers() -> [TestValueSynthesizer] {
         // Matches ANY named data type: must stay last (find-first).
         struct_synth(),
     ]
+}
+
+/// The seed cycles through the only three valid modes.
+comptime fn delivery_mode_scalar() -> (Type, Quoted) {
+    scalar::<DeliveryMode>(
+        quote {
+            |seed: u32| if (seed % 3) == 0 {
+                crate::messages::delivery::DeliveryMode::offchain()
+            } else if (seed % 3) == 1 {
+                crate::messages::delivery::DeliveryMode::onchain_unconstrained()
+            } else {
+                crate::messages::delivery::DeliveryMode::onchain_constrained()
+            }
+        },
+    )
 }
 
 /// The seed alternates between the only two valid modes.

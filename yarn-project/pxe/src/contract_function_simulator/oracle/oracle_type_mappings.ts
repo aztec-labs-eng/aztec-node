@@ -35,11 +35,13 @@ import {
   type PublicKeys,
 } from '@aztec-labs/stdlib/keys';
 import {
+  type DeliveryMode,
   type FlatPublicLogs,
   type MessagingSecretKind,
   type OnchainDeliveryMode,
   PrivateLog,
   Tag,
+  deliveryModeFromNumber,
   onchainDeliveryModeFromNumber,
 } from '@aztec-labs/stdlib/logs';
 import type { UnsiloedMessageNullifier } from '@aztec-labs/stdlib/messaging';
@@ -240,8 +242,15 @@ export const U8: TypeMapping<number> = SCALAR({
   deserialization: { fn: ([reader]) => Number(uintFromField(reader.readField(), 8)) },
 });
 
+export const DELIVERY_MODE: TypeMapping<DeliveryMode> = SCALAR({
+  kind: 'delivery-mode',
+  deserialization: {
+    fn: readers => deliveryModeFromNumber(U8.deserialization!.fn(readers)),
+  },
+});
+
 // Noir passes `MessageDelivery` onchain variants here.
-export const DELIVERY_MODE: TypeMapping<OnchainDeliveryMode> = SCALAR({
+export const ONCHAIN_DELIVERY_MODE: TypeMapping<OnchainDeliveryMode> = SCALAR({
   kind: 'onchain-delivery-mode',
   deserialization: {
     fn: readers => onchainDeliveryModeFromNumber(U8.deserialization!.fn(readers)),
@@ -653,7 +662,7 @@ export const FACT_COLLECTION: TypeMapping<FactCollection> = STRUCT([
 
 export const PROVIDED_SECRET: TypeMapping<ProvidedSecret> = STRUCT([
   { name: 'secret', type: FIELD },
-  { name: 'mode', type: DELIVERY_MODE },
+  { name: 'mode', type: ONCHAIN_DELIVERY_MODE },
 ]);
 
 export const MESSAGING_SECRET_KIND: TypeMapping<MessagingSecretKind> = SCALAR({

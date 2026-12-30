@@ -27,7 +27,7 @@ pub mod aes256_decrypt;
 #[generate_oracle_tests]
 pub mod auth_witness;
 #[generate_oracle_tests]
-pub(crate) mod authorize_classical_offchain_delivery;
+pub(crate) mod authorize_classical_delivery;
 #[generate_oracle_tests]
 pub mod block_header;
 pub mod block_reference;

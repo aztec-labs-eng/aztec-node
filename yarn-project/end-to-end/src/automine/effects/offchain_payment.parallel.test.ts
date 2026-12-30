@@ -7,7 +7,8 @@ import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { TxHash } from '@aztec-labs/aztec.js/tx';
 import { retryUntil } from '@aztec-labs/foundation/retry';
 import { OffchainPaymentContract } from '@aztec-labs/noir-test-contracts.js/OffchainPayment';
-import type { ClassicalOffchainDeliveryAuthorizationRequest } from '@aztec-labs/pxe/config';
+import type { ClassicalDeliveryAuthorizationRequest } from '@aztec-labs/pxe/config';
+import { DeliveryMode } from '@aztec-labs/stdlib/logs';
 import { jest } from '@jest/globals';
 
 import { COMPILED_WITH_6_3_OR_LATER, offchainMessagePayload } from '../../fixtures/contract_artifacts.js';
@@ -22,7 +23,7 @@ const TIMEOUT = 300_000;
 // Tests the OffchainPayment contract's offchain message delivery mechanism. Uses a single node with the
 // AutomineSequencer so each tx mines a block immediately. Also exercises the AutomineSequencer's
 // revertToCheckpoint to simulate a reorg and verify that offchain-delivered notes are reprocessed correctly, and the
-// authorizeClassicalOffchainDelivery hook. The accounts that setup creates have no post-quantum public key.
+// authorizeClassicalDelivery hook. The accounts that setup creates have no post-quantum public key.
 describe('automine/effects/offchain_payment', () => {
   let contract: OffchainPaymentContract;
   let aztecNode: AztecNode;
@@ -35,7 +36,7 @@ describe('automine/effects/offchain_payment', () => {
 
   // What the wallet answers when asked to authorize a classical delivery, and what it was asked.
   let authorizesClassicalDelivery: boolean;
-  let classicalDeliveryRequests: ClassicalOffchainDeliveryAuthorizationRequest[];
+  let classicalDeliveryRequests: ClassicalDeliveryAuthorizationRequest[];
 
   jest.setTimeout(TIMEOUT);
 
@@ -48,7 +49,7 @@ describe('automine/effects/offchain_payment', () => {
         additionallyFundedAccounts: postQuantumAccounts,
         pxeCreationOptions: {
           hooks: {
-            authorizeClassicalOffchainDelivery: request => {
+            authorizeClassicalDelivery: request => {
               classicalDeliveryRequests.push(request);
               return Promise.resolve({ authorized: authorizesClassicalDelivery });
             },
@@ -200,7 +201,7 @@ describe('automine/effects/offchain_payment', () => {
     authorizesClassicalDelivery = false;
 
     await expect(contract.methods.transfer_offchain(40n, bob).send({ from: alice })).rejects.toThrow(
-      'Classical offchain delivery denied',
+      'Classical delivery denied',
     );
 
     // Alice's change is the first message of the payment, and they have no post-quantum public key either.
@@ -208,6 +209,7 @@ describe('automine/effects/offchain_payment', () => {
       contractAddress: contract.address,
       contractClassId: expect.anything(),
       recipient: alice,
+      deliveryMode: DeliveryMode.OFFCHAIN,
     });
   });
 
