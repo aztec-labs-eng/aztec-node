@@ -14,12 +14,12 @@ The chart does not render if both are on, or if a setting contradicts another. T
 
 ## Relayer and scheduler
 
-The [guide for operators](../../yarn-project/relayer/docs/operator-guide.md) says how to run a relayer, and its [README](../../yarn-project/relayer/README.md#settings) explains each setting. The chart has no defaults for a network: whoever operates it has to choose the accounts. The amounts have [those of the node](../../yarn-project/relayer/README.md#what-is-worth-it).
+The [operator guide](../../yarn-project/relayer/docs/operator-guide.md) covers setup and has the [configuration reference](../../yarn-project/relayer/docs/operator-guide.md#configuration-reference). The chart has no defaults for a network: whoever operates it has to choose the accounts. The amounts have [those of the node](../../yarn-project/relayer/README.md#what-is-worth-it).
 
 | `node.node.relayer` | In `PROVER_RELAYER` | What |
 |---|---|---|
-| `mode` | `mode` | [What the relayer does](../../yarn-project/relayer/README.md#modes): `off`, `execute`, `prove`, `both` or `collect`. `off` if unset. `prove` and `both` turn on the scheduler |
-| `vaultAddress` | `vault_address` | Optional with a relayer, if the node version has [a default](../../yarn-project/relayer/README.md#which-vault) for the rollup. The node does not start if it has none. An empty string is an error. L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
+| `mode` | `mode` | [What the relayer does](../../yarn-project/relayer/docs/operator-guide.md#choose-a-role): `off`, `execute`, `prove`, `both` or `collect`. `off` if unset. `prove` and `both` turn on the scheduler |
+| `vaultAddress` | `vault_address` | Optional with a relayer, if the node version has [a default](../../yarn-project/relayer/docs/operator-guide.md#choose-a-vault) for the rollup. The node does not start if it has none. An empty string is an error. L1 address of the relay vault of the network. The prover records its proofs there, [also without a relayer](#record-proofs-without-a-relayer) |
 | `payeeAddress` | `payee_address` | L1 address that receives what the relayer earns. Only optional with `prove` and `collect`, where it is the ID of the prover by default |
 | `executionRoute` | `execution_route` | Optional. `protect` by default, `builders` or `public`. `builders` goes only to [L1 builders](../../yarn-project/relayer/README.md#l1-builders), and on mainnet to all the default ones unless `L1_BUILDER_IDS` lists others. On mainnet and Sepolia, `protect` goes to [Flashbots Protect in its fast mode](../../yarn-project/relayer/README.md#fast-mode) unless `RELAYER_PRIVATE_RPC_URL` or `RELAYER_PRIVATE_RPC_FAST` say otherwise |
 | `minProfitWei` | `min_profit_wei` | Optional. Least that an execution has to earn. `0` by default |
@@ -32,7 +32,7 @@ The [guide for operators](../../yarn-project/relayer/docs/operator-guide.md) say
 
 Write the amounts in wei as strings. Put the variables that can hold a secret, such as `RELAYER_PRIVATE_RPC_URL` for another private endpoint, in a Kubernetes Secret that exists before the deployment. Then add `- name: <Secret>` to `node.node.envFrom.secrets`, or set `secret_name` in `PROVER_RELAYER`. The chart cannot check what is in it, but with a relayer, **the settings of the table that have a value win over the same variables in a Secret**. This does not include `env`.
 
-**With `prove` and `both`, the proofs that latency tips pay for go to Flashbots Protect by default**, on mainnet and Sepolia. Set `PROVER_NODE_FAST_PROOF_ROUTE` in `node.node.env` to change that. On other L1 chains the node does not start without it, or without `PROVER_NODE_PRIVATE_RPC_URL` in a Kubernetes Secret. With `both` on mainnet, each proof with executions that wait for it goes [with them to L1 builders](../../yarn-project/relayer/README.md#exits-in-the-block-of-the-proof) first, unless `RELAYER_PROOF_BUNDLES_ENABLED` is `"false"` in `env`. For that, all the proofs of the node wait up to 4 seconds for executions, also those of full epochs.
+**With `prove` and `both`, the proofs that latency tips pay for go to Flashbots Protect by default**, on mainnet and Sepolia. Set `PROVER_NODE_FAST_PROOF_ROUTE` in `node.node.env` to change that. On other L1 chains the node does not start without it, or without `PROVER_NODE_PRIVATE_RPC_URL` in a Kubernetes Secret. With `both` on mainnet, each proof with executions that wait for it goes [with them to L1 builders](../../yarn-project/relayer/docs/operator-guide.md#what-a-bundle-changes) first, unless `RELAYER_PROOF_BUNDLES_ENABLED` is `"false"` in `env`. For that, all the proofs of the node wait up to 4 seconds for executions, also those of full epochs.
 
 The L1 accounts come from the mnemonic of the prover node. To keep it out of the values, and so out of the Helm release and of the Terraform state, set the name of a Kubernetes Secret that has it as `MNEMONIC` in `node.node.secret.mnemonicSecretName`, add that Secret to `node.node.envFrom.secrets`, and set `node.node.secret.envEnabled` to `false`. An init container, `setup-relayer-keystore`, writes `relayer.json` alongside `prover.json`. Neither generated file declares a `fundingAccount`. Fund the publishers directly. If you supply custom files, repeat a shared payer in both files or declare separate payers. If the prover node signs with a Web3Signer, the signer needs the keys of the relayer too, and **the `aztec-keystore` chart does not load them**.
 
@@ -87,7 +87,7 @@ You need the relay vault of the network with its [proof forwarder](../../l1-cont
 
 1. In one commit, set `enabled` to `true` in `PROVER_OXIDE_SIDECAR` and `mode` to `collect` in `PROVER_RELAYER`, and remove `proof_forwarder_address`. The other settings of the relayer can stay. Then deploy.
 2. The relayer starts nothing new, and still collects what it is owed. This works together with the sidecar.
-3. Turn the relayer off once `aztec.relayer.settlement.is_done` has been 1 for an hour. See [how to retire a relayer](../../yarn-project/relayer/README.md#how-to-retire-a-relayer).
+3. Turn the relayer off once `aztec.relayer.settlement.is_done` has been 1 for an hour. See [how to retire a relayer](../../yarn-project/relayer/docs/operator-guide.md#shut-down-and-collect).
 
 ## Remove the sidecar
 

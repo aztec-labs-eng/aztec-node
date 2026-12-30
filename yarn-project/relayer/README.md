@@ -6,159 +6,15 @@ The relayer runs inside the node, next to its other roles, and works on a node t
 
 To run a relayer, start with the [guide for operators](docs/operator-guide.md). If you have an app that wants to pay for relaying, read the [guide for app developers](docs/app-developer-guide.md).
 
-## Modes
+See the [configuration reference](docs/operator-guide.md#configuration-reference) for environment variables, CLI
+flags and keystore fields. See [vault selection](docs/operator-guide.md#choose-a-vault) for deployment and
+verification. This README describes runtime behavior and the package interfaces.
 
-`RELAYER_MODE` says what the relayer does, and nothing else turns any of it on:
+<a id="before-you-change-the-vault"></a>
+<a id="collecting-from-an-old-vault"></a>
 
-| Mode | Executes requests | Asks for proofs that latency tips pay for | Settles and collects |
-|---|---|---|---|
-| `off`, the default | No | No | No |
-| `execute` | Yes | No | Yes |
-| `prove` | No | Yes, with the prover of the same node | Yes |
-| `both` | Yes | Yes, with the prover of the same node | Yes |
-| `collect` | No | No | Yes |
-
-**No key, amount, URL or vault starts any work by itself.** `collect` is for an operator that stops: it starts nothing new, and finishes what an earlier mode left. See [how to retire a relayer](#how-to-retire-a-relayer).
-
-**To stop some of the work, change only the mode.** The settings of the work that the mode does not have do nothing, and the log lists them when the node starts. Only a value that the node cannot read, such as a route that does not exist, is an error in every mode.
-
-The node checks everything that the mode needs before it starts, and an error names the setting to fix:
-
-| Mode | Needs |
-|---|---|
-| All but `off` | `DATA_DIRECTORY`, L1 accounts of its own, a vault, and a payee, which only `prove` and `collect` can [take from the prover](#who-gets-paid) |
-| `execute`, `both` | On L1 chains other than mainnet and Sepolia, a route or an endpoint |
-| `prove`, `both` | A prover that [can earn the tips](#proofs-of-part-of-an-epoch). On L1 chains other than mainnet and Sepolia, also a [route or an endpoint for those proofs](../prover-node/README.md#private-attempts), in `PROVER_NODE_FAST_PROOF_ROUTE` or `PROVER_NODE_PRIVATE_RPC_URL` |
-
-## Settings
-
-| Comes from | What |
-|---|---|
-| Operator | What it does, the vault address if it is not the default, the payee, the publisher accounts, how to send transactions, and which requests to execute |
-| Vault contract | The L2 ledger |
-| Node | L1 chain and RPC, L1 fee and monitoring settings (`L1_*`), data directory, rollup address and version, Inbox, Outbox, fee asset, governance, telemetry |
-
-| Environment variable | CLI flag | Keystore field | Notes |
-|---|---|---|---|
-| `RELAYER_MODE` | `--relayer.mode` | | `off` by default, `execute`, `prove`, `both` or `collect`. See [Modes](#modes) |
-| `RELAYER_VAULT_ADDRESS` | `--relayer.vaultAddress` | | The default of the release for the rollup, if there is one, and required otherwise. An empty value is an error. See [Which vault](#which-vault) |
-| `RELAYER_ID` | `--relayer.id` | | Name of the relayer in its metrics. By default, one that depends on the rollup, the vault, the payee and the provers. See [Its name in the metrics](#its-name-in-the-metrics) |
-| `RELAYER_ACCOUNTING_ENABLED` | `--relayer.accountingEnabled` | | Whether to add up what the operator earned and paid in the last 7 and 30 days, for the metrics. `true` by default. See [What it earns and pays](#what-it-earns-and-pays) |
-| `RELAYER_PAYEE_ADDRESS` | `--relayer.payeeAddress` | `relayer.payee` | L1 address that receives what the relayer earns. Required with `execute` and `both`. Otherwise, the ID of the prover of the node by default. See [Who gets paid](#who-gets-paid) |
-| `RELAYER_PUBLISHER_PRIVATE_KEYS` | `--relayer.publisherPrivateKeys` | `relayer.publisher` | Comma-separated |
-| `RELAYER_PUBLISHER_ADDRESSES` | `--relayer.publisherAddresses` | `relayer.publisher` | Comma-separated. Sign with `WEB3_SIGNER_URL` |
-| `RELAYER_EXECUTION_ROUTE` | `--relayer.executionRoute` | | `protect` by default, `builders` or `public`. Cannot be `public` on mainnet. See [Routes](#routes) |
-| `RELAYER_PRIVATE_RPC_URL` | `--relayer.privateRpcUrl` | | Endpoint of the `protect` route, and rejected for the others. The relay of Flashbots by default on mainnet and Sepolia. Required on other L1 chains. An empty value is an error |
-| `RELAYER_PRIVATE_RPC_FAST` | `--relayer.privateRpcFast` | | `true` by default for the `protect` route: the fast mode of Flashbots Protect, which [shares the transactions with more](#fast-mode). Set it to `false` to turn that off. Rejected for the other routes |
-| `RELAYER_PRIVATE_RPC_MAX_BLOCKS` | `--relayer.privateRpcMaxBlocks` | | `3` by default for the `protect` route: in how many consecutive L1 blocks the endpoint can include [each transaction](#several-blocks-for-each-transaction). From `1` to `25`, which is how long Flashbots tries and not a limit of L1. Rejected for the other routes |
-| `RELAYER_PRIVATE_RPC_AUTH_KEY` | `--relayer.privateRpcAuthKey` | | Private key that [identifies the node](#identity-and-refunds) to its private endpoints, for executions and for proofs. The node creates and keeps one if it is not set |
-| `RELAYER_PRIVATE_RPC_DELEGATE_REFUNDS` | `--relayer.privateRpcDelegateRefunds` | | Whether to ask Flashbots to pay the gas refunds of that key to the payee. If it is not set, only for a key that the node created. `true` is rejected if something goes to private endpoints and none is the relay of Flashbots |
-| `RELAYER_MIN_PROFIT_WEI` | `--relayer.minProfitWei` | | Least that an execution has to earn after its gas and that of its settlement, in wei. `0` by default, which only covers those costs. An empty value is an error. See [What is worth it](#what-is-worth-it) |
-| `RELAYER_EXECUTION_PRIORITY_FEE_PERCENTILE` | `--relayer.executionPriorityFeePercentile` | | Percentile (0–100) of per-block L1 rewards from `eth_feeHistory` used for the execution priority fee. `25` by default. Settlement and collection use the raw RPC suggestion |
-| `RELAYER_EXECUTION_PRIORITY_FEE_BLOCK_COUNT` | `--relayer.executionPriorityFeeBlockCount` | | Number of recent L1 blocks (1–1024) queried via `eth_feeHistory` for the execution priority fee. `8` by default |
-| `RELAYER_EXECUTION_TIMING` | `--relayer.executionTiming` | | `l1-checkpoint` by default. `l2-block` and `mempool` execute earlier, and others can then make the relayer lose money. See [When a request is executed](#when-a-request-is-executed) |
-| `RELAYER_EXECUTION_TIMING_BY_APP` | `--relayer.executionTimingByApp` | | Comma-separated `<address>:<timing>` pairs, for the L2 apps with a timing other than `RELAYER_EXECUTION_TIMING`. See [A timing for each app](#a-timing-for-each-app) |
-| `RELAYER_MAX_IN_FLIGHT_WEI` | `--relayer.maxInFlightWei` | | Most that the node can have committed at once to executions, with any timing, and to proofs of part of an epoch, in wei. 0.2 ETH by default, and has to be above 0. It is not a limit on what it can lose over time. See [What the relayer has in flight](#what-the-relayer-has-in-flight) |
-| `RELAYER_MONITORING_WINDOW_S` | `--relayer.monitoringWindowS` | | How long to try a request. 24 hours by default |
-| `RELAYER_EXECUTION_AUTHORITY_IDS` | `--relayer.executionAuthorityIds` | | Comma-separated IDs of the executors to use. `0` by default |
-| `RELAYER_ALLOWED_APPS` | `--relayer.allowedApps` | | Comma-separated addresses of the L2 apps whose requests the relayer executes. All of them if it is not set. See [Which apps](#which-apps) |
-| `RELAYER_VANILLA_ENABLED` | `--relayer.vanillaEnabled` | | Whether to execute the requests that bring all the arguments of their call. `true` by default. See [Which requests](#which-requests) |
-| `RELAYER_L1_RESOLVERS_ENABLED` | `--relayer.l1ResolversEnabled` | | Whether to execute the requests whose arguments come from an L1 contract. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
-| `RELAYER_CCIP_READ_ENABLED` | `--relayer.ccipReadEnabled` | | Whether those L1 contracts can ask for data from the gateways that they choose. They see the IP address of the node. `true` by default |
-| `RELAYER_APP_SERVERS_ENABLED` | `--relayer.appServersEnabled` | | Whether to execute the requests whose arguments come from a server that their app chooses. It sees the IP address of the node. `true` by default. See [Arguments from elsewhere](#arguments-from-elsewhere) |
-| `RELAYER_OXIDE_ENABLED` | `--relayer.oxideEnabled` | | Whether to finalize [withdrawals from Oxide](#withdrawals-from-oxide), with the enclaves at the URL that each request has. They see the IP address of the node. Does not need `RELAYER_APP_SERVERS_ENABLED`. `true` by default |
-| `RELAYER_ALLOWED_OXIDE_PORTALS` | `--relayer.allowedOxidePortals` | | Comma-separated L1 addresses of the Oxide portals whose withdrawals the relayer finalizes. All of them if it is not set. See [Which requests](#which-requests) |
-| `RELAYER_ALLOWED_HTTP_HOSTS` | `--relayer.allowedHttpHosts` | | Comma-separated DNS names of the servers of strangers that the relayer can send requests to, also for Oxide. All of them if it is not set. See [Which hosts](#which-hosts) |
-| `RELAYER_SETTLEMENT_MAX_AGE_S` | `--relayer.settlementMaxAgeS` | | How long the relayer can be owed something before it settles or collects it. A week by default. See [Getting paid](#getting-paid) |
-| `RELAYER_SETTLEMENT_AMOUNT_WEI` | `--relayer.settlementAmountWei` | | Settles or collects earlier once what it is owed is worth this much, in wei, with the gas of its executions. 0.1 ETH by default |
-| `RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI` | `--relayer.settlementMaxGasPriceGwei` | | Most to pay per gas for that, with the priority fee, however long it takes. 20 by default. It also waits for a [low base fee](#when-it-settles) |
-| `RELAYER_PROVER_IDS` | `--relayer.proverIds` | | Comma-separated IDs of the provers whose latency tips the relayer settles and collects. The prover of the node by default, if it has one |
-| `RELAYER_PARTIAL_PROOFS_EXITS` | `--relayer.partialProofsExits` | | What the executions that such proofs would make possible do, with the mode `both`. `off` by default. `measure` [counts them](#exits-that-a-proof-would-make-possible) and starts no proof. `guarded` lets them [pay for a proof](#exits-that-pay-for-a-proof), and needs more trust in a builder than anything else here |
-| `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` | `--relayer.partialProofsExitShare` | With `RELAYER_PARTIAL_PROOFS_EXITS=guarded` | How much of what those executions are worth counts to start a proof, above 0 and at most 1. The rest is for what others win or what is lost until the proof is done. There is no default |
-| `RELAYER_PARTIAL_PROOFS_MIN_PROFIT_WEI` | `--relayer.partialProofsMinProfitWei` | | Least that a [proof of part of an epoch](#proofs-of-part-of-an-epoch) has to earn after its L1 costs, in wei. `0` by default, which does not count the work of the prover. An empty value is an error |
-| `RELAYER_PARTIAL_PROOFS_PROVING_TIME_S` | `--relayer.partialProofsProvingTimeS` | | Time that the prover takes for such a proof, in seconds. 30 minutes by default |
-| `PROVER_LATENCY_TIPS_ALLOWED_APPS` | `--relayer.proverLatencyTipsAllowedApps` | | Comma-separated addresses of the L2 apps whose latency tips can pay for such a proof. The ones in `RELAYER_ALLOWED_APPS` by default, or all of them if neither is set. See [What it counts](#what-it-counts) |
-| `RELAYER_PROOF_BUNDLES_ENABLED` | `--relayer.proofBundlesEnabled` | | **Experimental.** Whether the prover of the node offers each proof to L1 builders together with requests that wait for it. If it is not set, it does so whenever it can, which on Ethereum mainnet is also without a list of [builders](../ethereum/src/private_bundles/README.md#builders). All the proofs of the node then wait up to 4 seconds for those requests. `true` is an error if it cannot. See [Exits in the block of the proof](#exits-in-the-block-of-the-proof) |
-| `RELAYER_BUNDLE_SIMULATION_MAX_GAS` | `--relayer.bundleSimulationMaxGas` | | Most gas that the relayer asks the L1 RPC to simulate at once for those bundles: the gas limits of the proof and of the executions after it. 50,000,000 by default, which is what Geth takes. Set it to the limit of your L1 RPC if that is lower (`--rpc.gascap` in Geth). See [How many go with a proof](#how-many-go-with-a-proof) |
-| `RELAYER_SCREENING_LIST_FILE` | `--relayer.screeningListFile` | | File with the L1 addresses that no executed call can have, and that no settlement can pay. Not set by default. See [Screening](#screening) |
-| `RELAYER_SCREENING_URL` | `--relayer.screeningUrl` | | URL of a service that has to clear every address of a call, and every [payee of another relayer](#screening-of-settlements). Not set by default |
-| `RELAYER_SCREENING_API_KEY`, `RELAYER_SCREENING_CHAIN`, `RELAYER_SCREENING_VERIFICATION_HASH` | `--relayer.screeningApiKey`, `--relayer.screeningChain`, `--relayer.screeningVerificationHash` | | What to send to that service besides the address. Rejected without its URL |
-| `RELAYER_SCREENING_METHOD` | `--relayer.screeningMethod` | | How to find the addresses: `simulateV1`, the default, or `trace` |
-| `RELAYER_SCREENING_MAX_ADDRESSES` | `--relayer.screeningMaxAddresses` | | Most addresses that a call can have. 64 by default, and up to 256 |
-| `RELAYER_SCREENING_TRACE_MAX_GAS` | `--relayer.screeningTraceMaxGas` | | Only for an L1 RPC [without JavaScript tracers](#what-a-trace-costs) |
-
-If `KEY_STORE_DIRECTORY` is set, the accounts and the payee come from the keystore. The publisher variables are then rejected, and `RELAYER_PAYEE_ADDRESS` can only repeat the payee of the keystore. See an [example keystore](../node-keystore/examples/v1/simple-relayer.json).
-
-The relayer needs `DATA_DIRECTORY`, since it records its L1 transactions and the requests there. See [L1 accounts](#l1-accounts) and [Requests](#requests).
-
-**Configure and fund at least two dedicated relayer publisher accounts for continuous operation.** This lets one account execute requests while another settles or collects payments. With a single account, those transactions [compete for the same nonce](#which-work-gets-an-account). The node can [top them up](#top-ups).
-
-The relayer never borrows an account from another role. The node does not start if a validator, the prover, the slasher or the funding account of its keystore uses a relayer publisher. This includes the attesters of validators that have their own publishers.
-
-### Who gets paid
-
-The payee gets what the executions earn, so a relayer with `execute` or `both` does not start without one. The latency tips go to the ID of the prover that won them, whoever the payee is.
-
-With `prove` and `collect`, the payee is the ID of the prover in the accounts of the node if you set none, and the log says so. If the node has no prover, set it. The payee is part of [the name of the relayer in the metrics](#its-name-in-the-metrics), and the vault still pays the executions of an earlier mode to the payee that they had.
-
-## Which vault
-
-The relayer spends ETH that only its vault pays back, so somebody always chooses that vault:
-
-1. The operator, with `RELAYER_VAULT_ADDRESS`. It can be any vault of the rollup, such as an older one or one that the release does not know.
-2. If that is not set, the release, with the default that `@aztec-labs/relay-lib` [names](../relay-lib/README.md#the-default-deployment-of-a-rollup) for the exact L1 chain, rollup address and rollup version of the node. It is never a vault just because it is the newest or the only one that the release knows. **No rollup has a default yet.**
-
-The node does not start if there is neither, or if the setting is empty. It resolves the vault once, before the relayer and the prover start, so a prover in the same node [records its proofs](../prover-node/README.md#recording-proofs-in-a-relay-vault) in the same one. A default does not turn on the relayer, and a prover without a relayer does not get it.
-
-Check the vault first with [`aztec relay-contracts verify`](../../l1-contracts/README.md#deploying-the-relay-contracts), which compares its code with the release. The relayer only checks that it belongs to the deployment of the node, whether it is the default or not. The log and `relayer_getStatus` say which vault it is, and if it comes from the `setting` or is the `default`.
-
-A rollup can have several vaults, as each release of the relay contracts has its own, and apps keep their balances in the one that they started with. A relayer works with one of them. When it starts, it logs a warning with the others that `@aztec-labs/relay-lib` knows for its rollup.
-
-**An update of the node can bring another default.** The relayer then works with the new vault, and leaves what the old one owes it:
-
-- The requests and balances of the old vault stay in the `relayer-requests` directory, which keeps those of each vault apart. Nothing moves them to the new one, and nobody settles or collects them for the operator meanwhile. The relayer also remembers which executions failed for the old vault, so it does not pay for them again if it goes back. What a vault owes does not expire, but [the tips of later proofs can be lost](#before-you-change-the-vault).
-- Each time that it starts, the relayer logs a warning with both addresses if it had something to settle or collect in the old vault. It says what it knew when it last worked with that one, without asking L1.
-- To stay with a vault, set `RELAYER_VAULT_ADDRESS` to its address before the update. Apps can go on using the old vault, so this can be worth more than moving. To go back only for what is left, [collect from the old vault](#collecting-from-an-old-vault).
-
-The same happens if the operator changes the setting.
-
-### Before you change the vault
-
-**If your node also proves, you can lose latency tips.** A proof is only recorded in the vault that the node works with when it sends the proof. After a change, the old vault does not know what the node proves, and pays you a tip only if someone settles a request of that epoch, or records the proof, before a later epoch is proven. After that, the tip is lost, and going back does not get it.
-
-| What you have in the old vault | After the change |
-|---|---|
-| Executions, proven or not | Safe. They are paid whoever proves them |
-| Tips of proofs that the node sent and the vault recorded | Safe. They wait there until you [collect them](#collecting-from-an-old-vault) |
-| **Tips of requests that the node has not proven yet** | **At risk** |
-
-**The relayer does not show the tips at risk.** `relayer_getPendingCollection` only has a tip once the node is about to send its proof, with the reason `tip-undecided`. Nor can you settle them first: the vault pays nothing for a request before its proof, so `relayer_collectPending` leaves them out. What you can do is let the node prove them:
-
-1. Keep the old vault, with `RELAYER_VAULT_ADDRESS`, before an update that brings another default. Set `RELAYER_MODE` to `collect` and restart, so that the relayer starts nothing new. The prover goes on, and records its proofs there.
-2. Wait until the epochs with the requests that you care about are proven, and `aztec.relayer.proof_recording_count` has grown with `forwarded` for each proof. Those tips are now safe.
-3. Change the vault, and set `RELAYER_MODE` to what it was. To also have everything collected before that, wait until `aztec.relayer.settlement.is_done` has been 1 for an hour.
-
-**While apps go on using the old vault, no moment is without risk**: there can always be requests in the epoch that is not proven yet. Nothing in the node saves those tips. After the change you can only record each proof in the old vault by hand, with a call to its `recordProvenCheckpoint()` from any account, before a later epoch is proven, which can be minutes later. If they are worth more than what you would get from the new vault, stay with the old one.
-
-### Collecting from an old vault
-
-After an update to a release with another default, or after a change of `RELAYER_VAULT_ADDRESS`, do this if the relayer warns that the old vault may still owe it something:
-
-1. **Keep `DATA_DIRECTORY` as it is, with `relayer-requests`.** The records of what the old vault owes are only there. An update does not delete them, nor does the work with the new vault, however long it lasts. A release that cannot read them does not start the node, and leaves them as they are.
-2. Take the address of the old vault from the warning. Set `RELAYER_VAULT_ADDRESS` to it and `RELAYER_MODE` to `collect`. Leave the other settings as they are, with the same accounts, payee and `RELAYER_PROVER_IDS`. If you set `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, it has to be the one of the same vault.
-3. Restart the node. The log says that it works with the old vault. It now warns about the new one, if that already owes something. The relayer executes nothing, and settles and collects by itself [when gas is cheap](#when-it-settles).
-4. To not wait for that, call [`relayer_collectPending`](#collecting-on-request), and again once what was `waiting` can be collected. It also gets what is worth less than its gas, at a loss.
-5. **It is finished when `aztec.relayer.settlement.is_done` has been 1 for an hour**, or `completion` is `done` in `relayer_getPendingCollection` for as long. [That](#when-nothing-is-left) needs final L1 blocks, and the proof of each execution.
-6. Go back to the new vault: remove `RELAYER_VAULT_ADDRESS` to use the default, or set it to the new address. Set `RELAYER_MODE` to what it was, and restart. **The relayer no longer warns about the old vault.** If it does, something is left there.
-
-#### What you miss meanwhile
-
-A relayer works with one vault at a time, and so does the prover in its node:
-
-- **While it works with the old vault, it executes nothing in the new one**, nor settles or collects there. The requests of the new vault stay in the same directory. When it goes back, it also finds those of the L2 blocks that it missed, but it can only execute the ones whose deadline has not passed and whose transaction the node still has.
-- **A proof is only recorded in the vault that the node works with.** So you can [lose the latency tips](#before-you-change-the-vault) of what you prove meanwhile for the new one.
-- The metrics of [what it earns and pays](#with-more-than-one-vault) are those of the old vault.
-- The [name of the relayer in the metrics](#its-name-in-the-metrics) changes with the vault, unless `RELAYER_ID` is set.
+See [what to do before changing the vault](docs/operator-guide.md#before-you-change-the-vault) and
+[how to collect from an old vault](docs/operator-guide.md#collecting-from-an-old-vault).
 
 ## Failures
 
@@ -222,28 +78,6 @@ Whoever decides what to send has two duties:
 
 - **Remember what work is done.** The pool only prevents repeating work until its outcome is final. After that, it accepts the same work again.
 - **Call `pool.attempts.forget`** for attempts with an irreversible outcome that are no longer needed. The pool keeps them until then, since it cannot tell when that is.
-
-### Top-ups
-
-The node can send ETH to the accounts of the relayer when they have little left, from a funding account that it also uses for its prover and its validators. It is off by default, and works with every [mode](#modes) but `off`. It needs these three settings:
-
-| Setting | What it is |
-|---|---|
-| `fundingAccount` in a keystore of `KEY_STORE_DIRECTORY` | The account that pays, next to `relayer` or in the file of another role. If several files have it, it has to be the same one. No variable can set it |
-| `PUBLISHER_FUNDING_THRESHOLD` | An account with less than this, in ETH such as `0.1`, gets a top-up |
-| `PUBLISHER_FUNDING_AMOUNT` | What it gets each time, in ETH |
-
-A node with a relayer does not start if one of the amounts is missing or is not more than 0, if there are amounts and no funding account, or if the funding account is also a publisher of any role. A node without a relayer logs an error in those cases, and does not top up anything.
-
-The node checks the balances when it starts and every minute. It sends one transaction for all the accounts that need it, and no other one until that one is mined or dropped. After a restart, it replaces the one that was on its way instead of adding another. If it cannot read L1, it sends nothing. The relayer never waits for a top-up, and its accounts get none until it finds its vault on L1 and starts.
-
-- **Nothing limits what the funding account pays over time.** An account that keeps losing ETH gets more until the funding account is empty. Keep in it only what you can afford to lose.
-- **An account that something else used is never refilled.** If L1 has a transaction with a nonce that the relayer had signed for, and the relayer did not send it, someone else may have the key. The relayer stops using the account, and logs once that it gets no top-ups. Check who sent that transaction, and give the relayer another account.
-- **Use a funding account in one node only**, and send nothing else from it. Two nodes would compete for its nonces.
-- If the funding account cannot pay for all the top-ups and their gas, it pays for the accounts with the lowest balances, and the node logs an error. Add ETH to it by hand, or to the accounts if they are needed sooner.
-- [What the relayer earns and pays](#what-it-earns-and-pays) has neither the top-ups nor their gas.
-
-Watch `aztec.l1_publisher.funder_balance`, and alert if `aztec.l1_publisher.funding_count` goes up with `failed` or `unaffordable` in `aztec.status`.
 
 ## Requests
 
@@ -503,27 +337,15 @@ With `RELAYER_ALLOWED_HTTP_HOSTS`, the requests only go to the hosts in the list
 
 ## Screening
 
-An operator can have the relayer look at the L1 addresses that take part in each call before it executes it. This is off by default, and there is no list or service by default. **If a check that is on does not give a clear answer, the call is not sent.** The relayer never skips a check, and never changes to another method.
+See [Filter apps and screen addresses](docs/operator-guide.md#filter-apps-and-screen-addresses) to enable screening
+and configure a file or service. The service can be on a private network. Its URL and key stay out of logs, errors,
+metrics and status.
 
-| Who checks | Setting | How |
-|---|---|---|
-| List | `RELAYER_SCREENING_LIST_FILE` | A file with one address per line. Empty lines and what follows a `#` are ignored. The node reads it when it starts, and does not start if it cannot read it, if it has no addresses or if one is wrong. To change the list, restart the node |
-| Service | `RELAYER_SCREENING_URL` | One `POST` per address, with the body `{ "from": "0x...", "chain": ..., "verification_hash": ... }`. The last two are only there if they are set. The key goes in the `x-api-key` header |
-
-With both, the two have to accept the call. The list goes first, and the service learns nothing about a call that the list refuses. With only the list, no address leaves the node.
-
-The service clears an address with an HTTP status 2xx and a JSON object that has `is_compliant: true`. With `false` it refuses it, and anything else is a failure, including redirects. Its URL is used as it is, can be on a private network, and does not need `https`. The relayer does not show the URL or the key in its logs, errors, metrics or status.
-
-### Which addresses
-
-| `RELAYER_SCREENING_METHOD` | Finds | Needs |
-|---|---|---|
-| `simulateV1` (default) | The target, the contracts that emit logs, and who sends and receives ETH and ERC-20, ERC-721 and ERC-1155 tokens | `eth_simulateV1` with `traceTransfers` on `ETHEREUM_HOSTS` |
-| `trace` | All of those, and every other address that is called or created, or whose code runs, even if it leaves no log. This includes the one that a called account delegates to with EIP-7702 | `debug_traceCall` with `callTracer` and JavaScript tracers, and `eth_getCode`, on `ETHEREUM_DEBUG_HOSTS`, or on `ETHEREUM_HOSTS` if that is not set. In practice, [a node of the operator](#what-a-trace-costs) |
-
-The addresses are those of the exact transaction: same sender, gas, fees and L1 block as in the simulation that decides whether to send it. They include contracts that take part in all calls, such as the executor, so the service has to clear those too. When the relayer prepares a call again, it looks for its addresses again.
-
-A log counts as a transfer if it has the shape of one, so a contract can add addresses that did not receive anything. It cannot remove any.
+The node screens the actual simulated transaction, including its sender, gas, fees and L1 block. It runs the check
+again when preparing a new attempt. `simulateV1` finds ERC-20, ERC-721 and ERC-1155 transfers by their log shape, so
+a contract can add extra addresses. `trace` adds internal calls, contract creation and EIP-7702 delegation targets.
+It needs `debug_traceCall` with `callTracer`, plus `eth_getCode`. See [trace costs](#what-a-trace-costs) for
+JavaScript tracer requirements and memory limits.
 
 ### What happens to a refused call
 
@@ -552,7 +374,7 @@ Calls are code of strangers, who can want to use up the quota of the service or 
 
 `callTracer` copies the input and the output of each call, so a target can make a trace take much more memory than its gas suggests. In geth 1.16, a target with 300,000 gas needed more than 4 GB, and the timeout of geth did not prevent it. So the relayer first runs a small JavaScript tracer, which adds up what the trace would copy and keeps nothing, and only asks for the trace if that is below 24 MiB. There is one trace at a time.
 
-**The 24 MiB is a limit on what the relayer asks for, and does not guarantee how much memory the L1 client takes.** With it, the most expensive calls that we tried in geth took 0.2 GB and 0.4 seconds. Another call, client or version can take more.
+**The 24 MiB bound caps the size of the trace request. The L1 client can use more memory.** With it, the most expensive calls that we tried in geth took 0.2 GB and 0.4 seconds. Another call, client or version can take more.
 
 **So `trace` needs a node that the operator runs**, such as geth: hosted RPCs usually do not run JavaScript tracers, and many do not have `debug_traceCall`. Use a separate one for this, in `ETHEREUM_DEBUG_HOSTS`, with a limit on its memory, so that the Aztec node does not depend on the L1 client that traces.
 
@@ -632,22 +454,9 @@ A request is no longer tried after its deadline, nor 24 hours after the L2 block
 
 By default, only requests for the executor with ID 0 in the vault are executed. The others are ignored, since an operator should decide which executors to call with `RELAYER_EXECUTION_AUTHORITY_IDS`.
 
-#### A timing for each app
-
-`RELAYER_EXECUTION_TIMING` is for all the apps that are not in `RELAYER_EXECUTION_TIMING_BY_APP`. So an operator can take the risk of an early execution only for the apps that it trusts:
-
-```text
-RELAYER_EXECUTION_TIMING=l1-checkpoint
-RELAYER_EXECUTION_TIMING_BY_APP=<L2-app-address>:mempool,<another-L2-app-address>:l2-block
-```
-
-- **It says when, and not if.** An app that is not in [`RELAYER_ALLOWED_APPS`](#which-apps) is not executed, whatever its timing is. The log says which apps have a timing for nothing. A request that needs a proof waits for it.
-- **A timing can also be later than the general one**, such as `l1-checkpoint` for one app on a node with `mempool`.
-- **All the apps share one [limit](#what-the-relayer-has-in-flight).** Those with an early timing can take all of it, and the others then wait.
-- **The node only looks at its mempool if an app that is allowed has `mempool`**, and does not run a transaction there if all its requests are of other apps.
-- The node does not start with an empty list, an app that is there twice, or an entry that is not an app and one of the three timings.
-
-A change needs a restart. The relayer still follows and settles what it signed before that, and signs nothing else for a request until its new timing says so.
+The node watches its mempool only if an allowed app uses the mempool timing. It skips simulation when all requests
+in a pending transaction are from other apps. See [per-app timing](docs/operator-guide.md#set-a-different-timing-for-each-app)
+for configuration and precedence.
 
 ### Which apps
 
@@ -661,37 +470,22 @@ The requests of other apps stay in the store as the rest do, and a restart with 
 
 ### Which requests
 
-The operator can turn each kind of payload on and off, in any combination:
+`ExecutionPolicy` checks [payload switches](docs/operator-guide.md#argument-sources), [apps](#which-apps),
+[hosts](#which-hosts) and [timing](docs/operator-guide.md#set-a-different-timing-for-each-app) before an execution,
+lookup or signature. It rejects undecodable payloads and types without a corresponding rule. If the store cannot
+be read, the worker waits and retries. Rejections appear in `aztec.relayer.execution.rejected_count` as
+`app-not-allowed` or `payload-not-allowed`. The node applies the current rules after every restart and can then
+execute previously excluded requests within their deadlines. It continues tracking and settling signed work.
 
-| Payload type | Setting | Default |
-|---|---|---|
-| Vanilla, which brings all the arguments of its call | `RELAYER_VANILLA_ENABLED` | `true` |
-| L1 resolver | `RELAYER_L1_RESOLVERS_ENABLED` | `true` |
-| Plain HTTP | `RELAYER_APP_SERVERS_ENABLED` | `true` |
-| Oxide withdrawal | `RELAYER_OXIDE_ENABLED` | `true` |
+Oxide withdrawal policy reads the portal from the exact adapter call committed by the request. The deployment's
+contracts determine whether that portal is the origin of the withdrawal's funds. It gives no information about
+the original depositor or what happens after withdrawal.
 
-With `RELAYER_ALLOWED_OXIDE_PORTALS`, the relayer only finalizes the withdrawals from Oxide of the L1 portals in the list. The portal is the one in the call that the request commits to, which has to be exactly a withdrawal through the adapter. **An empty list, or one with an entry that is zero or not an L1 address, stops the node when it starts.**
-
-**The list only limits that kind of payload.** The call of any other kind can also reach the adapter or a portal, directly or through another contract. To execute only withdrawals from Oxide through some portals, turn off the other kinds:
-
-```text
-RELAYER_VANILLA_ENABLED=false
-RELAYER_L1_RESOLVERS_ENABLED=false
-RELAYER_APP_SERVERS_ENABLED=false
-RELAYER_OXIDE_ENABLED=true
-RELAYER_ALLOWED_OXIDE_PORTALS=<approved-L1-portal-addresses>
-```
-
-Each token of Oxide has one L1 portal, and its notes only come from deposits in that portal and from other notes of the token. So the funds of such a withdrawal entered that token through its portal, however many private transfers there were. That depends on the contracts of the deployment, so list only portals that you trust. It says nothing about who made the deposit, nor about what the withdrawal does next.
-
-`ExecutionPolicy` has these rules, those for the [apps](#which-apps) and the [hosts](#which-hosts), and the [timing](#a-timing-for-each-app) of each app. All the ways to an execution ask it, so what the section above says of the requests of other apps also holds for the requests that it does not allow. Nothing is asked for them, not even of the fleet that they name, nothing is signed, and what the relayer executed under other rules is still followed and settled. A request that cannot be decoded is left out too. If the store cannot be read, the relayer waits and tries again. A payload type without an entry in the policy is never executed, so a new one starts off until somebody adds a setting for it.
-
-The relayer asks again each time that it starts, and keeps no answer. If you allow more later, it executes the requests that it had left out, if they are not [too old](#when-a-request-is-executed). `aztec.relayer.execution.rejected_count` has those that it leaves out, as `app-not-allowed` or `payload-not-allowed`.
-
-**A transaction that was signed before you changed the rules can still be mined.** The relayer does not cancel it. If it was not mined, the next transaction of that account uses its nonce, and only one of the two can be. To stop it:
-
-- With the route `protect` or `builders`, wait until its last block. That is the next L1 block, or the last of `RELAYER_PRIVATE_RPC_MAX_BLOCKS`. The endpoint and the builders were asked not to include it later.
-- With the route `public`, the mempool can keep it. Stop the node, and send a transaction from that account to itself with the same nonce and fees at least 10% higher. Before you start the node again, put another account in its place, since the relayer [stops using an account](#l1-accounts) whose nonce was used by a transaction that it does not know. This also works for the other routes, and is the only way to be certain.
+**A signature made before a policy change can still land.** With Protect or builders, wait for the last target
+block. After that, the recipient is expected to omit the transaction. With the public route, the mempool can keep
+it. If you must replace it, stop the node and remove the publisher from its configuration before sending a
+transaction to itself from that account with the same nonce and fees at least 10% higher. Use a different
+publisher when restarting. The relayer fences accounts used by an unknown transaction.
 
 ### When it tries again
 
@@ -727,15 +521,10 @@ The `L1RelaySender` chooses the account and the fees, decides if a call is worth
 
 ### Routes
 
-| `RELAYER_EXECUTION_ROUTE` | Where the transactions go |
-|---|---|
-| `protect`, the default | Only to `RELAYER_PRIVATE_RPC_URL`, which has to have the API of [Flashbots Protect](https://docs.flashbots.net/flashbots-protect/overview) |
-| `builders` | Only to the [L1 builders](#l1-builders) of the operator with the `exit` use. **Experimental** |
-| `public` | To the L1 RPC of the node, where everyone can see them. Not available on mainnet, since anyone can copy the call, be first and earn the payment |
-
-**If you set neither the route nor the endpoint, executions go to Flashbots Protect in its [fast mode](#fast-mode).** The endpoint is then the [relay of Flashbots](https://docs.flashbots.net/flashbots-auction/advanced/rpc-endpoint): `https://relay.flashbots.net` on mainnet, and `https://relay-sepolia.flashbots.net` on Sepolia. Other L1 chains have no default, so the node does not start there without an endpoint or another route. No default executes anything by itself, since that needs a [mode](#modes) that does. When the node starts, its log says the route, its server and whether it is fast.
-
-The private endpoint gets each transaction with `eth_sendPrivateTransaction`, never with `eth_sendRawTransaction`. An ordinary RPC does not have the first method, so a wrong URL makes the request fail instead of showing the transaction to everyone. For the same reason, the URL cannot have the host and port of one of the `ETHEREUM_HOSTS` or `ETHEREUM_DEBUG_HOSTS`. On mainnet it has to use `https`. The request asks to include the transaction in one of [the next blocks](#several-blocks-for-each-transaction), and to show nothing but its hash to searchers.
+See the [operator guide](docs/operator-guide.md#deliver-transactions-to-ethereum) for route selection. Protect uses
+`eth_sendPrivateTransaction`, which fails on an ordinary public RPC. The private endpoint must differ in host and
+port from the node's L1 RPC and debug endpoints. The relayer asks Protect for hash-only hints and an inclusion
+window of [one or more blocks](#several-blocks-for-each-transaction). Startup logs identify the selected route.
 
 #### L1 builders
 
@@ -919,13 +708,13 @@ What it can cost:
 
 ### Executions from the mempool
 
-With the timing `mempool`, for all the apps or [for some](#a-timing-for-each-app), the relayer also executes requests whose L2 transaction is still in the mempool of the node. It is off by default. **It spends ETH before anything guarantees that the vault will pay for it**, and nothing can undo that:
+With the timing `mempool`, for all the apps or [for some](docs/operator-guide.md#set-a-different-timing-for-each-app), the relayer also executes requests whose L2 transaction is still in the mempool of the node. It is off by default. **It spends ETH before anything guarantees that the vault will pay for it**, and nothing can undo that:
 
 - **The L2 transaction may never be in a block.** Its author can replace it, let it expire, or make it invalid with another one. The author can also agree with an L2 proposer to leave it out, or to put it in a block that never reaches L1.
 - **It may do something else in its block.** Public calls can depend on what comes before them, so the transaction can revert, or issue a request with other terms. That request has another ID, and the receipt of the relayer is not for it.
 - **The L1 call comes before the L2 transaction.** An app that expects the opposite order can break.
 
-So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help, but a [list of the apps](#a-timing-for-each-app) with this timing does. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much of that can happen at once, but **not the total over time**: what an execution cost is available again once no block can have its request.
+So an app can get L1 calls for free. New apps and accounts cost nothing, so a limit per app would not help, but a [list of the apps](docs/operator-guide.md#set-a-different-timing-for-each-app) with this timing does. `RELAYER_MAX_IN_FLIGHT_WEI` limits how much of that can happen at once, but **not the total over time**: what an execution cost is available again once no block can have its request.
 
 #### What it checks
 
@@ -1029,7 +818,7 @@ The record is for one L1 chain. With another one in the same data directory, the
 | `aztec.relayer.account.unresolved_age` | L1 blocks since the target of the oldest transaction whose nonce is not used, or 0 if there is none |
 | `aztec.l1_publisher.balance`, `aztec.l1_publisher.sends_affordable` | Funds of each account, with `relayer` in `aztec.l1_tx.scope` |
 | `aztec.l1_publisher.required_balance` | ETH that an account needs for a transaction of 1,000,000 gas now, with the same scope |
-| `aztec.l1_publisher.funder_balance` | ETH of the account that [tops up](#top-ups) the others, if there is one, with the same scope |
+| `aztec.l1_publisher.funder_balance` | ETH of the account that [tops up](docs/operator-guide.md#automatic-top-ups-for-publishers) the others, if there is one, with the same scope |
 | `aztec.l1_publisher.funding_count` | Top-ups of the whole node, in `aztec.status`: `success`, `failed` if it could not check the balances or its transaction did not work, or `unaffordable` if the funding account could not pay for all of them |
 
 The first three only have values in a node with a prover. The two histograms only count final executions of this relayer, and a log for each one has the exact L1 blocks and the positions in them.
@@ -1045,7 +834,7 @@ An execution leaves a receipt on L1, and the vault pays for it once someone sett
 
 It does not settle requests that only give money back to others. **It does not know about executions that paid the operator from another relayer**, nor from before the `relayer-requests` directory was lost.
 
-It needs neither the payload of a request nor its L2 transaction, so it also works after the node prunes them. It goes on with the mode `collect`, which is how to [retire a relayer](#how-to-retire-a-relayer).
+It needs neither the payload of a request nor its L2 transaction, so it also works after the node prunes them. It goes on with the mode `collect`, which is how to [retire a relayer](docs/operator-guide.md#shut-down-and-collect).
 
 ### When it settles
 
@@ -1286,14 +1075,8 @@ It adds what the vault pays for it, less the gas of its transaction, its settlem
 
 ### Collecting on request
 
-The admin API has two methods for what the vault owes to the operator. They work with all the modes but `off`.
-
-```bash
-curl -s http://localhost:8880 -H "x-api-key: $ADMIN_API_KEY" -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"relayer_getPendingCollection","params":[]}'
-curl -s http://localhost:8880 -H "x-api-key: $ADMIN_API_KEY" -H 'content-type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"relayer_collectPending","params":[]}'
-```
+The two collection methods of the admin API work in every active mode. See
+[Shut down and collect](docs/operator-guide.md#shut-down-and-collect) for commands and the retirement procedure.
 
 #### `relayer_getPendingCollection`
 
@@ -1373,19 +1156,11 @@ While the relayer cannot read L1 or the store, the gauges about what is owed kee
 
 `ready_aztec` and `claimable_aztec` do not overlap: what is settled goes from the first to the second. Neither is what the relayer earned, since what it already collected is in none of them.
 
-### How to retire a relayer
-
-1. Set `RELAYER_MODE` to `collect` and restart the node, so that it starts no more executions or proofs. The other settings can stay. If it collects the tips of a prover, stop that prover too.
-2. Leave the relayer on, with its accounts and its data directory, until `aztec.relayer.settlement.is_done` has been 1 for an hour. A tip that did not pay for its proof only counts once L1 has that proof, which can be some minutes after the prover stops, and any tip is only paid once that is final, about 15 minutes later.
-3. To not wait for a week or for cheap gas, call `relayer_getPendingCollection` to see what is left and what it costs, and then [`relayer_collectPending`](#collecting-on-request). Call it again after what was `waiting` can be collected.
-
-By itself, the relayer does not settle or collect what costs more gas than it is worth, nor what the [screening](#screening-of-settlements) leaves out, so `is_done` can stay at 0. `relayer_collectPending` gets the first, at a loss. If you stop before that, you give up what `relayer_getPendingCollection` has in `collectible` and `waiting`.
-
 ## Its name in the metrics
 
 All the metrics that start with `aztec.relayer.` have the name of the relayer in the attribute `aztec.relayer.id`. By default, the relayer makes one up from the L1 chain, the rollup, the vault, the payee and `RELAYER_PROVER_IDS`, and logs it when it starts. So it is the same after a restart or in another machine, and it does not say who the operator is. **It changes if the payee or a prover does**, and dashboards then show a new relayer that starts from zero. Set `RELAYER_ID` to keep the name, or to pick one that you recognize. It can have up to 64 letters, digits, dots, hyphens and underscores.
 
-Two nodes of an operator, such as one that executes and another one that proves, have the same name only if all of that is the same in both, or if both have the same `RELAYER_ID`. `aztec.relayer.info` says the [mode](#modes) of each one in `aztec.role`:
+Two nodes of an operator, such as one that executes and another one that proves, have the same name only if all of that is the same in both, or if both have the same `RELAYER_ID`. `aztec.relayer.info` says the [mode](docs/operator-guide.md#choose-a-role) of each one in `aztec.role`:
 
 | `aztec.role` | Metrics that are 0 or absent |
 |---|---|
@@ -1443,7 +1218,7 @@ With 0.12 ETH earned, 0.1 paid for executions, 0.005 for discretionary proofs an
 
 **If Flashbots pays [refunds](#identity-and-refunds), of MEV or gas, or [BuilderNet](../ethereum/src/private_bundles/README.md#refunds) does, the real margin is higher than this one.** They go to the payee as ETH and not through the vault, so `earned` does not have them, and `fees` is what L1 charged, without taking them away. To count them, look at the ETH that the payee receives.
 
-**The gas of the [top-ups](#top-ups) is not in `fees`**, since the funding account pays it and can be for other roles too. The ETH of the top-ups is neither earned nor paid.
+**The gas of the [top-ups](docs/operator-guide.md#automatic-top-ups-for-publishers) is not in `fees`**, since the funding account pays it and can be for other roles too. The ETH of the top-ups is neither earned nor paid.
 
 ### When it is complete
 
