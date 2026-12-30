@@ -20,11 +20,10 @@ use crate::{
             fields_as_bytes::{encode_fields_as_bytes, try_decode_fields_from_bytes},
         },
         math::TWO_POW_248,
-        point::random_address_point,
     },
 };
 
-use std::aes256::aes256_encrypt;
+use std::{aes256::aes256_encrypt, embedded_curve_ops::{EmbeddedCurveScalar, fixed_base_scalar_mul}};
 
 /// Domain separator for deriving AES subkeys from an encryption secret.
 pub(crate) global DOM_SEP__ENCRYPTION_SECRET_SUBKEY: u32 = 1203984525;
@@ -160,8 +159,8 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 ///
 /// Knowledge of the salt and the ciphertext provides no information to third parties - `messaging_secret` is required
 /// in order to decrypt, and the fixed-length output described below hides the plaintext's length. The salt is the
-/// x-coordinate of a random point on the curve, distributed like an ephemeral public key's, so it does not set the
-/// message apart from those that carry one.
+/// x-coordinate of a random-looking point on the curve, distributed like an ephemeral public key's, so it does not set
+/// the message apart from those that carry one.
 ///
 /// These properties make it secure to distribute the salt and the ciphertext publicly, e.g. on blockchain logs
 /// (assuming the encryption function is itself secure).
@@ -233,11 +232,12 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 /// [masked](crate::messages::masking) with the encryption secret, hiding the fact that the underlying ciphertext
 /// consists of 128-bit AES blocks.
 ///
-/// **Step 3 -- Assemble ciphertext.** Random field padding is appended to fill to 14 fields:
+/// **Step 3 -- Assemble ciphertext.** Random-looking fields that derive from the encryption secret are appended to fill
+/// to 14 fields:
 ///
 /// ```text
 /// +------------------------------+----------------------------+
-/// |    masked message fields     |      random field pad      |
+/// |    masked message fields     |   random-looking padding   |
 /// |   (packed 31 B per field)    |       (fills to 14)        |
 /// +------------------------------+----------------------------+
 /// |<----- MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS = 14 fields ----->|
@@ -245,7 +245,8 @@ pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
 ///
 /// ## Key Derivation
 ///
-/// The message's encryption secret is the hash of `messaging_secret` and the salt (see
+/// The salt derives from `messaging_secret`, the plaintext and a random value (see `generate_salt`). The message's
+/// encryption secret is the hash of `messaging_secret` and the salt (see
 /// `compute_encryption_secret_from_messaging_secret`). Two (key, IV) pairs are then derived from the encryption secret
 /// via indexed Poseidon2 hashing: one pair for the body ciphertext and one for the header ciphertext.
 pub fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
@@ -255,13 +256,41 @@ pub fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
     // Safety: the salt is not constrained. The recipient derives the key from whichever salt the message carries,
     // so a bad salt cannot make the message undecryptable: a reused or non-random one only weakens the privacy of
     // the message, which the sender could reveal anyway.
-    let salt = unsafe { random_address_point().inner.x };
+    let salt = unsafe { generate_salt(plaintext, messaging_secret) };
 
     // It is safe to use the messaging secret hashed with a fresh salt as the encryption secret, as the salt makes it
     // unique to this message. See the block comment in
     // `extract_many_close_to_uniformly_random_384_bits_using_poseidon2` for more info.
     let encryption_secret = compute_encryption_secret_from_messaging_secret(messaging_secret, salt);
     EncryptedMessage { salt, ciphertext: encrypt_with_encryption_secret(plaintext, encryption_secret) }
+}
+
+/// Domain separator for deriving a message's salt.
+pub(crate) global DOM_SEP__MESSAGE_SALT: u32 = 902952644;
+
+/// Generates the salt for encrypting `plaintext` with `messaging_secret`.
+unconstrained fn generate_salt<let PlaintextLen: u32>(
+    plaintext: [Field; PlaintextLen],
+    messaging_secret: Field,
+) -> Field {
+    // Two messages with the same messaging secret and salt would have the same keys, IVs and masks, so anyone could
+    // compare their ciphertexts to learn which of the leading blocks of their plaintexts are equal. A salt that is just
+    // a random value does not repeat as long as the oracle's random number generator works, but a faulty one can return
+    // the same value twice. We therefore hash the random value along with:
+    //  - the plaintext, so that different messages have different salts even if the random value repeats.
+    //  - the messaging secret, as the salt is public: without it, whoever knew the random value could use the salt to
+    //    check guesses of the plaintext.
+    //
+    // The random value is still required for messages with the same plaintext to have different salts.
+    let hash = poseidon2_hash_with_separator(
+        [messaging_secret, random()].concat(plaintext),
+        DOM_SEP__MESSAGE_SALT,
+    );
+
+    // Only about half of all fields are the x-coordinate of a point on the curve, so the hash cannot be the salt. We
+    // instead multiply the curve's generator by it, as if it were an ephemeral secret key, and use the x-coordinate of
+    // the resulting point.
+    fixed_base_scalar_mul(EmbeddedCurveScalar::from_field(hash)).x
 }
 
 /// Decrypts a message encrypted by [`encrypt_with_messaging_secret`].
@@ -385,14 +414,33 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
         ciphertext[i] = masked_fields[i];
     }
 
-    // Pad with random fields so that padding is indistinguishable from masked data fields.
+    // Pad with random-looking fields so that padding is indistinguishable from masked data fields. They are not random:
+    // they derive from the encryption secret.
+
+    // Safety: we assume that the sender wants for the message to be private - a malicious one could simply reveal its
+    // contents publicly. It is therefore fine to trust the sender to provide random-looking padding.
+    let masked_padding = unsafe { compute_masked_padding(encryption_secret) };
     for i in masked_fields.len()..MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS {
-        // Safety: we assume that the sender wants for the message to be private - a malicious one could simply
-        // reveal its contents publicly. It is therefore fine to trust the sender to provide random padding.
-        ciphertext[i] = unsafe { random() };
+        ciphertext[i] = masked_padding[i];
     }
 
     ciphertext
+}
+
+/// Computes the random-looking fields that pad a ciphertext.
+///
+/// Each is at the index of the ciphertext field it pads.
+unconstrained fn compute_masked_padding(encryption_secret: Field) -> [Field; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS] {
+    // The padding is the masks themselves, which is what masking zeros results in. They look uniformly random to anyone
+    // who does not know the encryption secret.
+    //
+    // The encryption secret masks the message fields too, but no mask is used twice: the ciphertext only holds the
+    // padding at the indexes after those of the message fields.
+    //
+    // Random values from the oracle would hide the padding too, but if its random number generator returned the same
+    // ones twice, the fields that two ciphertexts have in common would reveal the length of their plaintexts. The masks
+    // are instead as unique as the encryption secret.
+    mask_fields([0; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS], encryption_secret)
 }
 
 /// Decrypts a message ciphertext under `encryption_secret`.
@@ -404,8 +452,8 @@ unconstrained fn decrypt_with_encryption_secret(
     encryption_secret: Field,
 ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
     let unmasked_fields = unmask_fields(ciphertext, encryption_secret).map(|unmasked| {
-        // Content fields hold 31 bytes each, so a field that does not fit in 31 bytes is random padding. We'll
-        // ignore it later, so we can simply set it to 0
+        // Content fields hold 31 bytes each, so a field that does not fit in 31 bytes is padding, which can be anything
+        // as it is not constrained. We'll ignore it later, so we can simply set it to 0
         if unmasked.lt(TWO_POW_248) {
             unmasked
         } else {
@@ -472,20 +520,24 @@ unconstrained fn extract_ciphertext_length<let N: u32>(header: BoundedVec<u8, N>
 
 pub(crate) mod test {
     use crate::{
-        messages::encoding::{
-            AES256_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
-            MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
+        messages::{
+            encoding::{
+                AES256_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS,
+                MESSAGE_PLAINTEXT_LEN, MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
+            },
+            masking::mask_fields,
         },
         test::helpers::test_environment::TestEnvironment,
-        utils::{array::subarray::subarray, point::point_from_x_coord_and_sign},
+        utils::{array::subarray::subarray, math::TWO_POW_248, point::point_from_x_coord_and_sign},
     };
     use super::{
-        decrypt_with_messaging_secret, derive_aes_symmetric_key_and_iv_from_encryption_secret, encode_header,
-        encrypt_with_messaging_secret,
+        compute_encryption_secret_from_messaging_secret, decrypt_with_messaging_secret,
+        derive_aes_symmetric_key_and_iv_from_encryption_secret, encode_header, encrypt_with_messaging_secret,
     };
     use std::test::OracleMock;
 
     global MESSAGING_SECRET: Field = 42;
+    global RANDOM_VALUE: Field = 8;
 
     // Documents the PKCS#7 padding behavior that `encrypt_with_encryption_secret` relies on (see its static_assert).
     #[test]
@@ -618,6 +670,29 @@ pub(crate) mod test {
     }
 
     #[test]
+    unconstrained fn decrypt_ignores_padding_that_does_not_fit_in_31_bytes() {
+        let env = TestEnvironment::new();
+
+        env.private_context(|_context| {
+            let plaintext = [1, 2, 3];
+            let mut message = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
+
+            // The ciphertext of a plaintext this short ends in padding.
+            let padding_index = message.ciphertext.len() - 1;
+            let encryption_secret = compute_encryption_secret_from_messaging_secret(MESSAGING_SECRET, message.salt);
+            message.ciphertext[padding_index] = mask_fields(
+                [TWO_POW_248; MESSAGE_CIPHERTEXT_SIZE_IN_FIELDS],
+                encryption_secret,
+            )[padding_index];
+
+            assert_eq(
+                decrypt_with_messaging_secret(message, MESSAGING_SECRET).unwrap(),
+                BoundedVec::from_array(plaintext),
+            );
+        });
+    }
+
+    #[test]
     unconstrained fn decrypt_with_messaging_secret_rejects_another_messaging_secret() {
         let env = TestEnvironment::new();
 
@@ -663,6 +738,38 @@ pub(crate) mod test {
             let other_message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
             assert(other_message.salt != message.salt);
+        });
+    }
+
+    #[test]
+    unconstrained fn different_messaging_secrets_use_different_salts_even_if_the_random_value_repeats() {
+        let env = TestEnvironment::new();
+
+        env.private_context(|_context| {
+            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(RANDOM_VALUE);
+
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+            let other_message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET + 1);
+
+            assert(other_message.salt != message.salt);
+        });
+    }
+
+    #[test]
+    unconstrained fn messages_of_different_plaintexts_share_no_fields_even_if_the_random_value_repeats() {
+        let env = TestEnvironment::new();
+
+        env.private_context(|_context| {
+            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(RANDOM_VALUE);
+
+            // The plaintexts are equal up to their last field, and short enough for the ciphertexts to have padding.
+            let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
+            let other_message = encrypt_with_messaging_secret([1, 2, 4], MESSAGING_SECRET);
+
+            assert(other_message.salt != message.salt);
+            for i in 0..message.ciphertext.len() {
+                assert(other_message.ciphertext[i] != message.ciphertext[i]);
+            }
         });
     }
 }

@@ -52,6 +52,13 @@ pub global MESSAGE_EXPANDED_METADATA_LEN: u32 = 1;
 // The meaning of the message metadata and message content depend on the value of the message type id. Note that there
 // is nothing special about the message metadata, it _can_ be considered part of the content. It just has a different
 // name to make it distinct from the message content given that it is not a full field.
+//
+// Message content that includes randomness starts with it. Messages are encrypted with AES in CBC mode, in which each
+// block of the plaintext affects the ciphertext of all blocks after it. If two messages were encrypted with the same
+// key and IV, comparing their ciphertexts would reveal which of their leading blocks are equal, but not whether any
+// block after the first difference is. Different randomness at the start of their contents would therefore hide whether
+// the rest is equal. This is only a second layer of protection, as different messages already have different salts, and
+// therefore different keys and IVs.
 
 /// The maximum length of a message's content, i.e. not including the expanded message metadata.
 pub global MAX_MESSAGE_CONTENT_LEN: u32 = MESSAGE_PLAINTEXT_LEN - MESSAGE_EXPANDED_METADATA_LEN;
@@ -65,6 +72,8 @@ pub global MAX_MESSAGE_CONTENT_LEN: u32 = MESSAGE_PLAINTEXT_LEN - MESSAGE_EXPAND
 /// `msg_type`. The only special thing about `msg_metadata` that separates it from `msg_content` is that it is a u64
 /// instead of a full Field (due to details of how messages are encoded), allowing applications that can fit values
 /// into this smaller variable to achieve higher data efficiency.
+///
+/// If `msg_content` includes randomness, it should come first, so that only the message's type and metadata precede it.
 pub fn encode_message<let N: u32>(
     msg_type: u64,
     msg_metadata: u64,

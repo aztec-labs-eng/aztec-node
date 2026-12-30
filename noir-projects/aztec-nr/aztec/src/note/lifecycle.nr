@@ -115,6 +115,7 @@ where
 }
 
 mod test {
+    use crate::messages::delivery::MessageDelivery;
     use crate::test::{helpers::test_environment::TestEnvironment, mocks::mock_note::MockNote};
     use super::create_note;
     use std::test::OracleMock;
@@ -136,6 +137,28 @@ mod test {
             let _ = create_note(context, owner, STORAGE_SLOT, note);
 
             assert(context.note_hashes.get(0).inner != context.note_hashes.get(1).inner);
+        });
+    }
+
+    #[test]
+    unconstrained fn messages_of_identical_notes_created_with_the_same_random_value_share_no_fields() {
+        let mut env = TestEnvironment::new();
+        let owner = env.create_light_account();
+
+        env.private_context(|context| {
+            let _ = OracleMock::mock("aztec_misc_getRandomField").returns(RANDOM_VALUE);
+
+            let note = MockNote::new(VALUE).build_note();
+            let delivery = MessageDelivery::onchain_unconstrained().with_sender(owner);
+            create_note(context, owner, STORAGE_SLOT, note).deliver(delivery);
+            create_note(context, owner, STORAGE_SLOT, note).deliver(delivery);
+
+            let logs = (*context).finish().private_logs.array;
+            let log = logs[0].inner.log.fields;
+            let other_log = logs[1].inner.log.fields;
+            for i in 0..log.len() {
+                assert(other_log[i] != log[i]);
+            }
         });
     }
 }
