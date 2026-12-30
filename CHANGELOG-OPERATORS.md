@@ -32,15 +32,6 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
-### Change relayer execution timing with `aztecAdmin_setConfig`
-
-Operators in `execute` and `both` modes can read and change `relayerExecutionTiming` and
-`relayerExecutionTimingByApp` without restarting the node. Supplying an array replaces all per-app overrides.
-Earlier execution can cost ETH even if the app's payment never reaches L1. See the
-[operator guide](./yarn-project/relayer/docs/operator-guide.md#change-timing-on-a-running-operator).
-
-**Migration** — None. Restarting restores the startup values.
-
 ### Run a relayer with `RELAYER_MODE` ([#1082](https://github.com/aztec-labs-eng/aztec-node/pull/1082))
 
 Your node can now earn AZTEC by executing Ethereum calls for Aztec apps (`execute`), proving their blocks early
