@@ -24,7 +24,9 @@ import { count } from '@aztec-labs/foundation/string';
 import { Timer } from '@aztec-labs/foundation/timer';
 import { MembershipWitness, SiblingPath } from '@aztec-labs/foundation/trees';
 import {
+  type KeyStore,
   KeyStoreLoadError,
+  KeystoreConflictError,
   KeystoreError,
   KeystoreManager,
   type PublisherSenderSnapshot,
@@ -1177,15 +1179,39 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     this.log.info('Reloading keystore from disk');
 
     // Build and validate a fresh candidate with the same resolver before mutating any live state.
-    let newManager: KeystoreManager;
+    let files: KeyStore[];
     try {
-      const keyStores = loadKeystores(this.config.keyStoreDirectory);
-      newManager = new KeystoreManager(mergeKeystores(keyStores));
+      files = loadKeystores(this.config.keyStoreDirectory);
     } catch (err) {
-      if (err instanceof KeyStoreLoadError || err instanceof KeystoreError) {
-        throw new BadRequestError(
-          `Cannot reload keystore: invalid keystore configuration. Check the keystore files before reloading.`,
-        );
+      if (err instanceof KeyStoreLoadError) {
+        this.log.warn('Failed to load keystore file', { filePath: err.filePath });
+        throw new BadRequestError('Cannot reload keystore: invalid keystore file. Check the node log for its path.');
+      }
+      throw err;
+    }
+
+    let newManager: KeystoreManager;
+    let candidateSnapshot: PublisherSenderSnapshot;
+    try {
+      newManager = new KeystoreManager(mergeKeystores(files));
+      newManager.validateResolvedUniqueAttesterAddresses();
+      candidateSnapshot = newManager.createPublisherAccounts({
+        validators: true,
+        prover: !!this.proverNode,
+      }).snapshot;
+    } catch (err) {
+      // Merge and account conflicts identify public addresses. Parser and decryption errors can contain secrets.
+      if (err instanceof KeyStoreLoadError || err instanceof KeystoreConflictError) {
+        throw new BadRequestError(`Cannot reload keystore: ${err.message}`);
+      }
+      if (err instanceof KeystoreError) {
+        if (err.filePath) {
+          this.log.warn('Failed to load encrypted keystore', { filePath: err.filePath });
+          throw new BadRequestError(
+            'Cannot reload keystore: check the encrypted key file and password. See the node log for its path.',
+          );
+        }
+        throw new BadRequestError('Cannot reload keystore: check account keys and remote signer settings.');
       }
       throw err;
     }
@@ -1196,23 +1222,6 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
       slasher: true,
     });
     ValidatorClient.validateKeyStoreConfiguration(newManager, this.log);
-
-    // Resolve candidate publisher accounts and compare against the immutable startup sender relationships.
-    let candidateSnapshot: PublisherSenderSnapshot;
-    try {
-      newManager.validateResolvedUniqueAttesterAddresses();
-      candidateSnapshot = newManager.createPublisherAccounts({
-        validators: true,
-        prover: !!this.proverNode,
-      }).snapshot;
-    } catch (err) {
-      if (err instanceof KeystoreError) {
-        throw new BadRequestError(
-          `Cannot reload keystore: invalid publisher configuration. Check the publisher keys and funding accounts before reloading.`,
-        );
-      }
-      throw err;
-    }
 
     const startup = this.startupSenderSnapshot;
     if (startup) {

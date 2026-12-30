@@ -8,7 +8,7 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
+import { generatePrivateKey, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { KeystoreError, KeystoreManager } from '../src/keystore_manager.js';
 import { blsPrivateKeySchema, ethPrivateKeySchema } from '../src/schemas.js';
@@ -1571,7 +1571,7 @@ describe('KeystoreManager', () => {
     });
   });
 
-  describe('createFundingSigner', () => {
+  describe('resolved publisher funding signer', () => {
     const fundingPrivateKey = ethPrivateKeySchema.parse(
       '0x1234567890123456789012345678901234567890123456789012345678901234',
     );
@@ -1581,7 +1581,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1589,7 +1589,7 @@ describe('KeystoreManager', () => {
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeDefined();
       const expected = new LocalSigner(Buffer32.fromString(fundingPrivateKey));
@@ -1601,14 +1601,14 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeUndefined();
     });
@@ -1619,7 +1619,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1628,7 +1628,7 @@ describe('KeystoreManager', () => {
       };
 
       const manager = new KeystoreManager(keystore);
-      const signer = manager.createFundingSigner();
+      const signer = manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer;
 
       expect(signer).toBeInstanceOf(RemoteSigner);
       expect(signer!.address.equals(fundingAddress)).toBeTruthy();
@@ -1639,7 +1639,7 @@ describe('KeystoreManager', () => {
         schemaVersion: 1,
         validators: [
           {
-            attester: EthAddress.random(),
+            attester: ethPrivateKeySchema.parse(generatePrivateKey()),
             feeRecipient: await AztecAddress.random(),
           },
         ],
@@ -1648,7 +1648,9 @@ describe('KeystoreManager', () => {
 
       const manager = new KeystoreManager(keystore);
 
-      expect(() => manager.createFundingSigner()).toThrow(/No remote signer configuration found/);
+      expect(
+        () => manager.createPublisherAccounts({ validators: true, prover: false }).validators[0].funder?.signer,
+      ).toThrow(/No remote signer configuration found/);
     });
   });
 });
