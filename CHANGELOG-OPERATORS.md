@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Local file stores preserve data that starts with the gzip header
+
+When `PROVER_PROOF_STORE` points to a local directory, the prover could fail to read inputs starting with `1f 8b`. The local store now wraps such files in a single gzip layer even when compression is off. Tools that read these files directly from disk should remove that layer once.
+
+**Migration**: none for the node. Existing files are unchanged.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

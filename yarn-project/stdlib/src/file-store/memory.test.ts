@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+import { gzipSync } from 'zlib';
 
 import { createFileStore, createReadOnlyFileStore } from './factory.js';
 import { InMemoryFileStore } from './memory.js';
@@ -23,6 +24,17 @@ describe('InMemoryFileStore', () => {
     const data = Buffer.from('x'.repeat(1000));
     await store.save('c.bin', data, { compress: true });
     expect((await store.read('c.bin')).equals(data)).toBe(true);
+  });
+
+  it.each([
+    ['raw data starting with gzip magic bytes', Buffer.from('1f8b4d24', 'hex')],
+    ['a literal gzip stream', gzipSync('already compressed')],
+  ])('round-trips %s', async (_name, bytes) => {
+    const store = new InMemoryFileStore('ns');
+    for (const compress of [false, true]) {
+      const uri = await store.save('payload.bin', bytes, { compress });
+      expect(await new InMemoryFileStore('ns').read(uri)).toEqual(bytes);
+    }
   });
 
   it('throws when reading a missing file', async () => {

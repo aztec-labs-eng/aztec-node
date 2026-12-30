@@ -1,12 +1,8 @@
 import { Buffer } from 'buffer';
 import { writeFile } from 'fs/promises';
-import { promisify } from 'util';
-import { gunzip as gunzipCb, gzip as gzipCb } from 'zlib';
 
+import { decodeFile, encodeFile } from './compression.js';
 import type { FileStore, FileStoreSaveOptions } from './interface.js';
-
-const gzip = promisify(gzipCb);
-const gunzip = promisify(gunzipCb);
 
 // Backing data is shared per namespace so that a store created for writing and a (read-only) store
 // created later from the same `mem://` URL observe the same files — mirroring how two `file://`
@@ -42,9 +38,8 @@ export class InMemoryFileStore implements FileStore {
   }
 
   public async save(path: string, data: Buffer, opts?: FileStoreSaveOptions): Promise<string> {
-    const toStore = opts?.compress ? await gzip(data) : data;
     const key = this.key(path);
-    this.files.set(key, Buffer.from(toStore));
+    this.files.set(key, await encodeFile(Buffer.from(data), opts?.compress));
     return `mem://${this.namespace}/${key}`;
   }
 
@@ -58,11 +53,7 @@ export class InMemoryFileStore implements FileStore {
     if (data === undefined) {
       throw new Error(`File not found in memory store: ${pathOrUrl}`);
     }
-    // Match LocalFileStore: transparently gunzip content that was stored compressed.
-    if (data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b) {
-      return await gunzip(data);
-    }
-    return data;
+    return await decodeFile(data);
   }
 
   public async download(pathOrUrl: string, destPath: string): Promise<void> {
