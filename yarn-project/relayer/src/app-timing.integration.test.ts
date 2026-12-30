@@ -119,6 +119,9 @@ describeWithAnvil('operators with a timing for each app', () => {
   });
 
   it('share the limit of what is in flight between all of them', async () => {
+    // A falling base fee can make the second execution affordable before the first commitment clears.
+    await network.l1.cheatCodes.setNextBlockBaseFeePerGas(1n);
+    await network.mineOnly();
     const alice = await network.addOperator('alice', { maxInFlightWei: LIMIT, rules: byApp([early, 'mempool']) });
     const first = await network.addPendingRequest('execution', {}, { app: early });
     await network.act();
