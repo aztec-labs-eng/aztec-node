@@ -132,7 +132,7 @@ The owner chooses the terms. For a public app, enforce your sponsorship limits *
 
 Use `@aztec-labs/aztec.js`, `@aztec-labs/relay-client` and `@aztec-labs/relay-lib` from a matching release, plus `viem`. The wallet should already know your app instance.
 
-`RelayClient.create` finds the deployment that your pinned `release` has on the rollup of the node. It checks that the L1 client, the node, the wallet, the vault and the compiled ledger all belong to it, and registers the ledger in the wallet. For a custom deployment, pass `manifest: await parseRelayManifest(json)` instead of `release`, and verify its contracts first with `aztec relay-contracts verify`. The client doesn't compare the code of the L1 contracts.
+Verify the deployment with `aztec relay-contracts verify` and pass the verified manifest JSON to `connect`. `RelayClient.create` checks the networks and ledger, then registers the ledger with the wallet. It doesn’t check L1 bytecode. For a deployment the SDK knows, pass `release` instead of `manifest`.
 
 ```ts
 import type { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
@@ -140,7 +140,7 @@ import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
-import { serializeRelayDepositRecord, serializeRelayRequestRecord } from '@aztec-labs/relay-lib';
+import { parseRelayManifest, serializeRelayDepositRecord, serializeRelayRequestRecord } from '@aztec-labs/relay-lib';
 import { encodeFunctionData, parseAbi } from 'viem';
 
 import { SweepAppContract } from './generated/SweepApp.js';
@@ -149,10 +149,11 @@ export async function connect(
   node: AztecNode,
   l1Client: RelayL1Wallet,
   wallet: Wallet,
-  release: string,
+  manifestJson: string,
   appAddress: AztecAddress,
 ) {
-  const relay = await RelayClient.create({ node, l1Client, wallet, release });
+  const manifest = await parseRelayManifest(manifestJson);
+  const relay = await RelayClient.create({ node, l1Client, wallet, manifest });
   const app = SweepAppContract.at(appAddress, wallet);
   return { relay, app };
 }
@@ -160,11 +161,11 @@ export async function connect(
 type App = Awaited<ReturnType<typeof connect>>;
 ```
 
-`l1Client` is a viem client with public actions, and an account if it has to send transactions. That can be a private key or a browser wallet. Without a `wallet` or an account, the client only reads.
+Use a viem client with public actions for `l1Client`. Sending on Ethereum requires an L1 account. Sending on Aztec requires an L2 wallet. You can read either chain without its signer.
 
 ### 3. Fund the ledger balance
 
-`fundApp` approves the AZTEC, deposits it, waits for the message on L2 and delivers the credit. The first argument is the **L2 address of your app**. A deposit for a wrong address can't be taken back.
+`fundApp` approves and deposits AZTEC on L1, then delivers the credit on L2. Pass your **L2 app address** and an amount in AZTEC base units. A deposit to the wrong address is irreversible.
 
 ```ts
 export async function fund(
@@ -180,13 +181,13 @@ export async function fund(
   if (result.status !== 'delivered') {
     throw new Error(`The deposit is ${result.status}. Resume it from its record.`);
   }
-  return result.balance;
+  return { balance: result.balance, isFinal: result.isFinal };
 }
 ```
 
-`fundApp` waits for `save` before it sends anything. **If you don't pass `save`, a failure in the middle can leave a deposit that you can't resume**, and another call can deposit twice.
+Approvals can cost gas and leave an allowance even if saving fails. `fundApp` waits for `save` before broadcasting the deposit. **Always save the record** so you can resume safely.
 
-**Each call to `fundApp` makes another deposit.** After a failure or a timeout, load the saved record with `parseRelayDepositRecord` and pass it to `relay.resumeFunding(record, { from })`. That never starts another deposit. If you only have the hash of the L1 transaction, pass `{ txHash }`.
+**Each call to `fundApp` makes another deposit.** After a failure or a timeout, load the saved record with `await parseRelayDepositRecord(json)` and pass it to `relay.resumeFunding(record, { from })`. That never starts another deposit. If you only have the hash of the L1 transaction, pass `{ txHash }`.
 
 | Status | What it means | What to do |
 |---|---|---|
@@ -208,7 +209,7 @@ aztec relay fund --app "$APP" --amount 1000 --manifest manifest.json --save depo
 aztec relay fund --resume deposit.json --manifest manifest.json
 ```
 
-**`--amount` is in AZTEC, not in base units.** Without `--save`, the command makes a file for the deposit in the current directory, and prints its name before it sends anything. The last command goes on with the deposit of the file after a failure. `--deposit-tx` does it from the hash of the L1 transaction.
+**The CLI takes `--amount` in AZTEC.** Without `--save`, it creates a file in the current directory and prints its name before sending the deposit. Resume with `--resume` and the file or `--deposit-tx` and the L1 transaction hash.
 
 ### 4. Quote, simulate and send
 
@@ -248,11 +249,11 @@ To show a price before there is a request, call `relay.quoteExecution({ targetGa
 
 `buildVanillaRequest` gets the L1 prices from the node, or from L1 if the node doesn't know them, and offers enough gas payment for them to double. [You can set any of the terms yourself](#price-the-request-and-set-deadlines). `costs.reserved` is what the ledger takes, and `costs.expected` is what the request is likely to cost. If the reservation is over `maxCost`, it fails and says both numbers. For the other kinds of requests, use `relay.buildRequest` with any [builder](#pick-a-builder).
 
-`sendRequest` sends nothing if:
+`sendRequest` checks three things before sending.
 
-- the quote is over 10 minutes old, or a deadline passed. It checks this again right before sending, and never quotes again by itself;
-- the balance of the app doesn't cover the reservation;
-- a simulation of your function doesn't return the ID of the request. If your function returns something else, give `getRequestId` to find the ID in it.
+- The quote is at most 10 minutes old and the deadlines are still ahead, measured at the L2 block the wallet uses. Restored drafts lack a quote timestamp, so the SDK skips the age check for them.
+- The app can cover the reservation.
+- The simulated function returns the expected request ID. If it returns more data, supply `getRequestId` to extract the ID.
 
 The simulation doesn't run the Ethereum target.
 
@@ -271,9 +272,14 @@ If the process stops in between, load the draft with `parseRelayRequestDraft`. `
 ```ts
 import type { RelayRequestRecord } from '@aztec-labs/relay-lib';
 
-export async function follow({ relay }: App, record: RelayRequestRecord) {
-  const { outcome, status } = await relay.waitForExecution(record, { timeoutS: 1_800 });
-  return { outcome, execution: status.execution, settlement: status.settlement };
+export async function follow(
+  { relay }: App,
+  record: RelayRequestRecord,
+  save: (id: string, json: string) => Promise<void>,
+) {
+  const result = await relay.waitForExecution(record, { timeoutS: 1_800 });
+  await save(result.status.requestId.toString(), serializeRelayRequestRecord(result.record));
+  return result;
 }
 ```
 
@@ -281,7 +287,7 @@ export async function follow({ relay }: App, record: RelayRequestRecord) {
 |---|---|
 | `executed` | A relayer made the call. `status.execution` has the gas payment. |
 | `expired` | Nobody made the call in time. [Recover the funds](#settle-and-recover-unused-funds). |
-| `not-issued` | The L2 transaction reverted, so the ledger took nothing. |
+| `not-issued` | The transaction didn’t issue this request. If `status.inclusion.isReverted` is false, check the record against the transaction. |
 | `no-execution` | The request only rewards a proof, and a block has it. There's no call to wait for. `status.latency` tells whether the reward was earned. |
 | `timed-out` | None of these yet. Call it again. |
 
@@ -289,7 +295,7 @@ export async function follow({ relay }: App, record: RelayRequestRecord) {
 
 On Ethereum, also check the sweep contract's `Swept` event or `getRun(runId)`. Someone can sweep directly, so the recipient may already have the tokens even if the relay request expires.
 
-Keep the request record through settlement and credit delivery. [Recover unused funds](#settle-and-recover-unused-funds) even if the sweep never happens.
+Keep the latest record through settlement and credit delivery. The wallet may have replaced the transaction. [Recover unused funds](#settle-and-recover-unused-funds) even if the sweep never happens.
 
 `relay.getAppBalance(app.address, { requests })` shows where the AZTEC of your app is: what it can spend, what waits in the vault, what is on its way to L2, and what the given requests still hold.
 
@@ -421,7 +427,7 @@ let args = salt.to_be_bytes::<32>().concat((amount as Field).to_be_bytes::<32>()
 let payload = RelayPayload::exit(config.target, 0x22befe41, args, [message]);
 ```
 
-Here's the SDK side for a portal that already knows the payout details by `content`. A portal that needs the recipient, amount and nonce to reconstruct the content should take those as fixed arguments instead.
+Use the same salt, amount and message hash in TypeScript. Here the first request uses the withdrawal nonce as `context.salt`. A retry changes only the request salt and offer.
 
 ```ts
 import { type ExecutionTerms, type RelayRequestContext, buildVanillaRequest } from '@aztec-labs/relay-lib';
@@ -429,17 +435,17 @@ import { type ExecutionTerms, type RelayRequestContext, buildVanillaRequest } fr
 export function buildExit(
   context: RelayRequestContext,
   portal: EthAddress,
-  content: Fr,
+  amount: bigint,
   messageHash: Fr,
   terms: ExecutionTerms,
 ) {
   const calldata = encodeFunctionData({
     abi: parseAbi([
       'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
-      'function finalizeExit(bytes32 content, OutboxWitness[] witnesses)',
+      'function exit(bytes32 salt, uint256 amount, OutboxWitness[] witnesses)',
     ]),
-    functionName: 'finalizeExit',
-    args: [content.toString(), []],
+    functionName: 'exit',
+    args: [context.salt.toString(), amount, []],
   });
   return buildVanillaRequest(context, { target: portal, calldata, messages: [{ hash: messageHash }] }, terms);
 }
@@ -528,20 +534,24 @@ Settling adds what the request didn't use to the app's credits in the vault. A p
 ### Recover with the SDK
 
 ```ts
+import type { FundsRecovery } from '@aztec-labs/relay-client';
 import { parseRelayRequestRecord } from '@aztec-labs/relay-lib';
 
-export async function recover({ relay, app }: App, from: AztecAddress, savedRequests: string[]) {
+export async function recover(
+  { relay, app }: App,
+  from: AztecAddress,
+  savedRequests: string[],
+  confirm: (preview: FundsRecovery) => Promise<boolean>,
+) {
   const requests = savedRequests.map(parseRelayRequestRecord);
-  const { estimate } = await relay.recoverFunds(app.address, { requests, dryRun: true });
-  if (!estimate || estimate.recovered === 0n) {
-    return undefined;
+  const preview = await relay.recoverFunds(app.address, { requests, dryRun: true });
+  if (await confirm(preview)) {
+    return relay.recoverFunds(app.address, { requests, from });
   }
-  const { settlements, credits } = await relay.recoverFunds(app.address, { requests, from });
-  return { settlements, waiting: credits.waiting, balance: credits.balance };
 }
 ```
 
-The dry run sends nothing. `estimate` has the AZTEC that would come back, and the gas and ETH that it would take. Compare them: a small refund can cost more than it's worth, and settling many requests together costs less for each.
+Show the dry run before asking for confirmation. `estimate.recovered` includes credits already in transit, in AZTEC base units. `estimate.cost` covers L1 gas in wei. Compare the additional refund with gas in a common currency and allow for L2 delivery fees.
 
 **Calling it again never pays anything twice.** The vault settles each request once, and the ledger takes each credit once. It can cost gas again if an earlier transaction was sent and you don't know what became of it. After a failure, a timeout or a race with somebody else, a new call goes on with what is left.
 
@@ -549,10 +559,11 @@ The dry run sends nothing. `estimate` has the AZTEC that would come back, and th
 
 | Status | What it means | What to do |
 |---|---|---|
+| `ready` | The dry run could settle it | Review the estimated cost |
 | `settled` | This call settled it. `credit` is what the vault owes the app for it. | Drop the record once that L1 block is final |
 | `already-settled` | A relayer or an earlier call did | The same |
-| `waiting` | `not-included`, `not-proven`, `not-executed` (a relayer can still make the call) or `latency-tip` | Try again later. An expired request can be settled right after its deadline. |
-| `not-issued` | Its L2 transaction failed, so the ledger took nothing | Drop the record if `isProven` is true |
+| `waiting` | `not-included`, `not-proven`, `not-executed` or `latency-tip` | Retry later. Even after expiry, settlement needs proof of the request and a decision on any latency tip. |
+| `not-issued` | This transaction didn’t issue the request | Check `getRequestStatus` and reconcile by ID with `findRequestById`. Keep the record until the transaction is proven. |
 | `unknown` | The RPCs can't tell, for a `reason` | Check them, and try again |
 | `failed` | It could not be settled, for a `cause`, such as an account without ETH | Fix that, and try again |
 
@@ -560,7 +571,7 @@ The dry run sends nothing. `estimate` has the AZTEC that would come back, and th
 
 To do one part only, use `relay.settle(records)`, which takes requests of any app, or `relay.recoverCredits(app.address, { from })`. To send the calls with another tool, build them with `buildSettlementItem`, `encodeSettle` and `encodePushCredits`. One request that is settled or not ready reverts the whole batch.
 
-A successful user payout, a settled relay bill and a spendable refund can happen at three different times. Show them separately in your UI. `relay.getRequestStatus` tells the first two, and `relay.getAppBalance` the third.
+Show each outcome separately. Check the target contract for the user’s payout, `relay.getRequestStatus` for relay settlement and `relay.getAppBalance` for spendable funds.
 
 ### Recover with the CLI
 

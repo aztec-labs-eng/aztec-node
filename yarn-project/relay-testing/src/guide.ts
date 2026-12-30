@@ -4,7 +4,7 @@ import { Fr } from '@aztec-labs/aztec.js/fields';
 import type { AztecNode } from '@aztec-labs/aztec.js/node';
 import type { Wallet } from '@aztec-labs/aztec.js/wallet';
 import { SweepAppContract } from '@aztec-labs/noir-test-contracts.js/SweepApp';
-import { RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
+import { type FundsRecovery, RelayClient, type RelayL1Wallet } from '@aztec-labs/relay-client';
 import {
   type ExecutionTerms,
   type RelayLimits,
@@ -15,6 +15,7 @@ import {
   buildVanillaRequest,
   computeMaxCost,
   createRelayWithdrawalRecord,
+  parseRelayManifest,
   parseRelayRequestRecord,
   parseRelayWithdrawalRecord,
   serializeRelayDepositRecord,
@@ -29,10 +30,11 @@ export async function connect(
   node: AztecNode,
   l1Client: RelayL1Wallet,
   wallet: Wallet,
-  release: string,
+  manifestJson: string,
   appAddress: AztecAddress,
 ) {
-  const relay = await RelayClient.create({ node, l1Client, wallet, release });
+  const manifest = await parseRelayManifest(manifestJson);
+  const relay = await RelayClient.create({ node, l1Client, wallet, manifest });
   const app = SweepAppContract.at(appAddress, wallet);
   return { relay, app };
 }
@@ -52,7 +54,7 @@ export async function fund(
   if (result.status !== 'delivered') {
     throw new Error(`The deposit is ${result.status}. Resume it from its record.`);
   }
-  return result.balance;
+  return { balance: result.balance, isFinal: result.isFinal };
 }
 
 export async function requestSweep(
@@ -83,9 +85,14 @@ export async function requestSweep(
   return { record, costs };
 }
 
-export async function follow({ relay }: App, record: RelayRequestRecord) {
-  const { outcome, status } = await relay.waitForExecution(record, { timeoutS: 1_800 });
-  return { outcome, execution: status.execution, settlement: status.settlement };
+export async function follow(
+  { relay }: App,
+  record: RelayRequestRecord,
+  save: (id: string, json: string) => Promise<void>,
+) {
+  const result = await relay.waitForExecution(record, { timeoutS: 1_800 });
+  await save(result.status.requestId.toString(), serializeRelayRequestRecord(result.record));
+  return result;
 }
 
 export async function quoteSponsoredSweep({ relay }: App, limits: RelayLimits, maxCost: bigint) {
@@ -97,17 +104,17 @@ export async function quoteSponsoredSweep({ relay }: App, limits: RelayLimits, m
 export function buildExit(
   context: RelayRequestContext,
   portal: EthAddress,
-  content: Fr,
+  amount: bigint,
   messageHash: Fr,
   terms: ExecutionTerms,
 ) {
   const calldata = encodeFunctionData({
     abi: parseAbi([
       'struct OutboxWitness { uint256 epoch; uint256 numCheckpointsInEpoch; uint256 leafIndex; bytes32[] path; }',
-      'function finalizeExit(bytes32 content, OutboxWitness[] witnesses)',
+      'function exit(bytes32 salt, uint256 amount, OutboxWitness[] witnesses)',
     ]),
-    functionName: 'finalizeExit',
-    args: [content.toString(), []],
+    functionName: 'exit',
+    args: [context.salt.toString(), amount, []],
   });
   return buildVanillaRequest(context, { target: portal, calldata, messages: [{ hash: messageHash }] }, terms);
 }
@@ -138,14 +145,17 @@ export function retryExit(originalExitJson: string, anchorTimestamp: bigint, off
   return retry;
 }
 
-export async function recover({ relay, app }: App, from: AztecAddress, savedRequests: string[]) {
+export async function recover(
+  { relay, app }: App,
+  from: AztecAddress,
+  savedRequests: string[],
+  confirm: (preview: FundsRecovery) => Promise<boolean>,
+) {
   const requests = savedRequests.map(parseRelayRequestRecord);
-  const { estimate } = await relay.recoverFunds(app.address, { requests, dryRun: true });
-  if (!estimate || estimate.recovered === 0n) {
-    return undefined;
+  const preview = await relay.recoverFunds(app.address, { requests, dryRun: true });
+  if (await confirm(preview)) {
+    return relay.recoverFunds(app.address, { requests, from });
   }
-  const { settlements, credits } = await relay.recoverFunds(app.address, { requests, from });
-  return { settlements, waiting: credits.waiting, balance: credits.balance };
 }
 
 export async function withdraw(
