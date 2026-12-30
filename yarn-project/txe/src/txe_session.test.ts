@@ -17,7 +17,7 @@ import type {
   SenderTaggingStore,
   StagedWriteCoordinator,
 } from '@aztec-labs/pxe/server';
-import { EphemeralArrayService, Option } from '@aztec-labs/pxe/simulator';
+import { EphemeralArrays, Option } from '@aztec-labs/pxe/simulator';
 import { mock } from 'jest-mock-extended';
 
 import type { ITxeExecutionOracle } from './oracle/interfaces.js';
@@ -54,7 +54,7 @@ describe('TXESession.processFunction', () => {
       chainId: new Fr(1),
       version: new Fr(1),
       nextBlockTimestamp: 0n,
-      topLevelEphemeralArrayService: new EphemeralArrayService(),
+      topLevelEphemeralArrays: new EphemeralArrays(),
       artifactResolver: mock<TXEArtifactResolver>(),
       rootPath: '',
       packageName: '',

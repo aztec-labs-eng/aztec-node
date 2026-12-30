@@ -42,9 +42,9 @@ import {
 } from '../../hooks/resolve_messaging_secret_strategy.js';
 import { isAllowedScope } from '../../storage/allowed_scopes.js';
 import type { SenderTaggingIndexService } from '../../tagging/index.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
-import type { ExecutionNoteCache } from '../execution_note_cache.js';
-import type { HashedValuesCache } from '../hashed_values_cache.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
+import type { HashPreimages } from '../execution_state/hash_preimages.js';
+import type { PendingNotes } from '../execution_state/pending_notes.js';
 import { Option } from '../noir-structs/option.js';
 import type { RecipientInfo } from '../noir-structs/recipient_info.js';
 import type { ResolvedMessagingSecretStrategy } from '../noir-structs/resolved_messaging_secret_strategy.js';
@@ -57,8 +57,8 @@ export type PrivateExecutionOracleArgs = UtilityExecutionOracleArgs & {
   argsHash: Fr;
   txContext: TxContext;
   protocolNullifier: Fr;
-  executionCache: HashedValuesCache;
-  noteCache: ExecutionNoteCache;
+  hashPreimages: HashPreimages;
+  pendingNotes: PendingNotes;
   senderTaggingIndexService: SenderTaggingIndexService;
   totalPublicCalldataCount?: number;
   sideEffectCounter?: number;
@@ -74,7 +74,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   /**
    * New notes created during this execution.
    * It's possible that a note in this list has been nullified (in the same or other executions) and doesn't exist in
-   * the ExecutionNoteCache and the final proof data. But we still include those notes in the execution result because
+   * the PendingNotes and the final proof data. But we still include those notes in the execution result because
    * their commitments are still in the public inputs of this execution.
    * This information is only for references (currently used for tests), and is not used for any sort of constrains.
    * Users can also use this to get a clearer idea of what's happened during a simulation.
@@ -87,8 +87,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   private readonly argsHash: Fr;
   private readonly txContext: TxContext;
   private readonly protocolNullifier: Fr;
-  private readonly executionCache: HashedValuesCache;
-  declare protected readonly noteCache: ExecutionNoteCache;
+  private readonly hashPreimages: HashPreimages;
+  declare protected readonly pendingNotes: PendingNotes;
   private readonly senderTaggingIndexService: SenderTaggingIndexService;
   private totalPublicCalldataCount: number;
   private readonly initialSideEffectCounter: number;
@@ -103,7 +103,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     this.argsHash = args.argsHash;
     this.txContext = args.txContext;
     this.protocolNullifier = args.protocolNullifier;
-    this.executionCache = args.executionCache;
+    this.hashPreimages = args.hashPreimages;
     this.senderTaggingIndexService = args.senderTaggingIndexService;
     this.totalPublicCalldataCount = args.totalPublicCalldataCount ?? 0;
     this.initialSideEffectCounter = args.sideEffectCounter ?? 0;
@@ -130,7 +130,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   public getInitialWitness(abi: FunctionAbi) {
     const argumentsSize = countArgumentsSize(abi);
 
-    const args = this.executionCache.getPreimage(this.argsHash);
+    const args = this.hashPreimages.getPreimage(this.argsHash);
 
     if (args?.length !== argumentsSize) {
       throw new Error(`Invalid arguments size: expected ${argumentsSize}, got ${args?.length}`);
@@ -410,23 +410,23 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   /**
-   * Store values in the execution cache.
+   * Store values in the hash preimages.
    * @param values - Values to store.
    * @returns The hash of the values.
    */
   public setHashPreimage(values: Fr[], hash: Fr) {
-    return this.executionCache.store(values, hash);
+    return this.hashPreimages.store(values, hash);
   }
 
   /**
-   * Gets values from the execution cache.
+   * Gets values from the hash preimages.
    * @param hash - Hash of the values.
    * @returns The values.
    */
   public getHashPreimage(hash: Fr): Promise<Fr[]> {
-    const preimage = this.executionCache.getPreimage(hash);
+    const preimage = this.hashPreimages.getPreimage(hash);
     if (!preimage) {
-      throw new Error(`Preimage for hash ${hash.toString()} not found in cache`);
+      throw new Error(`Preimage for hash ${hash.toString()} not found`);
     }
     return Promise.resolve(preimage);
   }
@@ -460,7 +460,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     });
 
     const note = new Note(noteItems);
-    this.noteCache.addNewNote(
+    this.pendingNotes.addNewNote(
       {
         contractAddress: this.callContext.contractAddress,
         owner,
@@ -484,7 +484,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    * @param noteHash - A hash of the new note.
    */
   public async notifyNullifiedNote(innerNullifier: Fr, noteHash: Fr, counter: number) {
-    const nullifiedNoteHashCounter = await this.noteCache.nullifyNote(
+    const nullifiedNoteHashCounter = await this.pendingNotes.nullifyNote(
       this.callContext.contractAddress,
       innerNullifier,
       noteHash,
@@ -502,7 +502,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    */
   public notifyCreatedNullifier(innerNullifier: Fr) {
     this.logger.debug(`Notified of new inner nullifier ${innerNullifier}`, { contractAddress: this.contractAddress });
-    return this.noteCache.nullifierCreated(this.callContext.contractAddress, innerNullifier);
+    return this.pendingNotes.nullifierCreated(this.callContext.contractAddress, innerNullifier);
   }
 
   /**
@@ -514,7 +514,7 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
    */
   public async isNullifierPending(innerNullifier: Fr, contractAddress: AztecAddress): Promise<boolean> {
     const siloedNullifier = await siloNullifier(contractAddress, innerNullifier);
-    const isNullifierPending = this.noteCache.getNullifiers(contractAddress).has(siloedNullifier.toBigInt());
+    const isNullifierPending = this.pendingNotes.getNullifiers(contractAddress).has(siloedNullifier.toBigInt());
     return Promise.resolve(isNullifierPending);
   }
 
@@ -615,8 +615,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       utilityExecutor: this.utilityExecutor,
       authWitnesses: this.authWitnesses,
       capsules: this.capsules,
-      executionCache: this.executionCache,
-      noteCache: this.noteCache,
+      hashPreimages: this.hashPreimages,
+      pendingNotes: this.pendingNotes,
       senderTaggingIndexService: this.senderTaggingIndexService,
       anchoredContractData: this.anchoredContractData,
       buildServices: this.buildServices,
@@ -631,8 +631,8 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
       senderForTags: this.defaultSenderForTags,
       simulator: this.simulator,
       hooks: this.hooks,
-      transientArrayService: this.transientArrayService,
-      ephemeralArrayService: new EphemeralArrayService(),
+      transientArrays: this.transientArrays,
+      ephemeralArrays: new EphemeralArrays(),
     });
 
     const setupTime = simulatorSetupTimer.ms();
@@ -667,11 +667,11 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
     };
   }
 
-  /** Validates the calldata preimage exists in the cache and checks cumulative calldata size is within limits. */
+  /** Validates the calldata preimage exists and checks cumulative calldata size is within limits. */
   public assertValidPublicCalldata(calldataHash: Fr) {
-    const calldata = this.executionCache.getPreimage(calldataHash);
+    const calldata = this.hashPreimages.getPreimage(calldataHash);
     if (!calldata) {
-      throw new Error('Calldata for public call not found in cache');
+      throw new Error('Calldata for public call not found');
     }
 
     this.totalPublicCalldataCount += calldata.length;
@@ -686,11 +686,11 @@ export class PrivateExecutionOracle extends UtilityExecutionOracle implements IP
   }
 
   public notifyRevertiblePhaseStart(minRevertibleSideEffectCounter: number): Promise<void> {
-    return this.noteCache.setMinRevertibleSideEffectCounter(minRevertibleSideEffectCounter);
+    return this.pendingNotes.setMinRevertibleSideEffectCounter(minRevertibleSideEffectCounter);
   }
 
   public isExecutionInRevertiblePhase(sideEffectCounter: number): Promise<boolean> {
-    return Promise.resolve(this.noteCache.isSideEffectCounterRevertible(sideEffectCounter));
+    return Promise.resolve(this.pendingNotes.isSideEffectCounterRevertible(sideEffectCounter));
   }
 
   /**

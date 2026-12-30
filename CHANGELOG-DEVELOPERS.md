@@ -260,6 +260,14 @@ Note that changes to _internal_ interfaces, e.g. the aztec-nr <> PXE oracle inte
 
 #### Breaking changes
 
+- **`ExecutionNoteCache`, `HashedValuesCache` and `TransientArrayService`, in `@aztec-labs/pxe/simulator`, are renamed `PendingNotes`, `HashPreimages` and `TransientArrays`.** They behave as before. The arguments of `PrivateExecutionOracle` and `UtilityExecutionOracle` that take them are now `pendingNotes`, `hashPreimages` and `transientArrays`:
+
+  ```diff
+  - import { ExecutionNoteCache, HashedValuesCache, TransientArrayService } from '@aztec-labs/pxe/simulator';
+  + import { HashPreimages, PendingNotes, TransientArrays } from '@aztec-labs/pxe/simulator';
+  ```
+
+- **`ExecutionTaggingIndexCache` is no longer exported from `@aztec-labs/pxe/simulator`.** `PrivateExecutionOracle` takes a `SenderTaggingIndexService`, exported from `@aztec-labs/pxe/server`, as `senderTaggingIndexService` instead of a `taggingIndexCache`. The service holds the tagging indexes that a transaction uses, so create one for each transaction.
 - **`DELIVERY_MODE`, in `@aztec-labs/pxe/simulator`, is renamed `ONCHAIN_DELIVERY_MODE`**, after the `OnchainDeliveryMode` type it maps. `DELIVERY_MODE` now maps the new `DeliveryMode` enum of `@aztec-labs/stdlib/logs`, which includes offchain delivery.
 - **`isEphemeralArrayMapping`, in `@aztec-labs/pxe/simulator`, is removed**, since nothing used it. It has no replacement.
 - **`getStandardContracts`, in `@aztec-labs/standard-contracts`, replaces the getter of each standard contract, such as `getStandardAuthRegistry`, and returns every version of each.** A contract calls the version of a standard contract that its release of Aztec.nr does, so a PXE needs all of them: contracts compiled with Aztec.nr 6.0 to 6.2 fail if it does not have the handshake registry of those releases. A wallet that does not pass a `preloadedContractsProvider` needs no change, since the PXE preloads every version, and Aztec.nr's reads from each version need no authorization. A provider replaces what the PXE preloads, so a wallet that passes one moves from the getters to `getStandardContracts`. The getters' imports, `@aztec-labs/standard-contracts/auth-registry` and the like, become `@aztec-labs/standard-contracts`, and `@aztec-labs/standard-contracts/auth-registry/lazy` and the like become `@aztec-labs/standard-contracts/lazy`, which loads each artifact only when it is needed. Each contract it returns has a `version`, named after the first stable release that shipped it, or `'unstable'` if none has. `getPublishableStandardContracts()` is replaced by `getStandardContracts(publishableStandardContracts)`.

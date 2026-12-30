@@ -31,7 +31,7 @@ export type EncodedFunctionCall = {
 export type EncodedCalls = {
   /** Function calls in the expected format (Noir's convention) */
   encodedFunctionCalls: EncodedFunctionCall[];
-  /** The hashed args for the call, ready to be injected in the execution cache */
+  /** The hashed args for the call, which the execution looks up by their hash */
   hashedArguments: HashedValues[];
 };
 
@@ -44,7 +44,7 @@ export class EncodedAppEntrypointCalls implements EncodedCalls {
   constructor(
     /** Function calls in the expected format (Noir's convention) */
     public encodedFunctionCalls: EncodedFunctionCall[],
-    /** The hashed args for the call, ready to be injected in the execution cache */
+    /** The hashed args for the call, which the execution looks up by their hash */
     public hashedArguments: HashedValues[],
     /** The index of the generator to use for hashing */
     public domainSeparator: number,

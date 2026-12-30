@@ -74,14 +74,15 @@ import type { BlockReference, FactScope, FactService } from '../../storage/fact_
 import type { ChangeSetId } from '../../storage/staged_write_coordinator.js';
 import type { AnchoredContractData } from '../anchored_contract_data.js';
 import type { buildServices } from '../build_services.js';
-import { EphemeralArrayService } from '../ephemeral_array_service.js';
 import {
   copyEphemeralArrays,
   extractEphemeralArrayContents,
   getParameterTypes,
   getReturnTypes,
 } from '../ephemeral_array_values.js';
-import type { ExecutionNoteCache } from '../execution_note_cache.js';
+import { EphemeralArrays } from '../execution_state/ephemeral_arrays.js';
+import type { PendingNotes } from '../execution_state/pending_notes.js';
+import type { TransientArrays } from '../execution_state/transient_arrays.js';
 import { BoundedVec } from '../noir-structs/bounded_vec.js';
 import { type BytesAsFields, decodeBytesFromFields, encodeBytesAsFields } from '../noir-structs/bytes_as_fields.js';
 import type { EmbeddedCurvePoint } from '../noir-structs/embedded_curve_point.js';
@@ -111,7 +112,6 @@ import type { TxEffectData } from '../noir-structs/tx_effect_data.js';
 import type { TxEffectWithBlockData } from '../noir-structs/tx_effect_with_block_data.js';
 import type { UtilityContext } from '../noir-structs/utility_context.js';
 import { pickNotes } from '../pick_notes.js';
-import type { TransientArrayService } from '../transient_array_service.js';
 import { buildACIRCallback } from './acir_callback.js';
 import type { IMiscOracle, IUtilityExecutionOracle } from './interfaces.js';
 
@@ -133,16 +133,16 @@ export type UtilityExecutionOracleArgs = {
    * The pending notes and nullifiers of the transaction this function runs in, or `undefined` when it runs outside of
    * one, as a top-level utility function does.
    */
-  noteCache: ExecutionNoteCache | undefined;
+  pendingNotes: PendingNotes | undefined;
   log?: ReturnType<typeof createLogger>;
   scopes: AztecAddress[];
   simulator: CircuitSimulator;
   hooks?: ExecutionHooks;
   /** Needed to trigger contract synchronization before nested cross-contract calls. */
   utilityExecutor: (call: FunctionCall, scopes: AztecAddress[]) => Promise<void>;
-  transientArrayService: TransientArrayService;
+  transientArrays: TransientArrays;
   /** Holds the ephemeral arrays of the function's call frame. */
-  ephemeralArrayService: EphemeralArrayService;
+  ephemeralArrays: EphemeralArrays;
 };
 
 /**
@@ -155,8 +155,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   private contractLogger: Logger | undefined;
   private aztecnrLogger: Logger | undefined;
   private offchainEffects: OffchainEffect[] = [];
-  private readonly ephemeralArrayService: EphemeralArrayService;
-  protected readonly transientArrayService: TransientArrayService;
+  private readonly ephemeralArrays: EphemeralArrays;
+  protected readonly transientArrays: TransientArrays;
   /** Keyed by tx hash string. */
   private readonly txReceiptsCache = new Map<string, Promise<TxReceipt<{ includeTxEffect: true }>>>();
   /**
@@ -186,7 +186,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   protected readonly txResolver: TxResolverService;
   protected readonly contractSyncService: ContractSyncService;
   protected readonly changeSetId: ChangeSetId;
-  protected readonly noteCache: ExecutionNoteCache | undefined;
+  protected readonly pendingNotes: PendingNotes | undefined;
   protected logger: ReturnType<typeof createLogger>;
   protected readonly scopes: AztecAddress[];
   protected readonly simulator: CircuitSimulator;
@@ -211,14 +211,14 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     this.txResolver = args.txResolver;
     this.contractSyncService = args.contractSyncService;
     this.changeSetId = args.changeSetId;
-    this.noteCache = args.noteCache;
+    this.pendingNotes = args.pendingNotes;
     this.logger = args.log ?? createLogger('simulator:client_view_context');
     this.scopes = args.scopes;
     this.simulator = args.simulator;
     this.hooks = args.hooks;
     this.utilityExecutor = args.utilityExecutor;
-    this.transientArrayService = args.transientArrayService;
-    this.ephemeralArrayService = args.ephemeralArrayService;
+    this.transientArrays = args.transientArrays;
+    this.ephemeralArrays = args.ephemeralArrays;
   }
 
   public assertCompatibleOracleVersion(major: number, minor: number): void {
@@ -320,13 +320,13 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     referenceBlockHash: BlockHash,
     blockHashes: EphemeralArray<BlockHash>,
   ): Promise<EphemeralArray<boolean>> {
-    const hashes = blockHashes.readAll(this.ephemeralArrayService);
+    const hashes = blockHashes.readAll(this.ephemeralArrays);
     const memberships = await this.#queryWithBlockHashNotAfterAnchor(referenceBlockHash, referenceBlock =>
       allToCompletion(
         hashes.map(blockHash => this.aztecNode.getBlockHashMembershipWitness(referenceBlock, blockHash).then(Boolean)),
       ),
     );
-    return EphemeralArray.fromValues(this.ephemeralArrayService, memberships);
+    return EphemeralArray.fromValues(this.ephemeralArrays, memberships);
   }
 
   /**
@@ -566,7 +566,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       status,
       { offset: 0, limit: 0 },
     );
-    return EphemeralArray.fromValues(this.ephemeralArrayService, picked);
+    return EphemeralArray.fromValues(this.ephemeralArrays, picked);
   }
 
   /**
@@ -592,8 +592,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     { offset, limit }: { offset: number; limit: number },
   ): Promise<NoteData[]> {
     // Nullified pending notes are already removed from the list.
-    const pendingNotes = this.noteCache?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
-    const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
+    const pendingNotes = this.pendingNotes?.getNotes(this.contractAddress, owner.value, storageSlot) ?? [];
+    const pendingNullifiers = this.pendingNotes?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
 
     const dbNotes = await this.noteService.getNotes(owner.value, storageSlot, status);
     const dbNotesFiltered = dbNotes.filter(n => !pendingNullifiers.has((n.siloedNullifier as Fr).value));
@@ -644,7 +644,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   public async getNullifierStatuses(innerNullifiers: EphemeralArray<Fr>): Promise<EphemeralArray<NullifierStatus>> {
     const siloedNullifiers = await allToCompletion(
       innerNullifiers
-        .readAll(this.ephemeralArrayService)
+        .readAll(this.ephemeralArrays)
         .map(innerNullifier => siloNullifier(this.contractAddress, innerNullifier)),
     );
 
@@ -653,14 +653,14 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       siloedNullifiers,
     });
 
-    const pendingNullifiers = this.noteCache?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
+    const pendingNullifiers = this.pendingNotes?.getNullifiers(this.contractAddress) ?? new Set<bigint>();
     const isPending = siloedNullifiers.map(nullifier => pendingNullifiers.has(nullifier.toBigInt()));
     const settledStatuses = await this.#getSettledNullifierStatuses(siloedNullifiers.filter((_, i) => !isPending[i]));
 
     const pendingStatus: NullifierStatus = { exists: true, originBlock: Option.none() };
     let nextSettled = 0;
     const statuses = isPending.map(pending => (pending ? pendingStatus : settledStatuses[nextSettled++]));
-    return EphemeralArray.fromValues(this.ephemeralArrayService, statuses);
+    return EphemeralArray.fromValues(this.ephemeralArrays, statuses);
   }
 
   /** Looks up siloed nullifiers in the nullifier tree at the anchor block, returning one status per input. */
@@ -823,12 +823,12 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       scope,
       secretKinds,
       legacySecretKinds,
-      providedSecrets.readAll(this.ephemeralArrayService),
+      providedSecrets.readAll(this.ephemeralArrays),
     );
 
     this.#cacheValidationTxData(retrievedLogs);
 
-    return EphemeralArray.fromValues(this.ephemeralArrayService, retrievedLogs.map(toPendingTaggedLog));
+    return EphemeralArray.fromValues(this.ephemeralArrays, retrievedLogs.map(toPendingTaggedLog));
   }
 
   public async validateAndStoreEnqueuedNotesAndEvents(
@@ -837,8 +837,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     scope: AztecAddress,
   ) {
     await this.#processValidationRequests(
-      noteValidationRequests.readAll(this.ephemeralArrayService),
-      eventValidationRequests.readAll(this.ephemeralArrayService),
+      noteValidationRequests.readAll(this.ephemeralArrays),
+      eventValidationRequests.readAll(this.ephemeralArrays),
       scope,
     );
   }
@@ -862,7 +862,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   public async getLogsByTagV2(
     requests: EphemeralArray<LogRetrievalRequest>,
   ): Promise<EphemeralArray<EphemeralArray<LogRetrievalResponse>>> {
-    const logRetrievalRequests = requests.readAll(this.ephemeralArrayService);
+    const logRetrievalRequests = requests.readAll(this.ephemeralArrays);
 
     const retrievedLogsPerRequest = await this.logService.fetchLogsByTag(logRetrievalRequests);
 
@@ -870,22 +870,22 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
 
     // Create an inner ephemeral array for each request's matching logs, then wrap all slots in an outer array.
     const innerArrays = retrievedLogsPerRequest.map(retrievedLogs =>
-      EphemeralArray.fromValues(this.ephemeralArrayService, retrievedLogs.map(toLogRetrievalResponse)),
+      EphemeralArray.fromValues(this.ephemeralArrays, retrievedLogs.map(toLogRetrievalResponse)),
     );
 
-    return EphemeralArray.fromValues(this.ephemeralArrayService, innerArrays);
+    return EphemeralArray.fromValues(this.ephemeralArrays, innerArrays);
   }
 
   /** Given an array of tx hashes, returns an aligned array of tx info if the tx is available. */
   public async getResolvedTxs(requests: EphemeralArray<Fr>): Promise<EphemeralArray<Option<ResolvedTx>>> {
-    const txHashes = requests.readAll(this.ephemeralArrayService);
+    const txHashes = requests.readAll(this.ephemeralArrays);
 
     const resolved = await this.txResolver.resolveTxs(txHashes, this.anchorBlockHeader.getBlockNumber());
 
     this.#cacheValidationTxData(resolved.filter(tx => tx !== null));
 
     const options = resolved.map(tx => (tx ? Option.some(toResolvedTx(tx)) : Option.none<ResolvedTx>()));
-    return EphemeralArray.fromValues(this.ephemeralArrayService, options);
+    return EphemeralArray.fromValues(this.ephemeralArrays, options);
   }
 
   /**
@@ -965,7 +965,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       factCollectionTypeId,
       factCollectionId,
       factTypeId,
-      payload.readAll(this.ephemeralArrayService),
+      payload.readAll(this.ephemeralArrays),
       originBlock.isSome() ? originBlock.value : undefined,
     );
   }
@@ -997,7 +997,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     return collection
       ? Option.some(
           toNoirFactCollection(
-            this.ephemeralArrayService,
+            this.ephemeralArrays,
             contractAddress,
             scope,
             factCollectionTypeId,
@@ -1017,10 +1017,10 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     assertOwnContract(contractAddress, this.contractAddress);
     const collections = await this.factService.getFactCollectionsByType(scope, factCollectionTypeId);
     return EphemeralArray.fromValues(
-      this.ephemeralArrayService,
+      this.ephemeralArrays,
       collections.map(collection =>
         toNoirFactCollection(
-          this.ephemeralArrayService,
+          this.ephemeralArrays,
           collection.key.contractAddress,
           collection.key.scope,
           collection.key.factCollectionTypeId,
@@ -1112,15 +1112,15 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
           contractAddress: this.contractAddress,
         },
       );
-      return EphemeralArray.fromValues<Fr>(this.ephemeralArrayService, []);
+      return EphemeralArray.fromValues<Fr>(this.ephemeralArrays, []);
     }
 
     const secrets = await this.keyService.getSharedSecrets(
       address,
-      ephPks.readAll(this.ephemeralArrayService).map(({ x, y }) => new Point(x, y)),
+      ephPks.readAll(this.ephemeralArrays).map(({ x, y }) => new Point(x, y)),
     );
 
-    return EphemeralArray.fromValues(this.ephemeralArrayService, secrets);
+    return EphemeralArray.fromValues(this.ephemeralArrays, secrets);
   }
 
   /**
@@ -1209,59 +1209,59 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
   }
 
   public pushEphemeral(slot: Fr, elements: Fr[]): number {
-    return this.ephemeralArrayService.push(slot, elements);
+    return this.ephemeralArrays.push(slot, elements);
   }
 
   public popEphemeral(slot: Fr): Fr[] {
-    return this.ephemeralArrayService.pop(slot);
+    return this.ephemeralArrays.pop(slot);
   }
 
   public getEphemeral(slot: Fr, index: number): Fr[] {
-    return this.ephemeralArrayService.get(slot, index);
+    return this.ephemeralArrays.get(slot, index);
   }
 
   public setEphemeral(slot: Fr, index: number, elements: Fr[]): void {
-    this.ephemeralArrayService.set(slot, index, elements);
+    this.ephemeralArrays.set(slot, index, elements);
   }
 
   public getEphemeralLen(slot: Fr): number {
-    return this.ephemeralArrayService.len(slot);
+    return this.ephemeralArrays.len(slot);
   }
 
   public removeEphemeral(slot: Fr, index: number): void {
-    this.ephemeralArrayService.remove(slot, index);
+    this.ephemeralArrays.remove(slot, index);
   }
 
   public clearEphemeral(slot: Fr): void {
-    this.ephemeralArrayService.clear(slot);
+    this.ephemeralArrays.clear(slot);
   }
 
   public pushTransient(slot: Fr, elements: Fr[]): number {
-    return this.transientArrayService.push(this.contractAddress, slot, elements);
+    return this.transientArrays.push(this.contractAddress, slot, elements);
   }
 
   public popTransient(slot: Fr): Fr[] {
-    return this.transientArrayService.pop(this.contractAddress, slot);
+    return this.transientArrays.pop(this.contractAddress, slot);
   }
 
   public getTransient(slot: Fr, index: number): Fr[] {
-    return this.transientArrayService.get(this.contractAddress, slot, index);
+    return this.transientArrays.get(this.contractAddress, slot, index);
   }
 
   public setTransient(slot: Fr, index: number, elements: Fr[]): void {
-    this.transientArrayService.set(this.contractAddress, slot, index, elements);
+    this.transientArrays.set(this.contractAddress, slot, index, elements);
   }
 
   public getTransientLen(slot: Fr): number {
-    return this.transientArrayService.len(this.contractAddress, slot);
+    return this.transientArrays.len(this.contractAddress, slot);
   }
 
   public removeTransient(slot: Fr, index: number): void {
-    this.transientArrayService.remove(this.contractAddress, slot, index);
+    this.transientArrays.remove(this.contractAddress, slot, index);
   }
 
   public clearTransient(slot: Fr): void {
-    this.transientArrayService.clear(this.contractAddress, slot);
+    this.transientArrays.clear(this.contractAddress, slot);
   }
 
   public emitOffchainEffect(data: Fr[]): Promise<void> {
@@ -1310,7 +1310,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
           functionName: targetArtifact.name,
           // An ephemeral array's slot does not contain meaningful information for the wallet nor the end user: we
           // instead only extract its contents so that they can be inspected.
-          args: extractEphemeralArrayContents(getParameterTypes(targetArtifact), args, this.ephemeralArrayService),
+          args: extractEphemeralArrayContents(getParameterTypes(targetArtifact), args, this.ephemeralArrays),
           callerContext: this.callerContext,
         };
 
@@ -1343,7 +1343,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       `Calling nested utility function ${targetContractAddress}:${functionSelector} from ${this.contractAddress}`,
     );
 
-    const calleeEphemeralArrayService = new EphemeralArrayService();
+    const calleeEphemeralArrays = new EphemeralArrays();
     const nestedOracle = new UtilityExecutionOracle({
       callContext: CallContext.from({
         msgSender: this.contractAddress,
@@ -1360,22 +1360,22 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
       txResolver: this.txResolver,
       contractSyncService: this.contractSyncService,
       changeSetId: this.changeSetId,
-      noteCache: this.noteCache,
+      pendingNotes: this.pendingNotes,
       scopes: this.scopes,
       simulator: this.simulator,
       hooks: this.hooks,
       utilityExecutor: this.utilityExecutor,
       log: this.logger,
       // Shared across the whole execution tree: nested utility frames inherit the caller's transient-array store.
-      transientArrayService: this.transientArrayService,
-      ephemeralArrayService: calleeEphemeralArrayService,
+      transientArrays: this.transientArrays,
+      ephemeralArrays: calleeEphemeralArrays,
     });
 
     const calleeArgs = copyEphemeralArrays(
       getParameterTypes(targetArtifact),
       args,
-      this.ephemeralArrayService,
-      calleeEphemeralArrayService,
+      this.ephemeralArrays,
+      calleeEphemeralArrays,
     );
     const initialWitness = toACVMWitness(0, calleeArgs);
     const acirExecutionResult = await this.simulator
@@ -1397,8 +1397,8 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     return copyEphemeralArrays(
       getReturnTypes(targetArtifact),
       witnessMapToFields(acirExecutionResult.returnWitness),
-      calleeEphemeralArrayService,
-      this.ephemeralArrayService,
+      calleeEphemeralArrays,
+      this.ephemeralArrays,
     );
   }
 
@@ -1480,7 +1480,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     oracleName: string,
     fetch: (txHash: TxHash) => Promise<Option<T>>,
   ): Promise<EphemeralArray<Option<T>>> {
-    const hashes = txHashes.readAll(this.ephemeralArrayService);
+    const hashes = txHashes.readAll(this.ephemeralArrays);
     if (hashes.some(txHash => txHash.hash.isZero())) {
       throw new Error(`Invalid tx hash passed into ${oracleName} oracle handler`);
     }
@@ -1490,7 +1490,7 @@ export class UtilityExecutionOracle implements IMiscOracle, IUtilityExecutionOra
     const optionsByHash = new Map(uniqueTxHashes.map((txHash, i) => [txHash.toString(), options[i]]));
 
     return EphemeralArray.fromValues(
-      this.ephemeralArrayService,
+      this.ephemeralArrays,
       hashes.map(txHash => optionsByHash.get(txHash.toString())!),
     );
   }

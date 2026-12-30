@@ -6,10 +6,10 @@ import type { SiloedTagCache } from './siloed_tag_cache.js';
  * Reconciles tagging index ranges recorded by the PXE during private execution against the set of siloed tags whose
  * private logs survived to the final kernel output.
  *
- * Each input range is the contiguous `[lowestIndex, highestIndex]` set of indexes that the tagging index cache
- * reserved for a given messaging secret while a tx was being executed. The kernel may then squash some of those logs
- * (e.g. when a note is created and nullified within the same tx, taking its log with it), so the actual on-chain
- * footprint can be a strict subset of what was reserved.
+ * Each input range is the contiguous `[lowestIndex, highestIndex]` set of indexes that were reserved for a given
+ * messaging secret while a tx was being executed. The kernel may then squash some of those logs (e.g. when a note is
+ * created and nullified within the same tx, taking its log with it), so the actual on-chain footprint can be a strict
+ * subset of what was reserved.
  *
  * For each input range, this function shrinks `[lowestIndex, highestIndex]` so that both bounds correspond to indexes
  * that actually survived, trimming any dropped indices at the front or the back. It is possible that some interior

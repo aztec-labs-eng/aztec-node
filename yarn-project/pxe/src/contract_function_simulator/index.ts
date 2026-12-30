@@ -74,8 +74,8 @@ export {
   type TypeMapping,
   type VectorMapping,
 } from './oracle/oracle_type_mappings.js';
-export { ExecutionNoteCache } from './execution_note_cache.js';
-export { HashedValuesCache } from './hashed_values_cache.js';
+export { PendingNotes } from './execution_state/pending_notes.js';
+export { HashPreimages } from './execution_state/hash_preimages.js';
 export { pickNotes } from './pick_notes.js';
 export type { IMiscOracle, IUtilityExecutionOracle, IPrivateExecutionOracle } from './oracle/interfaces.js';
 export type { BytesAsFields } from './noir-structs/bytes_as_fields.js';
@@ -120,6 +120,6 @@ export type { MessagingSecretKind } from '@aztec-labs/stdlib/logs';
 export type { ResolvedTx } from './noir-structs/resolved_tx.js';
 export type { NullifierMembershipWitnessData } from './noir-structs/nullifier_membership_witness_data.js';
 export type { PublicDataWitnessData } from './noir-structs/public_data_witness_data.js';
-export { EphemeralArrayService } from './ephemeral_array_service.js';
+export { EphemeralArrays } from './execution_state/ephemeral_arrays.js';
 export { copyEphemeralArrays, getParameterTypes, getReturnTypes } from './ephemeral_array_values.js';
-export { TransientArrayService } from './transient_array_service.js';
+export { TransientArrays } from './execution_state/transient_arrays.js';

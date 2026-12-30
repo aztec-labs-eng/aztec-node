@@ -1,7 +1,7 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 
 /** In-memory store for ephemeral arrays scoped to a single contract call frame. */
-export class EphemeralArrayService {
+export class EphemeralArrays {
   /**
    * Maps a slot to the elements of the array stored at that slot. Each element is a serialized representation of
    * the original type.

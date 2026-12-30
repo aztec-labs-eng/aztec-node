@@ -946,7 +946,7 @@ export function EPHEMERAL_ARRAY<T>(element: TypeMapping<T>): EphemeralArrayMappi
     deserialization: rowElement
       ? { fn: ([reader]) => EphemeralArray.fromSlot(reader.readField(), rowElement) }
       : undefined,
-    // A single slot carrying the array's service-slot id.
+    // A single slot carrying the array's slot in `EphemeralArrays`.
     shape: ['scalar'],
   };
 }
