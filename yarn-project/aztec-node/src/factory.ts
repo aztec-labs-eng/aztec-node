@@ -4,6 +4,7 @@ import { TestCircuitVerifier } from '@aztec-labs/bb-prover/test';
 import { createBlobClientWithFileStores } from '@aztec-labs/blob-client/client';
 import { Blob, getKzg } from '@aztec-labs/blob-lib';
 import { EpochCache } from '@aztec-labs/epoch-cache';
+import { BaseFeeHistory } from '@aztec-labs/ethereum/base-fee-history';
 import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { InboxContract, RegistryContract, RollupContract } from '@aztec-labs/ethereum/contracts';
@@ -67,6 +68,7 @@ import {
 } from './aztec-node/config.js';
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
 import { AztecNodeService } from './aztec-node/server.js';
+import { RelayPricesProvider } from './modules/relay_prices.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -338,6 +340,16 @@ export async function createAztecNodeService(
     const feeProvider = new FeeProviderImpl(dateProvider, publicClient, globalVariableBuilderConfig, archiver);
     await feeProvider.start();
     started.push(feeProvider);
+
+    const baseFees = new BaseFeeHistory({ client: publicClient, dateProvider, log: log.createChild('l1-base-fees') });
+    const relayPrices = new RelayPricesProvider({
+      client: publicClient,
+      rollup: rollupContract,
+      baseFees,
+      minIntervalMs: config.ethereumSlotDuration * 1000,
+      dateProvider,
+      log: log.createChild('relay-prices'),
+    });
 
     // One fee cache serves both the RPC-side predictor and the proposal handler, which checks a checkpoint's first
     // block against the same L1 price.
@@ -748,6 +760,7 @@ export async function createAztecNodeService(
       globalVariableBuilder,
       rollupContract,
       feeProvider,
+      relayPrices,
       nextBlockPredictor,
       feeConfigProvider: feeConfigTracker,
       epochCache,

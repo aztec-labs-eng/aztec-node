@@ -12,6 +12,7 @@ import {
   parseBigint,
   parseEthereumAddress,
   parseOptionalInteger,
+  preferSignerFlags,
 } from '../../utils/commands.js';
 
 const l1RpcUrlsOption = new Option(
@@ -669,16 +670,5 @@ function addSignerOptions(command: Command, role: 'attester' | 'relayer'): Comma
         : 'Mnemonic address index for the relayer paying for the transaction; attesters sign authorizations separately (default: 0; requires --mnemonic)',
       value => parseOptionalInteger(value, 0),
     )
-    .hook('preAction', (_, actionCommand) => {
-      const { privateKey, mnemonic } = actionCommand.opts();
-      if (!privateKey || !mnemonic) {
-        return;
-      }
-      // Only two credentials passed as flags are a conflict; otherwise drop the one that came from the environment.
-      if (actionCommand.getOptionValueSource('mnemonic') === 'env') {
-        actionCommand.setOptionValue('mnemonic', undefined);
-      } else if (actionCommand.getOptionValueSource('privateKey') === 'env') {
-        actionCommand.setOptionValue('privateKey', undefined);
-      }
-    });
+    .hook('preAction', (_, actionCommand) => preferSignerFlags(actionCommand));
 }

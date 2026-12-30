@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./account": "./dest/account.js",
+    "./base-fee-history": "./dest/base_fee_history.js",
     "./blob-tx": "./dest/blob_tx.js",
     "./bn254": "./dest/bn254/index.js",
     "./chain": "./dest/chain.js",

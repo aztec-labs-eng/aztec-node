@@ -52,6 +52,22 @@ export const l1ChainIdOption = new Option('-c, --l1-chain-id <number>', 'Chain I
     return parsedValue;
   });
 
+/**
+ * Drops a private key or a mnemonic that came from the environment if the other one was passed as a flag. If both came
+ * from the environment, it keeps the private key. Two flags are a conflict, which it leaves for the command.
+ */
+export function preferSignerFlags(command: Command): void {
+  const { privateKey, mnemonic } = command.opts();
+  if (!privateKey || !mnemonic) {
+    return;
+  }
+  if (command.getOptionValueSource('mnemonic') === 'env') {
+    command.setOptionValue('mnemonic', undefined);
+  } else if (command.getOptionValueSource('privateKey') === 'env') {
+    command.setOptionValue('privateKey', undefined);
+  }
+}
+
 export const createSigningKeyOption = (
   description: string,
   mandatory: boolean,
