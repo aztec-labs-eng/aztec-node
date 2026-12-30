@@ -16,6 +16,8 @@ export interface HttpFileStoreOptions {
   retryBackoff?: number[];
   /** Request timeout in milliseconds. Default: no timeout (axios default). */
   timeoutMs?: number;
+  /** Cancels in-flight and future requests from this store. */
+  signal?: AbortSignal;
 }
 
 export class HttpFileStore implements ReadOnlyFileStore {
@@ -28,6 +30,7 @@ export class HttpFileStore implements ReadOnlyFileStore {
     options?: HttpFileStoreOptions,
   ) {
     this.axiosInstance = axios.create({
+      signal: options?.signal,
       ...(options?.timeoutMs !== undefined && { timeout: options.timeoutMs }),
     });
 

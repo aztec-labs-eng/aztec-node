@@ -7,13 +7,15 @@ import { BlockNumber, CheckpointNumber } from '@aztec-labs/foundation/branded-ty
 import { fromEntries } from '@aztec-labs/foundation/collection';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
-import { DateProvider } from '@aztec-labs/foundation/timer';
+import { DateProvider, withTimeout } from '@aztec-labs/foundation/timer';
 import { GENESIS_BLOCK_HEADER_HASH } from '@aztec-labs/stdlib/block';
 import { createReadOnlyFileStore } from '@aztec-labs/stdlib/file-store';
 import { type SnapshotMetadata, getBasePath } from '@aztec-labs/stdlib/snapshots';
 import { NATIVE_WORLD_STATE_DBS, WORLD_STATE_DB_VERSION, createWorldState } from '@aztec-labs/world-state';
 import { mockCheckpoint } from '@aztec-labs/world-state/test';
+import { once } from 'events';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { createServer } from 'http';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -140,6 +142,42 @@ describe('snapshot bootstrap history', () => {
       await worldState.close();
     }
   };
+
+  it('restores a healthy snapshot alongside stalled HEAD and GET requests and a missing index', async () => {
+    await writeIndex([await writeSnapshot(8)]);
+    const pending = new Set<string>();
+    let concurrent = false;
+    await using server = createServer((req, res) => {
+      if (req.url?.startsWith('/missing/')) {
+        res.writeHead(404).end();
+      } else if (req.url?.startsWith('/get/') && req.method === 'HEAD') {
+        res.end();
+      } else {
+        pending.add(req.method!);
+        concurrent ||= pending.size === 2;
+        res.on('close', () => pending.delete(req.method!));
+        if (req.method === 'GET') {
+          res.write('{');
+        }
+      }
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected a TCP address');
+    }
+    const url = `http://127.0.0.1:${address.port}`;
+    const snapshotsUrls = [`${url}/head`, `${url}/get`, `${url}/missing`, ...config.snapshotsUrls!];
+    const lookupConfig = { ...config, snapshotsUrls, snapshotIndexTimeoutMs: 500 };
+    try {
+      await expect(withTimeout(trySnapshotSync(lookupConfig, l1Client, log), 5000)).resolves.toBe(true);
+      expect(await readInstalledState()).toEqual(summary(1, 8));
+      expect(concurrent).toBe(true);
+      expect(pending.size).toBe(0);
+    } finally {
+      server.closeAllConnections();
+    }
+  });
 
   it('resolves legacy snapshot block numbers to the newest snapshot in the pinned checkpoint', async () => {
     await writeIndex([await writeSnapshot(5), await writeSnapshot(12), await writeSnapshot(8)]);
