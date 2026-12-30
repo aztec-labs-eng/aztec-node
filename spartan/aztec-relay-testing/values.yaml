@@ -1,0 +1,53 @@
+# Used by terraform/deploy-relayers, which says what each value is for. There are no defaults for a network.
+image:
+  repository: aztecprotocol/aztec
+  tag: ""
+
+# Names of secrets in GCP Secret Manager. Never their values.
+secrets:
+  store:
+    name: gcp-secret-store
+    kind: ClusterSecretStore
+  l1:
+    # JSON arrays, as in the secrets of the other networks
+    executionUrls: ""
+    consensusUrls: ""
+    consensusApiKeys: ""
+    consensusApiKeyHeaders: ""
+  operatorAMnemonic: ""
+  operatorBMnemonic: ""
+  adminApiKey: ""
+  # Optional. Only for the route `private`
+  privateRpcUrl: ""
+  # Optional. URL and key of the builder BUILDERNET, which only gets the bundles with a proof and an exit
+  proofBundles:
+    url: ""
+    authKey: ""
+  # Optional
+  otelCollectorUrl: ""
+
+# L1 addresses of every account that takes part. The nodes do not start if their keys give other addresses.
+accounts:
+  a:
+    payee: ""
+    relayerPublishers: []
+  b:
+    proverId: ""
+    proverPublishers: []
+    payee: ""
+    relayerPublishers: []
+  # By role: whoever deploys, makes the requests, signs the bundles, and so on
+  others: {}
+
+# HTTPS service with fixed answers, for requests whose arguments come from a server
+server:
+  host: ""
+  # Name of a global static address in GCP
+  staticIpName: ""
+
+# Scales the agents of the prover to zero from this time on
+stop:
+  # Such as 2030-01-31T18:00:00Z
+  time: ""
+  deployment: operator-b-agent
+  image: registry.suse.com/suse/kubectl:1.33

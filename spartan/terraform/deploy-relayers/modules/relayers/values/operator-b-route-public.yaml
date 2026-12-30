@@ -1,0 +1,14 @@
+node:
+  node:
+    relayer:
+      mode: both
+      executionRoute: public
+      minProfitWei: "0"
+      env:
+        RELAYER_EXECUTION_TIMING: l1-checkpoint
+    envFrom:
+      secrets:
+        - name: l1
+        - name: admin-api
+        - name: otel
+        - name: operator-b-keys

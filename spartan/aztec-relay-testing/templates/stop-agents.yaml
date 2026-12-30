@@ -1,0 +1,82 @@
+{{- $name := printf "%s-stop-agents" .Release.Name -}}
+{{- $time := required "stop.time is required, such as 2030-01-31T18:00:00Z" .Values.stop.time -}}
+{{- $deployment := required "stop.deployment is required" .Values.stop.deployment -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "relayTesting.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "relayTesting.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale"]
+    resourceNames: [{{ $deployment | quote }}]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "relayTesting.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Runs for good and not once, so that it also stops agents that somebody starts after the stop time, and a run that fails
+# does not matter.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "relayTesting.labels" . | nindent 4 }}
+  annotations:
+    aztec.network/stop-time: {{ $time | quote }}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 240
+      template:
+        spec:
+          serviceAccountName: {{ $name }}
+          restartPolicy: Never
+          nodeSelector:
+            local-ssd: "false"
+            node-type: network
+          containers:
+            - name: stop-agents
+              image: {{ .Values.stop.image }}
+              command:
+                - /bin/bash
+                - -euc
+                - |
+                  if (( $(date +%s) < {{ (mustToDate "2006-01-02T15:04:05Z07:00" $time).Unix }} )); then
+                    echo "The agents can run until {{ $time }}"
+                    exit 0
+                  fi
+                  echo "It is past {{ $time }}. Scaling {{ $deployment }} to zero"
+                  kubectl scale deployment {{ $deployment | quote }} --namespace {{ .Release.Namespace | quote }} --replicas=0
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi

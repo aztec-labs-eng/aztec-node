@@ -21,12 +21,15 @@ function build {
   denoise "helm lint ./aztec-keystore/"
   denoise "helm lint ./aztec-node/ --set global.aztecImage.tag=lint"
   denoise "helm lint ./aztec-prover-stack/"
+  denoise "helm lint ./aztec-relay-testing/ -f ./terraform/deploy-relayers/environments/sepolia/values/relay-testing.yaml --set image.tag=lint --set stop.time=2030-01-31T18:00:00Z"
   denoise "helm lint ./aztec-snapshots/ --set snapshots.frequency='0 */6 * * *' --set snapshots.nodeUrl=http://lint --set snapshots.bucket=lint"
   denoise "helm lint ./aztec-validator/"
   denoise "helm lint ./eth-devnet/"
   denoise "terraform fmt -check -recursive ./terraform/"
   denoise ./scripts/check_env_vars.sh
   denoise ./scripts/prover_publisher_count.test.sh
+  denoise ./scripts/prover_relayer_chart.test.sh
+  denoise ./scripts/check_relayers.test.sh
 }
 
 function network_shaping {
@@ -146,6 +149,16 @@ function slack_notify_scenario_pass {
   if [[ "${REF_NAME:-}" == v* ]]; then
     slack_notify "Scenario ${label} tests PASSED on *${REF_NAME}*" "#alerts-next-scenario"
   fi
+}
+
+# Runs one test of the relayers. It needs no access to the cluster, since it takes the endpoints and the keys of its
+# accounts from the shell, and its output goes to the terminal, since it can ask a person for something.
+function run_relayer_test {
+  local env_file="$1"
+  local test_file="$2"
+  source_network_env "$env_file"
+  echo_header "Running $test_file"
+  "$root/yarn-project/end-to-end/scripts/run_test.sh" simple "src/spartan/$test_file"
 }
 
 function network_tests_1 {
@@ -506,7 +519,11 @@ case "$cmd" in
     ./scripts/wait_for_l2_block.sh "$NAMESPACE"
     ;;
   "single_test")
-    run_network_tests "$1" "$2"
+    if [[ "$2" == relayer/* ]]; then
+      run_relayer_test "$1" "$2"
+    else
+      run_network_tests "$1" "$2"
+    fi
     ;;
 
   network_tests|network_tests_1|network_tests_2|network_bench|proving_bench|block_capacity_bench|bench_inclusion_point)

@@ -1,0 +1,73 @@
+# Operator A: a full node with a relayer, apart from any prover.
+fullnameOverride: operator-a
+nodeType: relayer
+
+node:
+  logLevel: verbose
+  proverRealProofs: true
+  disableAdminApiKey: false
+  startCmd:
+    - --node
+  preStartScript: |
+    bash /extra-scripts/check-accounts.sh || exit 1
+  configMap:
+    extraScriptsEnabled: true
+  startupProbe:
+    # An hour, for the first sync
+    failureThreshold: 120
+  env:
+    OTEL_SERVICE_NAME: relayer-a
+    KEY_STORE_DIRECTORY: /shared/config/keys
+    RELAYER_APP_SERVERS_ENABLED: "true"
+    RELAYER_CCIP_READ_ENABLED: "true"
+    RELAYER_OXIDE_ENABLED: "false"
+    RELAYER_PROOF_BUNDLES_ENABLED: "false"
+    # So that a run ends with its claims settled, and not a week later
+    RELAYER_SETTLEMENT_MAX_AGE_S: "3600"
+    RELAYER_SETTLEMENT_AMOUNT_WEI: "1000000000000000"
+    RELAYER_SETTLEMENT_MAX_GAS_PRICE_GWEI: "20"
+
+# The mnemonic is only here, and the node just gets the accounts of the relayer.
+initContainers: |
+  - name: check-payee
+    image: "{{ .Values.global.aztecImage.repository }}:{{ .Values.global.aztecImage.tag }}"
+    imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
+    command: ["/bin/bash", "-c", "bash /extra-scripts/check-payee.sh"]
+    env:
+      - name: MNEMONIC
+        valueFrom:
+          secretKeyRef:
+            name: operator-a-keys
+            key: MNEMONIC
+      - name: PAYEE_KEY_INDEX
+        value: "20"
+    volumeMounts:
+      - name: extra-scripts
+        mountPath: /extra-scripts
+  - name: setup-relayer-keystore
+    image: "{{ .Values.global.aztecImage.repository }}:{{ .Values.global.aztecImage.tag }}"
+    imagePullPolicy: {{ .Values.global.aztecImage.pullPolicy }}
+    command: ["/bin/bash", "-c", {{ .Files.Get "files/setup-relayer-keystore.sh" | toJson }}]
+    env:
+      - name: MNEMONIC
+        valueFrom:
+          secretKeyRef:
+            name: operator-a-keys
+            key: MNEMONIC
+      - name: RELAYER_KEY_INDEX_START
+        value: "10"
+      - name: RELAYER_PUBLISHER_COUNT
+        value: "2"
+      - name: RELAYER_PAYEE_ADDRESS
+        value: {{ .Values.node.env.RELAYER_PAYEE_ADDRESS | quote }}
+      - name: WEB3_SIGNER_URL
+        value: ""
+      - name: KEY_STORE_DIRECTORY
+        value: /shared/config/keys
+    volumeMounts:
+      - name: shared
+        mountPath: /shared
+
+service:
+  admin:
+    enabled: true

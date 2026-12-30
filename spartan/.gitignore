@@ -38,6 +38,7 @@ environments/*
 !environments/mbps-pipeline.env
 !environments/bench-10tps.env
 !environments/bench-inclusion-sweep.env
+!environments/relayers-sepolia.env
 *.tfvars
 !terraform/deploy-external-secrets/*.tfvars
 !terraform/modules/otel-metrics-collector/alloy-*.tgz

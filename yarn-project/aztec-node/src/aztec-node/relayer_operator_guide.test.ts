@@ -24,6 +24,9 @@ import { aztecNodeConfigMappings, getConfigEnvVars } from './config.js';
 
 const guide = await readFile(new URL('../../../relayer/docs/operator-guide.md', import.meta.url), 'utf-8');
 
+/** What the prover chart gives to the node. `spartan/scripts/prover_relayer_chart.test.sh` writes it. */
+const chartFixture = new URL('../../fixtures/prover-relayer-chart.json', import.meta.url);
+
 /** Where the examples of the guide have their files. */
 const GUIDE_DIRECTORY = '/etc/aztec';
 
@@ -218,6 +221,40 @@ describe('operator guide of the relayer', () => {
   it('has an example for each mode that starts new work', () => {
     const modes = examples.flatMap(({ settings }) => settings.filter(([name]) => name === 'RELAYER_MODE'));
     expect(modes.map(([, mode]) => mode)).toEqual(expect.arrayContaining(['execute', 'prove', 'both']));
+  });
+
+  it.each([
+    { mode: 'prove', values: 'minimalProve' },
+    { mode: 'both', values: 'minimalBoth' },
+  ])('has the settings that the prover chart renders for the mode $mode', async ({ mode, values }) => {
+    const rendered = JSON.parse(await readFile(chartFixture, 'utf-8'))[values];
+    for (const [file, content] of Object.entries(rendered.keystores)) {
+      await writeFile(join(directory, 'keys', file), JSON.stringify(content));
+    }
+    const example = readExample(
+      examples.find(({ settings }) => settings.some(([, value]) => value === mode))!.settings,
+    );
+    // The chart has the accounts in keystores.
+    const isShared = (name: string) => name.startsWith('RELAYER_') && name !== 'RELAYER_PUBLISHER_PRIVATE_KEYS';
+    expect(Object.keys(rendered.env).filter(isShared).sort()).toEqual(Object.keys(example).filter(isShared).sort());
+
+    const files = { DATA_DIRECTORY: directory, KEY_STORE_DIRECTORY: join(directory, 'keys') };
+    const inChart = await startNode({ ...rendered.env, ...files }, rendered.isProver);
+    const inGuide = await startNode(example, true);
+    // Without the accounts, which are not the same.
+    const describeNode = ({ config, relayer, routes, inactive }: Awaited<ReturnType<typeof startNode>>) => ({
+      mode: relayer.mode,
+      inactive,
+      proofRoutes: [routes?.mandatory, routes?.discretionary],
+      hasBundles: relayer.execution?.proofBundles !== undefined,
+      publishers: relayer.publishers.length,
+      route: relayer.execution?.sender.route.type,
+      timing: relayer.execution?.policy.rules.timing,
+      maxInFlightWei: relayer.maxInFlightWei,
+      partialProofs: relayer.partialProofs && { ...relayer.partialProofs, proverId: undefined },
+      agents: config.proverAgentCount,
+    });
+    expect(describeNode(inChart)).toEqual(describeNode(inGuide));
   });
 
   it.each(keystores.map((keystore, i) => ({ keystore, number: i + 1 })))(

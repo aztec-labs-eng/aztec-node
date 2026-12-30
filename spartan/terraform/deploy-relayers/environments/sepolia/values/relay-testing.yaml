@@ -1,0 +1,37 @@
+# Names of secrets in GCP Secret Manager, never their values
+secrets:
+  l1:
+    executionUrls: sepolia-rpc-urls
+    consensusUrls: sepolia-consensus-host-urls
+    consensusApiKeys: sepolia-consensus-host-api-keys
+    consensusApiKeyHeaders: sepolia-consensus-host-api-key-headers
+  operatorAMnemonic: relayers-sepolia-operator-a-mnemonic
+  operatorBMnemonic: relayers-sepolia-operator-b-mnemonic
+  adminApiKey: relayers-sepolia-admin-api-key
+  otelCollectorUrl: otel-collector-url
+
+# Addresses, never keys. All of them different. The comments have the index of each one in the mnemonic of its operator.
+accounts:
+  a:
+    # 20
+    payee: ""
+    # 10 and 11
+    relayerPublishers: []
+  b:
+    # 0. Signs nothing on L1, needs no funds
+    proverId: ""
+    # 1, 2 and 3
+    proverPublishers: []
+    # 20
+    payee: ""
+    # 10 and 11
+    relayerPublishers: []
+  others:
+    # Sent the transactions that deployed the contracts
+    deployer: ""
+    # Sends the L1 transactions of the scenarios
+    requester: ""
+
+server:
+  host: relay-test-sepolia.rpc.aztec-labs.com
+  staticIpName: relayers-sepolia-relay-test

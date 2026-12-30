@@ -1,3 +1,6 @@
+{{/*
+Deprecated. The scheduler of the node, in _relayer.tpl, replaces the sidecar. See the README of the chart.
+*/}}
 {{- define "prover.oxideSidecar.validate" -}}
 {{- $r := .Values.node.oxideSidecar -}}
 {{- if $r.enabled -}}
@@ -101,6 +104,10 @@
 {{- end -}}
 {{- end -}}
 
+{{/*
+Init containers of the sidecar and of the relayer. The default values name this template, and the pod has a hash of its
+values, so another name for the relayer would restart the provers that use neither.
+*/}}
 {{- define "prover.oxideSidecar.initContainer" -}}
 {{- if .Values.node.oxideSidecar.enabled }}
 - name: derive-prover-identity
@@ -124,6 +131,7 @@
     - name: oxide-identity
       mountPath: /oxide-identity
 {{- end }}
+{{- include "prover.relayer.initContainer" . }}
 {{- end -}}
 
 {{- define "prover.oxideSidecar.volumes" -}}

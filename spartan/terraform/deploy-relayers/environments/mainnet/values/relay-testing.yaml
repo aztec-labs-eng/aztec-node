@@ -1,0 +1,43 @@
+# Names of secrets in GCP Secret Manager, never their values
+secrets:
+  l1:
+    executionUrls: mainnet-rpc-urls
+    consensusUrls: mainnet-consensus-host-urls
+    consensusApiKeys: mainnet-consensus-host-api-keys
+    consensusApiKeyHeaders: mainnet-consensus-host-api-key-headers
+  operatorAMnemonic: relayers-mainnet-operator-a-mnemonic
+  operatorBMnemonic: relayers-mainnet-operator-b-mnemonic
+  adminApiKey: relayers-mainnet-admin-api-key
+  privateRpcUrl: relayers-mainnet-private-rpc-url
+  proofBundles:
+    url: relayers-mainnet-proof-bundles-url
+    authKey: relayers-mainnet-proof-bundles-auth-key
+  otelCollectorUrl: otel-collector-url
+
+# Addresses, never keys. All of them different. The comments have the index of each one in the mnemonic of its operator.
+accounts:
+  a:
+    # 20
+    payee: ""
+    # 10 and 11
+    relayerPublishers: []
+  b:
+    # 0. Signs nothing on L1, needs no funds
+    proverId: ""
+    # 1, 2 and 3
+    proverPublishers: []
+    # 20
+    payee: ""
+    # 10 and 11
+    relayerPublishers: []
+  others:
+    # Sent the transactions that deployed the contracts
+    deployer: ""
+    # Sends the L1 transactions of the scenarios
+    requester: ""
+    # Signs the requests to the builder. Holds no funds
+    bundleSigner: ""
+
+server:
+  host: relay-test-mainnet.rpc.aztec-labs.com
+  staticIpName: relayers-mainnet-relay-test

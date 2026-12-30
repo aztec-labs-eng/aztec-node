@@ -1,0 +1,19 @@
+# On top of the protect route, which executes the exit if the proof lands without it. The list replaces the one there.
+node:
+  node:
+    env:
+      # Its URL and its key come from the Secret proof-bundles.
+      L1_BUILDER_IDS: BUILDERNET
+      L1_BUILDER_BUILDERNET_USES: joint
+      L1_BUILDER_BUILDERNET_DROPPING_TX_HASHES: "true"
+    relayer:
+      env:
+        RELAYER_PROOF_BUNDLES_ENABLED: "true"
+    envFrom:
+      secrets:
+        - name: l1
+        - name: admin-api
+        - name: otel
+        - name: operator-b-keys
+        - name: private-rpc
+        - name: proof-bundles
