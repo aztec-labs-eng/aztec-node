@@ -87,7 +87,7 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
   // Waits for 2 new blocks; asserts the chain advances.
   it('can process blocks using debug trace', async () => {
     // We intercept calls to sendAndMonitorTransaction to forward inner calls via the forwarder
-    const l1Utils = publisherManager['publishers'];
+    const l1Utils = publisherManager.publishers.map(publisher => publisher.sender);
 
     // Intercept sendAndMonitorTransaction to access blobInputs directly
     const originalSendAndMonitor = l1Utils[0].sendAndMonitorTransaction.bind(l1Utils[0]);
@@ -145,7 +145,7 @@ describeAcrossL1Forks('single-node/block-building/debug_trace', () => {
     // 2. Duplicate the inner call to the rollup
     // 3. Corrupt the first call so it reverts (with allowFailure: true)
     // 4. Keep the second call intact so it succeeds
-    const l1Utils = publisherManager['publishers'];
+    const l1Utils = publisherManager.publishers.map(publisher => publisher.sender);
 
     const originalSendAndMonitor = l1Utils[0].sendAndMonitorTransaction.bind(l1Utils[0]);
 

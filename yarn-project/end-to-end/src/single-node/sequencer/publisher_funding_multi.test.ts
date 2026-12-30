@@ -2,7 +2,6 @@ import { AztecAddress, EthAddress } from '@aztec-labs/aztec.js/addresses';
 import type { Logger } from '@aztec-labs/aztec.js/log';
 import type { EthCheatCodes } from '@aztec-labs/aztec/testing';
 import { randomStakeableBn254SecretKey } from '@aztec-labs/ethereum/bn254';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { describeAcrossL1Forks } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
@@ -43,15 +42,7 @@ const toPrivateKeyHex = (index: number): Hex => {
 const FUNDING_THRESHOLD = parseEther('2');
 const FUNDING_AMOUNT = parseEther('2.1');
 
-/**
- * Exposes the {@link PublisherManager} internals this suite asserts on without `as any` casts. The
- * fields are re-declared `public` (they are `protected` on the base) so an `as` cast of the real
- * instance can read them. Re-exposed as fields rather than methods: the instance is a base
- * PublisherManager, so subclass methods would not exist on it at runtime — only its fields do.
- */
 class TestPublisherManager extends PublisherManager {
-  declare public publishers: L1TxUtils[];
-  declare public funder?: L1TxUtils;
   declare public readonly balanceCheckPromise: RunningPromise;
 }
 
@@ -149,19 +140,19 @@ describeAcrossL1Forks('single-node/sequencer/publisher_funding_multi', () => {
   // PublisherManager's funding loop to top them both up (round 1), then drains one publisher again
   // and drives a second funding round to confirm the loop is still healthy.
   it('funds both publishers when balances drop below threshold', async () => {
-    const publishers: L1TxUtils[] = (publisherManager as TestPublisherManager).publishers;
-    const funder: L1TxUtils | undefined = (publisherManager as TestPublisherManager).funder;
+    const { publishers } = publisherManager;
     // The PublisherManager checks balances and tops up publishers on a 1-minute RunningPromise. Driving
     // that RunningPromise directly via trigger() forces an immediate check, so the test does not pay the
     // (up to) 1-minute polling interval per round.
     const balanceCheckPromise: RunningPromise = (publisherManager as TestPublisherManager).balanceCheckPromise;
 
-    expect(publishers.length).toBe(2);
-    expect(funder).toBeDefined();
+    expect(publishers).toHaveLength(2);
+    expect(publishers[0].funder).toBeDefined();
+    expect(publishers[0].funder).toBe(publishers[1].funder);
 
-    const publisher1Address = publishers[0].getSenderAddress();
-    const publisher2Address = publishers[1].getSenderAddress();
-    const funderAddress = funder!.getSenderAddress();
+    const publisher1Address = publishers[0].sender.getSenderAddress();
+    const publisher2Address = publishers[1].sender.getSenderAddress();
+    const funderAddress = EthAddress.fromString(privateKeyToAccount(toPrivateKeyHex(FUNDER_KEY_INDEX)).address);
     logger.info(`Publisher1: ${publisher1Address}, Publisher2: ${publisher2Address}, Funder: ${funderAddress}`);
 
     // Set both publisher balances below threshold
@@ -212,5 +203,69 @@ describeAcrossL1Forks('single-node/sequencer/publisher_funding_multi', () => {
     const funderSpent2 = funderBalanceBefore2 - (await ethCheatCodes.getBalance(funderAddress));
     logger.info(`Second funding round: funder spent ${funderSpent2} (expected ~${FUNDING_AMOUNT})`);
     expect(funderSpent2).toBeGreaterThanOrEqual(FUNDING_AMOUNT);
+  });
+});
+
+describeAcrossL1Forks('single-node/sequencer/publisher_funding_multi_files', () => {
+  jest.setTimeout(5 * 60 * 1000);
+
+  it('keeps independent keystore files isolated and charges only the responsible funder', async () => {
+    const addr = (index: number) => EthAddress.fromString(privateKeyToAccount(toPrivateKeyHex(index)).address);
+    const keyStoreDir = await mkdtemp(join(tmpdir(), 'publisher-funding-scoped-'));
+    const initialValidators = [1, 3].map(i => ({
+      attester: addr(i),
+      withdrawer: addr(i),
+      privateKey: toPrivateKeyHex(i),
+      bn254SecretKey: new SecretValue(randomStakeableBn254SecretKey()),
+    }));
+
+    for (const i of [1, 3]) {
+      const config = {
+        schemaVersion: 2,
+        validators: [{ attester: toPrivateKeyHex(i), feeRecipient: AztecAddress.fromNumberUnsafe(42).toString() }],
+        publisher: toPrivateKeyHex(i + 4),
+        fundingAccount: toPrivateKeyHex(i + 1),
+      };
+      await writeFile(join(keyStoreDir, `${i}.json`), JSON.stringify(config, null, 2));
+    }
+
+    const result = await setup(0, {
+      ...PIPELINING_SETUP_OPTS,
+      initialValidators,
+      keyStoreDirectory: keyStoreDir,
+      publisherFundingThreshold: FUNDING_THRESHOLD,
+      publisherFundingAmount: FUNDING_AMOUNT,
+      minTxsPerBlock: 0,
+      l1PublisherKey: new SecretValue(toPrivateKeyHex(DEPLOYER_KEY_INDEX)),
+    });
+
+    try {
+      const { ethCheatCodes: eth, sequencer } = result;
+      const manager = (sequencer! as TestSequencerClient).publisherManager as TestPublisherManager;
+      expect(manager.publishers).toHaveLength(2);
+
+      for (const pubIndex of [5, 7]) {
+        const ownFunder = addr(pubIndex - 3);
+        const otherFunder = addr(pubIndex === 5 ? 4 : 2);
+        const beforeOwn = await eth.getBalance(ownFunder);
+        const beforeOther = await eth.getBalance(otherFunder);
+
+        await eth.setBalance(addr(pubIndex), parseEther('0.1'));
+        await manager.balanceCheckPromise.trigger();
+
+        await retryUntil(
+          async () => ((await eth.getBalance(addr(pubIndex))) >= FUNDING_THRESHOLD ? true : undefined),
+          `publisher ${pubIndex} funded`,
+          60,
+          1,
+        );
+
+        expect(beforeOwn - (await eth.getBalance(ownFunder))).toBeGreaterThanOrEqual(FUNDING_AMOUNT);
+        expect(await eth.getBalance(otherFunder)).toEqual(beforeOther);
+      }
+    } finally {
+      await result.teardown();
+      await rm(keyStoreDir, { recursive: true, force: true });
+    }
   });
 });

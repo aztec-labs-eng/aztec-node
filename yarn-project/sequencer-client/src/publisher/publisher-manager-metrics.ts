@@ -58,9 +58,9 @@ export class PublisherManagerMetrics implements IPublisherManagerMetrics {
       }
     }
 
-    if (snapshot.funder) {
-      observer.observe(this.funderBalance, toEth(snapshot.funder.balance), {
-        [Attributes.SENDER_ADDRESS]: snapshot.funder.address,
+    for (const { address, balance } of snapshot.funders) {
+      observer.observe(this.funderBalance, toEth(balance), {
+        [Attributes.SENDER_ADDRESS]: address,
         [Attributes.L1_TX_SCOPE]: scope,
       });
     }

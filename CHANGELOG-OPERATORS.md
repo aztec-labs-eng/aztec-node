@@ -32,6 +32,20 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Breaking change — review every keystore file before upgrading
+
+> **Warning** — Your node may use different L1 publishers, send rewards to different addresses or start spending ETH from previously ignored funding accounts. Check every file in `KEY_STORE_DIRECTORY` before restarting. To disable automatic top-ups during the upgrade, unset either `PUBLISHER_FUNDING_THRESHOLD` or `PUBLISHER_FUNDING_AMOUNT` and remove any equivalent CLI override.
+
+Each file now supplies its own defaults, even with top-ups disabled. Previously, the node pooled top-level publishers, used the last configured reward addresses and remote signer across files, and dropped funding accounts when it loaded more than one file. With one file, it ignored validator funding overrides.
+
+**Migration**:
+
+1. Check `publisher`, `coinbase` and `feeRecipient` for every validator block. Block settings override that file’s defaults (schema v2). With no publisher, the block uses its attester keys to pay for L1 transactions. With no coinbase, rewards go to the individual attester. Every block needs a fee recipient in its own file. Prover-only files do not.
+2. Repeat any shared settings in each file that needs them. A bare address uses the `remoteSigner` of the block declaring it, then the file default. Keys declared at file level use that file’s signer. Check prover and slasher keys too.
+3. Check each `fundingAccount` in both schema versions. Each validator block can override its file’s payer. The prover uses its own file’s payer. With both funding settings enabled, these accounts can now spend ETH to refill low publishers, including fallback attesters. An account that also publishes for either enabled role cannot fund publishers. The node logs an error and disables that payer.
+4. Use distinct publisher addresses to keep customers’ balances separate. Repeating an address shares its balance and transaction client across files and roles. A top-up benefits everyone using that address. Startup fails if one publisher has two different payers or one sender has incompatible signing settings. Use the same local key or the same remote signer and certificate settings everywhere you reference that sender.
+5. Restart after changing publishers, their signing settings or funding assignments. You can still reload attesters and reward addresses that use existing senders. A rejected reload leaves the running configuration intact.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.
