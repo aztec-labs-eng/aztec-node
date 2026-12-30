@@ -5,7 +5,8 @@ import type { ReferenceSend } from '@aztec-labs/ethereum/publisher-manager';
  * Worst-case gas limit of an epoch proof submission, used to check that a publisher can afford sending a finished proof.
  * Measured on testnet v6 (Sepolia after Glamsterdam): the first `submitEpochRootProof` of an epoch used at most 2.51M
  * gas, sent with a 3.06M gas limit after the gas limit buffer (20% by default). Proofs sent through a forwarder contract
- * use about 2.89M gas, so roughly 3.5M once the buffer is added.
+ * use about 2.89M gas, so roughly 3.5M once the buffer is added. A relay proof forwarder raises the limit as much, since
+ * it sets aside 380k gas to record the proof, but the publisher checks that on its own and can do without it.
  */
 export const SUBMIT_EPOCH_PROOF_GAS = 3_500_000n;
 

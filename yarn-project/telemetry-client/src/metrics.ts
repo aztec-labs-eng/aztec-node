@@ -862,7 +862,7 @@ export const L1_PUBLISHER_REQUIRED_BALANCE: MetricDefinition = {
   name: 'aztec.l1_publisher.required_balance',
   description:
     'ETH a publisher must hold to afford a reference send at current fees: a first-of-epoch checkpoint proposal ' +
-    'without invalidation for sequencers, an epoch proof submission for provers',
+    'without invalidation for sequencers, an epoch proof submission for provers, 1,000,000 gas for relayers',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
 };
@@ -885,6 +885,13 @@ export const L1_FUNDER_BALANCE: MetricDefinition = {
   description: 'ETH balance of the funding account that tops up publishers, read every minute',
   unit: 'eth',
   valueType: ValueType.DOUBLE,
+};
+export const L1_PUBLISHER_FUNDING_COUNT: MetricDefinition = {
+  name: 'aztec.l1_publisher.funding_count',
+  description:
+    'Number of times that the funding account had to top up publishers, by whether the transaction worked, it failed, ' +
+    'or the account could not pay for all of them',
+  valueType: ValueType.INT,
 };
 export const PROVER_NODE_PROOF_SUBMISSION_UNAFFORDABLE_COUNT: MetricDefinition = {
   name: 'aztec.prover_node.proof_submission_unaffordable_count',
@@ -1422,6 +1429,21 @@ export const PROVER_NODE_CHECKPOINT_PROVING_DURATION: MetricDefinition = {
   description:
     'Duration from the start of checkpoint processing to its block proofs being ready (excludes tx gathering)',
   unit: 'ms',
+  valueType: ValueType.INT,
+};
+export const PROVER_NODE_PRIVATE_PROOF_ATTEMPT_COUNT: MetricDefinition = {
+  name: 'aztec.prover_node.private_proof_attempt.count',
+  description:
+    'Private offers of proofs, each for one L1 block, by result: published, already-submitted, not-sent, or why it ' +
+    'missed',
+  valueType: ValueType.INT,
+};
+export const L1_BUILDER_OFFER_COUNT: MetricDefinition = {
+  name: 'aztec.l1_builder.offer_count',
+  description:
+    'Private bundles sent to each L1 builder, and proofs sent alone to a private RPC, by the answer: accepted, ' +
+    'refused, or unknown if there was none or it was not clear. An error also has a reason: replacement-fee, nonce ' +
+    'or other. An accepted one can still miss its block',
   valueType: ValueType.INT,
 };
 export const PROVER_NODE_ACTIVE_CHECKPOINTS: MetricDefinition = {

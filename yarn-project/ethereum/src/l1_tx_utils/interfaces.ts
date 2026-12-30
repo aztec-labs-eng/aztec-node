@@ -1,3 +1,6 @@
+import type { EthAddress } from '@aztec-labs/foundation/eth-address';
+import type { Hex } from 'viem';
+
 import type { L1BlobInputs, L1TxState } from './types.js';
 
 /**
@@ -83,4 +86,64 @@ export interface IL1TxMetrics {
    * @param state - The L1 transaction state
    */
   recordDroppedTx(state: L1TxState): void;
+}
+
+/** A signed transaction that is about to be broadcast. */
+export type L1Broadcast = {
+  hash: Hex;
+  nonce: number;
+  gasLimit: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+  /** Wei that the transaction sends. */
+  value: bigint;
+  /** L1 time in ms for which it will still be monitored, and maybe replaced. Unset if there is no limit. */
+  timeoutMs: number | undefined;
+} & ({ kind: 'initial' } | { kind: 'speed-up' | 'cancellation'; replaces: Hex });
+
+/**
+ * Owner of the nonces of an account, which can have transactions that L1TxUtils does not know of, such as those sent
+ * through a private endpoint. L1TxUtils then takes its nonces from it, and does not broadcast without its consent.
+ */
+export interface IL1TxGuard {
+  /** Returns the nonce for a new transaction. Throws if the account cannot send one now. */
+  getNextNonce(): number;
+
+  /**
+   * Awaited before each broadcast, including those of replacements. The transaction is not sent if it throws. May be
+   * called again with the same transaction, if it is unknown whether an earlier broadcast arrived.
+   */
+  beforeBroadcast(tx: L1Broadcast): Promise<void>;
+
+  /**
+   * Finds which transaction used a nonce, when it was none of those that L1TxUtils sent for it. Returns undefined if the
+   * owner does not know that transaction either, and throws if it cannot tell yet.
+   */
+  findWinner(nonce: number): Promise<Hex | undefined>;
+}
+
+/**
+ * Where a transaction goes: to the L1 RPC and so to everyone, to private endpoints alone, or to them in a bundle, with
+ * others for the same block.
+ */
+export type L1TxChannel = 'public' | 'private' | 'bundle';
+
+/** A transaction that was signed, and that is about to be sent. */
+export type L1SignedTransaction = {
+  sender: EthAddress;
+  nonce: number;
+  hash: Hex;
+  channel: L1TxChannel;
+} & (
+  | { /** What it is for, if whoever sends it said so. */ purpose: string | undefined }
+  | { /** The transaction with the same nonce that it speeds up or cancels. */ replaces: Hex }
+);
+
+/** Is told of the transactions that L1TxUtils signs, for example to know later what each one cost. */
+export interface IL1TxObserver {
+  /**
+   * Called before a transaction is sent, and does not hold it back, so whatever takes time has to go on later. If it
+   * throws, the transaction is sent anyway.
+   */
+  onSigned(tx: L1SignedTransaction): void;
 }

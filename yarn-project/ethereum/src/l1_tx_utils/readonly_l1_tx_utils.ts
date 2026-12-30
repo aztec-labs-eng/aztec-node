@@ -53,12 +53,14 @@ const CurrentStrategy: PriorityFeeStrategy = P75AllTxsPriorityFeeStrategy;
 /** Error code returned by eth_simulateV1 for `insufficient funds for gas * price + value`. */
 const INSUFFICIENT_FUNDS_RPC_ERROR_CODE = -38014;
 
-function minimumReplacementFee(previous: bigint, bumpPercentage: number): bigint {
+/** Returns the lowest fee with which the mempool accepts a replacement of a transaction that had the previous one. */
+export function minimumReplacementFee(previous: bigint, bumpPercentage: number): bigint {
   const increase = (previous * BigInt(bumpPercentage)) / 100n;
   return previous + (increase || 1n);
 }
 
-function toEffectiveFeeCapWei(maxGwei: number | undefined): bigint {
+/** Returns the highest fee per gas to pay with the given `maxGwei`, in wei. If it is off, there is still a limit. */
+export function toEffectiveFeeCapWei(maxGwei: number | undefined): bigint {
   if (maxGwei === undefined || !Number.isFinite(maxGwei) || maxGwei <= 0 || maxGwei >= Number.MAX_SAFE_INTEGER) {
     return ABSOLUTE_MAX_FEE_PER_GAS_WEI;
   }

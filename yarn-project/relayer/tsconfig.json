@@ -1,0 +1,62 @@
+{
+  "extends": "..",
+  "compilerOptions": {
+    "outDir": "dest",
+    "rootDir": "src",
+    "tsBuildInfoFile": ".tsbuildinfo"
+  },
+  "references": [
+    {
+      "path": "../constants"
+    },
+    {
+      "path": "../ethereum"
+    },
+    {
+      "path": "../foundation"
+    },
+    {
+      "path": "../kv-store"
+    },
+    {
+      "path": "../node-keystore"
+    },
+    {
+      "path": "../node-lib"
+    },
+    {
+      "path": "../oxide-relay"
+    },
+    {
+      "path": "../relay-deployment"
+    },
+    {
+      "path": "../relay-lib"
+    },
+    {
+      "path": "../stdlib"
+    },
+    {
+      "path": "../telemetry-client"
+    },
+    {
+      "path": "../archiver"
+    },
+    {
+      "path": "../cli"
+    },
+    {
+      "path": "../l1-contracts.js"
+    },
+    {
+      "path": "../prover-node"
+    },
+    {
+      "path": "../relay-client"
+    },
+    {
+      "path": "../relay-testing"
+    }
+  ],
+  "include": ["src"]
+}

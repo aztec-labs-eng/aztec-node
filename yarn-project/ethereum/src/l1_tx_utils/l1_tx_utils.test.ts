@@ -326,6 +326,93 @@ describeAcrossL1Forks('L1TxUtils', () => {
         await expect(utils.monitorTransaction(state)).resolves.toMatchObject({ transactionHash: txHash });
       }, 30_000);
 
+      it('follows a tx that a node got without ever answering, if asked to', async () => {
+        const silent = await startProxy(async forward => {
+          await forward().catch(() => {});
+          throw new RpcErrorAnswer(-32005, 'request rate limit exceeded');
+        });
+        const utils = makeProxiedL1TxUtils([silent.url]);
+
+        await expect(utils.sendAndMonitorTransaction(request)).rejects.toThrow();
+        const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+          followUnansweredSend: true,
+        });
+
+        expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+      }, 30_000);
+
+      it.each([
+        ['another node', false],
+        ['the same node, when it gets it again,', true],
+      ])(
+        'follows a tx that a node got without answering and %s rejects, if asked to',
+        async (_, isSameNode) => {
+          const reject = () => {
+            throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+          };
+          let isFirst = true;
+          const silent = await startProxy(async forward => {
+            if (isSameNode && !isFirst) {
+              return reject();
+            }
+            isFirst = false;
+            await forward().catch(() => {});
+            throw new RpcErrorAnswer(-32005, 'request rate limit exceeded');
+          });
+          const urls = [silent.url, ...(isSameNode ? [] : [(await startProxy(reject)).url])];
+          const utils = makeProxiedL1TxUtils(urls);
+
+          const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+            followUnansweredSend: true,
+          });
+
+          expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+        },
+        30_000,
+      );
+
+      it.each([
+        ['another node rejects', false],
+        ['the same node rejects when it gets it again', true],
+      ])(
+        'follows a tx that a node got and answered null to, and that %s, if asked to',
+        async (_, isSameNode) => {
+          const reject = () => {
+            throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+          };
+          let isFirst = true;
+          const nullAnswering = await startProxy(async forward => {
+            if (!isFirst) {
+              return reject();
+            }
+            isFirst = false;
+            await forward();
+            return null;
+          });
+          const urls = [nullAnswering.url, ...(isSameNode ? [] : [(await startProxy(reject)).url])];
+          const utils = makeProxiedL1TxUtils(urls);
+
+          const { receipt, state } = await utils.sendAndMonitorTransaction(request, undefined, undefined, {
+            followUnansweredSend: true,
+          });
+
+          expect(receipt).toMatchObject({ status: 'success', transactionHash: state.txHashes[0] });
+        },
+        30_000,
+      );
+
+      it('does not follow a tx that every node rejects', async () => {
+        const reject = () => {
+          throw new RpcErrorAnswer(-32000, 'replacement transaction underpriced');
+        };
+        const utils = makeProxiedL1TxUtils([(await startProxy(reject)).url, (await startProxy(reject)).url]);
+
+        await expect(
+          utils.sendAndMonitorTransaction(request, undefined, undefined, { followUnansweredSend: true }),
+        ).rejects.toThrow();
+        expect(utils.isMonitoring).toBe(false);
+      }, 30_000);
+
       it('treats a tx as sent when the first node already knows it and the next one fails it', async () => {
         const knowing = await startProxy(async forward => {
           await forward();
@@ -478,6 +565,24 @@ describeAcrossL1Forks('L1TxUtils', () => {
       expect(Math.abs(result1.state.nonce - result2.state.nonce)).toBe(1);
       expect((await l1Client.getTransaction({ hash: result1.txHash })).nonce).toBe(result1.state.nonce);
       expect((await l1Client.getTransaction({ hash: result2.txHash })).nonce).toBe(result2.state.nonce);
+    }, 30_000);
+
+    it('sends with the nonce it is given in place of its own tx, and fails once L1 has used it', async () => {
+      await cheatCodes.setIntervalMining(0);
+      const { txHash: replaced, state: sent } = await gasUtils.sendTransaction(request);
+      const { nonce } = sent;
+      const { txHash } = await gasUtils.sendTransaction(request, undefined, undefined, undefined, { nonce });
+      await cheatCodes.evmMine();
+
+      expect((await l1Client.getTransactionReceipt({ hash: txHash })).status).toBe('success');
+      await expect(l1Client.getTransactionReceipt({ hash: replaced })).rejects.toThrow();
+      expect(gasUtils.getHighestSentNonce()).toBe(nonce);
+
+      const failure = await gasUtils
+        .sendTransaction(request, undefined, undefined, undefined, { nonce })
+        .catch(err => err);
+      expect(getErrorCause(failure, RpcRequestError)?.details).toMatch(/nonce too low/i);
+      await expect(l1Client.getTransactionCount({ address: l1Client.account.address })).resolves.toBe(nonce + 1);
     }, 30_000);
 
     // Regression for TMNT-312

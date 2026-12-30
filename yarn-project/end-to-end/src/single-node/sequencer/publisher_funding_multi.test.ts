@@ -3,7 +3,7 @@ import type { Logger } from '@aztec-labs/aztec.js/log';
 import type { EthCheatCodes } from '@aztec-labs/aztec/testing';
 import { randomStakeableBn254SecretKey } from '@aztec-labs/ethereum/bn254';
 import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { PublisherManager, type PublisherManagerFunder } from '@aztec-labs/ethereum/publisher-manager';
 import { describeAcrossL1Forks } from '@aztec-labs/ethereum/test';
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { retryUntil } from '@aztec-labs/foundation/retry';
@@ -51,7 +51,7 @@ const FUNDING_AMOUNT = parseEther('2.1');
  */
 class TestPublisherManager extends PublisherManager {
   declare public publishers: L1TxUtils[];
-  declare public funder?: L1TxUtils;
+  declare public readonly funder?: PublisherManagerFunder;
   declare public readonly balanceCheckPromise: RunningPromise;
 }
 
@@ -150,7 +150,7 @@ describeAcrossL1Forks('single-node/sequencer/publisher_funding_multi', () => {
   // and drives a second funding round to confirm the loop is still healthy.
   it('funds both publishers when balances drop below threshold', async () => {
     const publishers: L1TxUtils[] = (publisherManager as TestPublisherManager).publishers;
-    const funder: L1TxUtils | undefined = (publisherManager as TestPublisherManager).funder;
+    const funder = (publisherManager as TestPublisherManager).funder;
     // The PublisherManager checks balances and tops up publishers on a 1-minute RunningPromise. Driving
     // that RunningPromise directly via trigger() forces an immediate check, so the test does not pay the
     // (up to) 1-minute polling interval per round.

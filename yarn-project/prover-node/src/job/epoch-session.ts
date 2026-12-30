@@ -4,6 +4,7 @@ import {
   type EpochNumber,
   type SlotNumber,
 } from '@aztec-labs/foundation/branded-types';
+import { pick } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { type Logger, type LoggerBindings, createLogger } from '@aztec-labs/foundation/log';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
@@ -12,12 +13,18 @@ import { type DateProvider, Timer } from '@aztec-labs/foundation/timer';
 import type { EpochProverFactory } from '@aztec-labs/prover-client';
 import { TopTreeCancelledError } from '@aztec-labs/prover-client/orchestrator';
 import type { L2BlockSource } from '@aztec-labs/stdlib/block';
-import { type EpochProvingJobState, EpochProvingJobTerminalState } from '@aztec-labs/stdlib/interfaces/server';
+import type { Checkpoint } from '@aztec-labs/stdlib/checkpoint';
+import {
+  type DiscretionaryProofRequest,
+  type EpochProvingJobState,
+  EpochProvingJobTerminalState,
+} from '@aztec-labs/stdlib/interfaces/server';
 import { Attributes, type Traceable, type Tracer, trackSpan } from '@aztec-labs/telemetry-client';
 import * as crypto from 'node:crypto';
 
 import type { ProverNodeJobMetrics } from '../metrics.js';
-import type { ProofPublishingService } from '../proof-publishing-service.js';
+import type { PendingProposal, PendingProposalWatcher } from '../pending-proposals/index.js';
+import type { ProofPublishingService, PublishCandidate, PublishOutcome } from '../proof-publishing-service.js';
 import { CheckpointProver } from './checkpoint-prover.js';
 import { TopTreeJob, type TopTreeJobHooks, type TopTreeProof } from './top-tree-job.js';
 
@@ -78,7 +85,20 @@ export type EpochSessionDeps = {
   config: EpochSessionOptions;
   bindings?: LoggerBindings;
   hooks?: EpochSessionHooks;
+  /** Set only for a session that is not mandatory. Its proof is sent only at a cost that this approves. */
+  discretionary?: Pick<DiscretionaryProofRequest, 'approveCost' | 'onNotSent'>;
+  /**
+   * Looks for the pending proposal of a checkpoint. If set, a discretionary proof whose last checkpoint is not on L1 is
+   * offered in the same block as it.
+   */
+  watchProposal?: WatchProposal;
 };
+
+/** Creates a watcher that has not started yet, and calls `onChange` each time that the proposal changes. */
+export type WatchProposal = (
+  checkpoint: Checkpoint,
+  onChange: (proposal: PendingProposal | undefined) => void,
+) => Pick<PendingProposalWatcher, 'start' | 'stop' | 'refresh'>;
 
 /**
  * One attempt at proving and publishing a contiguous slot range. The `SessionSpec` and
@@ -120,7 +140,8 @@ export class EpochSession implements Traceable {
   public readonly tracer: Tracer;
   private readonly uuid: string;
   private readonly log: Logger;
-  protected state: EpochProvingJobState = 'initialized';
+  private currentState: EpochProvingJobState = 'initialized';
+  private stateListener: (() => void) | undefined;
   private deadlineTimeoutHandler: NodeJS.Timeout | undefined;
 
   private topTreeJob: TopTreeJob | undefined;
@@ -153,8 +174,28 @@ export class EpochSession implements Traceable {
       uuid: this.uuid,
       ...spec,
       checkpointCount: this.checkpoints.length,
+      fromCheckpoint: this.checkpoints[0].checkpoint.number,
+      toCheckpoint: this.checkpoints.at(-1)!.checkpoint.number,
       checkpointIds: this.checkpoints.map(c => c.id),
     });
+  }
+
+  protected get state(): EpochProvingJobState {
+    return this.currentState;
+  }
+
+  /** Every change of the state goes through here, so that the listener does not miss any. */
+  protected set state(state: EpochProvingJobState) {
+    const hasChanged = state !== this.currentState;
+    this.currentState = state;
+    if (hasChanged) {
+      this.stateListener?.();
+    }
+  }
+
+  /** Sets what to call right after each change of the state, or of whether the proof is held, which must not throw. */
+  public setStateListener(listener: () => void): void {
+    this.stateListener = listener;
   }
 
   public getId(): string {
@@ -175,6 +216,11 @@ export class EpochSession implements Traceable {
 
   public getKind(): SessionKind {
     return this.spec.kind;
+  }
+
+  /** Whether the session only goes on while it pays. See {@link DiscretionaryProofRequest}. */
+  public isDiscretionary(): boolean {
+    return this.deps.discretionary !== undefined;
   }
 
   public getCheckpoints(): readonly CheckpointProver[] {
@@ -273,7 +319,8 @@ export class EpochSession implements Traceable {
       const job = this.topTreeJob;
       this.topTreeJob = undefined;
       // On a clean shutdown we leave the in-flight broker jobs alone so a restart can reuse them;
-      // other cancellations (reorg, supersede, deadline) abort them since their inputs are stale.
+      // other cancellations (reorg, supersede, deadline) abort them since nobody else may need them. The jobs that
+      // another session waits for go on.
       job.cancel(abortJobs);
       this.pendingTopTreeCleanups.push(job);
     }
@@ -301,6 +348,7 @@ export class EpochSession implements Traceable {
       metrics: this.deps.metrics,
       log: this.log,
       hooks: this.toTopTreeHooks(),
+      useSpareCapacity: this.isDiscretionary(),
     });
     this.topTreeJob = topTreeJob;
     const { fromCheckpoint, toCheckpoint, count } = topTreeJob.getRange();
@@ -343,38 +391,7 @@ export class EpochSession implements Traceable {
     // repacking the decoded attestations does not reproduce those bytes. They are re-read from the archiver, since an
     // L1 reorg may have republished the same checkpoint with different attestations after it was registered here.
     const lastCheckpoint = this.checkpoints[this.checkpoints.length - 1];
-    if (!lastCheckpoint.isConfirmed()) {
-      this.log.info(
-        `Top-tree proof ready for EpochSession ${this.uuid}; waiting for checkpoint ${toCheckpoint} to land on L1`,
-        { uuid: this.uuid, ...this.spec, toCheckpoint },
-      );
-      await Promise.race([lastCheckpoint.whenConfirmed(), this.cancelledSignal.promise]);
-      if (this.isTerminal()) {
-        return;
-      }
-    }
-    const published = await this.deps.l2BlockSource.getCheckpoint({ number: toCheckpoint });
-    const attestations = published?.checkpoint.archive.root.equals(lastCheckpoint.checkpoint.archive.root)
-      ? published.verbatimAttestations
-      : lastCheckpoint.getVerbatimAttestations();
-    if (!attestations) {
-      throw new Error(`Checkpoint ${toCheckpoint} has no L1 attestations after confirmation`);
-    }
-    const epochSizeBlocks = this.checkpoints.reduce((acc, c) => acc + c.checkpoint.blocks.length, 0);
-    const epochSizeTxs = this.checkpoints.reduce(
-      (acc, c) => acc + c.checkpoint.blocks.reduce((bAcc, block) => bAcc + block.body.txEffects.length, 0),
-      0,
-    );
-
-    // cancel() may have run during the read above. It found no candidate to withdraw, so submitting now would
-    // queue a proof that nothing withdraws afterwards.
-    if (this.isTerminal()) {
-      return;
-    }
-    this.state = 'publishing-proof';
-
-    const outcome = await this.deps.publishingService.submit({
-      id: this.uuid,
+    const candidate = {
       epoch: this.spec.epochNumber,
       kind: this.spec.kind,
       startBlock: this.getStartBlockNumber(),
@@ -385,15 +402,120 @@ export class EpochSession implements Traceable {
       publicInputs: proof.publicInputs,
       proof: proof.proof,
       batchedBlobInputs: proof.batchedBlobInputs,
-      attestations,
       headers: this.checkpoints.map(c => c.checkpoint.header),
+    };
+    const finish = (outcome: PublishOutcome) =>
+      this.finishWith(outcome, { fromCheckpoint, toCheckpoint, checkpointCount, timer });
+    if (!lastCheckpoint.isConfirmed()) {
+      this.log.info(
+        `Top-tree proof ready for EpochSession ${this.uuid}; waiting for checkpoint ${toCheckpoint} to land on L1`,
+        { uuid: this.uuid, ...this.spec, toCheckpoint },
+      );
+      const isOnL1 = Promise.race([lastCheckpoint.whenConfirmed(), this.cancelledSignal.promise]);
+      const outcome = await this.offerWithProposal(candidate, lastCheckpoint.checkpoint, isOnL1);
+      if (this.isTerminal()) {
+        return;
+      }
+      if (outcome) {
+        return finish(outcome);
+      }
+    }
+    const published = await this.deps.l2BlockSource.getCheckpoint({ number: toCheckpoint });
+    const attestations = published?.checkpoint.archive.root.equals(lastCheckpoint.checkpoint.archive.root)
+      ? published.verbatimAttestations
+      : lastCheckpoint.getVerbatimAttestations();
+    if (!attestations) {
+      throw new Error(`Checkpoint ${toCheckpoint} has no L1 attestations after confirmation`);
+    }
+
+    // cancel() may have run during the read above. It found no candidate to withdraw, so submitting now would
+    // queue a proof that nothing withdraws afterwards.
+    if (this.isTerminal()) {
+      return;
+    }
+    this.state = 'publishing-proof';
+
+    const outcome = await this.deps.publishingService.submit({
+      ...candidate,
+      id: this.uuid,
+      attestations,
+      discretionary: this.deps.discretionary,
     });
 
     if (this.isTerminal()) {
       // cancel() already set the terminal state — don't clobber it.
       return;
     }
+    finish(outcome);
+  }
 
+  /**
+   * Waits until L1 has the last checkpoint, and until then offers the proof in the block of its pending proposal, if there
+   * is a watcher for it. Returns an outcome only if that worked. Otherwise the proof goes on as if nothing was offered.
+   */
+  private async offerWithProposal(
+    candidate: Omit<PublishCandidate, 'id' | 'attestations'>,
+    lastCheckpoint: Checkpoint,
+    isOnL1: Promise<unknown>,
+  ): Promise<PublishOutcome | undefined> {
+    const { watchProposal, discretionary, publishingService } = this.deps;
+    if (!watchProposal || !discretionary) {
+      await isOnL1;
+      return undefined;
+    }
+    const hasLanded = promiseWithResolvers<void>();
+    let result: PublishOutcome | undefined;
+    let offered: { id: string; done: Promise<void> } | undefined;
+    const withdraw = () => offered && publishingService.withdraw(offered.id);
+    const offer = async (id: string, proposal: PendingProposal) => {
+      const outcome = await publishingService.submit({
+        ...candidate,
+        id,
+        attestations: proposal.attestations,
+        discretionary: pick(discretionary, 'approveCost', 'onNotSent'),
+        pendingProposal: {
+          proposal,
+          isPending: async () => (await watcher.refresh())?.hash === proposal.hash,
+        },
+      });
+      if (outcome === 'published' || outcome === 'already-submitted') {
+        result = outcome;
+        hasLanded.resolve();
+      }
+    };
+    const watcher = watchProposal(lastCheckpoint, proposal => {
+      const id = proposal && `${this.uuid}:${proposal.hash}`;
+      // One that is not pending any more can have landed, with the proof behind it, so its offer is not withdrawn.
+      if (id && id !== offered?.id) {
+        withdraw();
+        offered = { id, done: offer(id, proposal) };
+      }
+    });
+    watcher.start();
+    try {
+      await Promise.race([isOnL1, hasLanded.promise]);
+    } finally {
+      await watcher.stop();
+      withdraw();
+    }
+    await offered?.done;
+    return result;
+  }
+
+  private finishWith(
+    outcome: PublishOutcome,
+    {
+      fromCheckpoint,
+      toCheckpoint,
+      checkpointCount,
+      timer,
+    }: { fromCheckpoint: CheckpointNumber; toCheckpoint: CheckpointNumber; checkpointCount: number; timer: Timer },
+  ): void {
+    const epochSizeBlocks = this.checkpoints.reduce((acc, c) => acc + c.checkpoint.blocks.length, 0);
+    const epochSizeTxs = this.checkpoints.reduce(
+      (acc, c) => acc + c.checkpoint.blocks.reduce((bAcc, block) => bAcc + block.body.txEffects.length, 0),
+      0,
+    );
     switch (outcome) {
       case 'published':
         this.log.info(

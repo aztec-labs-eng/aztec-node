@@ -31,7 +31,52 @@ export type SendAndMonitorOpts = {
    * ignored: the tx is already sent, so its fate is still decided by the monitor.
    */
   onTxSent?: (txHash: Hex) => Promise<void>;
+  /** Decides on what the tx may spend. Without one, it is sent and replaced as the config says. */
+  spendingControl?: L1TxSpendingControl;
+  /**
+   * Whether to monitor the tx as sent if an L1 node gave no definitive answer to it, also if another one rejected it. That
+   * node can still have it, so its nonce is used again only to replace it. Without this, such a send fails.
+   */
+  followUnansweredSend?: boolean;
+  /** What the tx is for. Only the observer of the transactions, if any, reads it. */
+  purpose?: string;
+  /**
+   * Nonce to use, whatever L1 says is the next one. The send fails if L1 has a transaction with it already. If this
+   * account sent others with it, this one pays enough to replace them, so that only one of them can be mined.
+   */
+  nonce?: number;
 };
+
+/** What a signed transaction can cost at most. */
+export type L1TxCost = { gasLimit: bigint; feesPerGas: FeesPerGas };
+
+/** Context for a spending-control check on a specific transaction attempt. */
+export type L1TxApprovalContext = {
+  readonly phase: 'commit' | 'revalidate';
+  /** Stable identifier of this signed transaction attempt (distinct for each replacement). */
+  readonly attemptId: string;
+  readonly nonce: number;
+};
+
+/** Decides whether a transaction that is only worth sending at some prices is signed, replaced and kept. */
+export interface L1TxSpendingControl {
+  /**
+   * Awaited right before signing (`commit`) and again right before broadcast (`revalidate`) for each transaction
+   * attempt. If a replacement is not approved, it is asked again for the cost of the pending transaction, which is
+   * cancelled if that is not approved either. It must answer in a short time. Cancellations, which cost 21,000 gas, do
+   * not need approval.
+   */
+  approve(cost: L1TxCost, context: L1TxApprovalContext): Promise<boolean>;
+  /** Records the nonce's spending bound after approval and before signing. Cancellations do not need it. */
+  reserve?(cost: L1TxCost & { nonce: number }): Promise<boolean>;
+  /**
+   * Called if a committed attempt is not broadcast (e.g., signing failed, revalidation failed, or the RPC definitively
+   * rejected it). Never called for an earlier attempt that may still land, or for an ambiguous send.
+   */
+  onNotSent?(attemptId: string): void;
+  /** Read while the transaction is pending. Once it returns true, the transaction is cancelled. */
+  isAbandoned(): boolean;
+}
 
 export interface L1BlobInputs {
   blobs: Uint8Array[];
@@ -44,6 +89,9 @@ export interface FeesPerGas {
   maxPriorityFeePerGas: bigint;
   maxFeePerBlobGas?: bigint;
 }
+
+/** The nonce and fees of a transaction that was signed for a private channel, which can be mined at any time. */
+export type L1PrivateTransaction = { nonce: number; feesPerGas: FeesPerGas };
 
 export type TransactionStats = {
   /** Address of the sender. */
@@ -87,6 +135,8 @@ export type L1TxState = {
   lastSentAtL1Ts: Date;
   receipt?: TransactionReceipt;
   blobInputs: L1BlobInputs | undefined;
+  /** Whether it was sent under a spending control, which does not survive a restart. Nothing approves it then. */
+  hasSpendingControl?: boolean;
 };
 
 export type SigningCallback = (
@@ -101,6 +151,18 @@ export class UnknownMinedTxError extends Error {
   }
 }
 
+/** Another transaction of the same account, known to the owner of its nonces, used the nonce of this one. */
+export class DisplacedTransactionError extends Error {
+  constructor(
+    public readonly nonce: number,
+    public readonly account: string,
+    public readonly winner: Hex,
+  ) {
+    super(`Transaction with nonce ${nonce} from account ${account} was displaced by ${winner}`);
+    this.name = 'DisplacedTransactionError';
+  }
+}
+
 /** The configured fee ceiling cannot accommodate the minimum replacement bump. */
 export class L1ReplacementFeeCapError extends Error {
   constructor(
@@ -110,6 +172,14 @@ export class L1ReplacementFeeCapError extends Error {
   ) {
     super(`Cannot replace L1 transaction: minimum ${fee} ${minimum} wei exceeds configured limit ${limit} wei`);
     this.name = 'L1ReplacementFeeCapError';
+  }
+}
+
+/** The spending control of a transaction did not approve its cost, or gave it up. If it was sent, it is being cancelled. */
+export class L1TxNotApprovedError extends Error {
+  constructor(public readonly wasSent: boolean) {
+    super(wasSent ? 'L1 transaction was given up after sending it' : 'The cost of the L1 transaction was not approved');
+    this.name = 'L1TxNotApprovedError';
   }
 }
 

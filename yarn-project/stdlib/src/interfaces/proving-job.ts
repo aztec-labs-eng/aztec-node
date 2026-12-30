@@ -4,12 +4,7 @@ import {
   NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
   RECURSIVE_PROOF_LENGTH,
 } from '@aztec-labs/constants';
-import {
-  EpochNumber,
-  EpochNumberSchema,
-  type SlotNumber,
-  SlotNumberSchema,
-} from '@aztec-labs/foundation/branded-types';
+import { EpochNumber, EpochNumberSchema, SlotNumber, SlotNumberSchema } from '@aztec-labs/foundation/branded-types';
 import type { ZodFor } from '@aztec-labs/foundation/schemas';
 import { z } from 'zod';
 
@@ -368,10 +363,29 @@ type ProvingJobShape = {
    *   messages share it, and it must not wait behind the slot of a later one.
    *
    * A job requested again under another slot keeps the slot it has. Its slot is the one of the request that
-   * created it, or of the request that brought it back after it was cancelled.
+   * created it, or of the request that brought it back after it was cancelled. The only exception is if one of the two is
+   * a {@link getSpareCapacitySlot | slot for spare capacity}, where the job takes the slot of the last request. So the
+   * producer has to ask for a job with the highest priority of all the proofs that wait for it.
    */
   prioritySlot?: SlotNumber;
 };
+
+/** The slots from this one on are for spare capacity. No real slot gets there, and no epoch has as many checkpoints. */
+const FIRST_SPARE_CAPACITY_SLOT = Number.MAX_SAFE_INTEGER - 0xffff;
+
+/**
+ * Returns the priority slot of the jobs of a proof that only run while there is nothing else to prove. They go behind
+ * every job with a real slot, also those of later epochs. Among them, those of the shorter proofs of an epoch go first.
+ * @param checkpointCount - How many checkpoints the proof has.
+ */
+export function getSpareCapacitySlot(checkpointCount: number): SlotNumber {
+  return SlotNumber(Math.min(FIRST_SPARE_CAPACITY_SLOT + checkpointCount, Number.MAX_SAFE_INTEGER));
+}
+
+/** Returns whether a job with this priority slot only runs while there is nothing else to prove. */
+export function isSpareCapacitySlot(prioritySlot: SlotNumber | undefined): boolean {
+  return prioritySlot !== undefined && prioritySlot >= FIRST_SPARE_CAPACITY_SLOT;
+}
 
 export const ProvingJob: z.ZodType<ProvingJobShape, any> = z.object({
   id: ProvingJobId,

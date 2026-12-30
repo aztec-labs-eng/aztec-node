@@ -27,3 +27,4 @@ export { L2FrontierCache } from './store/l2_frontier_cache.js';
 
 export { retrieveL2ProofVerifiedEvents } from './l1/data_retrieval.js';
 export { CalldataRetriever } from './l1/calldata_retriever.js';
+export { resolveCheckpointAttestationsFromCalldata } from './modules/validation.js';

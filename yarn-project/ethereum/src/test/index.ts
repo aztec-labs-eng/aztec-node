@@ -8,3 +8,6 @@ export * from './upgrade_utils.js';
 export * from './chain_monitor.js';
 export * from './rollup_cheat_codes.js';
 export * from './recording_rpc_server.js';
+export * from './bundle_transactions.js';
+export * from './fake_bundle_builder.js';
+export * from './fake_private_endpoint.js';

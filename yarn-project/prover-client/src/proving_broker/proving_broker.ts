@@ -14,6 +14,7 @@ import {
   type ProvingJobProducer,
   type ProvingJobSettledResult,
   type ProvingJobStatus,
+  isSpareCapacitySlot,
   tryStop,
 } from '@aztec-labs/stdlib/interfaces/server';
 import { ProvingRequestType } from '@aztec-labs/stdlib/proofs';
@@ -307,7 +308,8 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
       // Identity check is metadata-only: `inputsUri` now lives in the database, not memory, and job ids
       // are content-addressed (same id ⇒ same inputs), so a mismatch shows up in id/type/epochNumber.
       // `prioritySlot` is left out: it is not derived from the inputs, so two requests for the same job can carry
-      // different slots. The job keeps the slot of the request that created or revived it.
+      // different slots. The job keeps the slot of the request that created or revived it, unless one is
+      // for spare capacity.
       assert.deepStrictEqual(
         { id: job.id, type: job.type, epochNumber: job.epochNumber },
         { id: existing?.id, type: existing?.type, epochNumber: existing?.epochNumber },
@@ -343,6 +345,7 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
           this.resultsCache.set(job.id, { status: 'aborted' });
           throw err;
         }
+        job = this.withCurrentSlot(job);
         // The job is re-set in the cache and about to be re-enqueued below: its start status is in-queue.
         jobStatus = { status: 'in-queue' };
       } else {
@@ -352,6 +355,10 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
           epochNumber: job.epochNumber,
         });
         this.instrumentation.incCachedJobs(job.type);
+        const hasSpareSlot = isSpareCapacitySlot(job.prioritySlot) || isSpareCapacitySlot(existing?.prioritySlot);
+        if (hasSpareSlot && job.prioritySlot !== existing?.prioritySlot) {
+          await this.#changePrioritySlot(job);
+        }
         // Return the job's current status. This reads the fulfilled proof value from the DB when needed;
         // the await is fine here because this branch does not enqueue, so it is outside the lock span.
         return await this.#getProvingJobStatus(job.id);
@@ -370,7 +377,7 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
       // do this first so it acts as a "lock". If this job is enqueued again while we're saving it the if at the top will catch it.
       this.jobsCache.set(job.id, toJobMetadata(job));
       await this.database.addProvingJob(job);
-      this.enqueueJobInternal(job);
+      this.enqueueJobInternal(this.withCurrentSlot(job));
       this.instrumentation.incTotalJobs(job.type);
     } catch (err) {
       this.logger.error(`Failed to save proving job id=${job.id}: ${err}`, err, { provingJobId: job.id });
@@ -378,6 +385,32 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
       throw err;
     }
     return jobStatus;
+  }
+
+  /**
+   * Gives a job that did not settle yet the slot of its last request. Saves it first, so that a request that comes after
+   * a failure finds the old slot, and saves the new one again.
+   */
+  async #changePrioritySlot(job: ProvingJob): Promise<void> {
+    let current: ProvingJobMetadata | undefined;
+    do {
+      current = this.jobsCache.get(job.id);
+      if (!current || this.resultsCache.has(job.id)) {
+        return;
+      }
+      await this.database.addProvingJob(job);
+      // A revival, or another change, can have saved an older slot in the meantime.
+    } while (this.jobsCache.get(job.id) !== current);
+    if (this.resultsCache.has(job.id)) {
+      return;
+    }
+    const metadata = toJobMetadata(job);
+    this.jobsCache.set(job.id, metadata);
+    // Its old entry in the queue is skipped, since it has another slot. If the job is still being saved, whoever saves
+    // it adds the entry afterwards.
+    if (this.promises.has(job.id) && !this.inProgress.has(job.id)) {
+      this.enqueueJobInternal(metadata);
+    }
   }
 
   async #cancelProvingJob(id: ProvingJobId): Promise<void> {
@@ -843,6 +876,12 @@ export class ProvingBroker implements ProvingJobProducer, ProvingJobConsumer, Pr
     this.epochHeight = Math.max(this.epochHeight, job.epochNumber);
   }
 
+  /** The slot of a job can change while the job is being saved. */
+  private withCurrentSlot(job: ProvingJob): ProvingJob {
+    const current = this.jobsCache.get(job.id);
+    return current ? { ...job, prioritySlot: current.prioritySlot } : job;
+  }
+
   private isJobStale(job: ProvingJobMetadata) {
     return job.epochNumber < this.oldestEpochToKeep();
   }
@@ -858,12 +897,17 @@ type ProvingQueues = {
 
 /**
  * Orders jobs by epoch and slot: the older epoch first, then the lower priority slot. A job without a priority slot
- * goes ahead of the jobs of its epoch that have one. Each proof type's queue is kept in this order.
+ * goes ahead of the jobs of its epoch that have one. Jobs for spare capacity go behind all the others, in the same order
+ * among them. Each proof type's queue is kept in this order.
  */
 function provingJobComparator(
   a: Pick<ProvingJob, 'epochNumber' | 'prioritySlot'>,
   b: Pick<ProvingJob, 'epochNumber' | 'prioritySlot'>,
 ): -1 | 0 | 1 {
+  const isSpareA = isSpareCapacitySlot(a.prioritySlot);
+  if (isSpareA !== isSpareCapacitySlot(b.prioritySlot)) {
+    return isSpareA ? 1 : -1;
+  }
   if (a.epochNumber !== b.epochNumber) {
     return a.epochNumber < b.epochNumber ? -1 : 1;
   }
@@ -878,6 +922,7 @@ export type SchedulableProvingJob = Pick<ProvingJob, 'type' | 'epochNumber' | 'p
 /**
  * Picks the job an agent gets next.
  *
+ * 0. Jobs for spare capacity are only considered if there are no others.
  * 1. Only the jobs of the oldest epoch among the candidates are considered.
  * 2. Of those, only the jobs with the lowest priority slot. A job without a slot counts as lower than any slot.
  * 3. Among the jobs that are left, the proof type decides, in `PROOF_TYPES_IN_PRIORITY_ORDER`.

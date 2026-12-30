@@ -52,6 +52,12 @@
       "path": "../prover-node"
     },
     {
+      "path": "../relay-lib"
+    },
+    {
+      "path": "../relayer"
+    },
+    {
       "path": "../sequencer-client"
     },
     {
@@ -80,6 +86,9 @@
     },
     {
       "path": "../noir-protocol-circuits-types"
+    },
+    {
+      "path": "../relay-deployment"
     }
   ],
   "include": ["src"]

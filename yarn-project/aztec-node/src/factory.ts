@@ -9,7 +9,6 @@ import { createEthereumChain } from '@aztec-labs/ethereum/chain';
 import { makeL1HttpTransport } from '@aztec-labs/ethereum/client';
 import { InboxContract, RegistryContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { pickL1ContractAddresses } from '@aztec-labs/ethereum/l1-contract-addresses';
-import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
 import type { ViemPublicClient, ViemPublicDebugClient } from '@aztec-labs/ethereum/types';
 import { compactArray } from '@aztec-labs/foundation/collection';
 import { getEnv } from '@aztec-labs/foundation/config/env';
@@ -20,7 +19,7 @@ import { trySnapshotSync } from '@aztec-labs/node-lib/actions';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type P2PClientDeps, createP2PClient } from '@aztec-labs/p2p';
 import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec-labs/prover-node';
-import { createKeyStoreForProver } from '@aztec-labs/prover-node/config';
+import { countIgnoredPublisherKeys, createKeyStoreForProver } from '@aztec-labs/prover-node/config';
 import {
   type CheckpointProposalJobTestHooks,
   FeeProviderImpl,
@@ -69,6 +68,7 @@ import {
 import { AdmissionMinFeesProvider, NextBlockFeeCache, NextBlockPredictor } from './aztec-node/next_block/index.js';
 import { AztecNodeService } from './aztec-node/server.js';
 import { RelayPricesProvider } from './modules/relay_prices.js';
+import { createPublisherFunder, resolvePublisherFunding } from './publisher_funding.js';
 import { createSentinel } from './sentinel/factory.js';
 
 /** Dependencies that can be injected when creating a node, mostly to override defaults in tests. */
@@ -149,17 +149,29 @@ export async function createAztecNodeService(
       if (proverKeyStore) {
         rawKeyStores.push(proverKeyStore);
       }
+      const ignoredKeys = countIgnoredPublisherKeys(config);
+      if (ignoredKeys > 0) {
+        log.warn(
+          `The prover only uses the first key in PROVER_PUBLISHER_PRIVATE_KEYS, and ignores the other ${ignoredKeys}. Set ` +
+            'PROVER_ID to the address that gets its rewards to use all of them.',
+        );
+      }
     }
     if (rawKeyStores.length > 0) {
       keyStoreManager = new KeystoreManager(rawKeyStores.length === 1 ? rawKeyStores[0] : mergeKeystores(rawKeyStores));
     }
   }
 
+  const publisherFunding = resolvePublisherFunding(config, keyStoreManager, {
+    hasRelayer: false,
+    log,
+  });
+
   await keyStoreManager?.validateSigners();
 
   // If we are a validator, verify our configuration before doing too much more.
   if (!config.disableValidator) {
-    if (keyStoreManager === undefined) {
+    if (keyStoreManager === undefined || keyStoreManager.hasOnlyRelayer()) {
       throw new Error('Failed to create key store, a requirement for running a validator');
     }
     if (!keyStoreProvided && getEnv().NODE_ENV !== 'test') {
@@ -606,34 +618,36 @@ export async function createAztecNodeService(
       started.push(slasherClient);
     }
 
+    // Every role asks this one for its top-ups, so that a single sender chooses the nonces of the funding account.
+    const funder =
+      publisherFunding &&
+      (await createPublisherFunder(publicClient, publisherFunding, config, { telemetry, dateProvider, log }));
+    if (funder) {
+      started.push(funder);
+      await funder.start();
+    }
+
     if (!config.disableValidator && validatorClient) {
+      const l1TxUtilsDeps = {
+        telemetry,
+        logger: log.createChild('l1-tx-utils'),
+        dateProvider,
+        kzg: Blob.getViemKzgInstance(),
+      };
       const l1TxUtils = config.sequencerPublisherForwarderAddress
         ? await createForwarderL1TxUtilsFromSigners(
             publicClient,
             keyStoreManager!.createAllValidatorPublisherSigners(),
             config.sequencerPublisherForwarderAddress,
             { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
+            l1TxUtilsDeps,
           )
         : await createL1TxUtilsFromSigners(
             publicClient,
             keyStoreManager!.createAllValidatorPublisherSigners(),
             { ...config, scope: 'sequencer' },
-            { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider, kzg: Blob.getViemKzgInstance() },
+            l1TxUtilsDeps,
           );
-
-      // Create a funder L1TxUtils from the keystore funding account (if configured)
-      const fundingSigner = keyStoreManager?.createFundingSigner();
-      let funderL1TxUtils: L1TxUtils | undefined;
-      if (fundingSigner) {
-        const [funder] = await createL1TxUtilsFromSigners(
-          publicClient,
-          [fundingSigner],
-          { ...config, scope: 'sequencer' },
-          { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider },
-        );
-        funderL1TxUtils = funder;
-      }
 
       // Create and start the sequencer client
       const checkpointsBuilder = new CheckpointsBuilder(
@@ -653,7 +667,7 @@ export async function createAztecNodeService(
         automineSequencer = await createAutomineSequencer({
           config,
           l1TxUtils,
-          funderL1TxUtils,
+          funder,
           publicClient,
           rollupContract,
           epochCache,
@@ -681,7 +695,7 @@ export async function createAztecNodeService(
           l1Client: publicClient,
           epochCache,
           l1TxUtils,
-          funderL1TxUtils,
+          funder,
           validatorClient,
           p2pClient,
           worldStateSynchronizer,
@@ -730,11 +744,12 @@ export async function createAztecNodeService(
         blobClient,
         keyStoreManager,
         avmSimulator,
+        funder,
       });
 
       if (!options.dontStartProverNode) {
-        await proverNode.start();
         started.push(proverNode);
+        await proverNode.start();
         log.info(`Prover node subsystem started`);
       } else {
         log.info(`Prover node subsystem created but not started`);
@@ -751,6 +766,7 @@ export async function createAztecNodeService(
       worldStateSynchronizer,
       sequencer,
       proverNode,
+      funder,
       slasherClient,
       validatorsSentinel,
       stopStartedWatchers,

@@ -66,6 +66,7 @@ interface SerializableL1TxState {
   lastSentAt: number;
   receipt?: TransactionReceipt;
   hasBlobInputs: boolean;
+  hasSpendingControl?: boolean;
   blobMetadata?: SerializableBlobMetadata;
 }
 
@@ -326,6 +327,7 @@ export class L1TxStore implements IL1TxStore {
       lastSentAt: state.lastSentAtL1Ts.getTime(),
       receipt: state.receipt,
       hasBlobInputs: state.blobInputs !== undefined,
+      hasSpendingControl: state.hasSpendingControl,
       blobMetadata: state.blobInputs?.maxFeePerBlobGas
         ? { maxFeePerBlobGas: state.blobInputs.maxFeePerBlobGas.toString() }
         : undefined,
@@ -380,6 +382,7 @@ export class L1TxStore implements IL1TxStore {
       lastSentAtL1Ts: new Date(stored.lastSentAt),
       receipt,
       blobInputs,
+      hasSpendingControl: stored.hasSpendingControl,
     };
   }
 

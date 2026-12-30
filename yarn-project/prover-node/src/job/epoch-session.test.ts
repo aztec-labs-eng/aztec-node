@@ -15,8 +15,10 @@ import { RootRollupPublicInputs } from '@aztec-labs/stdlib/rollup';
 import { getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { jest } from '@jest/globals';
 import { mock } from 'jest-mock-extended';
+import type { Hex } from 'viem';
 
 import { ProverNodeJobMetrics } from '../metrics.js';
+import type { PendingProposal } from '../pending-proposals/index.js';
 import type { ProofPublishingService, PublishCandidate, PublishOutcome } from '../proof-publishing-service.js';
 import { StubCheckpointProver } from '../test/stub-checkpoint-prover.js';
 import type { CheckpointProver, CheckpointProverArgs } from './checkpoint-prover.js';
@@ -26,6 +28,7 @@ import {
   type EpochSessionDeps,
   type EpochSessionHooks,
   type SessionSpec,
+  type WatchProposal,
 } from './epoch-session.js';
 import type { TopTreeProof } from './top-tree-job.js';
 
@@ -366,6 +369,23 @@ describe('EpochSession', () => {
       await startResult;
     });
 
+    it('withdraws a proof that waits to be sent', async () => {
+      const submitted = promiseWithResolvers<PublishCandidate>();
+      const outcome = promiseWithResolvers<PublishOutcome>();
+      publishingService.submit.mockImplementation(candidate => {
+        submitted.resolve(candidate);
+        return outcome.promise;
+      });
+      publishingService.withdraw.mockImplementation(() => outcome.resolve('withdrawn'));
+      const session = makeSession({ deadline: new Date(dateProvider.now() + 60_000) });
+      const startResult = session.start();
+      await submitted.promise;
+      await session.triggerDeadline();
+      await expect(outcome.promise).resolves.toEqual('withdrawn');
+      expect(session.getState()).toBe('timed-out');
+      await startResult;
+    });
+
     it('does not fire when the session completes before its deadline', async () => {
       publishingService.submit.mockResolvedValue('published');
       const deadline = new Date(dateProvider.now() + 60_000); // far enough out
@@ -590,6 +610,146 @@ describe('EpochSession', () => {
 
       expect(await done).toBe('stopped');
       expect(publishingService.submit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('with the pending proposal of its last checkpoint', () => {
+    type Offer = { candidate: PublishCandidate; resolve: (outcome: PublishOutcome) => void };
+    let confirmed: ReturnType<typeof promiseWithResolvers<ConfirmedAttestations>>;
+    let offers: Offer[];
+    let watched: { find: (proposal: PendingProposal | undefined) => void; isStopped: boolean }[];
+
+    const makeProposal = (hash: Hex): PendingProposal => ({
+      hash,
+      serializedTransaction: '0x',
+      sender: EthAddress.random(),
+      nonce: 0,
+      maxFeePerGas: 1n,
+      maxPriorityFeePerGas: 1n,
+      call: { to: '0x', data: '0x', gasLimit: 1n, blobVersionedHashes: [] },
+      attestations: CommitteeAttestationsAndSigners.packAttestations(times(3, CommitteeAttestation.random)),
+      feeAssetPriceModifier: 0n,
+    });
+    const [first, second] = [makeProposal('0x01'), makeProposal('0x02')];
+    const getProposals = () => offers.map(({ candidate }) => candidate.pendingProposal?.proposal);
+
+    const start = async (overrides: Partial<EpochSessionDeps> = {}) => {
+      const watchProposal: WatchProposal = (_checkpoint, onChange) => {
+        let current: PendingProposal | undefined;
+        const watcher = {
+          find: (proposal: PendingProposal | undefined) => onChange((current = proposal)),
+          isStopped: false,
+          start: () => {},
+          stop: () => Promise.resolve(void (watcher.isStopped = true)),
+          refresh: () => Promise.resolve(current),
+        };
+        watched.push(watcher);
+        return watcher;
+      };
+      const discretionary = { approveCost: () => Promise.resolve({ minimumNew: 1 }) };
+      const prover = makeStubProver(cp, { confirmed: false, confirmedPromise: confirmed.promise });
+      const deps = { ...makeDeps(), watchProposal, discretionary, ...overrides };
+      const session = new TestEpochSession({ ...makeSpec(), kind: 'partial' }, [prover], deps);
+      const done = session.start();
+      if (Object.keys(overrides).length === 0) {
+        await retryFastUntil(() => watched.length > 0, 'the watcher');
+      }
+      return { session, done };
+    };
+
+    const confirm = () => confirmed.resolve(CommitteeAttestationsAndSigners.packAttestations([]));
+
+    beforeEach(() => {
+      confirmed = promiseWithResolvers();
+      offers = [];
+      watched = [];
+      publishingService.submit.mockImplementation(candidate => {
+        const { promise, resolve } = promiseWithResolvers<PublishOutcome>();
+        offers.push({ candidate, resolve });
+        return promise;
+      });
+      publishingService.withdraw.mockImplementation(id =>
+        offers.find(({ candidate }) => candidate.id === id)?.resolve('withdrawn'),
+      );
+    });
+
+    it('offers the proof with the attestations of the proposal, and ends once both land', async () => {
+      const { done } = await start();
+      expect(offers).toEqual([]);
+      watched[0].find(first);
+      expect(offers[0].candidate).toMatchObject({ attestations: first.attestations, kind: 'partial' });
+      expect(getProposals()).toEqual([first]);
+      offers[0].resolve('published');
+      await expect(done).resolves.toBe('completed');
+      expect(offers).toHaveLength(1);
+      expect(watched[0].isStopped).toBe(true);
+    });
+
+    it('sends the proof as usual once L1 has the checkpoint without it', async () => {
+      const { session, done } = await start();
+      watched[0].find(first);
+      watched[0].find(undefined);
+      confirm();
+      await retryFastUntil(() => offers.length === 2, 'the usual proof');
+      expect(getProposals()).toEqual([first, undefined]);
+      expect(offers[1].candidate.id).toBe(session.getId());
+      expect(watched[0].isStopped).toBe(true);
+      offers[1].resolve('published');
+      await expect(done).resolves.toBe('completed');
+    });
+
+    it('replaces the offer if the proposal is replaced', async () => {
+      const { session } = await start();
+      watched[0].find(first);
+      const { isPending } = offers[0].candidate.pendingProposal!;
+      await expect(isPending()).resolves.toBe(true);
+      watched[0].find(second);
+      await expect(isPending()).resolves.toBe(false);
+      expect(getProposals()).toEqual([first, second]);
+      expect(offers[0].candidate.id).not.toEqual(offers[1].candidate.id);
+      expect(publishingService.withdraw).toHaveBeenCalledWith(offers[0].candidate.id);
+      await session.cancel('test');
+    });
+
+    it('says that an offer was not sent, and still sends the proof as usual', async () => {
+      const notSent: string[] = [];
+      const discretionary = {
+        approveCost: () => Promise.resolve({ minimumNew: 1 }),
+        onNotSent: () => notSent.push('not sent'),
+      };
+      const { session, done } = await start({ discretionary });
+      await retryFastUntil(() => watched.length > 0, 'the watcher');
+      watched[0].find(first);
+      offers[0].candidate.discretionary?.onNotSent?.('attempt');
+      expect(notSent).toHaveLength(1);
+      expect(session.isTerminal()).toBe(false);
+      confirm();
+      await retryFastUntil(() => offers.length === 2, 'the usual proof');
+      offers[1].resolve('published');
+      await expect(done).resolves.toBe('completed');
+    });
+
+    it('withdraws the offer if nobody wants the proof any more', async () => {
+      const { session, done } = await start();
+      watched[0].find(first);
+      await session.cancel('test');
+      await expect(done).resolves.toBe('cancelled');
+      expect(offers).toHaveLength(1);
+      expect(publishingService.withdraw).toHaveBeenCalledWith(offers[0].candidate.id);
+      expect(watched[0].isStopped).toBe(true);
+    });
+
+    it.each<[string, Partial<EpochSessionDeps>]>([
+      ['for a proof that has to be sent', { discretionary: undefined }],
+      ['without the option', { watchProposal: undefined }],
+    ])('does not look for it %s', async (_, overrides) => {
+      const { done } = await start(overrides);
+      expect(watched).toEqual([]);
+      confirm();
+      await retryFastUntil(() => offers.length === 1, 'the usual proof');
+      expect(getProposals()).toEqual([undefined]);
+      offers[0].resolve('published');
+      await expect(done).resolves.toBe('completed');
     });
   });
 
