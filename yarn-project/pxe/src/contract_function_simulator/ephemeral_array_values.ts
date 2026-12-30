@@ -24,7 +24,7 @@ export function getReturnTypes(fn: Pick<FunctionAbi, 'returnType' | 'returnTypes
 
 /**
  * Copies the ephemeral arrays in values of the given types, such as a utility function's arguments or its return value,
- * from one frame's store to another's. An array at slot zero is not copied: the copy keeps slot zero.
+ * from one frame's store to another's.
  *
  * Returns the values with each array's slot replaced by the slot of its copy in `to`.
  */
@@ -36,8 +36,8 @@ export function copyEphemeralArrays(
 ): Fr[] {
   return replaceEphemeralArrays(types, fields, reader => {
     const slot = reader.readField();
-    // Zeroed values, such as the one inside an absent option, hold slot zero: copying it would hand the other frame
-    // whatever array this one keeps there.
+    // Slot zero comes from a zeroed out Noir struct, such as the value inside `Option::none()`, in which no array was
+    // created, so there is nothing to copy.
     if (slot.isZero()) {
       return [slot];
     }
@@ -48,16 +48,15 @@ export function copyEphemeralArrays(
 
 /**
  * Extracts the contents of the ephemeral arrays in values of the given types from a frame's store, as values returned
- * to TypeScript hold them. An array's contents are its length followed by its elements, and an array at slot zero gets
- * the contents of an empty array.
+ * to TypeScript hold them. An array's contents are its length followed by its elements.
  *
  * Returns the values with each array's slot replaced by its contents.
  */
 export function extractEphemeralArrayContents(types: AbiType[], fields: Fr[], from: EphemeralArrayService): Fr[] {
   return replaceEphemeralArrays(types, fields, (reader, elementType) => {
     const slot = reader.readField();
-    // Zeroed values, such as the one inside an absent option, hold slot zero: extracting its contents would hand
-    // TypeScript whatever array this frame keeps there.
+    // Slot zero comes from a zeroed out Noir struct, such as the value inside `Option::none()`, in which no array was
+    // created, so there are no elements to extract.
     if (slot.isZero()) {
       return [Fr.ZERO];
     }

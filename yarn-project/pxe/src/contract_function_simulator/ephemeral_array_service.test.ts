@@ -1,6 +1,9 @@
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
+import { jest } from '@jest/globals';
 
 import { EphemeralArrayService } from './ephemeral_array_service.js';
+
+const SLOT_ZERO_ERROR = 'Ephemeral array slot 0 cannot be used';
 
 describe('EphemeralArrayService', () => {
   let service: EphemeralArrayService;
@@ -15,6 +18,10 @@ describe('EphemeralArrayService', () => {
     it('returns 0 for uninitialized array', () => {
       expect(service.len(slot)).toBe(0);
     });
+
+    it('throws at slot zero', () => {
+      expect(() => service.len(Fr.ZERO)).toThrow(SLOT_ZERO_ERROR);
+    });
   });
 
   describe('push', () => {
@@ -28,6 +35,10 @@ describe('EphemeralArrayService', () => {
       service.push(slot, [new Fr(5)]);
       service.push(slot, [new Fr(6)]);
       expect(service.len(slot)).toBe(2);
+    });
+
+    it('throws at slot zero', () => {
+      expect(() => service.push(Fr.ZERO, [new Fr(5)])).toThrow(SLOT_ZERO_ERROR);
     });
   });
 
@@ -55,6 +66,10 @@ describe('EphemeralArrayService', () => {
       service.push(slot, [new Fr(1)]);
       expect(() => service.get(slot, 1)).toThrow('out of bounds');
     });
+
+    it('throws at slot zero', () => {
+      expect(() => service.get(Fr.ZERO, 0)).toThrow(SLOT_ZERO_ERROR);
+    });
   });
 
   describe('set', () => {
@@ -66,6 +81,10 @@ describe('EphemeralArrayService', () => {
 
     it('throws on out of bounds index', () => {
       expect(() => service.set(slot, 0, [new Fr(1)])).toThrow('out of bounds');
+    });
+
+    it('throws at slot zero', () => {
+      expect(() => service.set(Fr.ZERO, 0, [new Fr(1)])).toThrow(SLOT_ZERO_ERROR);
     });
   });
 
@@ -80,6 +99,10 @@ describe('EphemeralArrayService', () => {
 
     it('throws on empty array', () => {
       expect(() => service.pop(slot)).toThrow('empty');
+    });
+
+    it('throws at slot zero', () => {
+      expect(() => service.pop(Fr.ZERO)).toThrow(SLOT_ZERO_ERROR);
     });
   });
 
@@ -114,6 +137,40 @@ describe('EphemeralArrayService', () => {
 
     it('throws on out of bounds index', () => {
       expect(() => service.remove(slot, 0)).toThrow('out of bounds');
+    });
+
+    it('throws at slot zero', () => {
+      expect(() => service.remove(Fr.ZERO, 0)).toThrow(SLOT_ZERO_ERROR);
+    });
+  });
+
+  describe('clear', () => {
+    it('removes all elements', () => {
+      service.push(slot, [new Fr(1)]);
+      service.push(slot, [new Fr(2)]);
+      service.clear(slot);
+      expect(service.len(slot)).toBe(0);
+    });
+
+    it('throws at slot zero', () => {
+      expect(() => service.clear(Fr.ZERO)).toThrow(SLOT_ZERO_ERROR);
+    });
+  });
+
+  describe('allocateSlot', () => {
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('skips slot zero', () => {
+      jest.spyOn(Fr, 'random').mockReturnValueOnce(Fr.ZERO).mockReturnValueOnce(slot);
+      expect(service.allocateSlot()).toEqual(slot);
+    });
+
+    it('skips slots that hold an array', () => {
+      service.push(slot, [new Fr(1)]);
+      jest.spyOn(Fr, 'random').mockReturnValueOnce(slot).mockReturnValueOnce(otherSlot);
+      expect(service.allocateSlot()).toEqual(otherSlot);
     });
   });
 
