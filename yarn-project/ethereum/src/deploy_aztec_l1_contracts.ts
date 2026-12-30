@@ -130,7 +130,8 @@ export function runProcess<T>(
     clearTimeout(killTimer);
   };
   const rejectProcess = (error: Error) => {
-    if (preparedDeployDirs.delete(cwd)) {
+    if (preparedDeployDirs.get(cwd) === 'recoverable') {
+      preparedDeployDirs.delete(cwd);
       error.message += `; deployment artifacts preserved at ${cwd}. Transactions may already have been broadcast.`;
     }
     reject(error);
@@ -370,33 +371,54 @@ export function getL1ContractsPath(): string {
   return resolve(dirname(require.resolve('@aztec-foundation/l1-artifacts')), '..', 'l1-contracts');
 }
 
-const preparedDeployDirs = new Set<string>();
+const preparedDeployDirs = new Map<string, 'temporary' | 'recoverable'>();
 
-function cleanupDeployDir() {
-  for (const directory of preparedDeployDirs) {
-    try {
-      rmSync(directory, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
-    }
+function cleanupDeployDir(directory: string) {
+  if (!preparedDeployDirs.has(directory)) {
+    return;
   }
-  preparedDeployDirs.clear();
+  try {
+    rmSync(directory, { recursive: true, force: true });
+    preparedDeployDirs.delete(directory);
+  } catch (err) {
+    logger.warn('Failed to remove deployment directory', { directory, err });
+  }
 }
 
-process.once('exit', cleanupDeployDir);
+process.once('exit', () => {
+  for (const directory of preparedDeployDirs.keys()) {
+    cleanupDeployDir(directory);
+  }
+});
 
 /**
  * Prepares a temp directory for forge deployment.
  * Copies all artifacts with preserved timestamps (required for forge cache validity).
  * A fresh broadcast/ directory is created for deployment outputs.
+ * Standalone callers keep the directory until process exit, or longer if a broadcast fails.
  */
 export function prepareL1ContractsForDeployment(): string {
+  return prepareDeploymentDirectory().path;
+}
+
+function prepareDeploymentDirectory(chainId?: number) {
   const basePath = getL1ContractsPath();
   logger.verbose(`Preparing L1 contracts from: ${basePath}`);
   const tempDir = mkdtempSync(join(tmpdir(), '.foundry-deploy-'));
   logger.verbose(`Created temp directory for deployment: ${tempDir}`);
-  preparedDeployDirs.add(tempDir);
+  // Keep recovery files for CLI broadcasts, even when the operator targets a local chain.
+  const testDeployment = getEnv().JEST_WORKER_ID && chainId !== undefined && isAnvilTestChain(chainId);
+  preparedDeployDirs.set(tempDir, testDeployment ? 'temporary' : 'recoverable');
+  try {
+    copyDeploymentArtifacts(basePath, tempDir);
+  } catch (err) {
+    cleanupDeployDir(tempDir);
+    throw err;
+  }
+  return { path: tempDir, [Symbol.dispose]: () => cleanupDeployDir(tempDir) };
+}
 
+function copyDeploymentArtifacts(basePath: string, tempDir: string) {
   // Copy all dirs with preserved timestamps (required for forge cache validity)
   const copyOpts = { recursive: true, preserveTimestamps: true };
   cpSync(join(basePath, 'out'), join(tempDir, 'out'), copyOpts);
@@ -439,7 +461,6 @@ export function prepareL1ContractsForDeployment(): string {
   }
 
   mkdirSync(join(tempDir, 'broadcast'));
-  return tempDir;
 }
 
 const FORGE_CACHE_FILE = join('cache', 'solidity-files-cache.json');
@@ -614,7 +635,8 @@ export async function deployAztecL1Contracts(
   }
 
   // Use foundry-artifacts from l1-artifacts package
-  const l1ContractsPath = prepareL1ContractsForDeployment();
+  using deployment = prepareDeploymentDirectory(chainId);
+  const l1ContractsPath = deployment.path;
 
   const forgeBin = resolveFoundryBinary('forge');
   const FORGE_SCRIPT = 'script/deploy/DeployAztecL1Contracts.s.sol';
@@ -921,7 +943,8 @@ export const deployRollupForUpgrade = async (
   >,
 ) => {
   // Use foundry-artifacts from l1-artifacts package
-  const l1ContractsPath = prepareL1ContractsForDeployment();
+  using deployment = prepareDeploymentDirectory(chainId);
+  const l1ContractsPath = deployment.path;
 
   const forgeBin = resolveFoundryBinary('forge');
   const FORGE_SCRIPT = 'script/deploy/DeployRollupForUpgrade.s.sol';

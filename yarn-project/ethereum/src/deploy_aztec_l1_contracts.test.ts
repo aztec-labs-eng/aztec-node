@@ -1,8 +1,9 @@
 import { SecretValue } from '@aztec-labs/foundation/config';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
+import { jest } from '@jest/globals';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toHex } from 'viem';
@@ -25,17 +26,23 @@ import { resolveFoundryBinary } from './foundry_binary.js';
 import { type Anvil, startAnvil } from './test/start_anvil.js';
 
 describe('deployment directories', () => {
-  it('isolates recovery state between deployments', () => {
+  it('isolates recovery state between deployments', async () => {
     const first = prepareL1ContractsForDeployment();
-    const second = prepareL1ContractsForDeployment();
+    let second: string | undefined;
     try {
+      second = prepareL1ContractsForDeployment();
       writeFileSync(join(first, 'cache', 'deployment.recovery.json'), 'first');
       writeFileSync(join(second, 'cache', 'deployment.recovery.json'), 'second');
+      await expect(runProcess(process.execPath, ['-e', 'process.exit(7)'], {}, first)).rejects.toThrow(
+        `deployment artifacts preserved at ${first}`,
+      );
       expect(readFileSync(join(first, 'cache', 'deployment.recovery.json'), 'utf8')).toBe('first');
       expect(readFileSync(join(second, 'cache', 'deployment.recovery.json'), 'utf8')).toBe('second');
     } finally {
       rmSync(first, { recursive: true, force: true });
-      rmSync(second, { recursive: true, force: true });
+      if (second) {
+        rmSync(second, { recursive: true, force: true });
+      }
     }
   });
 });
@@ -85,14 +92,18 @@ describe('Forge broadcast options', () => {
 describe('deployment directory', () => {
   it('reuses the compiled L1 contracts shipped in l1-artifacts', () => {
     const deployDir = prepareL1ContractsForDeployment();
-    const { status, stdout, stderr } = spawnSync(resolveFoundryBinary('forge'), ['build'], {
-      cwd: deployDir,
-      encoding: 'utf-8',
-    });
-    expect({ status, output: stdout + stderr }).toEqual({
-      status: 0,
-      output: expect.stringContaining('No files changed, compilation skipped'),
-    });
+    try {
+      const { status, stdout, stderr } = spawnSync(resolveFoundryBinary('forge'), ['build'], {
+        cwd: deployDir,
+        encoding: 'utf-8',
+      });
+      expect({ status, output: stdout + stderr }).toEqual({
+        status: 0,
+        output: expect.stringContaining('No files changed, compilation skipped'),
+      });
+    } finally {
+      rmSync(deployDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -186,6 +197,21 @@ describe('initial validators', () => {
     );
     return new RollupContract(l1Client, l1ContractAddresses.rollupAddress);
   }
+
+  it('removes the working directory when Forge fails on Anvil', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'forge-failure-'));
+    const forge = join(dir, 'forge');
+    const env = jest.replaceProperty(process, 'env', { ...process.env, FORGE_BIN: forge });
+    try {
+      writeFileSync(forge, '#!/bin/sh\npwd > "$(dirname "$0")/cwd"\nexit 7\n', { mode: 0o755 });
+      await expect(deploy({})).rejects.toThrow('exited with code 7');
+      const cwd = readFileSync(join(dir, 'cwd'), 'utf8').trim();
+      expect(existsSync(cwd)).toBe(false);
+    } finally {
+      env.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 300_000);
 
   it('deploys when the entry queue admits only some initial validators in the first epoch', async () => {
     const rollup = await deploy({
