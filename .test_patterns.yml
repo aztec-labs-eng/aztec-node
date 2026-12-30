@@ -94,3 +94,10 @@ tests:
     error_regex: "tx_stats_bench\\.test\\.ts:[0-9]+:[0-9]+"
     retry: true
     owners: [*charlie]
+
+  # This test starts two proofs at once and expects the first one to reach the queue first. Each unzips its inputs before
+  # that, so sometimes the second one does.
+  - regex: "bb-prover/src/prover/client/bb_private_kernel_prover\\.test\\.ts"
+    error_regex: "● .*serves a queued proof from a fresh bb after a failed one"
+    retry: true
+    owners: [*palla]
