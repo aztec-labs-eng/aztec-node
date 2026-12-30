@@ -1,5 +1,6 @@
 import type { RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { Delayer } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { ExitPlanner } from '@aztec-labs/ethereum/private-bundles';
 import type { EpochNumber } from '@aztec-labs/foundation/branded-types';
 import { compact, pick } from '@aztec-labs/foundation/collection';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -11,10 +12,17 @@ import type { L2BlockSource } from '@aztec-labs/stdlib/block';
 import type { ChainConfig } from '@aztec-labs/stdlib/config';
 import type { ContractDataSource } from '@aztec-labs/stdlib/contract';
 import {
+  type DiscretionaryProofRefusal,
+  type DiscretionaryProofRequest,
+  type DiscretionaryProofSource,
   type EpochProverManager,
-  type EpochProvingJobState,
+  type EpochProvingJob,
+  type EpochProvingJobEvent,
+  type EpochProvingJobSource,
   EpochProvingJobTerminalState,
   type ITxProvider,
+  type ProofSpendLimit,
+  type ProofSubmissionCost,
   type ProverNodeApi,
   type Service,
   type WorldStateSynchronizer,
@@ -37,10 +45,13 @@ import { EarlyBlockProver } from './early-block-prover.js';
 import { EpochExpirySweep } from './epoch-expiry-sweep.js';
 import { EpochProofStatus } from './epoch-proof-status.js';
 import { FailureUploader } from './failure-uploader.js';
+import { JobListeners } from './job-listeners.js';
 import type { CheckpointProver, CheckpointProverTestHooks } from './job/checkpoint-prover.js';
-import type { EpochSessionHooks } from './job/epoch-session.js';
+import type { EpochSessionHooks, WatchProposal } from './job/epoch-session.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
+import type { PrivateProofAttempts } from './private-attempts/private-proof-attempts.js';
 import { ProofPublishingService } from './proof-publishing-service.js';
+import { readRegistration } from './prover-node-publisher.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
 import { SessionManager } from './session-manager.js';
 
@@ -68,7 +79,7 @@ const PUBLISHING_SERVICE_STOP_TIMEOUT_MS = 30_000;
  * - `FailureUploader` uploads the data of failed proving attempts.
  * - `EarlyBlockProver`, when enabled, starts proving blocks before their checkpoint lands.
  */
-export class ProverNode implements ProverNodeApi, Traceable {
+export class ProverNode implements ProverNodeApi, EpochProvingJobSource, DiscretionaryProofSource, Traceable {
   private log = createLogger('prover-node');
 
   protected readonly checkpointStore: CheckpointStore;
@@ -81,7 +92,10 @@ export class ProverNode implements ProverNodeApi, Traceable {
   protected readonly earlyBlockProver: EarlyBlockProver | undefined;
   protected sessionManager: SessionManager | undefined;
   protected publishingService: ProofPublishingService | undefined;
+  /** Without one, the proofs of part of an epoch have no limit. */
+  protected proofSpendLimit: ProofSpendLimit | undefined;
 
+  private readonly jobListeners = new JobListeners(this.log);
   private readonly config: ProverNodeOptions;
   private readonly jobMetrics: ProverNodeJobMetrics;
   private readonly rewardsMetrics: ProverNodeRewardsMetrics;
@@ -105,6 +119,10 @@ export class ProverNode implements ProverNodeApi, Traceable {
     protected readonly telemetryClient: TelemetryClient = getTelemetryClient(),
     private delayer?: Delayer,
     private readonly dateProvider: DateProvider = new DateProvider(),
+    /** Set only when private attempts of proofs are enabled. */
+    private readonly privateAttempts?: PrivateProofAttempts,
+    /** Set only when proofs can be offered in the same block as the proposal of their last checkpoint. */
+    private readonly watchProposal?: WatchProposal,
   ) {
     this.config = {
       proverNodePollingIntervalMs: 1_000,
@@ -225,6 +243,28 @@ export class ProverNode implements ProverNodeApi, Traceable {
     });
   }
 
+  /**
+   * Sets who prepares the exits that go in the same bundle as a proof. Without private attempts, nobody asks for them.
+   */
+  public setExitPlanner(planner: ExitPlanner): void {
+    this.privateAttempts?.setExitPlanner(planner);
+  }
+
+  /**
+   * Makes the proofs of part of an epoch wait until there is a limit for them. To call before the node starts, if a relayer
+   * is created after that.
+   */
+  public waitForProofSpendLimit(): void {
+    const problem = 'the relayer of the node has not set its limit yet';
+    this.proofSpendLimit = { holdProofs: () => Promise.resolve({ problem }), adoptProofs: () => Promise.resolve() };
+  }
+
+  /** Sets what limits the cost of the proofs of part of an epoch, which gets those that can already be out. */
+  public async setProofSpendLimit(limit: ProofSpendLimit): Promise<void> {
+    await limit.adoptProofs(this.privateAttempts?.getPartialSpend() ?? []);
+    this.proofSpendLimit = limit;
+  }
+
   public getProverId() {
     return this.prover.getProverId();
   }
@@ -262,8 +302,17 @@ export class ProverNode implements ProverNodeApi, Traceable {
   }
 
   /** Lists the proving sessions the node holds, with their state. */
-  public getJobs(): Promise<{ uuid: string; status: EpochProvingJobState; epochNumber: EpochNumber }[]> {
+  public getJobs(): Promise<EpochProvingJob[]> {
     return Promise.resolve(this.sessionManager?.getJobs() ?? []);
+  }
+
+  /** Follows the proving sessions of the node, also from before it starts. See {@link EpochProvingJobSource}. */
+  public watchJobs(listener: (event: EpochProvingJobEvent) => void | Promise<void>): {
+    jobs: EpochProvingJob[];
+    stop: () => void;
+  } {
+    const stop = this.jobListeners.add(listener);
+    return { jobs: this.sessionManager?.getJobs() ?? [], stop };
   }
 
   /**
@@ -280,11 +329,36 @@ export class ProverNode implements ProverNodeApi, Traceable {
     return await this.sessionManager.startProof(epochNumber, minCheckpoint);
   }
 
+  /** Starts a proof that is only worth its cost while somebody pays for it. See {@link DiscretionaryProofSource}. */
+  public async requestDiscretionaryProof(
+    request: DiscretionaryProofRequest,
+  ): Promise<{ jobId: string; release: () => void } | { refusal: DiscretionaryProofRefusal }> {
+    if (!this.sessionManager || this.config.proverNodeDisableProofPublish) {
+      return { refusal: 'unavailable' };
+    }
+    return await this.sessionManager.requestDiscretionaryProof(request);
+  }
+
+  /** Returns what a discretionary proof would cost now, or undefined if the node cannot send one. */
+  public async estimateDiscretionaryProofCost(): Promise<ProofSubmissionCost | undefined> {
+    if (!this.sessionManager || this.config.proverNodeDisableProofPublish) {
+      return undefined;
+    }
+    return await this.publisherFactory.estimateSpareCost(this.privateAttempts?.getReplaceableAccounts());
+  }
+
+  public canNeedExits(): boolean {
+    return this.privateAttempts?.canNeedExits() ?? false;
+  }
+
   // ---------------- Service lifecycle ----------------
 
   async start() {
     await this.checkpointStore.start();
 
+    // Before the accounts send anything, also to fund them, so that they replace the proofs that can still be mined and
+    // nothing is sent if the node cannot start.
+    await this.privateAttempts?.start();
     await this.publisherFactory.start();
     this.publishingService = new ProofPublishingService({
       publisherFactory: this.publisherFactory,
@@ -292,6 +366,10 @@ export class ProverNode implements ProverNodeApi, Traceable {
       dateProvider: this.dateProvider,
       config: { skipSubmitProof: !!this.config.proverNodeDisableProofPublish },
       metrics: this.jobMetrics,
+      privateAttempts: this.privateAttempts,
+      getSpendLimit: () => this.proofSpendLimit,
+      getProvenCheckpoint: () => this.rollupContract.getProvenCheckpointNumber(),
+      isAlreadySubmitted: async submission => (await readRegistration(this.rollupContract, submission)).isUseless,
       bindings: this.log.getBindings(),
     });
     this.sessionManager = this.createSessionManager(this.publishingService);
@@ -332,6 +410,7 @@ export class ProverNode implements ProverNodeApi, Traceable {
         'prover-node publishing-service stop',
       ).catch(err => this.log.warn(`Timed out stopping proof publishing service`, err));
     }
+    await tryStop(this.privateAttempts);
     await this.checkpointStore.stop();
     this.chonkCache.stop();
     await this.prover.stop();
@@ -362,6 +441,8 @@ export class ProverNode implements ProverNodeApi, Traceable {
       onSessionFailed: async session => {
         await this.tryUploadEpochFailure(session.getId(), session.getCheckpoints());
       },
+      onJobEvent: event => this.jobListeners.notify(event),
+      watchProposal: this.watchProposal,
       bindings: this.log.getBindings(),
     });
   }

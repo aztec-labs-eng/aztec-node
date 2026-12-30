@@ -14,7 +14,7 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { BlockHash, CommitteeAttestationsAndSigners, type L2Block, type L2BlockSource } from '@aztec-labs/stdlib/block';
 import { Checkpoint, L1PublishedData, PublishedCheckpoint } from '@aztec-labs/stdlib/checkpoint';
 import { EmptyL1RollupConstants } from '@aztec-labs/stdlib/epoch-helpers';
-import type { EpochProvingJobState } from '@aztec-labs/stdlib/interfaces/server';
+import type { EpochProvingJobEvent, EpochProvingJobState } from '@aztec-labs/stdlib/interfaces/server';
 import { CheckpointHeader } from '@aztec-labs/stdlib/rollup';
 import { AppendOnlyTreeSnapshot } from '@aztec-labs/stdlib/trees';
 import { BlockHeader, GlobalVariables } from '@aztec-labs/stdlib/tx';
@@ -62,6 +62,8 @@ describe('SessionManager', () => {
   let stubs: StubSession[];
   /** Sessions the manager passed to the failure-upload callback. */
   let sessionFailures: EpochSession[];
+  /** Everything that the manager reported about its sessions. */
+  let jobEvents: EpochProvingJobEvent[];
   /** Resolves whenever the manager constructs a stub session. */
   let onConstruct: ((stub: StubSession) => void) | undefined;
 
@@ -91,6 +93,7 @@ describe('SessionManager', () => {
 
     stubs = [];
     sessionFailures = [];
+    jobEvents = [];
     onConstruct = undefined;
 
     manager = new TestSessionManager(
@@ -108,6 +111,7 @@ describe('SessionManager', () => {
           sessionFailures.push(session);
           return Promise.resolve();
         },
+        onJobEvent: event => jobEvents.push(event),
       },
       (spec, provers) => {
         const stub = new StubSession(spec, provers);
@@ -1566,6 +1570,66 @@ describe('SessionManager', () => {
     await expect(manager.onCheckpointAdded(EpochNumber(3))).rejects.toThrow(/enqueue/i);
     expect(stubs).toHaveLength(0);
     expect(manager.getFullSession(EpochNumber(3))).toBeUndefined();
+  });
+
+  // ---------------- job events ----------------
+
+  it('reports what a session proves, and each change until it ends', async () => {
+    const provers = [proverForCheckpoint(4, 6), proverForCheckpoint(5, 7)];
+    await openCanonicalFullSession(EpochNumber(3), provers);
+    const job = {
+      uuid: stubs[0].getId(),
+      epochNumber: EpochNumber(3),
+      kind: 'full',
+      fromCheckpoint: CheckpointNumber(4),
+      toCheckpoint: CheckpointNumber(5),
+      endArchiveRoot: provers[1].checkpoint.archive.root,
+    };
+    expect(manager.getJobs()).toEqual([{ ...job, status: 'awaiting-checkpoints' }]);
+
+    stubs[0].terminate('publishing-proof');
+    stubs[0].terminate('completed');
+    expect(jobEvents).toEqual([
+      { type: 'created', job: { ...job, status: 'awaiting-checkpoints' } },
+      { type: 'updated', job: { ...job, status: 'publishing-proof' } },
+      { type: 'ended', job: { ...job, status: 'completed' } },
+    ]);
+  });
+
+  it('reports the end of a session before the one that replaces it, and says which it was', async () => {
+    const provers = [proverForCheckpoint(4, 6), proverForCheckpoint(5, 7)];
+    await openCanonicalFullSession(EpochNumber(3), provers);
+    setStore([provers[0]]);
+    await manager.onPrune([EpochNumber(3)]);
+
+    const [old, replacement] = stubs.map(stub => stub.getId());
+    expect(jobEvents.slice(1).map(({ type, job, replaces }) => [type, job.uuid, job.toCheckpoint, replaces])).toEqual([
+      ['ended', old, 5, undefined],
+      ['created', replacement, 4, old],
+    ]);
+  });
+
+  it('reports the end of a session once, also if its final state changes', async () => {
+    await openCanonicalFullSession(EpochNumber(3), [proverForCheckpoint(4, 6)]);
+    stubs[0].terminate('cancelled');
+    stubs[0].terminate('timed-out');
+    expect(jobEvents.map(({ type, job }) => [type, job.status])).toEqual([
+      ['created', 'awaiting-checkpoints'],
+      ['ended', 'cancelled'],
+    ]);
+  });
+
+  it('reports the end of every session that a stop cancels', async () => {
+    await openCanonicalFullSession(EpochNumber(3), [proverForCheckpoint(4, 6)]);
+    await manager.stop();
+    expect(jobEvents.map(({ type }) => type)).toEqual(['created', 'ended']);
+  });
+
+  it('leaves the range out of a session whose checkpoints are not consecutive', async () => {
+    await openCanonicalFullSession(EpochNumber(3), [proverForCheckpoint(4, 6), proverForCheckpoint(6, 7)]);
+    expect(manager.getJobs()).toEqual([
+      { uuid: stubs[0].getId(), status: 'awaiting-checkpoints', epochNumber: EpochNumber(3), kind: 'full' },
+    ]);
   });
 
   // ---------------- helpers ----------------
