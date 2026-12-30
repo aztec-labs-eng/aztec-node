@@ -30,13 +30,12 @@ Use **two or more dedicated relay publisher addresses** to send requests in para
 
 Pick one profile to add to your existing mainnet configuration. Supply the values in `${…}` from your environment or secret manager. Separate multiple keys with commas.
 
-`RELAYER_VAULT_ADDRESS` is the L1 address of the relay vault. Check it with [`aztec relay-contracts verify`](../../../l1-contracts/README.md#deploying-the-relay-contracts) before you use it. Omit it only if your release has a default vault for your rollup. Without either, the node does not start.
+These examples assume your release has a default vault for your rollup. Otherwise, [set the vault explicitly](#service-accounts-and-storage).
 
 **Execute only.** Supply the address that receives execution earnings even if it is also one of your publishers.
 
 ```sh
 export RELAYER_MODE=execute
-export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS="${PAYEE}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${RELAY_KEY_1},${RELAY_KEY_2}"
 aztec start --node
@@ -46,7 +45,6 @@ aztec start --node
 
 ```sh
 export RELAYER_MODE=prove
-export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${SETTLEMENT_KEY}"
 export PROVER_ID="${PROVER_BENEFICIARY}"
 export PROVER_PUBLISHER_PRIVATE_KEYS="${PROVER_KEYS}"
@@ -59,7 +57,6 @@ aztec start --prover-node
 
 ```sh
 export RELAYER_MODE=both
-export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS="${PAYEE}"
 export RELAYER_PUBLISHER_PRIVATE_KEYS="${RELAY_KEY_1},${RELAY_KEY_2}"
 export PROVER_ID="${PROVER_BENEFICIARY}"
@@ -92,7 +89,6 @@ With Web3Signer, give the node the **addresses** of your funded publishers. Web3
 
 ```sh
 export RELAYER_MODE=execute
-export RELAYER_VAULT_ADDRESS="${VAULT}"
 export RELAYER_PAYEE_ADDRESS=0x1111111111111111111111111111111111111111
 export WEB3_SIGNER_URL=https://signer.example.org
 export RELAYER_PUBLISHER_ADDRESSES=0x2222222222222222222222222222222222222222,0x3333333333333333333333333333333333333333
@@ -119,14 +115,13 @@ Point the node at the **directory** that contains the file. Leave the payee, pub
 
 ```sh
 export RELAYER_MODE=execute
-export RELAYER_VAULT_ADDRESS="${VAULT}"
 export KEY_STORE_DIRECTORY=/etc/aztec/keys
 aztec start --node
 ```
 
 For a combined node, add `prover.id` and a separate `prover.publisher` array to that file. In the environment-only setup, use `PROVER_ID` and `PROVER_PUBLISHER_ADDRESSES` instead. Check that the signer can sign for every publisher.
 
-If another node collects tips for your regular proofs, verify that both nodes use the same vault and that the prover uses its forwarder. Set `RELAYER_VAULT_ADDRESS` on the prover even if its relayer is off, or it does not record its proofs and their tips are lost. List its prover ID in `RELAYER_PROVER_IDS` on the node that collects. See the vault setting in the configuration reference for the recording-only case.
+If another node collects tips for your regular proofs, use the same vault on both nodes. [Pin the vault](#service-accounts-and-storage) on the prover if its relayer is off so it records proofs through the forwarder. Add its prover ID to `RELAYER_PROVER_IDS` on the collecting node.
 
 ## What you can relay
 
@@ -372,7 +367,7 @@ The check fails unless enough exits paid you. **Ethereum still keeps the proof i
 This is experimental and off by default. To use it:
 
 1. Check that the submission guard for your vault is on L1. Anyone can deploy it with `aztec relay-contracts deploy-guard`.
-2. Add `guarded` to `L1_BUILDER_<ID>_USES` for each builder you trust with it. No default builder has it.
+2. Keep joint bundles enabled. Add `guarded` to the uses of each trusted builder, for example `L1_BUILDER_PRIMARY_USES=joint,guarded` in the [custom builder example](#change-one-route-at-a-time). No default builder has this permission.
 3. Set `RELAYER_PARTIAL_PROOFS_EXIT_SHARE` to the part of the exits' value that counts when a proof starts. Other relayers can win some of them while you prove. Run with `measure` first to see what happens to such exits.
 4. Raise `RELAYER_MAX_IN_FLIGHT_WEI` if a whole bundle does not fit.
 5. Use prover publishers without code. An EIP-7702 delegation counts as code.
@@ -383,7 +378,7 @@ This is experimental and off by default. To use it:
 
 - **Standalone execution.** One Protect submission normally covers up to three consecutive L1 blocks. If none includes it, the node rechecks the request for the next block. A direct builder offer covers one block.
 - **Regular proof.** After a missed private attempt, the node offers the proof again at each new L1 block. A proof of a full epoch falls back to public submission once six L1 blocks have passed without it, or once only about two minutes are left before the proving deadline. `PROVER_NODE_FULL_PROOF_PUBLIC_AFTER_BLOCKS` changes the number of blocks. That fallback sends the proof alone, with the same account and nonce. A partial proof that you requested yourself has no public fallback.
-- **Fast proof.** The node keeps it private and never falls back to public submission. It makes a single-block offer at each new L1 block while the proof is still useful and profitable. It checks the chain, prices and deadlines again, rebuilds any bundle and uses the private proof route when no exits remain. If your private route fails until the deadline, you lose the tip. A longer profitable proof may replace it using the same account and nonce.
+- **Fast proof.** With a private route, the node never falls back to public submission. It makes a single-block offer at each new L1 block while the proof is still useful and profitable. It checks the chain, prices and deadlines again, rebuilds any bundle and uses the private proof route when no exits remain. If your private route fails until the deadline, you lose the tip. A longer profitable proof may replace it using the same account and nonce.
 - **Omitted exit.** Once a qualifying proof lands, the node can send that exit separately with the same publisher and nonce if still eligible.
 
 A timed-out transaction may still have reached a builder. Its signature can remain valid after the target block. Keep the data directory so the node can check pending attempts against L1.
@@ -436,22 +431,17 @@ Check the JSON-RPC response for an `error` even on HTTP 200. Expect `result.stat
 
 ### Change the vault
 
-A node works with one vault at a time. To stay with yours when the default changes, set `RELAYER_VAULT_ADDRESS` to its address before you upgrade.
+A node uses one vault at a time. To keep the old one across an upgrade, [pin its address](#service-accounts-and-storage) before restarting.
 
 | What you have in the old vault | After you switch |
 |---|---|
-| Earnings from executions, proven or not | Safe. They do not expire. |
-| Tips for proofs the vault already recorded | Safe. They wait until you collect them. |
-| Tips for requests your node has not proven yet | **At risk.** The node records later proofs only in the new vault. |
+| Execution receipts | They survive the switch. You can collect only if the payment request is proven. |
+| Tips you already earned | You can collect them later from the old vault. |
+| Outstanding latency tips | At risk. The node records new proofs only in the new vault. |
 
-**If you prove, protect those tips before you switch.** Keep the old vault and restart with `RELAYER_MODE=collect`. Wait until the epochs with those requests are proven and `aztec.relayer.proof_recording_count` has grown with the status `forwarded` for each proof. Then switch. If apps keep using the old vault, new requests are always at risk. See [the details](../README.md#before-you-change-the-vault).
+**Before switching**, run in `RELAYER_MODE=collect` on the old vault until outstanding requests are proven. To confirm a tip, check that `getProofObservation(epoch, index)` on the old vault shows a nonzero time by the deadline and that the rollup’s `getFirstProvenBy(checkpoint)` returns your prover ID. The `forwarded` counter alone can’t confirm either. See [the migration notes](../README.md#before-you-change-the-vault).
 
 **To collect from an old vault later**, keep `DATA_DIRECTORY`, the accounts and the beneficiaries. At startup the node warns if the old vault may still owe you something. Restart with the address in that warning.
-
-```sh
-export RELAYER_VAULT_ADDRESS="${OLD_VAULT}"
-export RELAYER_MODE=collect
-```
 
 If you set `PROVER_NODE_RELAY_PROOF_FORWARDER_ADDRESS`, change it to the forwarder of the old vault. Follow [Shut down and collect](#shut-down-and-collect) until completion, then restore the vault and mode. Meanwhile the node executes, settles and collects nothing in the new vault, and records no proofs there. See [the steps](../README.md#collecting-from-an-old-vault).
 
@@ -509,6 +499,13 @@ Defaults apply when you omit an option. Use whole wei for amounts unless the set
 | `WEB3_SIGNER_URL` | Unset | Signer endpoint for address-based publisher settings. |
 | `RELAYER_ID` | Derived | Metric name based on deployment, payee and provers. For a stable label use up to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. |
 | `RELAYER_ACCOUNTING_ENABLED` | true | Seven- and thirty-day earnings and fees. Count shared beneficiaries on one node to avoid double counting. |
+
+To [collect from an old vault](#change-the-vault), keep your existing accounts and data directory and set these overrides.
+
+```sh
+export RELAYER_VAULT_ADDRESS="${OLD_VAULT}"
+export RELAYER_MODE=collect
+```
 
 ### Execution policy
 

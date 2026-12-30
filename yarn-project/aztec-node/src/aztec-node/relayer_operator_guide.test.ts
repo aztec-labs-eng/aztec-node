@@ -73,7 +73,6 @@ describe('operator guide of the relayer', () => {
     await mkdir(join(directory, 'keys'));
     await writeFile(join(directory, 'denied-l1-addresses.txt'), address());
     values = {
-      VAULT: address(),
       OLD_VAULT: address(),
       PAYEE: address(),
       PROVER_BENEFICIARY: address(),
@@ -234,9 +233,10 @@ describe('operator guide of the relayer', () => {
     const example = readExample(
       examples.find(({ settings }) => settings.some(([, value]) => value === mode))!.settings,
     );
-    // The chart has the accounts in keystores.
+    // The chart pins a vault and uses keystores. The guide uses the release default and publisher keys.
     const isShared = (name: string) => name.startsWith('RELAYER_') && name !== 'RELAYER_PUBLISHER_PRIVATE_KEYS';
-    expect(Object.keys(rendered.env).filter(isShared).sort()).toEqual(Object.keys(example).filter(isShared).sort());
+    const chartSettings = Object.keys(rendered.env).filter(name => name !== 'RELAYER_VAULT_ADDRESS');
+    expect(chartSettings.filter(isShared).sort()).toEqual(Object.keys(example).filter(isShared).sort());
 
     const files = { DATA_DIRECTORY: directory, KEY_STORE_DIRECTORY: join(directory, 'keys') };
     const inChart = await startNode({ ...rendered.env, ...files }, rendered.isProver);
