@@ -833,6 +833,42 @@ describe('RelayRequestStore', () => {
         await expect(store.get(tip.id)).resolves.toBeUndefined();
         await expect(store.getEarlierBlocks()).resolves.toEqual([]);
       });
+
+      it('repeats an interrupted conversion on restart', async () => {
+        const requests = times(250, () => makeProofOnly({ latencyTip: 1n }));
+        await addBlock(1, requests);
+        for (const request of requests) {
+          await saveAsEarlier(request);
+        }
+        await open();
+        failWrite('_requests', 220);
+        await expect(store.load()).rejects.toThrow('disk full');
+
+        await open();
+        await store.load();
+        const saved = await toArray(openMap<string>('requests').valuesAsync());
+        expect(saved).toHaveLength(250);
+        expect(saved.every(value => value.includes('"isTipSelected"'))).toBe(true);
+      });
+
+      it('skips re-scanning after conversion finishes, while protecting downgrade writes on read', async () => {
+        const downgraded = makeProofOnly({ latencyTip: 1n });
+        await addBlock(1);
+        await addBlock(2, [downgraded]);
+        await open();
+        await store.load();
+
+        await saveAsEarlier(downgraded, { tipProver: prover.toString() });
+        await open();
+        await store.load();
+        expect(await openMap<string>('requests').getAsync(downgraded.id.toString())).not.toContain('"isTipSelected"');
+        await expect(store.get(downgraded.id)).resolves.toMatchObject({ isTipSelected: true, tipProver: prover });
+
+        await pruneTo(1);
+        await pushOut();
+        await expectPruned(downgraded.id);
+        await expect(isSelected(downgraded)).resolves.toBe(true);
+      });
     });
   });
 

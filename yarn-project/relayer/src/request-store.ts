@@ -215,6 +215,8 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
   private readonly byValue: RequestIndex;
   private readonly byPayloadValue: RequestIndex;
   private readonly indexes: RequestIndex[];
+  /** Set once the one-time conversion of earlier request rows finishes for this deployment. */
+  private readonly requestsConverted: AztecAsyncSingleton<boolean>;
 
   /** Proofs that earlier versions saved before they sent them, whose latency tips the operator may have won. */
   private readonly earlierProofs: AztecAsyncMap<string, [from: number, to: number, prover: string]>;
@@ -268,6 +270,7 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
     this.byPayloadValue = openIndex('by_payload_value', getPayloadRank);
     this.indexes = [...Object.values(this.byBlock), this.byDeadline, this.byValue, this.byPayloadValue];
 
+    this.requestsConverted = store.openSingleton(`${domain}_requests_converted`);
     this.earlierProofs = store.openMap(`${domain}_committed_proofs`);
     this.earlierBlocks = ['incomplete', 'deferred', 'missing'].map(kind => store.openMap(`${domain}_${kind}_blocks`));
   }
@@ -702,20 +705,30 @@ export class RelayRequestStore implements L2BlockStreamLocalDataProvider {
 
   // What earlier versions saved
 
-  /** Writes the requests of an earlier version as this one does, with the mark that they get when they are read. */
+  /**
+   * Writes the requests of an earlier version as this one does, with the mark that they get when they are read. Marks
+   * the deployment done only after the final batch commits, so an interrupted conversion repeats safely on the next
+   * start. Requests written later by an older binary still fall back in {@link StoredRelayRequestSchema} on read.
+   */
   private async convertEarlierRequests(): Promise<void> {
+    if (await this.requestsConverted.getAsync()) {
+      return;
+    }
     let start: string | undefined;
     do {
       start = await this.store.transactionAsync(async () => {
         const entries = await toArray(this.requests.entriesAsync({ start, limit: BATCH_SIZE }));
         for (const [id, value] of entries) {
-          // Reading each one whole would take long at every start.
           if (!value.includes('"isTipSelected"')) {
             await this.requests.set(id, serializeRequest(parseRequest(id, value)!));
           }
         }
+        if (entries.length < BATCH_SIZE) {
+          await this.requestsConverted.set(true);
+          return undefined;
+        }
         // The first key after the last one, since IDs have the same length.
-        return entries.length < BATCH_SIZE ? undefined : `${entries.at(-1)![0]}0`;
+        return `${entries.at(-1)![0]}0`;
       });
     } while (start);
   }

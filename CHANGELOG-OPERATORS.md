@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Relayers skip the request format conversion after it succeeds
+
+The relayer records completion separately for each deployment and retries an interrupted conversion on restart. Requests subsequently written by an older binary can still be read and their pending claims recovered.
+
+**Migration**: none.
+
 ### The new `aztec_getSuggestedRelayPrices` tells apps what the price of a relay request depends on
 
 It is a method of the public API of every node, also without a relayer. It returns the L1 block that it read and when, its base fee, the priority fee that the L1 RPC suggests, the 10th percentile of the base fees of the last 7,168 L1 blocks, and the price of AZTEC in the rollup. It says nothing about the settings of a relayer.
