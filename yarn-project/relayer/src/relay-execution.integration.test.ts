@@ -35,7 +35,6 @@ import {
   RelayVaultAbi,
 } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import {
   type ExecutionPayload,
   RelayFlag,
@@ -76,18 +75,18 @@ import { foundry, mainnet } from 'viem/chains';
 import { AccountClaims } from './account-claims.js';
 import { AllowedHosts } from './allowed-hosts.js';
 import { ArgsLookups } from './args-lookups.js';
+import { openRelayPublisherPool } from './assembly.js';
 import { RelayCallAssembler } from './call-assembler.js';
 import { RelayCallSimulator } from './call-simulator.js';
-import { ExecutionFollower, getAccountUsage } from './execution-follower.js';
+import { ExecutionFollower } from './execution-follower.js';
 import { createScreening } from './factory.js';
 import { HttpHandler } from './http-handler.js';
 import { L1RelaySender, type RelaySpendLimit, type RiskedTransaction } from './l1-relay-sender.js';
 import { CanonicalL1State } from './l1-state.js';
-import { RelaySenderMetrics } from './metrics.js';
 import { OutboundClient } from './outbound-client.js';
 import { DEFAULT_OXIDE_LOOKUP_CONFIG } from './oxide-config.js';
 import { OxideHandler } from './oxide-handler.js';
-import { RelayPublisherPool } from './publisher-pool.js';
+import type { RelayPublisherPool } from './publisher-pool.js';
 import { RelayRejectedError } from './rejection.js';
 import { MempoolTransport, type RelayTransport, createRelayTransport } from './relay-transport.js';
 import { RelayWorker } from './relay-worker.js';
@@ -342,7 +341,7 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
     /** Waits for a transaction that the endpoint does not answer. */
     const waitUntilUnanswered = () => (route === 'private' ? endpoint.unanswered : publicReceived.promise);
 
-    /** Builds the relayer from what is on disk, as `createRelayer` does. The tests say when each part acts. */
+    /** Opens the recorded requests and starts the execution components. */
     const start = async (): Promise<Stack> => {
       const { deployment, contracts } = l1;
       const client = getPublicClient({ l1RpcUrls: [rpc.url], l1ChainId: chainId, viemPollingIntervalMS: 20 });
@@ -351,7 +350,9 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         relayer: { payee, publisher: keys.slice(0, options.accounts) },
       });
       const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
+      await using stores = new AsyncDisposableStack();
       const database = await openRelayRequestDatabase(storeConfig);
+      stores.defer(() => database.close());
       const store = new RelayRequestStore(database, {
         deployment,
         initialBlockHash: genesisHash,
@@ -359,16 +360,13 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
         onChange: changes => worker.onRequestsChanged(changes),
       });
       const tracker = { requests: store };
-      const senderMetrics = new RelaySenderMetrics(metrics, () => getAccountUsage(pool));
-      const attemptStore = await createL1AttemptStore(storeConfig);
-      const pool: RelayPublisherPool = new RelayPublisherPool({
+      const { pool, senderMetrics } = await openRelayPublisherPool(storeConfig, stores, {
         client,
         signers: keyStore.createRelayerSigners()!.signers,
         payee,
         config: { ethereumSlotDuration: SLOT_S, maxGwei: options.maxGwei },
-        attemptStore: hookSaves(attemptStore),
-        openTxStore: () => createRelayerL1TxStore(storeConfig, log),
-        balanceMetrics: senderMetrics,
+        wrapAttemptStore: hookSaves,
+        telemetry: metrics,
         dateProvider,
         log,
       });
@@ -492,12 +490,12 @@ describeWithAnvil('execution of relay requests by the relayer', () => {
       await pool.start(deployment);
       await follower.start(deployment);
       await worker.start();
+      const openStores = stores.move();
       const stop = async () => {
         await worker.stop();
         await follower.stop();
         await pool.stop();
-        await attemptStore.close();
-        await database.close();
+        await openStores.disposeAsync();
       };
       return { database, store, pool, follower, worker, vaultSender, stop };
     };

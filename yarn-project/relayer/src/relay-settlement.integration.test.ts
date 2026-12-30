@@ -13,7 +13,6 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import type { AztecAsyncKVStore } from '@aztec-labs/kv-store';
 import { RelayTargetMockAbi, RelayTargetMockBytecode, RelayVaultAbi } from '@aztec-labs/l1-contracts.js';
 import { type EthPrivateKey, KeystoreManager } from '@aztec-labs/node-keystore';
-import { createL1AttemptStore, createRelayerL1TxStore } from '@aztec-labs/node-lib/factories';
 import {
   MAX_OUTER_GAS_LIMIT,
   type RelayTerms,
@@ -25,7 +24,7 @@ import {
   unpackRelayTerms,
 } from '@aztec-labs/relay-lib';
 import { BlockHash, GENESIS_CHECKPOINT_HEADER_HASH, L2Block } from '@aztec-labs/stdlib/block';
-import { Attributes } from '@aztec-labs/telemetry-client';
+import { Attributes, getTelemetryClient } from '@aztec-labs/telemetry-client';
 import { InMemoryMetrics } from '@aztec-labs/telemetry-client/test';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -47,12 +46,13 @@ import {
 import { mnemonicToAccount, privateKeyToAccount } from 'viem/accounts';
 
 import { AccountClaims } from './account-claims.js';
+import { openRelayPublisherPool } from './assembly.js';
 import { aztecToWei } from './call-price.js';
 import { createScreening } from './factory.js';
 import { CanonicalL1State } from './l1-state.js';
 import { MessageWitnessFinder } from './message-witnesses.js';
 import { RelayerInfoMetrics, SettlementMetrics } from './metrics.js';
-import { RelayPublisherPool } from './publisher-pool.js';
+import type { RelayPublisherPool } from './publisher-pool.js';
 import { MempoolTransport } from './relay-transport.js';
 import { type ExecutionHistory, RequestReservations } from './request-reservations.js';
 import { type CapturedRequest, RelayRequestStore, openRelayRequestDatabase } from './request-store.js';
@@ -217,7 +217,7 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     return forward();
   };
 
-  /** Builds the part of the relayer that settles from what is on disk, as `createRelayer` does. */
+  /** Opens the recorded requests and starts the settlement components. */
   const start = async (): Promise<Stack> => {
     const { deployment, contracts } = l1;
     const { vault } = contracts;
@@ -229,7 +229,9 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     const publisher = keys.slice(0, options.accounts);
     const keyStore = new KeystoreManager({ schemaVersion: 1, relayer: { payee: options.payee, publisher } });
     const storeConfig = { dataDirectory, dataStoreMapSizeKb: 10_000 };
+    await using stores = new AsyncDisposableStack();
     const database = await openRelayRequestDatabase(storeConfig);
+    stores.defer(() => database.close());
     const store = new RelayRequestStore(database, {
       deployment,
       initialBlockHash: genesisHash,
@@ -241,14 +243,13 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await Promise.all(proverIds.map(id => store.addProver(id)));
     await store.load();
     const tracker = { requests: store };
-    const attemptStore = await createL1AttemptStore(storeConfig);
-    const pool = new RelayPublisherPool({
+    const { pool } = await openRelayPublisherPool(storeConfig, stores, {
       client,
       signers: keyStore.createRelayerSigners()!.signers,
       payee: options.payee,
       config: { ethereumSlotDuration: SLOT_S, ...(options.maxGwei ? { maxGwei: options.maxGwei } : {}) },
-      attemptStore: recordSaves(attemptStore),
-      openTxStore: () => createRelayerL1TxStore(storeConfig, log),
+      wrapAttemptStore: recordSaves,
+      telemetry: getTelemetryClient(),
       dateProvider,
       log,
     });
@@ -299,11 +300,11 @@ describeWithAnvil('settlement of relay requests by the relayer', () => {
     await worker.start(deployment);
     // The first pass would otherwise see some of what the test does next, depending on how fast it is.
     await worker.sync();
+    const openStores = stores.move();
     const stop = async () => {
       await worker.stop();
       await pool.stop();
-      await attemptStore.close();
-      await database.close();
+      await openStores.disposeAsync();
     };
     return { database, store, pool, worker, stop };
   };
