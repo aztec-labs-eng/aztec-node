@@ -10,6 +10,7 @@ import {
   type IPublisherManagerMetrics,
   NoAffordablePublisherError,
   type PublisherBalanceSnapshot,
+  PublisherFunder,
   PublisherManager,
 } from './publisher_manager.js';
 
@@ -27,6 +28,14 @@ function expectedFundingData(addresses: EthAddress[], fundingAmount: bigint): He
       })),
     ],
   });
+}
+
+function fundingFor(publishers: L1TxUtils[], sender?: L1TxUtils) {
+  if (!sender) {
+    return undefined;
+  }
+  const funder = new PublisherFunder(sender);
+  return new Map(publishers.map(pub => [pub.getSenderAddress().toString(), funder]));
 }
 
 describe('PublisherManager', () => {
@@ -393,7 +402,7 @@ describe('PublisherManager', () => {
     }) => {
       manager = new TestPublisherManager(mockPublishers, opts.config ?? {}, {
         metrics,
-        funder: opts.funder,
+        funding: fundingFor(mockPublishers, opts.funder),
         referenceSend: opts.referenceSend,
       });
       publisherManager = manager;
@@ -426,7 +435,7 @@ describe('PublisherManager', () => {
           { address: addresses()[1], balance: required - 1n, sendsAffordable: 0 },
           { address: addresses()[2], balance: 0n, sendsAffordable: 0 },
         ],
-        funder: undefined,
+        funders: [],
         required,
       });
     });
@@ -456,11 +465,11 @@ describe('PublisherManager', () => {
     it('records the funder balance only when a funder is configured', async () => {
       createManager({ referenceSend, funder });
       await manager.checkBalances();
-      expect(metrics.snapshot?.funder).toEqual({ address: funder.getSenderAddress().toString(), balance: 5000n });
+      expect(metrics.snapshot?.funders).toEqual([{ address: funder.getSenderAddress().toString(), balance: 5000n }]);
 
       createManager({ referenceSend });
       await manager.checkBalances();
-      expect(metrics.snapshot?.funder).toBeUndefined();
+      expect(metrics.snapshot?.funders).toEqual([]);
     });
 
     it('records balances but not affordability when fees cannot be read', async () => {
@@ -472,7 +481,7 @@ describe('PublisherManager', () => {
 
       expect(metrics.snapshot).toEqual({
         publishers: addresses().map(address => ({ address, balance: 2n * required, sendsAffordable: undefined })),
-        funder: undefined,
+        funders: [],
         required: undefined,
       });
     });
@@ -485,7 +494,7 @@ describe('PublisherManager', () => {
 
       expect(metrics.snapshot).toEqual({
         publishers: addresses().map(address => ({ address, balance: 0n, sendsAffordable: undefined })),
-        funder: undefined,
+        funders: [],
         required: undefined,
       });
     });
@@ -578,7 +587,7 @@ describe('PublisherManager', () => {
       return new PublisherManager(
         publishers,
         { publisherFundingThreshold: threshold, publisherFundingAmount: fundingAmount, ...config },
-        { funder: funderInstance },
+        { funding: fundingFor(publishers, funderInstance) },
       );
     };
 
@@ -773,9 +782,22 @@ describe('PublisherManager', () => {
       funder.balance = 5000n;
     });
 
+    it('keeps shared funder monitoring active until the last publisher manager stops', async () => {
+      const [a, b] = createMockPublishers(2);
+      const shared = new PublisherFunder(funder);
+      const first = new PublisherManager([a], {}, { funding: new Map([[a.getSenderAddress().toString(), shared]]) });
+      const second = new PublisherManager([b], {}, { funding: new Map([[b.getSenderAddress().toString(), shared]]) });
+      await Promise.all([first.start(), second.start()]);
+      expect(funder.loadCount).toBe(1);
+      await first.stop();
+      expect(funder.interrupted).toBe(false);
+      await second.stop();
+      expect(funder.interrupted).toBe(true);
+    });
+
     it('stop interrupts all publishers and the funder', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(mockPublishers, {}, { funder });
+      publisherManager = new PublisherManager(mockPublishers, {}, { funding: fundingFor(mockPublishers, funder) });
 
       await publisherManager.start();
       await publisherManager.stop();
@@ -786,7 +808,7 @@ describe('PublisherManager', () => {
 
     it('start after stop clears the interrupted flag so publishing works again', async () => {
       mockPublishers = createMockPublishers(3);
-      publisherManager = new PublisherManager(mockPublishers, {}, { funder });
+      publisherManager = new PublisherManager(mockPublishers, {}, { funding: fundingFor(mockPublishers, funder) });
 
       await publisherManager.start();
       await publisherManager.stop();
@@ -848,7 +870,7 @@ describe('PublisherManager', () => {
       publisherManager = new PublisherManager(
         mockPublishers,
         { publisherFundingThreshold: 100n, publisherFundingAmount: 50n },
-        { funder },
+        { funding: fundingFor(mockPublishers, funder) },
       );
 
       await publisherManager.start();

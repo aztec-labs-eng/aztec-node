@@ -3,7 +3,7 @@ import { MAX_PROCESSABLE_DA_GAS_PER_CHECKPOINT } from '@aztec-labs/constants';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { GovernanceProposerContract, InboxContract, RollupContract } from '@aztec-labs/ethereum/contracts';
 import { type Delayer, L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { type PublisherFunding, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
@@ -71,7 +71,7 @@ export class SequencerClient {
       dateProvider: DateProvider;
       epochCache: EpochCache;
       l1TxUtils: L1TxUtils[];
-      funderL1TxUtils?: L1TxUtils;
+      funding?: PublisherFunding;
       nodeKeyStore: KeystoreManager;
       globalVariableBuilder: GlobalVariableBuilder;
       /**
@@ -104,7 +104,7 @@ export class SequencerClient {
     );
     const publisherManager = new PublisherManager(l1TxUtils, getPublisherConfigFromSequencerConfig(config), {
       bindings: log.getBindings(),
-      funder: deps.funderL1TxUtils,
+      funding: deps.funding,
       metrics: new PublisherManagerMetrics(telemetryClient, 'sequencer'),
       // Fisherman nodes never send proposals, so their publishers are not expected to afford one.
       referenceSend: config.fishermanMode ? undefined : PROPOSE_REFERENCE_SEND,

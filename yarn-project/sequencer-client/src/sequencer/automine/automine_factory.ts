@@ -3,9 +3,10 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCache } from '@aztec-labs/epoch-cache';
 import { GovernanceProposerContract, InboxContract, type RollupContract } from '@aztec-labs/ethereum/contracts';
 import type { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { type PublisherFunding, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import { EthCheatCodes } from '@aztec-labs/ethereum/test';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
+import { unique } from '@aztec-labs/foundation/collection';
 import type { Logger } from '@aztec-labs/foundation/log';
 import type { DateProvider, TestDateProvider } from '@aztec-labs/foundation/timer';
 import type { KeystoreManager } from '@aztec-labs/node-keystore';
@@ -32,7 +33,7 @@ import { AutomineSequencer } from './automine_sequencer.js';
 export type CreateAutomineSequencerArgs = {
   config: SequencerClientConfig & Pick<ChainConfig, 'l1ChainId' | 'rollupAddress'>;
   l1TxUtils: L1TxUtils[];
-  funderL1TxUtils: L1TxUtils | undefined;
+  funding?: PublisherFunding;
   publicClient: ViemPublicClient;
   rollupContract: RollupContract;
   epochCache: EpochCache;
@@ -74,7 +75,7 @@ export type CreateAutomineSequencerArgs = {
 export async function createAutomineSequencer({
   config,
   l1TxUtils,
-  funderL1TxUtils,
+  funding,
   publicClient,
   rollupContract,
   epochCache,
@@ -94,7 +95,7 @@ export async function createAutomineSequencer({
 }: CreateAutomineSequencerArgs): Promise<AutomineSequencer> {
   const publisherManager = new PublisherManager(l1TxUtils, getPublisherConfigFromSequencerConfig(config), {
     bindings: log.getBindings(),
-    funder: funderL1TxUtils,
+    funding,
     metrics: new PublisherManagerMetrics(telemetry, 'sequencer'),
     referenceSend: config.fishermanMode ? undefined : PROPOSE_REFERENCE_SEND,
   });
@@ -122,17 +123,8 @@ export async function createAutomineSequencer({
   const feeRecipient = validatorClient.getFeeRecipientForAttestor(attestor);
   const ethCheatCodes = new EthCheatCodes(config.l1RpcUrls, dateProvider, log.createChild('eth-cheat-codes'));
 
-  // Include the funder's L1TxUtils in the reorg reset list so funding-tx nonces don't
-  // go stale after L1 rollbacks. Dedupe by sender address in case the funder reuses a
-  // publisher's signer.
-  const reorgResetL1TxUtils = (() => {
-    if (!funderL1TxUtils) {
-      return l1TxUtils;
-    }
-    const funderAddress = funderL1TxUtils.getSenderAddress().toString();
-    const alreadyIncluded = l1TxUtils.some(utils => utils.getSenderAddress().toString() === funderAddress);
-    return alreadyIncluded ? l1TxUtils : [...l1TxUtils, funderL1TxUtils];
-  })();
+  // Funding transaction nonces must also be reset after an L1 rollback.
+  const funders = unique([...(funding?.values() ?? [])]).map(funder => funder.sender);
 
   const automineSequencer = new AutomineSequencer({
     publisherFactory,
@@ -156,7 +148,7 @@ export async function createAutomineSequencer({
     signatureContext: { chainId: config.l1ChainId, rollupAddress: config.rollupAddress },
     config,
     archiver,
-    l1TxUtils: reorgResetL1TxUtils,
+    l1TxUtils: [...l1TxUtils, ...funders],
     autoSettle,
     stopExtras: () => publisherManager.stop(),
     log: log.createChild('automine-sequencer'),

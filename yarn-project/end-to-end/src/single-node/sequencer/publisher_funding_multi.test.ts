@@ -51,7 +51,6 @@ const FUNDING_AMOUNT = parseEther('2.1');
  */
 class TestPublisherManager extends PublisherManager {
   declare public publishers: L1TxUtils[];
-  declare public funder?: L1TxUtils;
   declare public readonly balanceCheckPromise: RunningPromise;
 }
 
@@ -150,18 +149,16 @@ describeAcrossL1Forks('single-node/sequencer/publisher_funding_multi', () => {
   // and drives a second funding round to confirm the loop is still healthy.
   it('funds both publishers when balances drop below threshold', async () => {
     const publishers: L1TxUtils[] = (publisherManager as TestPublisherManager).publishers;
-    const funder: L1TxUtils | undefined = (publisherManager as TestPublisherManager).funder;
     // The PublisherManager checks balances and tops up publishers on a 1-minute RunningPromise. Driving
     // that RunningPromise directly via trigger() forces an immediate check, so the test does not pay the
     // (up to) 1-minute polling interval per round.
     const balanceCheckPromise: RunningPromise = (publisherManager as TestPublisherManager).balanceCheckPromise;
 
     expect(publishers.length).toBe(2);
-    expect(funder).toBeDefined();
 
     const publisher1Address = publishers[0].getSenderAddress();
     const publisher2Address = publishers[1].getSenderAddress();
-    const funderAddress = funder!.getSenderAddress();
+    const funderAddress = EthAddress.fromString(privateKeyToAccount(toPrivateKeyHex(FUNDER_KEY_INDEX)).address);
     logger.info(`Publisher1: ${publisher1Address}, Publisher2: ${publisher2Address}, Funder: ${funderAddress}`);
 
     // Set both publisher balances below threshold

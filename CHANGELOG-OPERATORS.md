@@ -32,6 +32,12 @@ setting it starts with the default of 30s rather than the value it was given.
 
 ## Unreleased
 
+### Publisher top-ups respect each keystore’s `fundingAccount` and validator overrides
+
+Previously, loading several keystore files disabled automatic top-ups, and a single file’s default paid for all validators even when they specified another account. When a funding account is configured, publishers now stay with their source file. Each validator block uses its own funding account or its file’s default. The prover uses only its file’s default. A publisher assigned to two different funding accounts prevents startup.
+
+**Migration**: Before upgrading, review `fundingAccount` and publisher assignments in every file. If both `PUBLISHER_FUNDING_THRESHOLD` and `PUBLISHER_FUNDING_AMOUNT` are set, previously unused accounts may start spending ETH. Unset either variable to disable automatic top-ups.
+
 ### `BB_PROVER_THREADS` sets the thread count for proving bb processes
 
 Set `BB_PROVER_THREADS` on a prover agent or prover node to control how many threads each `bb` proving process uses (for both `BB_BINARY_PATH` and `BB_BOOSTED_BINARY_PATH`). Non-integer values or values below 1 are rejected when the configuration is read.

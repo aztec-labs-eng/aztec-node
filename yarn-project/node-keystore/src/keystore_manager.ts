@@ -16,6 +16,7 @@ import { extname, join } from 'path';
 import type { TypedDataDefinition } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 
+import type { MergedKeyStore, MergedValidator } from './loader.js';
 import { ethPrivateKeySchema } from './schemas.js';
 import { LocalSigner, RemoteSigner } from './signer.js';
 import type {
@@ -25,11 +26,9 @@ import type {
   EthAccounts,
   EthRemoteSignerAccount,
   EthRemoteSignerConfig,
-  KeyStore,
   MnemonicConfig,
   ProverKeyStore,
   SlasherAccounts,
-  ValidatorKeyStore as ValidatorKeystoreConfig,
 } from './types.js';
 
 /**
@@ -49,14 +48,14 @@ export class KeystoreError extends Error {
  * Keystore Manager - coordinates signing operations based on keystore configuration
  */
 export class KeystoreManager {
-  private readonly keystore: KeyStore;
+  private readonly keystore: MergedKeyStore;
 
   /**
    * Create a keystore manager from a parsed configuration.
    * Performs a lightweight duplicate-attester check without decrypting JSON V3 or deriving mnemonics.
    * @param keystore Parsed keystore configuration
    */
-  constructor(keystore: KeyStore) {
+  constructor(keystore: MergedKeyStore) {
     this.keystore = keystore;
     this.validateUniqueAttesterAddresses();
   }
@@ -111,7 +110,7 @@ export class KeystoreManager {
     const validatorCount = this.getValidatorCount();
     for (let i = 0; i < validatorCount; i++) {
       const validator = this.getValidator(i);
-      const remoteSigner = validator.remoteSigner || this.keystore.remoteSigner;
+      const remoteSigner = this.validatorRemoteSigner(validator);
 
       collectRemoteSigners(this.extractEthAccountsFromAttester(validator.attester), remoteSigner);
       if (validator.publisher) {
@@ -126,7 +125,7 @@ export class KeystoreManager {
 
     // Collect from prover
     if (this.keystore.prover && typeof this.keystore.prover === 'object' && 'publisher' in this.keystore.prover) {
-      collectRemoteSigners(this.keystore.prover.publisher, this.keystore.remoteSigner);
+      collectRemoteSigners(this.keystore.prover.publisher, this.proverDefaults.remoteSigner);
     }
 
     // Validate each remote signer URL with all its addresses, retrying on transient failures
@@ -226,13 +225,17 @@ export class KeystoreManager {
     return results;
   }
 
+  private validatorRemoteSigner(validator: MergedValidator) {
+    return validator.remoteSigner ?? (validator.fileDefaults ?? this.keystore).remoteSigner;
+  }
+
   /**
    * Create signers for validator attester accounts
    */
   createAttesterSigners(validatorIndex: number): EthSigner[] {
     const validator = this.getValidator(validatorIndex);
     const ethAccounts = this.extractEthAccountsFromAttester(validator.attester);
-    return this.createSignersFromEthAccounts(ethAccounts, validator.remoteSigner || this.keystore.remoteSigner);
+    return this.createSignersFromEthAccounts(ethAccounts, this.validatorRemoteSigner(validator));
   }
 
   /**
@@ -241,23 +244,10 @@ export class KeystoreManager {
   createPublisherSigners(validatorIndex: number): EthSigner[] {
     const validator = this.getValidator(validatorIndex);
 
-    if (validator.publisher) {
-      return this.createSignersFromEthAccounts(
-        validator.publisher,
-        validator.remoteSigner || this.keystore.remoteSigner,
-      );
-    }
-
-    // Fall back to keystore-level publisher
-    if (this.keystore.publisher) {
-      return this.createSignersFromEthAccounts(
-        this.keystore.publisher,
-        validator.remoteSigner || this.keystore.remoteSigner,
-      );
-    }
-
-    // Fall back to attester signers
-    return this.createAttesterSigners(validatorIndex);
+    const accounts = validator.publisher ?? this.keystore.publisher;
+    return accounts
+      ? this.createSignersFromEthAccounts(accounts, this.validatorRemoteSigner(validator))
+      : this.createAttesterSigners(validatorIndex);
   }
 
   createAllValidatorPublisherSigners(): EthSigner[] {
@@ -271,13 +261,65 @@ export class KeystoreManager {
     return allPublishers;
   }
 
-  /** Create a signer for the top-level funding account, if configured. */
-  createFundingSigner(): EthSigner | undefined {
-    const fundingAccount = this.keystore.fundingAccount;
-    if (!fundingAccount) {
-      return undefined;
+  /** Resolve publisher roles and funding together so conflicts fail before any top-ups can start. */
+  public createPublisherAccounts(roles: { validators: boolean; prover: boolean }) {
+    const validators = new Map<string, EthSigner>();
+    const funders = new Map<string, EthSigner>();
+    const defaults = new Map<EthAccount, EthSigner>();
+
+    const assign = (publisher: EthSigner, funder: EthSigner | undefined) => {
+      const address = publisher.address.toString();
+      const previous = funders.get(address);
+      if (previous && funder && !previous.address.equals(funder.address)) {
+        throw new KeystoreError(`Conflicting funding accounts for publisher ${address}`);
+      }
+      if (funder) {
+        funders.set(address, funder);
+      }
+    };
+
+    if (roles.validators) {
+      for (let i = 0; i < this.getValidatorCount(); i++) {
+        const validator = this.getValidator(i);
+        const file = validator.fileDefaults ?? this.keystore;
+        let funder: EthSigner | undefined;
+        if (validator.fundingAccount) {
+          funder = this.createSignerFromEthAccount(
+            validator.fundingAccount,
+            validator.remoteSigner ?? file.remoteSigner,
+          );
+        } else if (file.fundingAccount) {
+          funder =
+            defaults.get(file.fundingAccount) ??
+            this.createSignerFromEthAccount(file.fundingAccount, file.remoteSigner);
+          defaults.set(file.fundingAccount, funder);
+        }
+        for (const publisher of this.createPublisherSigners(i)) {
+          assign(publisher, funder);
+          if (!validators.has(publisher.address.toString())) {
+            validators.set(publisher.address.toString(), publisher);
+          }
+        }
+      }
     }
-    return this.createSignerFromEthAccount(fundingAccount, this.keystore.remoteSigner);
+    const prover = roles.prover ? this.createProverSigners() : undefined;
+    if (prover) {
+      const funder = this.createFundingSigner();
+      for (const publisher of prover.signers) {
+        assign(publisher, funder);
+      }
+    }
+    return { validators: [...validators.values()], prover, funders };
+  }
+
+  private get proverDefaults() {
+    return this.keystore.proverDefaults ?? this.keystore;
+  }
+
+  /** Create a signer for the prover's file-level funding account, if configured. */
+  public createFundingSigner(): EthSigner | undefined {
+    const { fundingAccount, remoteSigner } = this.proverDefaults;
+    return fundingAccount ? this.createSignerFromEthAccount(fundingAccount, remoteSigner) : undefined;
   }
 
   /**
@@ -305,7 +347,10 @@ export class KeystoreManager {
       'path' in this.keystore.prover ||
       'address' in this.keystore.prover
     ) {
-      const signers = this.createSignersFromEthAccounts(this.keystore.prover as EthAccount, this.keystore.remoteSigner);
+      const signers = this.createSignersFromEthAccounts(
+        this.keystore.prover as EthAccount,
+        this.proverDefaults.remoteSigner,
+      );
       return {
         id: undefined,
         signers,
@@ -315,12 +360,15 @@ export class KeystoreManager {
     // Handle prover as Id and specified publishers
     if ('id' in this.keystore.prover) {
       const id = this.keystore.prover.id;
-      const signers = this.createSignersFromEthAccounts(this.keystore.prover.publisher, this.keystore.remoteSigner);
+      const signers = this.createSignersFromEthAccounts(
+        this.keystore.prover.publisher,
+        this.proverDefaults.remoteSigner,
+      );
       return { id, signers };
     }
 
     // Here, prover is just an EthAddress for a remote signer
-    const signers = this.createSignersFromEthAccounts(this.keystore.prover, this.keystore.remoteSigner);
+    const signers = this.createSignersFromEthAccounts(this.keystore.prover, this.proverDefaults.remoteSigner);
     return {
       id: undefined,
       signers,
@@ -330,7 +378,7 @@ export class KeystoreManager {
   /**
    * Get validator configuration by index
    */
-  getValidator(index: number): ValidatorKeystoreConfig {
+  getValidator(index: number): MergedValidator {
     if (!this.keystore.validators || index >= this.keystore.validators.length || index < 0) {
       throw new KeystoreError(`Validator index ${index} out of bounds`);
     }
@@ -410,7 +458,7 @@ export class KeystoreManager {
       const validator = this.getValidator(validatorIndex);
       const signers = this.createSignersFromEthAccounts(
         this.extractEthAccountsFromAttester(validator.attester),
-        validator.remoteSigner || this.keystore.remoteSigner,
+        this.validatorRemoteSigner(validator),
       );
       for (const signer of signers) {
         const address = signer.address.toString().toLowerCase();
@@ -711,11 +759,11 @@ export class KeystoreManager {
           };
         } else {
           // No URL specified, use defaults
-          return validator.remoteSigner || this.keystore.remoteSigner;
+          return this.validatorRemoteSigner(validator);
         }
       }
       // Just an address, use defaults
-      return validator.remoteSigner || this.keystore.remoteSigner;
+      return this.validatorRemoteSigner(validator);
     };
 
     // Normalize attester to EthAccounts and search

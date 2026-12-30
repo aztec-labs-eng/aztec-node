@@ -1,10 +1,11 @@
 import type { BlobKzgInstance } from '@aztec-labs/blob-lib/types';
 import type { EthSigner } from '@aztec-labs/ethereum/eth-signer';
 import { createDelayer, createL1TxUtils as createL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils';
-import type { L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
+import type { L1TxUtils, L1TxUtilsConfig } from '@aztec-labs/ethereum/l1-tx-utils';
 import { createForwarderL1TxUtils as createForwarderL1TxUtilsBase } from '@aztec-labs/ethereum/l1-tx-utils-with-blobs';
+import { PublisherFunder } from '@aztec-labs/ethereum/publisher-manager';
 import type { ExtendedViemWalletClient, ViemClient } from '@aztec-labs/ethereum/types';
-import { omit } from '@aztec-labs/foundation/collection';
+import { omit, uniqueBy } from '@aztec-labs/foundation/collection';
 import type { EthAddress } from '@aztec-labs/foundation/eth-address';
 import { createLogger } from '@aztec-labs/foundation/log';
 import type { DateProvider } from '@aztec-labs/foundation/timer';
@@ -172,4 +173,51 @@ export async function createForwarderL1TxUtilsFromSigners(
   return uniqueSigners.map(signer =>
     createForwarderL1TxUtilsBase({ client, signer }, forwarderAddress, { ...sharedDeps, kzg: deps.kzg }, config),
   );
+}
+
+/** Share a single sender per funding address, including when both roles use the same account. */
+export async function createPublisherFunding(
+  accounts: { validators: EthSigner[]; prover?: { signers: EthSigner[] }; funders: Map<string, EthSigner> },
+  createSenders: (signers: EthSigner[], scope: 'sequencer' | 'prover') => Promise<L1TxUtils[]>,
+  logger = createLogger('publisher:manager'),
+) {
+  const allPublishers = new Set(
+    [...accounts.validators, ...(accounts.prover?.signers ?? [])].map(s => s.address.toString()),
+  );
+  const byAddress = new Map<string, PublisherFunder>();
+  const validators = new Map<string, PublisherFunder>();
+  const prover = new Map<string, PublisherFunder>();
+  for (const scope of ['sequencer', 'prover'] as const) {
+    const publishers = scope === 'sequencer' ? accounts.validators : (accounts.prover?.signers ?? []);
+    const assignments = publishers.flatMap(publisher => {
+      const address = publisher.address.toString();
+      const signer = accounts.funders.get(address);
+      // Only one balance loop should top up a publisher shared by both roles.
+      return signer && !validators.has(address) ? [{ address, signer }] : [];
+    });
+    const signers = uniqueBy(
+      assignments.map(a => a.signer),
+      s => s.address.toString(),
+    ).filter(s => {
+      const address = s.address.toString();
+      if (allPublishers.has(address)) {
+        logger.error('Funding account is also a publisher, disabling this account to avoid self-funding', { address });
+        return false;
+      }
+      return !byAddress.has(address);
+    });
+    if (signers.length) {
+      for (const sender of await createSenders(signers, scope)) {
+        byAddress.set(sender.getSenderAddress().toString(), new PublisherFunder(sender));
+      }
+    }
+    const group = scope === 'sequencer' ? validators : prover;
+    for (const { address, signer } of assignments) {
+      const funder = byAddress.get(signer.address.toString());
+      if (funder) {
+        group.set(address, funder);
+      }
+    }
+  }
+  return { validators, prover };
 }

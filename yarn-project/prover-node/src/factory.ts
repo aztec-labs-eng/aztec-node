@@ -3,12 +3,12 @@ import type { BlobClientInterface } from '@aztec-labs/blob-client/client';
 import type { EpochCacheInterface } from '@aztec-labs/epoch-cache';
 import { RollupContract } from '@aztec-labs/ethereum/contracts';
 import { L1TxUtils } from '@aztec-labs/ethereum/l1-tx-utils';
-import { PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
+import { type PublisherFunding, PublisherManager } from '@aztec-labs/ethereum/publisher-manager';
 import type { ViemPublicClient } from '@aztec-labs/ethereum/types';
 import { pick } from '@aztec-labs/foundation/collection';
 import { type Logger, createLogger } from '@aztec-labs/foundation/log';
 import { DateProvider } from '@aztec-labs/foundation/timer';
-import { KeystoreManager } from '@aztec-labs/node-keystore';
+import type { KeystoreManager } from '@aztec-labs/node-keystore';
 import { createL1TxUtilsFromSigners } from '@aztec-labs/node-lib/factories';
 import { type ProverClientConfig, type ProverClientUserConfig, createProverClient } from '@aztec-labs/prover-client';
 import { createAndStartProvingBroker } from '@aztec-labs/prover-client/broker';
@@ -47,7 +47,8 @@ export type ProverNodeDeps = {
   p2pClient: { getTxProvider(): ITxProvider } & Partial<Service>;
   epochCache: EpochCacheInterface;
   blobClient: BlobClientInterface;
-  keyStoreManager?: KeystoreManager;
+  proverSigners?: ReturnType<KeystoreManager['createProverSigners']>;
+  funding?: PublisherFunding;
   /** AVM execution backend (simulator pool + CDB server) for public simulation. */
   avmSimulator: AvmSimulator;
 };
@@ -66,11 +67,7 @@ export async function createProverNode(
   const dateProvider = deps.dateProvider ?? new DateProvider();
   const log = deps.log ?? createLogger('prover');
 
-  const { p2pClient, archiver, keyStoreManager, worldStateSynchronizer, l1Client: publicClient } = deps;
-
-  // Extract the prover signers from the key store and verify that we have one.
-  await keyStoreManager?.validateSigners();
-  const proverSigners = keyStoreManager?.createProverSigners();
+  const { p2pClient, archiver, proverSigners, worldStateSynchronizer, l1Client: publicClient } = deps;
 
   if (proverSigners === undefined) {
     throw new Error('Failed to create prover key store configuration');
@@ -104,19 +101,6 @@ export async function createProverNode(
         { telemetry, logger: log.createChild('l1-tx-utils'), dateProvider },
       );
 
-  // Create a funder L1TxUtils from the keystore funding account (if configured)
-  const fundingSigner = keyStoreManager?.createFundingSigner();
-  let funderL1TxUtils: L1TxUtils | undefined;
-  if (fundingSigner) {
-    const [funder] = await createL1TxUtilsFromSigners(
-      publicClient,
-      [fundingSigner],
-      { ...config, scope: 'prover' },
-      { telemetry, logger: log.createChild('l1-tx-utils:funder'), dateProvider },
-    );
-    funderL1TxUtils = funder;
-  }
-
   const publisherFactory =
     deps.publisherFactory ??
     new ProverPublisherFactory(config, {
@@ -124,7 +108,7 @@ export async function createProverNode(
       proofSubmissionTarget: config.proofSubmissionTargetAddress,
       publisherManager: new PublisherManager(l1TxUtils, getPublisherConfigFromProverConfig(config), {
         bindings: log.getBindings(),
-        funder: funderL1TxUtils,
+        funding: deps.funding,
         metrics: new PublisherManagerMetrics(telemetry, 'prover'),
         referenceSend: config.proverNodeDisableProofPublish ? undefined : SUBMIT_EPOCH_PROOF_REFERENCE_SEND,
       }),
