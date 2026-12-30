@@ -105,6 +105,31 @@ locals {
 
   prover_agent_replica_capacity = var.PROVER_ENABLED ? (var.PROVER_AGENT_KEDA_ENABLED ? var.PROVER_AGENT_KEDA_MAX_REPLICAS : tonumber(var.PROVER_REPLICAS)) : 0
 
+  # Separate from the other values of the prover, so that they stay the same without a relayer: the pod has a hash of them.
+  prover_relayer_values = concat(var.PROVER_RELAYER == null ? [] : [yamlencode({
+    node = {
+      node = {
+        relayer = {
+          mode                   = var.PROVER_RELAYER.mode
+          vaultAddress           = var.PROVER_RELAYER.vault_address
+          payeeAddress           = var.PROVER_RELAYER.payee_address
+          executionRoute         = var.PROVER_RELAYER.execution_route
+          minProfitWei           = var.PROVER_RELAYER.min_profit_wei
+          publisherKeyIndexStart = var.PROVER_RELAYER.publisher_mnemonic_start_index
+          publisherCount         = var.PROVER_RELAYER.publishers
+          proofForwarderAddress  = var.PROVER_RELAYER.proof_forwarder_address
+          partialProofs = {
+            minProfitWei       = var.PROVER_RELAYER.partial_proofs.min_profit_wei
+            provingTimeSeconds = var.PROVER_RELAYER.partial_proofs.proving_time_seconds
+          }
+          env = var.PROVER_RELAYER.env
+        }
+      }
+    }
+    })], try(length(var.PROVER_RELAYER.secret_name), 0) == 0 ? [] : [yamlencode({
+    node = { node = { envFrom = { secrets = [{ name = var.PROVER_RELAYER.secret_name }] } } }
+  })])
+
   # Max node count: max of primary (VALIDATOR_REPLICAS) and HA pod counts
   # Determines how many attester keystores and publisher key ranges to generate
   effective_ha_count  = var.VALIDATOR_HA_REPLICAS > 0 ? coalesce(var.VALIDATOR_HA_REPLICA_COUNT, tonumber(var.VALIDATOR_REPLICAS)) : 0
@@ -463,7 +488,7 @@ locals {
             }
           }
         }
-        })], local.is_kind ? [yamlencode({
+        })], local.prover_relayer_values, local.is_kind ? [yamlencode({
         agent = {
           nodeSelector = null
           affinity     = null

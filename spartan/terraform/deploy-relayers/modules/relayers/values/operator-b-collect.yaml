@@ -1,0 +1,11 @@
+# Starts no executions or proofs. The relayer still settles and collects what is left.
+node:
+  node:
+    relayer:
+      mode: collect
+    envFrom:
+      secrets:
+        - name: l1
+        - name: admin-api
+        - name: otel
+        - name: operator-b-keys

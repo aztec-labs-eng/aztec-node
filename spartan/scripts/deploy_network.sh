@@ -319,6 +319,18 @@ if (( BOT_INBOX_REPLICAS > 0 )); then
   LABS_INFRA_INDICES="${LABS_INFRA_INDICES},${BOT_INBOX_RANGE}"
 fi
 
+# Add the relayer of the prover node, which cannot share accounts with anything else that uses the same mnemonic.
+calculate_prover_relayer_indices
+if [[ -n "${PROVER_RELAYER_INDICES}" ]]; then
+  FISHERMAN_INDICES=$(seq -s, "$FISHERMAN_MNEMONIC_START_INDEX" $((FISHERMAN_MNEMONIC_START_INDEX + FISHERMAN_REPLICAS - 1)))
+  SHARED_INDICES=$(comm -12 <(tr ',' '\n' <<< "${PROVER_RELAYER_INDICES}" | sort) \
+    <(tr ',' '\n' <<< "${LABS_INFRA_INDICES},${VALIDATOR_INDICES},${PROVER_ID_MNEMONIC_INDEX},${FISHERMAN_INDICES}" | sort -u) | tr '\n' ' ')
+  if [[ -n "${SHARED_INDICES}" ]]; then
+    die "PROVER_RELAYER uses mnemonic indices that other accounts use: ${SHARED_INDICES}. Change its publisher_mnemonic_start_index."
+  fi
+  LABS_INFRA_INDICES="${LABS_INFRA_INDICES},${PROVER_RELAYER_INDICES}"
+fi
+
 # Ensure docker image provided (not needed for pure teardowns)
 if [[ -z "${AZTEC_DOCKER_IMAGE:-}" && ("${CREATE_AZTEC_INFRA:-}" == "true" || "${CREATE_ROLLUP_CONTRACTS:-}" == "true") ]]; then
   die "AZTEC_DOCKER_IMAGE is not set"
@@ -771,6 +783,7 @@ append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" RPC_GATEWAY_E
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" RPC_GATEWAY_EXTERNAL_SECRET_STORE_KIND string
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" RPC_GATEWAY_EXTERNAL_SECRET_REFRESH_INTERVAL string
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" PROVER_OXIDE_SIDECAR
+append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" PROVER_RELAYER
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" PROVER_NODE_RPC_GATEWAY_ENABLED
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" PROVER_NODE_RPC_GATEWAY_HOSTS
 append_optional_tfvar "${DEPLOY_AZTEC_INFRA_DIR}/terraform.tfvars" PROVER_NODE_RPC_GATEWAY_PATH string

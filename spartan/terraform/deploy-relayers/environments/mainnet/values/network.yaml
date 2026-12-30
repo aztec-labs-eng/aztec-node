@@ -1,0 +1,8 @@
+# For both operators
+global:
+  aztecNetwork: mainnet
+  useGcloudLogging: true
+  aztecEnv:
+    L1_CHAIN_ID: "1"
+    # Of the rollup in the manifest. Never `canonical`, which could change during a trial.
+    ROLLUP_VERSION: ""

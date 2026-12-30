@@ -1,0 +1,8 @@
+# For both operators
+global:
+  aztecNetwork: testnet
+  useGcloudLogging: true
+  aztecEnv:
+    L1_CHAIN_ID: "11155111"
+    # Of the v6 rollup. The registry of this network can name another one as canonical, so it is never `canonical` here.
+    ROLLUP_VERSION: ""
