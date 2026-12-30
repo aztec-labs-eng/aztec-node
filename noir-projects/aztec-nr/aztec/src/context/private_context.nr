@@ -938,8 +938,7 @@ impl PrivateContext {
     /// they also prepend the ciphertext with a `tag` for easier message discovery. This is a very dense topic, and we
     /// will be writing more libraries and docs soon.
     ///
-    /// > Currently, AES128 CBC encryption is the main scheme included in > aztec.nr. > We are currently making
-    /// significant changes to the interfaces of the > encryption library.
+    /// > Currently, AES256 CBC encryption is the main scheme included in aztec.nr.
     ///
     /// In some niche use cases, an app might be tempted to publish _un-encrypted_ data via a private log, because
     /// _public logs_ are not available to private functions. Be warned that emitting public data via private logs is

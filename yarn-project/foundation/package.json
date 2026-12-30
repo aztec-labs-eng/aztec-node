@@ -37,6 +37,7 @@
     "./config": "./dest/config/index.js",
     "./config/env": "./dest/config/env.js",
     "./crypto/aes128": "./dest/crypto/aes128/index.js",
+    "./crypto/aes256": "./dest/crypto/aes256/index.js",
     "./crypto/bls": "./dest/crypto/bls/index.js",
     "./crypto/bls/bn254_keystore": "./dest/crypto/bls/bn254_keystore.js",
     "./crypto/bn254": "./dest/crypto/bn254/index.js",

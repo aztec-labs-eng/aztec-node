@@ -11,7 +11,7 @@ use aztec::{
             raw_tag_from_secret_and_index, unconstrained_log_tag_from_raw_tag,
         },
         encoding::{encode_message, MAX_MESSAGE_CONTENT_LEN},
-        encryption::{aes128, EncryptedMessage},
+        encryption::{aes256, EncryptedMessage},
         msg_type::custom_msg_type_id,
         processing::ResolvedTx,
     },
@@ -63,7 +63,7 @@ impl InteractiveHandshakeMessage {
         expiration_timestamp: u64,
     ) -> Self {
         let secret = get_recipient_tsk_messaging_secret(recipient);
-        let encrypted_message = aes128::encrypt_with_messaging_secret(
+        let encrypted_message = aes256::encrypt_with_messaging_secret(
             encode_message(INTERACTIVE_HANDSHAKE_MSG_TYPE_ID, 0, [shared_secret]),
             secret,
         );

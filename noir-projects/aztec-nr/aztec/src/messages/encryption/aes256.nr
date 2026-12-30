@@ -12,7 +12,7 @@ use crate::{
         },
         masking::{mask_fields, unmask_fields},
     },
-    oracle::{aes128_decrypt::try_aes128_decrypt, random::random},
+    oracle::{aes256_decrypt::try_aes256_decrypt, random::random},
     utils::{
         array,
         conversion::{
@@ -24,7 +24,7 @@ use crate::{
     },
 };
 
-use std::aes128::aes128_encrypt;
+use std::aes256::aes256_encrypt;
 
 /// Domain separator for deriving AES subkeys from an encryption secret.
 pub(crate) global DOM_SEP__ENCRYPTION_SECRET_SUBKEY: u32 = 1203984525;
@@ -39,15 +39,15 @@ fn derive_encryption_secret_subkey(encryption_secret: Field, index: u32) -> Fiel
     )
 }
 
-/// Computes N close-to-uniformly-random 256 bits from a given encryption secret.
+/// Computes N close-to-uniformly-random 384 bits from a given encryption secret.
 ///
 /// NEVER re-use the same iv and sym_key. DO NOT call this function more than once with the same encryption_secret.
 ///
 /// This function is only known to be safe if encryption_secret is derived from a messaging secret and a fresh salt. See
 /// big comment within the body of the function.
-fn extract_many_close_to_uniformly_random_256_bits_using_poseidon2<let N: u32>(
+fn extract_many_close_to_uniformly_random_384_bits_using_poseidon2<let N: u32>(
     encryption_secret: Field,
-) -> [[u8; 32]; N] {
+) -> [[u8; 48]; N] {
     /*
      * Unsafe because of https://eprint.iacr.org/2010/264.pdf Page 13, Lemma 2 (and the two paragraphs below it).
     *
@@ -61,7 +61,7 @@ fn extract_many_close_to_uniformly_random_256_bits_using_poseidon2<let N: u32>(
     *
     * (Otherwise, you would have to "key" poseidon2, i.e. generate a uniformly string K which can be public and
     * compute Hash(x) as poseidon(K,x)).
-    * In that lemma, k would be 2*254=508, and m would be the number of points on the grumpkin curve (which is
+    * In that lemma, k would be 3*254=762, and m would be the number of points on the grumpkin curve (which is
     * close to r according to the Hasse bound).
     *
     * Our shared secret S is [esk * address_sk] * G, and the question is: Can we compute hash(S) using poseidon2
@@ -91,29 +91,33 @@ fn extract_many_close_to_uniformly_random_256_bits_using_poseidon2<let N: u32>(
     * If you're calling this function for a differently-derived `encryption_secret`, be careful.
     */
 
-    /* The output of this function needs to be 32 random bytes.
-     * A single field won't give us 32 bytes of entropy. So we compute two "random" fields, by poseidon-hashing
-    * with two different indices. We then extract the last 16 (big endian) bytes of each "random" field.
-    * Note: we use to_be_bytes because it's slightly more efficient. But we have to be careful not to take bytes
-    * from the "big end", because the "big" byte is not uniformly random over the byte: it only has < 6 bits of
-    * randomness, because it's the big end of a 254-bit field element.
-    */
+    /* The output of this function needs to be 48 bytes that look uniformly random to anyone who doesn't know
+     * `encryption_secret`. They hold no more entropy than `encryption_secret` does: poseidon-hashing it with different
+     * indices only expands it into more pseudorandom fields.
+     * A field is not uniform over its bytes, since the modulus is not a power of two, but its low bytes are close to
+     * it: the last 16 (big endian) are within about 2^-126 of uniform, while the last 24 would only be within about
+     * 2^-62. So we take 16 bytes from each of three fields, rather than 24 from each of two.
+     * Note: we use to_be_bytes because it's slightly more efficient.
+     */
 
-    let mut all_bytes: [[u8; 32]; N] = std::mem::zeroed();
+    let mut all_bytes: [[u8; 48]; N] = std::mem::zeroed();
     std::static_assert(N < 256, "N too large");
     for k in 0..N {
-        let rand1: Field = derive_encryption_secret_subkey(encryption_secret, 2 * k);
-        let rand2: Field = derive_encryption_secret_subkey(encryption_secret, 2 * k + 1);
+        let rand1: Field = derive_encryption_secret_subkey(encryption_secret, 3 * k);
+        let rand2: Field = derive_encryption_secret_subkey(encryption_secret, 3 * k + 1);
+        let rand3: Field = derive_encryption_secret_subkey(encryption_secret, 3 * k + 2);
 
         let rand1_bytes: [u8; 32] = rand1.to_be_bytes();
         let rand2_bytes: [u8; 32] = rand2.to_be_bytes();
+        let rand3_bytes: [u8; 32] = rand3.to_be_bytes();
 
-        let mut bytes: [u8; 32] = [0; 32];
+        let mut bytes: [u8; 48] = [0; 48];
         for i in 0..16 {
             // We take bytes from the "little end" of the be-bytes arrays:
             let j = 32 - i - 1;
             bytes[i] = rand1_bytes[j];
             bytes[16 + i] = rand2_bytes[j];
+            bytes[32 + i] = rand3_bytes[j];
         }
 
         all_bytes[k] = bytes;
@@ -122,40 +126,29 @@ fn extract_many_close_to_uniformly_random_256_bits_using_poseidon2<let N: u32>(
     all_bytes
 }
 
-fn derive_aes_symmetric_key_and_iv_from_uniformly_random_256_bits<let N: u32>(
-    many_random_256_bits: [[u8; 32]; N],
-) -> [([u8; 16], [u8; 16]); N] {
+fn derive_aes_symmetric_key_and_iv_from_uniformly_random_384_bits<let N: u32>(
+    many_random_384_bits: [[u8; 48]; N],
+) -> [([u8; 32], [u8; 16]); N] {
     // Many (sym_key, iv) pairs:
-    let mut many_pairs: [([u8; 16], [u8; 16]); N] = std::mem::zeroed();
+    let mut many_pairs: [([u8; 32], [u8; 16]); N] = std::mem::zeroed();
     for k in 0..N {
-        let random_256_bits = many_random_256_bits[k];
-        let mut sym_key = [0; 16];
-        let mut iv = [0; 16];
-        for i in 0..16 {
-            sym_key[i] = random_256_bits[i];
-            iv[i] = random_256_bits[i + 16];
-        }
+        let random_384_bits = many_random_384_bits[k];
+        let sym_key: [u8; 32] = array::subarray(random_384_bits, 0);
+        let iv: [u8; 16] = array::subarray(random_384_bits, 32);
         many_pairs[k] = (sym_key, iv);
     }
 
     many_pairs
 }
 
-/// Derives `N` AES (key, IV) pairs from an encryption secret.
+/// Derives `N` AES-256 (key, IV) pairs from an encryption secret.
 pub fn derive_aes_symmetric_key_and_iv_from_encryption_secret<let N: u32>(
     encryption_secret: Field,
-) -> [([u8; 16], [u8; 16]); N] {
-    let many_random_256_bits: [[u8; 32]; N] =
-        extract_many_close_to_uniformly_random_256_bits_using_poseidon2(encryption_secret);
+) -> [([u8; 32], [u8; 16]); N] {
+    let many_random_384_bits: [[u8; 48]; N] =
+        extract_many_close_to_uniformly_random_384_bits_using_poseidon2(encryption_secret);
 
-    derive_aes_symmetric_key_and_iv_from_uniformly_random_256_bits(many_random_256_bits)
-}
-
-#[deprecated("use derive_aes_symmetric_key_and_iv_from_encryption_secret")]
-pub fn derive_aes_symmetric_key_and_iv_from_shared_secret<let N: u32>(
-    encryption_secret: Field,
-) -> [([u8; 16], [u8; 16]); N] {
-    derive_aes_symmetric_key_and_iv_from_encryption_secret(encryption_secret)
+    derive_aes_symmetric_key_and_iv_from_uniformly_random_384_bits(many_random_384_bits)
 }
 
 /// Encrypts a plaintext message with a messaging secret shared with the recipient.
@@ -192,7 +185,7 @@ pub fn derive_aes_symmetric_key_and_iv_from_shared_secret<let N: u32>(
 ///
 /// ## Encryption Steps
 ///
-/// **1. Body encryption.** The plaintext fields are serialized to bytes (32 bytes per field) and AES-128-CBC
+/// **1. Body encryption.** The plaintext fields are serialized to bytes (32 bytes per field) and AES-256-CBC
 /// encrypted. Since 32 is a multiple of 16, PKCS#7 always adds a full 16-byte padding block (see above):
 ///
 /// ```text
@@ -266,7 +259,7 @@ pub fn encrypt_with_messaging_secret<let PlaintextLen: u32>(
 
     // It is safe to use the messaging secret hashed with a fresh salt as the encryption secret, as the salt makes it
     // unique to this message. See the block comment in
-    // `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` for more info.
+    // `extract_many_close_to_uniformly_random_384_bits_using_poseidon2` for more info.
     let encryption_secret = compute_encryption_secret_from_messaging_secret(messaging_secret, salt);
     EncryptedMessage { salt, ciphertext: encrypt_with_encryption_secret(plaintext, encryption_secret) }
 }
@@ -302,7 +295,7 @@ fn compute_encryption_secret_from_messaging_secret(messaging_secret: Field, salt
 /// returned ciphertext so that it looks like uniform fields.
 ///
 /// `encryption_secret` must be fresh for every message, and derived as
-/// `extract_many_close_to_uniformly_random_256_bits_using_poseidon2` requires.
+/// `extract_many_close_to_uniformly_random_384_bits_using_poseidon2` requires.
 fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     plaintext: [Field; PlaintextLen],
     encryption_secret: Field,
@@ -312,7 +305,7 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
         "Plaintext length exceeds MESSAGE_PLAINTEXT_LEN",
     );
 
-    // AES 128 operates on bytes, not fields, so we need to convert the fields to bytes. (This process is then
+    // AES 256 operates on bytes, not fields, so we need to convert the fields to bytes. (This process is then
     // reversed when processing the message in `process_message_ciphertext`)
     let plaintext_bytes = encode_fields_as_bytes(plaintext);
 
@@ -320,7 +313,7 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     let (body_sym_key, body_iv) = pairs[0];
     let (header_sym_key, header_iv) = pairs[1];
 
-    let ciphertext_bytes = aes128_encrypt(plaintext_bytes, body_iv, body_sym_key);
+    let ciphertext_bytes = aes256_encrypt(plaintext_bytes, body_iv, body_sym_key);
 
     // Each plaintext field is 32 bytes (a multiple of the 16-byte AES block
     // size), so PKCS#7 always appends a full 16-byte padding block:
@@ -333,9 +326,9 @@ fn encrypt_with_encryption_secret<let PlaintextLen: u32>(
     // Encrypt a 2-byte header containing the body ciphertext length.
     let header_plaintext = encode_header(ciphertext_bytes.len());
 
-    // Note: the aes128_encrypt builtin fn automatically appends bytes to the input, according to pkcs#7; hence why
+    // Note: the aes256_encrypt builtin fn automatically appends bytes to the input, according to pkcs#7; hence why
     // the output `header_ciphertext_bytes` is 16 bytes larger than the input in this case.
-    let header_ciphertext_bytes = aes128_encrypt(header_plaintext, header_iv, header_sym_key);
+    let header_ciphertext_bytes = aes256_encrypt(header_plaintext, header_iv, header_sym_key);
     // Verify expected header ciphertext size at compile time.
     std::static_assert(
         header_ciphertext_bytes.len() == HEADER_CIPHERTEXT_SIZE_IN_BYTES,
@@ -437,7 +430,7 @@ unconstrained fn decrypt_with_encryption_secret(
     // length is fixed. But we do it anyway to not have to have duplicate oracles.
     let header_ciphertext_bvec = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(header_ciphertext);
 
-    try_aes128_decrypt(header_ciphertext_bvec, header_iv, header_sym_key)
+    try_aes256_decrypt(header_ciphertext_bvec, header_iv, header_sym_key)
     // Extract ciphertext length from header (2 bytes, big-endian)
     .and_then(|header_plaintext| extract_ciphertext_length(header_plaintext))
         .filter(|ciphertext_length| ciphertext_length <= MESSAGE_PLAINTEXT_SIZE_IN_BYTES)
@@ -449,7 +442,7 @@ unconstrained fn decrypt_with_encryption_secret(
             BoundedVec::from_parts(ciphertext_with_padding, ciphertext_length)
         })
         // Decrypt main ciphertext and return it
-        .and_then(|body_ciphertext| try_aes128_decrypt(body_ciphertext, body_iv, body_sym_key))
+        .and_then(|body_ciphertext| try_aes256_decrypt(body_ciphertext, body_iv, body_sym_key))
         // Convert bytes back to fields (32 bytes per field). Returns None if the actual bytes are not valid.
         .and_then(|plaintext_bytes| try_decode_fields_from_bytes(plaintext_bytes))
 }
@@ -480,13 +473,16 @@ unconstrained fn extract_ciphertext_length<let N: u32>(header: BoundedVec<u8, N>
 pub(crate) mod test {
     use crate::{
         messages::encoding::{
-            AES128_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
+            AES256_PKCS7_EXPANSION_IN_BYTES, HEADER_CIPHERTEXT_SIZE_IN_BYTES, MESSAGE_PLAINTEXT_LEN,
             MESSAGE_PLAINTEXT_SIZE_IN_BYTES,
         },
         test::helpers::test_environment::TestEnvironment,
-        utils::point::point_from_x_coord_and_sign,
+        utils::{array::subarray::subarray, point::point_from_x_coord_and_sign},
     };
-    use super::{decrypt_with_messaging_secret, encode_header, encrypt_with_messaging_secret};
+    use super::{
+        decrypt_with_messaging_secret, derive_aes_symmetric_key_and_iv_from_encryption_secret, encode_header,
+        encrypt_with_messaging_secret,
+    };
     use std::test::OracleMock;
 
     global MESSAGING_SECRET: Field = 42;
@@ -494,17 +490,38 @@ pub(crate) mod test {
     // Documents the PKCS#7 padding behavior that `encrypt_with_encryption_secret` relies on (see its static_assert).
     #[test]
     fn pkcs7_padding_always_adds_at_least_one_byte() {
-        let key = [0 as u8; 16];
+        let key = [0 as u8; 32];
         let iv = [0 as u8; 16];
 
         // 1 byte input + 15 bytes padding = 16 bytes
-        assert_eq(std::aes128::aes128_encrypt([0; 1], iv, key).len(), 16);
+        assert_eq(std::aes256::aes256_encrypt([0; 1], iv, key).len(), 16);
 
         // 15 bytes input + 1 byte padding = 16 bytes
-        assert_eq(std::aes128::aes128_encrypt([0; 15], iv, key).len(), 16);
+        assert_eq(std::aes256::aes256_encrypt([0; 15], iv, key).len(), 16);
 
         // 16 bytes input (block-aligned) + full 16-byte padding block = 32 bytes
-        assert_eq(std::aes128::aes128_encrypt([0; 16], iv, key).len(), 32);
+        assert_eq(std::aes256::aes256_encrypt([0; 16], iv, key).len(), 32);
+    }
+
+    #[test]
+    unconstrained fn derived_keys_and_ivs_do_not_repeat_the_same_random_bytes() {
+        let encryption_secret = 42;
+        let pairs = derive_aes_symmetric_key_and_iv_from_encryption_secret::<2>(encryption_secret);
+
+        // The parts of each pair: the two halves of its key, and its IV.
+        let mut parts: [[u8; 16]; 6] = std::mem::zeroed();
+        for i in 0..pairs.len() {
+            let (sym_key, iv) = pairs[i];
+            parts[3 * i] = subarray(sym_key, 0);
+            parts[3 * i + 1] = subarray(sym_key, 16);
+            parts[3 * i + 2] = iv;
+        }
+
+        for i in 0..parts.len() {
+            for j in 0..i {
+                assert(parts[i] != parts[j]);
+            }
+        }
     }
 
     #[test]
@@ -541,7 +558,7 @@ pub(crate) mod test {
             let message = encrypt_with_messaging_secret([1, 2, 3], MESSAGING_SECRET);
 
             let empty_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::new();
-            let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(empty_header)).times(1);
+            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(empty_header)).times(1);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
@@ -559,7 +576,7 @@ pub(crate) mod test {
             let bad_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(encode_header(
                 MESSAGE_PLAINTEXT_SIZE_IN_BYTES + 1,
             ));
-            let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(bad_header)).times(1);
+            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(bad_header)).times(1);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });
@@ -576,10 +593,10 @@ pub(crate) mod test {
             let message = encrypt_with_messaging_secret(plaintext, MESSAGING_SECRET);
 
             let mut long_header = BoundedVec::<u8, HEADER_CIPHERTEXT_SIZE_IN_BYTES>::from_array(encode_header(
-                plaintext.len() * 32 + AES128_PKCS7_EXPANSION_IN_BYTES,
+                plaintext.len() * 32 + AES256_PKCS7_EXPANSION_IN_BYTES,
             ));
             long_header.push(0);
-            let _ = OracleMock::mock("aztec_utl_decryptAes128").returns(Option::some(long_header)).times(1);
+            let _ = OracleMock::mock("aztec_utl_decryptAes256").returns(Option::some(long_header)).times(1);
 
             assert(decrypt_with_messaging_secret(message, MESSAGING_SECRET).is_none());
         });

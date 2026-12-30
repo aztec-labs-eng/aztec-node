@@ -17,7 +17,7 @@ use crate::{
         hybrid_shared_secret::{create_app_siloed_hybrid_shared_secret, HybridKeyShare},
         post_quantum::registry::get_post_quantum_public_key,
     },
-    messages::{encryption::aes128, offchain_messages::deliver_offchain_message},
+    messages::{encryption::aes256, offchain_messages::deliver_offchain_message},
     oracle::{authorize_classical_offchain_delivery::authorize_classical_offchain_delivery, notes::get_sender_for_tags},
     utils::remove_constraints::remove_constraints_if,
 };
@@ -136,7 +136,7 @@ unconstrained fn encrypt_and_deliver_offchain_message<Env, let MESSAGE_PLAINTEXT
         requires_hybrid_secret,
     );
 
-    let message = aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret);
+    let message = aes256::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret);
     deliver_offchain_message(message, masking_secret, key_share, recipient);
 }
 
@@ -218,7 +218,7 @@ fn do_onchain_private_message_delivery<Env, let MESSAGE_PLAINTEXT_LEN: u32>(
     let messaging_secret = onchain_delivery_secrets.messaging_secret();
     let message = remove_constraints_if(
         !is_constrained,
-        || aes128::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret),
+        || aes256::encrypt_with_messaging_secret(encode_into_message_plaintext(), messaging_secret),
     );
 
     let log_tag = derive_log_tag(
@@ -273,7 +273,7 @@ fn to_onchain_delivery_mode(mode: DeliveryMode) -> OnchainDeliveryMode {
 mod test {
     use crate::keys::ecdh_shared_secret::get_app_siloed_ecdh_shared_secret;
     use crate::messages::{
-        encoding::MESSAGE_PLAINTEXT_LEN, encryption::aes128, offchain_messages::split_offchain_message_payload,
+        encoding::MESSAGE_PLAINTEXT_LEN, encryption::aes256, offchain_messages::split_offchain_message_payload,
         processing::offchain::OffchainMessage,
     };
     use crate::protocol::{address::AztecAddress, traits::{FromField, Serialize}};
@@ -323,7 +323,7 @@ mod test {
     ) -> Option<BoundedVec<Field, MESSAGE_PLAINTEXT_LEN>> {
         env.utility_context(|context| {
             message.unmask_payload(context.this_address()).and_then(|unmasked| {
-                aes128::decrypt_with_messaging_secret(unmasked.message, unmasked.messaging_secret)
+                aes256::decrypt_with_messaging_secret(unmasked.message, unmasked.messaging_secret)
             })
         })
     }
@@ -340,7 +340,7 @@ mod test {
             message.unmask_payload(contract_address).and_then(|unmasked| {
                 get_app_siloed_ecdh_shared_secret(message.recipient, masking_key_x, contract_address)
                     .and_then(|masking_secret| {
-                        aes128::decrypt_with_messaging_secret(
+                        aes256::decrypt_with_messaging_secret(
                             unmasked.message,
                             compute_messaging_secret(MessagingSecretKind::ecdh(), masking_secret),
                         )
