@@ -5,23 +5,23 @@ use aztec::{
     protocol::{abis::block_header::BlockHeader, address::AztecAddress, traits::Hash},
 };
 
-/// Type of the collection with the anchor block of the last completed scan of a recipient's handshake sync.
+/// Type of the collection with the anchor block of a recipient's last completed handshake sync.
 ///
 /// Each recipient has a single collection of this type, which a [`RewindableRegister`] manages.
 ///
 /// ## Facts
 ///
-/// - `REWINDABLE_REGISTER_VALUE`: a scan was completed. Its payload is the scan's anchor block number, and its origin
+/// - `REWINDABLE_REGISTER_VALUE`: a sync was completed. Its payload is the sync's anchor block number, and its origin
 ///   block is that block.
 ///
 /// ## States
 ///
-/// - **Scanned**: the collection has a `REWINDABLE_REGISTER_VALUE` fact for each completed scan, and the cursor is the
-///   newest of them. Each completed scan records another fact, and discards those older than the newest finalized one.
+/// - **Synced**: the collection has a `REWINDABLE_REGISTER_VALUE` fact for each completed sync, and the cursor is the
+///   newest of them. Each completed sync records another fact, and discards those older than the newest finalized one.
 ///
 /// ## Termination
 ///
-/// The collection is never deleted, since the next scan needs the cursor.
+/// The collection is never deleted, since the next sync needs the cursor.
 ///
 /// ## Scope
 ///
@@ -31,7 +31,7 @@ global SYNC_CURSOR_TYPE_ID: Field = custom_type_id("SYNC_CURSOR");
 /// Collection id of the single collection of type `SYNC_CURSOR_TYPE_ID`.
 global SYNC_CURSOR_COLLECTION_ID: Field = 0;
 
-/// Reorg-aware cursor tracking the last scanned anchor block of a recipient's handshake sync.
+/// Reorg-aware cursor tracking the anchor block of a recipient's last completed handshake sync.
 pub(crate) struct SyncCursor {
     contract_address: AztecAddress,
     scope: AztecAddress,
@@ -45,16 +45,16 @@ impl SyncCursor {
 
     /// Returns the first block the next scan must cover, or `None` to scan from genesis.
     ///
-    /// The next scan starts one past the last completed scan's anchor block. `None` means no scan ever completed, or
+    /// The next scan starts one past the last completed sync's anchor block. `None` means no sync ever completed, or
     /// a reorg rolled back every recorded one.
     pub(crate) unconstrained fn next_block_to_scan(self) -> Option<u32> {
         self.register().read().map(|anchor| anchor + 1)
     }
 
-    /// Records a completed scan up to the given anchor block.
+    /// Records a completed sync at the given anchor block.
     ///
-    /// The cursor originates at the scanned anchor block itself, so a reorg pruning that block rolls the cursor back
-    /// to the last surviving scan and the pruned range gets covered again.
+    /// The cursor originates at the anchor block itself, so a reorg pruning that block rolls the cursor back to the
+    /// last surviving sync and the pruned range gets covered again.
     pub(crate) unconstrained fn advance(self, anchor_block_header: BlockHeader) {
         self.register().write(
             anchor_block_header.block_number(),
@@ -62,8 +62,8 @@ impl SyncCursor {
         );
     }
 
-    /// Forgets every recorded scan, as if no sync had ever completed. Only used by tests, to emulate a reorg
-    /// retracting every recorded scan.
+    /// Forgets every recorded sync, as if none had ever completed. Only used by tests, to emulate a reorg retracting
+    /// every recorded sync.
     pub(crate) unconstrained fn clear(self) {
         delete_fact_collection(
             self.contract_address,

@@ -57,8 +57,20 @@ pub(crate) unconstrained fn handshake_registry_sync(
 
     // `to_block` is exclusive, so we add 1 to include the anchor block in the scan
     let next_block = anchor_block + 1;
-    let should_scan = from_block.map(|b| b != next_block).unwrap_or(true);
-    if should_scan {
+
+    // A previous sync at this anchor block or a later one already found every message up to it, so there is nothing
+    // left to do.
+    //
+    // This is only correct because the registry controls everything it searches for: the public tags of non-interactive
+    // handshakes and the recipient-tsk secret, all of which derive from the recipient alone. It receives no messages in
+    // any other way, so new sources of messages in PXE, such as a newly registered sender or secret, never reveal a
+    // message in a block that was already synced.
+    //
+    // Other contracts cannot do this: a new source can reveal messages to them in any past block, and they can receive
+    // messages offchain at any time. They must instead do a full sync whenever PXE requests one, as it is PXE that
+    // keeps track of these changes and decides when a contract needs to sync again.
+    let should_sync = from_block.map_or(true, |b| b < next_block);
+    if should_sync {
         // Find all handshakes for the given recipient, requesting the logs of every tag at once.
         let non_interactive_tag = compute_non_interactive_handshake_log_tag(recipient);
         let mut post_quantum_tags = [0; POST_QUANTUM_NON_INTERACTIVE_HANDSHAKE_MESSAGE_LOG_COUNT];
@@ -83,20 +95,20 @@ pub(crate) unconstrained fn handshake_registry_sync(
         });
         process_post_quantum_non_interactive_handshake_messages(recipient, contract_address, post_quantum_logs);
 
+        // The registry delivers no messages offchain, and those it delivers onchain all derive from their recipient's
+        // recipient-tsk secret.
+        do_sync_state_with_secrets(
+            contract_address,
+            compute_note_hash,
+            compute_note_nullifier,
+            Option::some(process_interactive_handshake_message),
+            Option::none(),
+            recipient,
+            SyncSecretsOptions::new().with_recipient_tsk(),
+        );
+
         cursor.advance(anchor_block_header);
     }
-
-    // The registry delivers no messages offchain, and those it delivers onchain all derive from their recipient's
-    // recipient-tsk secret.
-    do_sync_state_with_secrets(
-        contract_address,
-        compute_note_hash,
-        compute_note_nullifier,
-        Option::some(process_interactive_handshake_message),
-        Option::none(),
-        recipient,
-        SyncSecretsOptions::new().with_recipient_tsk(),
-    );
 }
 
 /// Fetches all private logs emitted under each of `tags` in the block range `[from_block, to_block)`.

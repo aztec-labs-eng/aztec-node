@@ -1,7 +1,9 @@
 use aztec::{
+    context::UtilityContext,
     ephemeral::EphemeralArray,
     facts::{
-        custom_type_id, deserialize_payload, FactScope, get_fact_collection, record_retractable_fact, serialize_payload,
+        custom_type_id, deserialize_payload, Fact, FactScope, get_fact_collection, record_retractable_fact,
+        serialize_payload,
     },
     messages::delivery::handshake::HandshakeDetails,
     oracle::block_reference::BlockReference,
@@ -68,17 +70,25 @@ pub(crate) unconstrained fn record_discovered_handshake(
 }
 
 /// Returns the discovered handshakes for `recipient`, in no specified order.
+///
+/// Handshakes established after the anchor block are skipped, since no message up to that block uses them.
 pub(crate) unconstrained fn get_all_discovered_handshakes(
     contract_address: AztecAddress,
     recipient: AztecAddress,
 ) -> EphemeralArray<DiscoveredHandshake> {
+    let anchor_block_number = UtilityContext::new().block_number();
     get_fact_collection(
         contract_address,
         FactScope::account(recipient),
         DISCOVERED_HANDSHAKES_TYPE_ID,
         DISCOVERED_HANDSHAKES_COLLECTION_ID,
     )
-        .map_or(EphemeralArray::empty(), |collection| collection.facts.map(|fact| deserialize_payload(fact.payload)))
+        .map_or(EphemeralArray::empty(), |collection| {
+            collection
+                .facts
+                .filter(|fact: Fact| fact.origin_block.unwrap().block_number <= anchor_block_number)
+                .map(|fact| deserialize_payload(fact.payload))
+        })
 }
 
 /// Returns the origin block number of each of `recipient`'s discovered handshakes. Only used by tests, to assert

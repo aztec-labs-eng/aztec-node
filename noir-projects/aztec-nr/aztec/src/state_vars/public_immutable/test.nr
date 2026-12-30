@@ -193,6 +193,12 @@ unconstrained fn block_reference_of(header: BlockHeader) -> BlockReference {
     BlockReference { block_number: header.block_number(), block_hash: header.hash() }
 }
 
+/// Initializes the `PublicImmutable`, and returns the block it was initialized in.
+unconstrained fn initialize_in_new_block(env: TestEnvironment, value: MockStruct) -> BlockReference {
+    env.public_context(|context| in_public(context).initialize(value));
+    env.utility_context(|context| block_reference_of(context.block_header()))
+}
+
 unconstrained fn assert_recorded_value(
     contract_address: AztecAddress,
     value: MockStruct,
@@ -223,46 +229,34 @@ unconstrained fn assert_recorded_value(
 }
 
 #[test]
-unconstrained fn utility_read_records_value_at_anchor_block() {
+unconstrained fn utility_read_records_value_at_initialization_block() {
     let env = TestEnvironment::new();
     let value = MockStruct::new(5, 6);
 
-    env.public_context(|context| {
-        let state_var = in_public(context);
-        state_var.initialize(value);
-    });
+    let initialization_block = initialize_in_new_block(env, value);
+    env.mine_block();
 
     env.utility_context(|context| {
         let state_var = in_utility(context);
         let _ = state_var.read();
 
-        assert_recorded_value(
-            context.this_address(),
-            value,
-            block_reference_of(context.block_header()),
-        );
+        assert_recorded_value(context.this_address(), value, initialization_block);
     });
 }
 
 #[test]
-unconstrained fn private_read_records_value_at_anchor_block() {
+unconstrained fn private_read_records_value_at_initialization_block() {
     let env = TestEnvironment::new();
     let value = MockStruct::new(5, 6);
 
-    env.public_context(|context| {
-        let state_var = in_public(context);
-        state_var.initialize(value);
-    });
+    let initialization_block = initialize_in_new_block(env, value);
+    env.mine_block();
 
     env.private_context(|context| {
         let state_var = in_private(context);
         let _ = state_var.read();
 
-        assert_recorded_value(
-            context.this_address(),
-            value,
-            block_reference_of(context.get_anchor_block_header()),
-        );
+        assert_recorded_value(context.this_address(), value, initialization_block);
     });
 }
 
@@ -328,8 +322,8 @@ unconstrained fn private_read_at_block_before_initialization_fails_despite_cache
 
     env.private_context(|context| {
         let state_var = in_private(context);
-        // This read populates the cache at the current anchor block. The read below still fails, because at that anchor
-        // block the variable was uninitialized.
+        // This read caches the value. The read below still fails, because the variable was uninitialized at its anchor
+        // block.
         let _ = state_var.read();
     });
 
@@ -338,36 +332,6 @@ unconstrained fn private_read_at_block_before_initialization_fails_despite_cache
         |context| {
             let state_var = in_private(context);
             let _ = state_var.read();
-        },
-    );
-}
-
-#[test]
-unconstrained fn private_read_uses_value_cached_at_later_anchor_block() {
-    let env = TestEnvironment::new();
-    let value = MockStruct::new(5, 6);
-
-    env.public_context(|context| {
-        let state_var = in_public(context);
-        state_var.initialize(value);
-    });
-    let earlier_anchor_block_number = env.last_block_number();
-    env.mine_block();
-
-    let cached_at = env.private_context(|context| {
-        let state_var = in_private(context);
-        let _ = state_var.read();
-        block_reference_of(context.get_anchor_block_header())
-    });
-    assert(cached_at.block_number > earlier_anchor_block_number);
-
-    env.private_context_opts(
-        PrivateContextOptions::new().at_anchor_block_number(earlier_anchor_block_number),
-        |context| {
-            let state_var = in_private(context);
-            assert_eq(state_var.read(), value);
-
-            assert_recorded_value(context.this_address(), value, cached_at);
         },
     );
 }
