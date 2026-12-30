@@ -6,7 +6,7 @@ import { ManualDateProvider } from '@aztec-labs/foundation/timer';
 import { RollupWithCheckpoints, TEST_SUBMISSION_WINDOW_MS, TestProofPublisher } from '@aztec-labs/prover-node/test';
 import { deployProofForwarder } from '@aztec-labs/relay-deployment';
 import { TEST_RELEASE } from '@aztec-labs/relay-deployment/test';
-import { RelayFlag } from '@aztec-labs/relay-lib';
+import { DEFAULT_RELAY_PRIORITY_FEE_SETTINGS, RelayFlag } from '@aztec-labs/relay-lib';
 import { BlockHeader } from '@aztec-labs/stdlib/tx';
 import { jest } from '@jest/globals';
 import { mkdtemp, rm } from 'fs/promises';
@@ -39,6 +39,8 @@ describeWithAnvil('a proof and an exit in one bundle', () => {
     const cheatCodes = new EthCheatCodes([rpcUrl], dateProvider);
     const l1 = await addRelayToL1({ anvil, rpcUrl, cheatCodes }, await rollup.rollup.getRollupAddresses());
     await deployProofForwarder(l1.client, l1.manifest, TEST_RELEASE);
+    // Deployment bids would otherwise make the exit unprofitable for the first proof.
+    await cheatCodes.mine(DEFAULT_RELAY_PRIORITY_FEE_SETTINGS.blockCount);
     dateProvider.setTime((await cheatCodes.lastBlockTimestamp()) * 1000);
     network = new TestRelayNetwork(l1, dateProvider, await deployRelayTarget(l1.client), EpochNumber(0));
     await network.blockSource.setInitialHeader(BlockHeader.empty());
