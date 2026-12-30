@@ -4,6 +4,7 @@ import { CHONK_PROOF_LENGTH } from '@aztec-labs/constants';
 import { times } from '@aztec-labs/foundation/collection';
 import { Fr } from '@aztec-labs/foundation/curves/bn254';
 import { promiseWithResolvers } from '@aztec-labs/foundation/promise';
+import { retryFastUntil } from '@aztec-labs/foundation/retry';
 import { sleep } from '@aztec-labs/foundation/sleep';
 import type { CircuitSimulator } from '@aztec-labs/simulator/client';
 import type { PrivateExecutionStep } from '@aztec-labs/stdlib/kernel';
@@ -125,12 +126,17 @@ describe('BBPrivateKernelProver', () => {
     const failing = new FakeChonkBb(proving.promise);
     available = [failing, new FakeChonkBb()];
 
-    const failed = prove(1);
-    const queued = prove(2);
+    const failed = expect(prove(1)).rejects.toThrow('bb died');
     await failing.proveRequested.promise;
-    proving.reject(new Error('bb died'));
+    const queued = prove(2);
+    try {
+      // Each proof decompresses its inputs before it joins the queue.
+      await retryFastUntil(() => prover['chonkQueue'].length() > 0, 'second proof to queue');
+    } finally {
+      proving.reject(new Error('bb died'));
+    }
 
-    await expect(failed).rejects.toThrow('bb died');
+    await failed;
     await expect(queued).resolves.toEqual([new Fr(2)]);
     expect(failing.destroyed).toBe(true);
   });
